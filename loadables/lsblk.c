@@ -41,6 +41,8 @@
 #include "shim-prog-name.h"
 #include "table-filter.h"
 #include "text-table.h"
+#include "uuid-text.h"
+#include "byte-order.h"
 
 #define BLB_NAME_MAX    256
 #define BLB_LABEL_MAX   256
@@ -260,37 +262,12 @@ blb_classify (blb_dev *d)
         *p = (char) tolower ((unsigned char) *p);
 }
 
-static uint32_t
-blb_le32 (const unsigned char *p)
-{
-    return (uint32_t) p[0]
-         | ((uint32_t) p[1] << 8)
-         | ((uint32_t) p[2] << 16)
-         | ((uint32_t) p[3] << 24);
-}
-
-static uint64_t
-blb_le64 (const unsigned char *p)
-{
-    return (uint64_t) blb_le32 (p)
-         | ((uint64_t) blb_le32 (p + 4) << 32);
-}
-
 static void
 blb_trim (char *s)
 {
     size_t n = strlen (s);
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\0'))
         s[--n] = '\0';
-}
-
-static void
-blb_uuid_gpt (char *out, const unsigned char *u)
-{
-    snprintf (out, BLB_UUID_MAX,
-              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6],
-              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
 static int
@@ -373,9 +350,9 @@ blb_probe_part_gpt (blb_dev *d)
         return;
     if (memcmp (buf + 512, "EFI PART", 8) != 0)
         return;
-    uint64_t ents_lba = blb_le64 (buf + 512 + 72);
-    uint32_t nents = blb_le32 (buf + 512 + 80);
-    uint32_t entsz = blb_le32 (buf + 512 + 84);
+    uint64_t ents_lba = bos_le64 (buf + 512 + 72);
+    uint32_t nents = bos_le32 (buf + 512 + 80);
+    uint32_t entsz = bos_le32 (buf + 512 + 84);
     if (ents_lba == 0 || nents == 0 || entsz < 56 || entsz > 4096)
         return;
     if ((uint32_t) partno > nents)
@@ -386,7 +363,7 @@ blb_probe_part_gpt (blb_dev *d)
     const unsigned char *e = buf + off64;
     if (blb_guid_zero (e) || blb_guid_zero (e + 16))
         return;
-    blb_uuid_gpt (d->partuuid, e + 16);
+    bos_guid_text (d->partuuid, e + 16);
     if (entsz > 56)
         blb_copy_utf16le_ascii (d->partlabel, sizeof d->partlabel, e + 56, entsz - 56);
 }

@@ -118,10 +118,10 @@ rs_batch_header (unsigned flags)
         if (rs_batch_bits[i] && *rs_batch_bits[i])
             bits |= 1u << i;
     bits |= o.append == 2 ? 0x4000 : o.append ? 0x2000 : 0;
-    rs_put32 (b, bits);
-    rs_put32 (b + 4, (uint32_t) rs_proto);
+    bos_put_le32 (b, bits);
+    bos_put_le32 (b + 4, (uint32_t) rs_proto);
     size_t n = 8 + rs_var_put (b + 8, flags, 1, 4);
-    rs_put32 (b + n, rs_seed);
+    bos_put_le32 (b + n, rs_seed);
     rs_record (b, n + 4);
 }
 

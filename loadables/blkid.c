@@ -21,6 +21,8 @@
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "ext-mounted.h"
+#include "uuid-text.h"
+#include "byte-order.h"
 
 #include <blkid/blkid.h>
 #include "run-apart.h"
@@ -32,22 +34,6 @@
 typedef struct {
     char partuuid[BBLK_UUID_MAX], partlabel[128], ptuuid[BBLK_UUID_MAX];
 } bblk_info;
-
-static uint32_t
-bblk_le32 (const unsigned char *p)
-{
-    return (uint32_t) p[0]
-         | ((uint32_t) p[1] << 8)
-         | ((uint32_t) p[2] << 16)
-         | ((uint32_t) p[3] << 24);
-}
-
-static uint64_t
-bblk_le64 (const unsigned char *p)
-{
-    return (uint64_t) bblk_le32 (p)
-         | ((uint64_t) bblk_le32 (p + 4) << 32);
-}
 
 static const char *
 bblk_sys_block_dir (void)
@@ -70,16 +56,6 @@ bblk_trim (char *s)
     size_t n = strlen (s);
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\0'))
         s[--n] = '\0';
-}
-
-/* Format a 16-byte GUID (GPT-style: first three fields little-endian). */
-static void
-bblk_uuid_gpt (char *out, const unsigned char *u)
-{
-    snprintf (out, BBLK_UUID_MAX,
-              "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-              u[3], u[2], u[1], u[0], u[5], u[4], u[7], u[6],
-              u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
 }
 
 static int
@@ -118,9 +94,9 @@ bblk_match_gpt_partition (const unsigned char *p, size_t n, int partno,
     if (partno <= 0) return 0;
     if (n < 512 + 92) return 0;
     if (memcmp (p + 512, "EFI PART", 8) != 0) return 0;
-    uint64_t ents_lba = bblk_le64 (p + 512 + 72);
-    uint32_t nents = bblk_le32 (p + 512 + 80);
-    uint32_t entsz = bblk_le32 (p + 512 + 84);
+    uint64_t ents_lba = bos_le64 (p + 512 + 72);
+    uint32_t nents = bos_le32 (p + 512 + 80);
+    uint32_t entsz = bos_le32 (p + 512 + 84);
     if (ents_lba == 0 || nents == 0 || entsz < 56 || entsz > 4096)
         return 0;
     if ((uint32_t) partno > nents)
@@ -137,7 +113,7 @@ bblk_match_gpt_partition (const unsigned char *p, size_t n, int partno,
     const unsigned char *e = p + off64;
     if (bblk_guid_zero (e) || bblk_guid_zero (e + 16))
         return 0;
-    bblk_uuid_gpt (out->partuuid, e + 16);
+    bos_guid_text (out->partuuid, e + 16);
     if (entsz > 56)
         bblk_copy_utf16le_ascii (out->partlabel, sizeof out->partlabel,
                                  e + 56, entsz - 56);
@@ -185,9 +161,9 @@ bblk_probe_gpt_partition_path (const char *parent_path, int partno, bblk_info *i
         for (int i = 0; i < 4; i++)
             if (buf[446 + 16 * i] & 0x7f) return;
         const unsigned char *e = buf + 446 + 16 * (partno - 1);
-        if (e[4] && bblk_le32 (e + 12))
+        if (e[4] && bos_le32 (e + 12))
             snprintf (info->partuuid, sizeof info->partuuid, "%08x-%02x",
-                      bblk_le32 (buf + 440), partno);
+                      bos_le32 (buf + 440), partno);
     }
 }
 
@@ -417,7 +393,7 @@ bblk_probe_one_ex(const char *path, const char *parent, int partno, bblk_opts *o
         if (fd >= 0) {
             if (pread(fd, header, sizeof header, 512) == sizeof header &&
                 !memcmp(header, "EFI PART", 8))
-                bblk_uuid_gpt(extra.ptuuid, header + 56);
+                bos_guid_text(extra.ptuuid, header + 56);
             close(fd);
         }
     }

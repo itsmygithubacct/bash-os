@@ -149,26 +149,6 @@ All notable changes to bash-os are recorded here. Versions follow
 - Ctrl-C ends a game with a screen, also `canfield` and `sail`, and the game can be
   started again in the same shell. After it the shell has its own handling of `INT`,
   `TERM` and `HUP` again: traps work, and Ctrl-C and `kill` end a script.
-
-### Changed
-
-- Reading standard input, the text of UUIDs and file modes, numbers in either
-  byte order and the names of signals are each written once in
-  `loadables/common`, and no longer in up to 24 commands.
-- Starting a program and waiting for it is written once for 16 commands. The
-  digests and ciphers of `crypto`, the requests of `auth`, the queries of `ntp`
-  and the ways of `find` to run a command are each one function now.
-- `expand` copies text between tabs in one piece and takes a quarter to two
-  thirds of the time.
-- `awk` splits a record only as far as its fields are used, keeps the patterns that
-  it has compiled, and finds its variables without comparing names. Programs that use
-  few fields take a sixth to a half of the time; with a regular expression as `RS` a tenth.
-- `crypto pbkdf2` takes half the time.
-- `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
-- `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
-  and maximum of `vec`, and the searches of `pkg` are written once each.
-- The random numbers, terminal handling and word lists of the games are written once;
-  a game with `--seed` is the same as before.
 - `tar` and `gzip` no longer write a message into the archive they are making
   when standard error and standard input or output are closed.
 - The coreutils, `tar` and `xz` end with their failure status when a message
@@ -214,6 +194,26 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tree` counts as Debian's does for lists from a file, filters and links;
   `vmstat -m`, `slabtop`, `lsof`, `setpriv --dump`, `netstat -s`, `fuser`, `w`,
   `top`, `uptime` and `pslog` follow its output, options and errors more closely.
+
+### Changed
+
+- Reading standard input, the text of UUIDs and file modes, numbers in either
+  byte order and the names of signals are each written once in
+  `loadables/common`, and no longer in up to 24 commands.
+- Starting a program and waiting for it is written once for 16 commands. The
+  digests and ciphers of `crypto`, the requests of `auth`, the queries of `ntp`
+  and the ways of `find` to run a command are each one function now.
+- `expand` copies text between tabs in one piece and takes a quarter to two
+  thirds of the time.
+- `awk` splits a record only as far as its fields are used, keeps the patterns that
+  it has compiled, and finds its variables without comparing names. Programs that use
+  few fields take a sixth to a half of the time; with a regular expression as `RS` a tenth.
+- `crypto pbkdf2` takes half the time.
+- `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
+- `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
+  and maximum of `vec`, and the searches of `pkg` are written once each.
+- The random numbers, terminal handling and word lists of the games are written once;
+  a game with `--seed` is the same as before.
 
 ## 0.1.12 — 2026-12-27
 
