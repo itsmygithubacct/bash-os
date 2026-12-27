@@ -684,7 +684,13 @@ jq|jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE].
 bc|bc
 dc|dc [-hV] [-e EXPR] [-f FILE] [FILE]...
 vec|vec
+chpst|chpst [OPTIONS] PROG [ARG...]
+runsv|runsv DIR
+runsvchdir|runsvchdir DIR
+runsvdir|runsvdir [-P] DIR [LOG]
 sv|sv
+svlogd|svlogd [-tttv] [-r C] [-R CHARS] [-l LEN] [-b SIZE] DIR...
+utmpset|utmpset [-w] LINE
 cron|cron run [--once] [--interval SEC] | cron next [--from EPOCH] {MIN HOUR DOM MONTH DOW|@daily}
 curl|curl
 fw|fw

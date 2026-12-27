@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "loadable": "chpst",
+  "reference": "Recorded with Debian 13 runit 2.2.",
+  "coverage": [
+    "Reject malformed limits, missing arguments and unknown flags.",
+    "Report lookup, environment, directory and execution failures.",
+    "Pass the selected environment, working directory, argument zero and exit code to the child.",
+    "Inspect soft limits, lock release, child statuses and closed standard error."
+  ],
+  "exclusions": [
+    "Live services and system changes are tested in tests/runsv-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "syntax",
+      "kind": "contract",
+      "purpose": "Reject malformed limits, missing arguments and unknown flags.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck chpst\ncheck chpst -vZ\ncheck chpst -u\ncheck chpst -t invalid missing\ncheck chpst -n 1x missing\ncheck chpst --help\ncheck chpst -V\n",
+      "stdout": "usage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\nchpst: illegal option -- Z\nusage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\nchpst: option requires an argument -- u\nusage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\nusage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\nusage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\nusage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\n$Id: e46a05449578fd7b8ee604f3ea6e81cd77d7d6f8 $\nusage: chpst [-vVP012] [-u user[:group]] [-U user[:group]] [-b argv0] [-e dir] [-/ root] [-C pwd] [-n nice] [-l|-L lock] [-m n] [-d n] [-o n] [-p n] [-f n] [-c n] [-t n] prog\n\n100\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Report lookup, environment, directory and execution failures.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck chpst -U :12 missing\ncheck chpst -U :12:x missing\ncheck chpst -e ./absent missing\ncheck chpst -C ./absent missing\ncheck chpst -L ./absent/lock missing\ncheck chpst -b replacement ./absent\ncheck chpst -- ./absent\n",
+      "stdout": "chpst: fatal: invalid uid/gids: 12\n111\nchpst: fatal: invalid uid/gids: 12:x\n111\nchpst: fatal: unable to switch to directory: ./absent: file does not exist\n111\nchpst: fatal: unable to change directory: ./absent: file does not exist\n111\nchpst: fatal: unable to open lock: ./absent/lock: file does not exist\n111\nchpst: fatal: unable to run: replacement: file does not exist\n111\nchpst: fatal: unable to run: ./absent: file does not exist\n111\n"
+    },
+    {
+      "id": "child",
+      "kind": "contract",
+      "purpose": "Pass the selected environment, working directory, argument zero and exit code to the child.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\nmkdir envdir\nprintf 'first\\0second  \\t\\nignored' >envdir/VAR\n: >envdir/REMOVED\nexport REMOVED=old\ncheck chpst -vP -e envdir -C envdir -b fixture \"$BASH\" -c 'printf \"%s\\n\" \"$0\" \"$VAR\" \"${REMOVED-unset}\"; exit 23'\nprintf '%s\\n' \"$REMOVED\"\n",
+      "stdout": "fixture\nfirst\nsecond\nunset\n23\nold\n"
+    },
+    {
+      "id": "limits-locks",
+      "kind": "contract",
+      "purpose": "Inspect soft limits, lock release, child statuses and closed standard error.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck chpst -o32 -c0 -t2 -f4096 \"$BASH\" -c 'ulimit -Sn; ulimit -Sc; ulimit -St; ulimit -Sf'\ncheck chpst -L lock \"$BASH\" -c 'exit 17'\ncheck chpst -l lock \"$BASH\" -c 'exit 19'\ncheck chpst -2 \"$BASH\" -c 'echo hidden >&2; echo visible'\n",
+      "stdout": "32\n0\n2\n4\n0\n17\n19\nvisible\n0\n"
+    }
+  ]
+}

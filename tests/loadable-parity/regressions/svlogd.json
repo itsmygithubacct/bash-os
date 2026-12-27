@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "svlogd",
+  "reference": "Recorded with Debian 13 runit 2.2.",
+  "coverage": [
+    "Reject bad options and missing operands.",
+    "Report every unavailable destination."
+  ],
+  "exclusions": [
+    "Live services and system changes are tested in tests/runsv-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Reject bad options and missing operands.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck svlogd\ncheck svlogd --help\ncheck svlogd -V\ncheck svlogd -Z\ncheck svlogd -r\ncheck svlogd -r xx ./absent\ncheck svlogd -l 10 -b 10 ./absent\n",
+      "stdout": "usage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\nusage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\n$Id: 66d40067fb843ee6cde160e47c9dee5c73986f6d $\nusage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\nsvlogd: illegal option -- Z\nusage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\nsvlogd: option requires an argument -- r\nusage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\nusage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\nusage: svlogd [-ttv] [-r c] [-R abc] [-l len] [-b buflen] dir ...\n\n111\n"
+    },
+    {
+      "id": "directories",
+      "kind": "contract",
+      "purpose": "Report every unavailable destination.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck svlogd -tttv ./absent\ncheck svlogd -r + -R abc -l 5 -b 6 ./absent ./missing\ncheck svlogd -l bad ./absent\n",
+      "stdout": "svlogd: warning: unable to open log directory: ./absent: file does not exist\nsvlogd: fatal: no functional log directories.\n111\nsvlogd: warning: unable to open log directory: ./absent: file does not exist\nsvlogd: warning: unable to open log directory: ./missing: file does not exist\nsvlogd: fatal: no functional log directories.\n111\nsvlogd: warning: unable to open log directory: ./absent: file does not exist\nsvlogd: fatal: no functional log directories.\n111\n"
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "utmpset",
+  "reference": "Recorded with Debian 13 runit 2.2.",
+  "coverage": [
+    "Require a line with and without history.",
+    "Check diagnostics and version."
+  ],
+  "exclusions": [
+    "Live services and system changes are tested in tests/runsv-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Require a line with and without history.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck utmpset\ncheck utmpset -w\ncheck utmpset -ww\ncheck utmpset --\n",
+      "stdout": "usage: utmpset [-w] line\n\n1\nusage: utmpset [-w] line\n\n1\nusage: utmpset [-w] line\n\n1\nusage: utmpset [-w] line\n\n1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check diagnostics and version.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck utmpset --help\ncheck utmpset -Z\ncheck utmpset -wZ\ncheck utmpset -V\n",
+      "stdout": "usage: utmpset [-w] line\n\n1\nutmpset: illegal option -- Z\nusage: utmpset [-w] line\n\n1\nutmpset: illegal option -- Z\nusage: utmpset [-w] line\n\n1\n$Id: 6ced914b40d54fdfee353c5b5fdaf297031295e9 $\nusage: utmpset [-w] line\n\n1\n"
+    }
+  ]
+}

@@ -2122,6 +2122,21 @@
     },
     {
       "loadables": [
+        "chpst",
+        "runsv",
+        "runsvchdir",
+        "runsvdir",
+        "svlogd",
+        "utmpset"
+      ],
+      "kind": "cli",
+      "notes": "Debian runit process state, supervision, logging and login accounting commands.",
+      "packages": [
+        "runit"
+      ]
+    },
+    {
+      "loadables": [
         "sv"
       ],
       "kind": "adapter",

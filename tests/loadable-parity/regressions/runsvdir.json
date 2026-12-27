@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "runsvdir",
+  "reference": "Recorded with Debian 13 runit 2.2.",
+  "coverage": [
+    "Require a directory even with session isolation.",
+    "Check the option terminator and long dash forms."
+  ],
+  "exclusions": [
+    "Live services and system changes are tested in tests/runsv-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Require a directory even with session isolation.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck runsvdir\ncheck runsvdir -P\n",
+      "stdout": "usage: runsvdir [-P] dir\n\n1\nusage: runsvdir [-P] dir\n\n1\n"
+    },
+    {
+      "id": "dash",
+      "kind": "contract",
+      "purpose": "Check the option terminator and long dash forms.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck runsvdir --\ncheck runsvdir --help\ncheck runsvdir -Pextra\n",
+      "stdout": "usage: runsvdir [-P] dir\n\n1\nusage: runsvdir [-P] dir\n\n1\nusage: runsvdir [-P] dir\n\n1\n"
+    }
+  ]
+}

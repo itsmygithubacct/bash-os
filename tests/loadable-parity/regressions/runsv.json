@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "runsv",
+  "reference": "Recorded with Debian 13 runit 2.2.",
+  "coverage": [
+    "Require a directory argument.",
+    "Treat option-like names as directories and reject extra operands."
+  ],
+  "exclusions": [
+    "Live services and system changes are tested in tests/runsv-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Require a directory argument.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck runsv\n",
+      "stdout": "usage: runsv dir\n\n1\n"
+    },
+    {
+      "id": "directory",
+      "kind": "contract",
+      "purpose": "Treat option-like names as directories and reject extra operands.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck runsv --help\ncheck runsv -Z\ncheck runsv ./absent extra\n",
+      "stdout": "runsv --help: fatal: unable to change to directory: file does not exist\n111\nrunsv -Z: fatal: unable to change to directory: file does not exist\n111\nusage: runsv dir\n\n1\n"
+    }
+  ]
+}

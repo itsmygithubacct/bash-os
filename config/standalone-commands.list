@@ -50,6 +50,7 @@ chcon
 chgrp
 chmod
 chown
+chpst
 chroot
 chrt
 cksum
@@ -530,6 +531,9 @@ rev
 rm
 rmdir
 runcon
+runsv
+runsvchdir
+runsvdir
 rsync
 scp
 script
@@ -574,6 +578,7 @@ sudo
 sudoedit
 sum
 sv
+svlogd
 swapoff
 swapon
 sync
@@ -636,6 +641,7 @@ wg-quick
 whatis
 whiptail
 users
+utmpset
 who
 runlevel
 bits
