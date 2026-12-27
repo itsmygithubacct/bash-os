@@ -206,6 +206,16 @@
       "expected_status": 0,
       "stdout": "csplit: '2': line number out of range on repetition 750\nrc=1\n1 xx*\ncsplit: '2': line number out of range on repetition 750\nrc=1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "basic-expressions",
+      "kind": "contract",
+      "purpose": "Patterns are basic regular expressions, and a carriage return is part of the line",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; export LC_ALL=C.UTF-8\nprintf 'a(b\\nc)d\\ne{2}\\nf+g\\nh|i\\na?\\nee\\n' > r\nfor p in '/(/' '/e{2}/' '/f+/' '/h|i/' '/a?/' '/\\(e\\)\\1/' '/e\\{2\\}/' '/*/' '/e\\|h/' '/a\\+/' '/[/' '/\\(/'; do echo \"== $p\"; csplit r \"$p\"; echo $?; done\nprintf 'a\\r\\nb\\n' > r; csplit r '/a$/'; echo $?\nprintf 'x\\0ab\\nq\\nab\\n' > r; csplit r /ab/; echo $?\n",
+      "stdout": "== /(/\n0\n27\n0\n== /e{2}/\n8\n19\n0\n== /f+/\n13\n14\n0\n== /h|i/\n17\n10\n0\n== /a?/\n21\n6\n0\n== /\\(e\\)\\1/\n24\n3\n0\n== /e\\{2\\}/\n24\n3\n0\n== /*/\ncsplit: ‘/*/’: match not found\n27\n1\n== /e\\|h/\n8\n19\n0\n== /a\\+/\n0\n27\n0\n== /[/\ncsplit: ‘/[/’: invalid regular expression: Invalid regular expression\n1\n== /\\(/\ncsplit: ‘/\\\\(/’: invalid regular expression: Unmatched ( or \\(\n1\ncsplit: ‘/a$/’: match not found\n5\n1\n0\n10\n0\n"
     }
   ]
 }

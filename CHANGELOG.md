@@ -175,6 +175,10 @@ All notable changes to bash-os are recorded here. Versions follow
   no total before it has seen the end.
 - `sed` no longer ends with status 4 after an earlier command of the script
   could not write a message, and stops at the first failed `w /dev/stderr`.
+- `csplit` reads its patterns as basic regular expressions, as Debian's does:
+  `/(/` finds a parenthesis and `/\(e\)\1/` a doubled letter. It took them for
+  extended ones, and left a carriage return at the end of a line out.
+- `od -t f` writes 100 and 690 in full, and not as `1e+02` and `6.9e+02`.
 
 ## 0.1.12 — 2026-12-27
 

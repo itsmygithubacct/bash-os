@@ -427,6 +427,16 @@
       ],
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "plain-floats",
+      "kind": "contract",
+      "purpose": "Round numbers are written in full when the type has the digits for them",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "printf '\\0\\0\\310\\102\\0\\200\\54\\104\\0\\0\\200\\77\\0\\44\\164\\111\\1\\0\\0\\0' | od -An -t fF\nprintf '\\0\\0\\0\\0\\0\\0\\131\\100\\0\\0\\0\\0\\200\\204\\56\\101\\0\\0\\0\\0\\0\\0\\0\\200' | od -An -t fD\nprintf '\\54\\104\\310\\102\\0\\0\\1\\0' | od -An -t fB\n",
+      "stdout": "             100             690               1           1e+06\n           1e-45\n                      100                  1000000\n                       -0\n             688             100               0      9.1835e-41\n"
     }
   ]
 }

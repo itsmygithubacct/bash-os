@@ -274,7 +274,7 @@ od_emit_long_double (const unsigned char *buf, size_t i, size_t n)
         raw[k] = at < n ? buf[at] : 0;
     }
     memcpy (&val, raw, sizeof val);
-    for (prec = 1; prec < 21; prec++) {
+    for (prec = fabsl (val) < LDBL_MIN ? 1 : LDBL_DIG; prec < 21; prec++) {
         snprintf (text, sizeof text, "%.*Lg", prec, val);
         if (strtold (text, NULL) == val) break;
     }
@@ -290,7 +290,8 @@ od_emit_long_double (const unsigned char *buf, size_t i, size_t n)
 #endif
 
 /* Render a float (bytes==4) or double (bytes==8) element. GNU emits the
-   shortest decimal that round-trips (minimal %.*g precision), right-justified
+   shortest decimal that round-trips, but not below the digits that the type
+   always keeps (100, not 1e+02), right-justified
    in a fixed column: 15 chars for f4, 24 chars for f8 (the leading separator
    space brings totals to 16 / 25). */
 static void
@@ -321,8 +322,8 @@ od_emit_float (unsigned long long bits, int bytes, char format)
     }
 
     /* Shortest round-tripping representation. */
-    int prec;
-    for (prec = 1; prec < maxprec; prec++) {
+    int prec = bytes <= 4 ? fabs (val) < FLT_MIN ? 1 : FLT_DIG : fabs (val) < DBL_MIN ? 1 : DBL_DIG;
+    for (; prec < maxprec; prec++) {
         snprintf (buf, sizeof buf, "%.*g", prec, val);
         if (bytes <= 4) {
             if ((float) strtod (buf, NULL) == (float) val) break;

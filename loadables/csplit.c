@@ -36,7 +36,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <ctype.h>
-#include <regex.h>
+#include "regex-any.h"
 
 #include "loadables.h"
 #include "gnu-quote.h"
@@ -149,29 +149,26 @@ cs_parse_digits (const char *v, int *out)
     return 0;
 }
 
+/* Whether the line of N bytes, its newline not counted, holds a match. */
 static int
 cs_regex_matches_line (regex_t *re, const char *line, ssize_t n)
 {
-    char *buf;
-    size_t len;
-    int rc;
+    if (n > 0 && line[n - 1] == '\n') n--;
+    return n >= 0 && n <= INT_MAX && re_search (re, line, n, 0, n, NULL) >= 0;
+}
 
-    if (n < 0)
-        return 0;
-    len = (size_t)n;
-    if (len > 0 && line[len - 1] == '\n')
-        len--;
-    if (len > 0 && line[len - 1] == '\r')
-        len--;
-
-    buf = malloc (len + 1);
-    if (!buf)
-        return 0;
-    memcpy (buf, line, len);
-    buf[len] = '\0';
-    rc = regexec (re, buf, 0, NULL, 0);
-    free (buf);
-    return rc == 0;
+/* Compile the SIZE bytes at TEXT as a basic regular expression, with the
+   leniency of Debian's: [z-a] is an empty range and a\{2\}* is allowed. */
+static const char *
+cs_compile (regex_t *re, const char *text, size_t size)
+{
+    reg_syntax_t saved = re_set_syntax (RE_SYNTAX_POSIX_BASIC & ~RE_CONTEXT_INVALID_DUP
+                                        & ~RE_NO_EMPTY_RANGES);
+    memset (re, 0, sizeof *re);
+    re->fastmap = malloc (UCHAR_MAX + 1);
+    const char *error = re_compile_pattern (text, size, re);
+    re_set_syntax (saved);
+    return error;
 }
 
 /* GNU csplit error helpers. GNU quotes the original pattern token in the
@@ -281,15 +278,12 @@ cs_parse_patterns (WORD_LIST *list, cs_pat *pats, int *n_pat)
                 builtin_error ("%s: closing delimiter '%c' missing", w, w[0]);
                 return 0;
             }
-            char *re_buf = savestring (w + 1);
-            re_buf[end - w - 1] = '\0';
-            int rc = regcomp (&cp->re, re_buf, REG_EXTENDED);
-            free (re_buf);
-            if (rc != 0) {
-                char why[256], *q = bos_quote (w);
-                regerror (rc, &cp->re, why, sizeof why);
+            const char *why = cs_compile (&cp->re, w + 1, end - w - 1);
+            if (why) {
+                char *q = bos_quote (w);
                 builtin_error ("%s: invalid regular expression: %s", q ? q : w, why);
                 free (q);
+                regfree (&cp->re);
                 return 0;
             }
             cp->re_compiled = 1;
