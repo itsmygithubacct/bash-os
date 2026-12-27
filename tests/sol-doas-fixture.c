@@ -337,6 +337,8 @@ int bashos_auth_argon2id_raw (const unsigned char *pass, size_t plen,
 
 char **export_env;
 void maybe_make_export_env(void) { }
+/* The shell's note of a signal that ends it: there is no shell here. */
+volatile sig_atomic_t terminating_signal;
 void builtin_error(const char *fmt,...) { if(quiet)return;va_list ap;va_start(ap,fmt);vfprintf(stderr,fmt,ap);va_end(ap);fputc('\n',stderr); }
 
 static int dispatch(int sudo,int n,char **args) {

@@ -52,7 +52,6 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "child-wait.h"
 #include "command-run.h"
 #include "bl-output.h"
 
@@ -567,52 +566,21 @@ static int
 pl_run (char **argv)
 {
   bos_child_wait child_wait;
-  pid_t pid, w;
-  int st = 0;
-
-  if (bos_child_wait_begin (&child_wait) < 0)
-    {
-      builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      return -1;
-    }
   /* Exported variables and `VAR=x payload ...` assignments reach the helper. */
-  maybe_make_export_env ();
-  fflush (stdout);
-  fflush (stderr);
-  pid = fork ();
+  pid_t pid = bos_program_start (&child_wait, 0);
   if (pid < 0)
-    {
-      int e = errno;
-      bos_child_wait_end (&child_wait);
-      builtin_error ("fork: %s", strerror (e));
-      return -1;
-    }
+    return -1;
   if (pid == 0)
     {
-      int e;
-      bos_prepare_child ();
-      bos_child_wait_child (&child_wait);
       environ = export_env;
       execvp (argv[0], argv);
-      e = errno;
-      fprintf (stderr, "payload: %s: %s\n", argv[0], strerror (e));
-      _exit (e == ENOENT ? 127 : 126);
+      bos_program_missed ("payload: ", argv[0], EXECUTION_FAILURE);
     }
-  while ((w = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
-    ;
-  if (w < 0)
-    {
-      int e = errno;
-      bos_child_wait_end (&child_wait);
-      builtin_error ("waitpid: %s", strerror (e));
-      return -1;
-    }
-  bos_child_wait_end (&child_wait);
-  if (WIFEXITED (st))
-    return WEXITSTATUS (st);
-  if (WIFSIGNALED (st))
-    return 128 + WTERMSIG (st);
-  return -1;
+  /* A signal of the helper is its status here, not the end of this command. */
+  int rc = bos_child_status (&child_wait, pid);
+  if (rc < 0)
+    builtin_error ("waitpid: %s", strerror (errno));
+  return rc;
 }
 
 /* payload install NAME...  ->  bash bl-pkg.sh --internal --root R --repo REPO

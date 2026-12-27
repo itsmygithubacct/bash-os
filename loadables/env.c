@@ -1014,37 +1014,15 @@ env_builtin (WORD_LIST *list)
     if (argv0_override)
         argv[0] = (char *) argv0_override;
 
-    struct sigaction chld_dfl, chld_save;
-    memset (&chld_dfl, 0, sizeof chld_dfl);
-    chld_dfl.sa_handler = SIG_DFL;
-    sigemptyset (&chld_dfl.sa_mask);
-    sigaction (SIGCHLD, &chld_dfl, &chld_save);
-
-    sigset_t chld_set, prev_mask;
-    sigemptyset (&chld_set);
-    sigaddset (&chld_set, SIGCHLD);
-    sigprocmask (SIG_BLOCK, &chld_set, &prev_mask);
-
-    /* Fork+exec so we don't replace the calling shell. When this builtin is
-       the whole job of a child bash forked for it (`env CMD &`), run the
-       child side here instead: CMD replaces this process, as with GNU env,
-       so $! and kill reach CMD. That branch never returns. */
-    fflush (stdout);
-    fflush (stderr);
-    pid_t pid = bos_owns_process () ? 0 : fork ();
+    bos_child_wait child_wait;
+    pid_t pid = bos_program_start (&child_wait, 1);
     if (pid < 0) {
-        int e = errno;
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
-        builtin_error ("fork: %s", strerror (e));
         free (envp);
         free (argv);
         bashenv_free_split (split_argv, split_argc);
         return EXECUTION_FAILURE;
     }
     if (pid == 0) {
-        bos_prepare_child ();
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
         bashenv_reset_inherited_job_signals ();
         bashenv_apply_child_signal_actions (sig_actions, n_sig_actions);
         if (list_signals) bashenv_list_signals ();
@@ -1078,36 +1056,20 @@ env_builtin (WORD_LIST *list)
             if (!strncmp (setv[j], "PATH=", 5)) path_changed = 1;
         for (int j = 0; j < n_unset; j++)
             if (!strcmp (unsetv[j], "PATH")) path_changed = 1;
+        const char *name = bos_q (program);
         bos_exec_program (program, argv, envp, !path_changed);
-        int err = errno;
-        /* GNU quotes the name and, when a missing name holds white space
-           (a whole shebang line passed as one word), points at -S. */
-        {
-            char *q = bos_quote (program);
-            fprintf (stderr, "env: %s: %s\n", q ? q : program, strerror (err));
-            free (q);
-        }
-        if (err == ENOENT && strpbrk (program, " \t\n\v\f\r"))
+        /* When a missing name holds white space (a whole shebang line passed
+           as one word), GNU points at -S. */
+        if (errno == ENOENT && strpbrk (program, " \t\n\v\f\r")) {
+            fprintf (stderr, "env: %s: %s\n", name, strerror (ENOENT));
             fputs ("env: use -[v]S to pass options in shebang lines\n", stderr);
-        _exit (err == ENOENT ? 127 : 126);
+            _exit (127);
+        }
+        bos_program_missed ("env: ", name, 125);
     }
     free (envp); free (argv);
     bashenv_free_split (split_argv, split_argc);
-    int status = 0;
-    pid_t w;
-    while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR) ;
-    if (w < 0) {
-        int e = errno;
-        sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-        sigaction (SIGCHLD, &chld_save, NULL);
-        builtin_error ("waitpid: %s", strerror (e));
-        return EXECUTION_FAILURE;
-    }
-    sigprocmask (SIG_SETMASK, &prev_mask, NULL);
-    sigaction (SIGCHLD, &chld_save, NULL);
-    if (WIFEXITED (status))   return WEXITSTATUS (status);
-    if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
-    return EXECUTION_FAILURE;
+    return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 char *env_doc[] = {

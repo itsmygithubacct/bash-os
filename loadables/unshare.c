@@ -464,6 +464,7 @@ unshare_builtin (WORD_LIST *list)
 {
     us_prog = bos_shim_prog_name ("unshare");
     us_words = list;
+    bos_becomes_program = 1;
     return bos_run_apart_output (list, us_main);
 }
 

@@ -27,7 +27,6 @@
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "bos-gnu-help.h"
-#include "child-wait.h"
 #include "command-run.h"
 
 extern char *dist_version;
@@ -482,33 +481,15 @@ cr_launch (const char *root, int skip, const char *spec, const char *groups,
            char **argv)
 {
     bos_child_wait waiting;
-    pid_t pid;
-    int status = 0;
+    pid_t pid = bos_program_start (&waiting, 1);
 
-    if (bos_child_wait_begin (&waiting) < 0)
-    {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        return CR_FAIL;
-    }
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    pid = bos_owns_process () ? 0 : fork ();
     if (pid < 0)
-    {
-        int err = errno;
-
-        bos_child_wait_end (&waiting);
-        builtin_error ("fork: %s", strerror (err));
         return CR_FAIL;
-    }
     if (pid == 0)
     {
         int err;
         const char *quoted;
 
-        bos_prepare_child ();
-        bos_child_wait_child (&waiting);
         if (chroot (root) != 0)
         {
             err = errno;
@@ -520,31 +501,11 @@ cr_launch (const char *root, int skip, const char *spec, const char *groups,
         if (!skip && chdir ("/") != 0)
             cr_fail_err ("cannot chdir to root directory", errno);
         cr_credentials (spec, groups);
-        bos_exec_program (argv[0], argv, NULL, 0);
-        err = errno;
         quoted = bos_q (argv[0]);
-        fprintf (stderr, "chroot: failed to run command %s: %s\n",
-                 quoted ? quoted : argv[0], strerror (err));
-        _exit (err == ENOENT ? 127 : 126);
+        bos_exec_program (argv[0], argv, NULL, 0);
+        bos_program_missed ("chroot: failed to run command ", quoted, CR_FAIL);
     }
-    while (bos_wait_program (pid, &status) < 0)
-    {
-        if (errno == EINTR)
-            continue;
-        {
-            int err = errno;
-
-            bos_child_wait_end (&waiting);
-            builtin_error ("waitpid: %s", strerror (err));
-            return CR_FAIL;
-        }
-    }
-    bos_child_wait_end (&waiting);
-    if (WIFEXITED (status))
-        return WEXITSTATUS (status);
-    if (WIFSIGNALED (status))
-        return 128 + WTERMSIG (status);
-    return CR_FAIL;
+    return bos_program_end (&waiting, pid, CR_FAIL);
 }
 
 int

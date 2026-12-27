@@ -162,6 +162,18 @@
         "sort"
       ],
       "script": "set +e\nmkfifo p; echo x > f; echo y > g\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\n\"$BASH\" quits 'trap \"echo trap\" QUIT; nohup sort p 2> /dev/null; echo $?'\nrm -f ready said sig"
+    },
+    {
+      "id": "missing-program-on-a-terminal",
+      "kind": "parity",
+      "purpose": "The message about a missing program goes to the terminal from which nohup took standard error, not to nohup.out.",
+      "requires": [
+        "nohup",
+        "script"
+      ],
+      "script": "set +e\nscript -qec 'nohup ./nothere' typescript < /dev/null > shown; echo $?\ntr -d '\\r' < shown\necho \"file: $(cat nohup.out)\"",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

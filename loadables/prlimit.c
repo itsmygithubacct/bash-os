@@ -40,7 +40,7 @@
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include "text-table.h"
-#include "child-wait.h"
+#include "command-run.h"
 #include "own-life.h"
 
 typedef struct bpl_res {
@@ -471,28 +471,12 @@ bpl_set_one (pid_t pid, const bpl_res *res, const char *spec, int verbose)
 static int
 bpl_spawn (const bpl_request *selected, int nselected, char **argv, int verbose)
 {
-  pid_t child;
-  int status;
-
   bos_child_wait child_wait;
-  if (bos_child_wait_begin (&child_wait) < 0)
-    {
-      builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      return EXECUTION_FAILURE;
-    }
-  maybe_make_export_env ();
-  fflush (stdout);
-  fflush (stderr);
-  child = fork ();
+  pid_t child = bos_program_start (&child_wait, 1);
   if (child < 0)
-    {
-      builtin_error ("fork: %s", strerror (errno));
-      bos_child_wait_end (&child_wait);
-      return EXECUTION_FAILURE;
-    }
+    return EXECUTION_FAILURE;
   if (child == 0)
     {
-      bos_child_wait_child (&child_wait);
       for (int i = 0; i < nselected; i++)
         if (selected[i].spec)
           {
@@ -504,25 +488,10 @@ bpl_spawn (const bpl_request *selected, int nselected, char **argv, int verbose)
               }
           }
       execvp (argv[0], argv);
-      int saved = errno;
-      builtin_error ("failed to execute %s: %s", argv[0], strerror (saved));
-      _exit (saved == ENOENT ? 127 : 126);
+      bos_program_missed ("prlimit: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
 
-  while (bos_wait_program (child, &status) < 0)
-    {
-      if (errno == EINTR)
-        continue;
-      bos_child_wait_end (&child_wait);
-      builtin_error ("waitpid: %s", strerror (errno));
-      return EXECUTION_FAILURE;
-    }
-  bos_child_wait_end (&child_wait);
-  if (WIFEXITED (status))
-    return WEXITSTATUS (status);
-  if (WIFSIGNALED (status))
-    return 128 + WTERMSIG (status);
-  return EXECUTION_FAILURE;
+  return bos_program_end (&child_wait, child, EXECUTION_FAILURE);
 }
 
 typedef struct {

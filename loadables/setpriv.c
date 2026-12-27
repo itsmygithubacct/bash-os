@@ -650,6 +650,7 @@ setpriv_builtin (WORD_LIST *list)
     sp_words = list;
     sp_death = 0;
     prctl (PR_GET_PDEATHSIG, &sp_death, 0, 0, 0);
+    bos_becomes_program = 1;
     return bos_run_apart_output (list, sp_main);
 }
 

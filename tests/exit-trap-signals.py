@@ -83,10 +83,11 @@ def run_command(command):
         for name, text in texts.items():
             with open(f'{d}/{name}', 'w') as f:
                 f.write(text)
-        for name in ('count', 'parts/count'):
-            with open(f'{d}/{name}', 'w') as f:
-                f.write(f'#!/bin/sh\necho x >> {d}/n\nread x < {d}/held\n')
-            os.chmod(f'{d}/{name}', 0o755)
+        # Written by a program of its own: a process that another thread starts at
+        # this moment would have the file open for writing (Text file busy).
+        script = f'#!/bin/sh\necho x >> {d}/n\nread x < {d}/held\n'
+        subprocess.run(['/bin/sh', '-c', 'umask 022; printf %s "$1" > count; chmod 755 count; cp -p count parts/count',
+                        'sh', script], cwd=d, check=True)
         held = os.open(f'{d}/held', os.O_RDWR)
         with open(f'{d}/out', 'w+') as out:
             p = subprocess.Popen([BASH, '--norc', '--noprofile', '-c', f"trap 'echo bye' EXIT; {command}; echo after $?"], cwd=d, stdin=subprocess.DEVNULL,

@@ -87,79 +87,29 @@ setsid_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
     argv[argc] = NULL;
 
-    bos_child_wait child_wait;
-    if (bos_child_wait_begin (&child_wait) < 0) {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        free (argv); return EXECUTION_FAILURE;
-    }
-
-    maybe_make_export_env ();
     /* util-linux's setsid becomes the program unless it must fork (-f, or
-       it leads its process group): as the /bin command under the shim, and
-       in a child bash forked just for this builtin (`setsid PROG &`, a
-       pipeline element), so that $! is the program and the new session's
-       leader (r84-a3-007). */
-    if (!force_fork && getpgrp () != getpid ()) {
-        int owned = !bos_shim_standalone () && bos_owns_process ();
-        if (owned || bos_shim_standalone ()) {
-            fflush (stdout);
-            fflush (stderr);
-            if (owned) {
-                bos_prepare_child ();
-                bos_child_wait_child (&child_wait);
-            } else
-                bos_child_wait_end (&child_wait);
-            if (setsid () < 0) {
-                builtin_error ("setsid failed: %s", strerror (errno));
-                if (owned) _exit (EXECUTION_FAILURE);
-                free (argv);
-                return EXECUTION_FAILURE;
-            }
-            if (set_ctty && ioctl (STDIN_FILENO, TIOCSCTTY, 1) < 0) {
-                builtin_error ("failed to set the controlling terminal: %s", strerror (errno));
-                if (owned) _exit (EXECUTION_FAILURE);
-                free (argv);
-                return EXECUTION_FAILURE;
-            }
-            execvp (argv[0], argv);
-            int saved = errno;
-            fprintf (stderr, "setsid: failed to execute %s: %s\n", argv[0], strerror (saved));
-            if (owned) _exit (saved == ENOENT ? 127 : 126);
-            free (argv);
-            return saved == ENOENT ? 127 : 126;
+       it leads its process group), so that $! is the program and the new
+       session's leader (r84-a3-007). */
+    bos_child_wait child_wait;
+    pid_t pid = bos_program_start (&child_wait, !force_fork && getpgrp () != getpid ());
+    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
+    if (pid == 0) {
+        if (setsid () < 0) {
+            fprintf (stderr, "setsid: setsid failed: %s\n", strerror (errno));
+            _exit (EXECUTION_FAILURE);
         }
+        if (set_ctty && ioctl (STDIN_FILENO, TIOCSCTTY, 1) < 0) {
+            fprintf (stderr, "setsid: failed to set the controlling terminal: %s\n", strerror (errno));
+            _exit (EXECUTION_FAILURE);
+        }
+        execvp (argv[0], argv);
+        bos_program_missed ("setsid: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
     /* The /bin setsid a shell runs is its child and leads no process group
        unless job control gave it one, so it waits even when this shell is
        itself a group leader (a6-072). */
     if (!force_fork && !job_control)
         do_wait = 1;
-    fflush (stdout);
-    fflush (stderr);
-    pid_t pid = fork ();
-    if (pid < 0) {
-        builtin_error ("fork: %s", strerror (errno));
-        bos_child_wait_end (&child_wait);
-        free (argv);
-        return EXECUTION_FAILURE;
-    }
-    if (pid == 0) {
-        bos_child_wait_child (&child_wait);
-        if (setsid () < 0) {
-            fprintf (stderr, "setsid: %s\n", strerror (errno));
-            _exit (126);
-        }
-        if (set_ctty) {
-            if (ioctl (STDIN_FILENO, TIOCSCTTY, 0) < 0) {
-                builtin_error ("failed to set the controlling terminal: %s", strerror (errno));
-                _exit (EXECUTION_FAILURE);
-            }
-        }
-        execvp (argv[0], argv);
-        int saved = errno;
-        fprintf (stderr, "setsid: failed to execute %s: %s\n", argv[0], strerror (saved));
-        _exit (saved == ENOENT ? 127 : 126);
-    }
 
     free (argv);
     int status = EXECUTION_SUCCESS;

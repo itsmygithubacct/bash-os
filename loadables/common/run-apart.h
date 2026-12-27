@@ -21,6 +21,8 @@ BOS_SHARED void bos_pipe_as_given (void);
 
 BOS_STATE int bos_no_child;    /* the status when there is no process for the program; 0: EXECUTION_FAILURE */
 
+BOS_STATE int bos_becomes_program;    /* MAIN ends as another program: a command of its own keeps its process */
+
 BOS_SHARED int bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **));
 
 #ifdef BOS_BODIES
@@ -49,7 +51,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
     argv[argc] = NULL;
     fflush (stdout);
     fflush (stderr);
-    int own = bos_owns_process ();
+    int own = bos_owns_process () || (bos_becomes_program && bos_shim_standalone ());
     bos_child_wait guard;
     if (!own && bos_child_wait_begin (&guard) < 0) {
         builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));

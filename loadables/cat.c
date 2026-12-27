@@ -174,6 +174,12 @@ int cat_builtin(WORD_LIST *list)
         case BOS_OPT_VERSION: puts("cat (bash-os) 0.1.1"); goto done;
         default: rc = 1; goto done;
     }
+    struct stat out;
+    if (fstat (STDOUT_FILENO, &out) < 0) {      /* also when there is nothing to copy */
+        builtin_error ("standard output: %s", strerror (errno));
+        bos_getopt_free (&g);
+        return EXECUTION_FAILURE;
+    }
     files = g.noperands ? (const char **)g.operands : stdin_only;
     used = g.noperands ? (size_t)g.noperands : 1;
     for (size_t i = 0; i < used; i++) {

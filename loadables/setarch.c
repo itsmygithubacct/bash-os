@@ -230,6 +230,7 @@ sa_run (WORD_LIST *list, const char *name)
     sa_name = name;
     sa_prog = bos_shim_prog_name (name);
     sa_words = list;
+    bos_becomes_program = 1;
     return bos_run_apart_output (list, sa_main);
 }
 

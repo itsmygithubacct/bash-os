@@ -26,7 +26,6 @@
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "bos-gnu-help.h"
-#include "child-wait.h"
 #include "command-run.h"
 
 extern char *dist_version;
@@ -221,7 +220,6 @@ rc_launch (const struct rc *o, const char *context, char **argv)
     const char *use = context;
     bos_child_wait waiting;
     pid_t pid;
-    int status = 0;
 
     if (!o->have_user && !o->have_role && !o->have_type && !o->have_range)
         use = context;
@@ -250,21 +248,9 @@ rc_launch (const struct rc *o, const char *context, char **argv)
         use = current;
     }
 
-    if (bos_child_wait_begin (&waiting) < 0)
-    {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        free (built);
-        return RC_FAIL;
-    }
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    pid = bos_owns_process () ? 0 : fork ();
+    pid = bos_program_start (&waiting, 1);
     if (pid < 0)
     {
-        int e = errno;
-        bos_child_wait_end (&waiting);
-        builtin_error ("fork: %s", strerror (e));
         free (built);
         return RC_FAIL;
     }
@@ -272,8 +258,6 @@ rc_launch (const struct rc *o, const char *context, char **argv)
     {
         int err;
 
-        bos_prepare_child ();
-        bos_child_wait_child (&waiting);
         if (rc_set_exec (use) < 0)
         {
             err = errno;
@@ -281,35 +265,12 @@ rc_launch (const struct rc *o, const char *context, char **argv)
                      strerror (err));
             _exit (RC_FAIL);
         }
+        const char *name = bos_q (argv[0]);
         bos_exec_program (argv[0], argv, NULL, 1);
-        err = errno;
-        {
-            char *q = bos_quote (argv[0]);
-            fprintf (stderr, "runcon: failed to run command %s: %s\n",
-                     q ? q : argv[0], strerror (err));
-            free (q);
-        }
-        _exit (err == ENOENT ? 127 : 126);
+        bos_program_missed ("runcon: failed to run command ", name, RC_FAIL);
     }
     free (built);
-    {
-        pid_t got;
-        while ((got = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
-            ;
-        if (got < 0)
-        {
-            int e = errno;
-            bos_child_wait_end (&waiting);
-            builtin_error ("waitpid: %s", strerror (e));
-            return RC_FAIL;
-        }
-    }
-    bos_child_wait_end (&waiting);
-    if (WIFEXITED (status))
-        return WEXITSTATUS (status);
-    if (WIFSIGNALED (status))
-        return 128 + WTERMSIG (status);
-    return RC_FAIL;
+    return bos_program_end (&waiting, pid, RC_FAIL);
 }
 
 int
@@ -322,6 +283,7 @@ runcon_builtin (WORD_LIST *list)
 
     memset (&o, 0, sizeof o);
     bos_getopt_init (&g, "runcon", rc_short, rc_longopts, list);
+    g.posix = 1;                /* the command's own options are not ours */
     while ((c = bos_getopt_next (&g)) != -1)
     {
         switch (c)

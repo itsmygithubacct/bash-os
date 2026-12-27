@@ -31,7 +31,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
-#include "child-wait.h"
+#include "command-run.h"
 #include "own-life.h"
 
 #ifndef SCHED_BATCH
@@ -397,46 +397,19 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
                    char **argv)
 {
   bos_child_wait child_wait;
-  if (bos_child_wait_begin (&child_wait) < 0) {
-      builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      return EXECUTION_FAILURE;
-  }
-
-  maybe_make_export_env ();
-  fflush (stdout);
-  fflush (stderr);
-  pid_t pid = fork ();
+  pid_t pid = bos_program_start (&child_wait, 1);
   if (pid < 0)
-    {
-      int e = errno;
-      bos_child_wait_end (&child_wait);
-      fprintf (stderr, "chrt: fork: %s\n", strerror (e));
-      return EXECUTION_FAILURE;
-    }
+    return EXECUTION_FAILURE;
   if (pid == 0)
     {
-      bos_child_wait_child (&child_wait);
       if (bchrt_set_pid_quiet (0, policy, reset_on_fork, prio,
                                runtime, deadline, period) != EXECUTION_SUCCESS)
         _exit (1);
       execvp (argv[0], argv);
-      int err = errno;
-      fprintf (stderr, "chrt: failed to execute %s: %s\n", argv[0], strerror (err));
-      _exit (err == ENOENT ? 127 : 126);
+      bos_program_missed ("chrt: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
 
-  int status = 0;
-  pid_t w;
-  while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&child_wait);
-  if (w < 0)
-    {
-      fprintf (stderr, "chrt: waitpid: %s\n", strerror (errno));
-      return EXECUTION_FAILURE;
-    }
-  if (WIFEXITED (status)) return WEXITSTATUS (status);
-  if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
-  return EXECUTION_FAILURE;
+  return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 typedef struct {

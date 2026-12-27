@@ -32,7 +32,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "child-wait.h"
+#include "command-run.h"
 #include "own-life.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
@@ -292,35 +292,18 @@ ionice_builtin (WORD_LIST *list)
 
     /* Command form: set our intended class, then fork+exec it. */
     bos_child_wait child_wait;
-    if (bos_child_wait_begin (&child_wait) < 0) {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        bos_getopt_free (&g); return EXECUTION_FAILURE;
-    }
-
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    pid_t pid = fork ();
-    if (pid < 0) { builtin_error ("fork: %s", strerror (errno)); bos_child_wait_end (&child_wait); bos_getopt_free (&g); return EXECUTION_FAILURE; }
+    pid_t pid = bos_program_start (&child_wait, 1);
+    if (pid < 0) { bos_getopt_free (&g); return EXECUTION_FAILURE; }
     if (pid == 0) {
-        bos_child_wait_child (&child_wait);
         if (ioprio_set_id (IOPRIO_WHO_PROCESS, 0, klass, level) < 0 && !ignore_fail) {
             fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
             _exit (EXECUTION_FAILURE);
         }
         execvp (argv[0], argv);
-        int saved = errno;
-        fprintf (stderr, "ionice: failed to execute %s: %s\n", argv[0], strerror (saved));
-        _exit (saved == ENOENT ? 127 : 126);
+        bos_program_missed ("ionice: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
     bos_getopt_free (&g);
-    int wst = 0, status = EXECUTION_SUCCESS; pid_t w;
-    while ((w = bos_wait_program (pid, &wst)) < 0 && errno == EINTR) ;
-    bos_child_wait_end (&child_wait);
-    if (w < 0) { builtin_error ("waitpid: %s", strerror (errno)); return EXECUTION_FAILURE; }
-    if (WIFEXITED (wst)) status = WEXITSTATUS (wst);
-    else if (WIFSIGNALED (wst)) status = 128 + WTERMSIG (wst);
-    return status;
+    return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 char *ionice_doc[] = {

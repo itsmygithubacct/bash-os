@@ -66,12 +66,39 @@ All notable changes to bash-os are recorded here. Versions follow
   longer get an extra open file.
 - `ssh sftp` gives back the memory for the attributes of the remote file after
   a `put`.
+- `nice`, `nohup`, `env`, `chrt`, `ionice`, `prlimit`, `stdbuf`, `setarch`,
+  `choom`, `setpriv`, `unshare`, `nsenter` and `pipesz` as commands in `/bin`
+  become the program they run, as Debian's do. A signal for the command, from
+  a service manager for example, ended only the command, and the program ran
+  on. In a script the same was true of `chrt`, `ionice` and `prlimit` in the
+  background: `ionice -c 3 PROGRAM & kill $!`.
+- `auth privcmd-exec` refused a permitted request now and then, `diff -l`
+  gave status 2 instead of 1, and `login`, `netids` and `bashkmod modprobe`
+  could take a program that had succeeded for one that failed: the shell had
+  taken the status of the program first.
+- `find -execdir` and `-okdir` end with status 1 at a directory that cannot
+  be opened, and the commands of `-ok` and `-okdir` have a closed standard
+  input, as with Debian's `find`.
+- When the program of `timeout` or `flock -F` is ended by a signal, the shell
+  says so, and in a command substitution an interrupt ends the script.
+- The commands that run a program have the status for their own errors when
+  the message that it is missing cannot be written.
+- Options after the context of `runcon` belong to the command.
+- `nohup` on a terminal says there that its program is missing, no longer in
+  `nohup.out`.
+- `ssh-keygen -F` and `-R` with capital letters do not match a hashed line, as
+  with Debian's.
+- `cat` reports a closed standard output also when there is nothing to copy.
+- `uclampset` names process 0 in a message about the command that it runs.
 
 ### Changed
 
 - Reading standard input, the text of UUIDs and file modes, numbers in either
   byte order and the names of signals are each written once in
   `loadables/common`, and no longer in up to 24 commands.
+- Starting a program and waiting for it is written once for 16 commands. The
+  digests and ciphers of `crypto`, the requests of `auth`, the queries of `ntp`
+  and the ways of `find` to run a command are each one function now.
 
 ## 0.1.12 — 2026-12-27
 

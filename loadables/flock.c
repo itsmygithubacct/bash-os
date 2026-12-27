@@ -518,7 +518,8 @@ flock_builtin (WORD_LIST *list)
 
     int wstatus = 0;
     pid_t w;
-    while ((w = bos_waitpid (pid, &wstatus, 0)) < 0 && errno == EINTR) ;
+    while ((w = no_fork ? bos_wait_program (pid, &wstatus) : bos_waitpid (pid, &wstatus, 0)) < 0
+           && errno == EINTR) ;
     bos_child_wait_end (&child_wait);
     if (w < 0) {
         builtin_error ("waitpid: %s", strerror (errno));

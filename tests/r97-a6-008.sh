@@ -96,10 +96,10 @@ r=$(run e HUP "( timeout 30 $(cmd e); echo after )")
 [[ $r == "ended 129|" ]] && ok "compound subshell: HUP relayed, shell dies of HUP" || no "compound HUP: $r"
 
 r=$(run f TERM "( trap 'echo trapped' TERM; timeout 30 $(cmd f); echo rc=\$? )")
-[[ $r == "ended 0|trapped rc=143 " ]] && ok "TERM trap runs after the relayed TERM ends the command (rc 143)" || no "trap TERM: $r"
+[[ $r == "ended 0|Terminated trapped rc=143 " ]] && ok "TERM trap runs after the relayed TERM ends the command (rc 143)" || no "trap TERM: $r"
 
 r=$(run g TERM "( trap '' TERM; timeout 30 $(cmd g); echo rc=\$? )")
-[[ $r == "alive 0|rc=137 " ]] && ok "trap '' TERM: the shell keeps the signal, the command runs on" || no "trap '' TERM: $r"
+[[ $r == "alive 0|"*" Killed "*" rc=137 " ]] && ok "trap '' TERM: the shell keeps the signal, the command runs on" || no "trap '' TERM: $r"
 
 r=$(run h TERM "( trap 'echo trapped' TERM; timeout -k 0.3 30 /bin/sh -c 'trap \"\" TERM; echo \$\$ > h.pid; exec /bin/sleep 30'; echo rc=\$? )")
 [[ $r == "ended 0|"*trapped* && $r == *rc=137* ]] && ok "-k DUR escalates after a relayed TERM the command ignores (137)" || no "-k relay: $r"

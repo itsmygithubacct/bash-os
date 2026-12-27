@@ -45,7 +45,6 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "child-wait.h"
 #include "command-run.h"
 
 struct buclamp_sched_attr {
@@ -339,11 +338,10 @@ buclamp_prepare (pid_t pid, const struct buclamp_opts *o,
                  struct buclamp_sched_attr *req)
 {
   struct buclamp_sched_attr cur;
-  pid_t show_pid = buclamp_show_pid (pid);
   if (buclamp_get_attr (pid, &cur) < 0)
     {
       fprintf (stderr, "uclampset: failed to get pid %ld's uclamp values: %s\n",
-               (long) show_pid, strerror (errno));
+               (long) pid, strerror (errno));
       return -1;
     }
 
@@ -360,7 +358,7 @@ buclamp_prepare (pid_t pid, const struct buclamp_opts *o,
            && errno == ENOENT))
     {
       fprintf (stderr, "uclampset: pid %ld's util_min (%ld) must be <= util_max (%ld)\n",
-               (long) show_pid, min, max);
+               (long) buclamp_show_pid (pid), min, max);
       return -1;
     }
 
@@ -390,7 +388,7 @@ buclamp_apply (pid_t pid, struct buclamp_sched_attr *req)
   if (buclamp_set_attr (pid, req) < 0)
     {
       fprintf (stderr, "uclampset: failed to set pid %ld's uclamp values: %s\n",
-               (long) buclamp_show_pid (pid), strerror (errno));
+               (long) pid, strerror (errno));
       return -1;
     }
   return 0;
@@ -621,29 +619,14 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
     argv[i++] = p->word->word;
 
   bos_child_wait child_wait;
-  if (bos_child_wait_begin (&child_wait) < 0)
-    {
-      fprintf (stderr, "uclampset: SIGCHLD setup: %s\n", strerror (errno));
-      free (argv);
-      return EXECUTION_FAILURE;
-    }
-
-  maybe_make_export_env ();
-  fflush (stdout);
-  fflush (stderr);
-  pid_t pid = fork ();
+  pid_t pid = bos_program_start (&child_wait, 1);
   if (pid < 0)
     {
-      int e = errno;
-      bos_child_wait_end (&child_wait);
-      fprintf (stderr, "uclampset: fork: %s\n", strerror (e));
       free (argv);
       return EXECUTION_FAILURE;
     }
   if (pid == 0)
     {
-      bos_prepare_child ();
-      bos_child_wait_child (&child_wait);
       /* Re-read: a reset-on-fork parent hands the child default values. */
       if (buclamp_prepare (0, o, &req) < 0 || buclamp_apply (0, &req) < 0)
         {
@@ -661,28 +644,10 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
       fflush (stdout);
       bos_run_builtin (argv[0], argv, NULL);
       execvp (argv[0], argv);
-      int err = errno;
-      fprintf (stderr, "uclampset: failed to execute %s: %s\n", argv[0], strerror (err));
-      _exit (err == ENOENT ? 127 : 126);
+      bos_program_missed ("uclampset: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
   free (argv);
-  int status = 0;
-  pid_t w;
-  while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
-    ;
-  if (w < 0)
-    {
-      int e = errno;
-      bos_child_wait_end (&child_wait);
-      fprintf (stderr, "uclampset: waitpid: %s\n", strerror (e));
-      return EXECUTION_FAILURE;
-    }
-  bos_child_wait_end (&child_wait);
-  if (WIFEXITED (status))
-    return WEXITSTATUS (status);
-  if (WIFSIGNALED (status))
-    return 128 + WTERMSIG (status);
-  return EXECUTION_FAILURE;
+  return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 /* Options that take a value: -p, -m, -M. VALUE is NULL when missing. */

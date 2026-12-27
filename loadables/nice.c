@@ -25,7 +25,6 @@
 
 #include "loadables.h"
 #include "shim-prog-name.h"
-#include "child-wait.h"
 #include "command-run.h"
 #include "bos-gnu-help.h"
 #include "gnu-quote.h"
@@ -137,53 +136,21 @@ nice_builtin (WORD_LIST *list)
     argv[argc] = NULL;
 
     bos_child_wait child_wait;
-    if (bos_child_wait_begin (&child_wait) < 0) {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        free (argv); return EXECUTION_FAILURE;
-    }
-
     /* Fork so we don't poison the calling shell's niceness. */
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    /* In a child bash forked just for this builtin, run CMD in place (GNU
-       nice execs it); that branch never returns. */
-    pid_t pid = bos_owns_process () ? 0 : fork ();
-    if (pid < 0) {
-        int e = errno;
-        bos_child_wait_end (&child_wait);
-        builtin_error ("fork: %s", strerror (e));
-        free (argv);
-        return EXECUTION_FAILURE;
-    }
+    pid_t pid = bos_program_start (&child_wait, 1);
+    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
     if (pid == 0) {
-        bos_prepare_child ();
-        bos_child_wait_child (&child_wait);
         errno = 0;
         if (setpriority (PRIO_PROCESS, 0, getpriority (PRIO_PROCESS, 0) + incr) < 0) {
             fprintf (stderr, "nice: cannot set niceness: %s\n", strerror (errno));
             /* POSIX says: continue anyway with the original priority. */
         }
+        const char *name = bos_q (argv[0]);
         bos_exec_program (argv[0], argv, NULL, 1);
-        int err = errno;
-        char *q = bos_quote (argv[0]);
-        fprintf (stderr, "nice: %s: %s\n", q ? q : argv[0], strerror (err));
-        _exit (err == ENOENT ? 127 : 126);
+        bos_program_missed ("nice: ", name, 125);
     }
     free (argv);
-    int status = 0;
-    pid_t w;
-    while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR) ;
-    if (w < 0) {
-        int e = errno;
-        bos_child_wait_end (&child_wait);
-        builtin_error ("waitpid: %s", strerror (e));
-        return EXECUTION_FAILURE;
-    }
-    bos_child_wait_end (&child_wait);
-    if (WIFEXITED (status))   return WEXITSTATUS (status);
-    if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
-    return EXECUTION_FAILURE;
+    return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 char *nice_doc[] = {

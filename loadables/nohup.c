@@ -33,7 +33,6 @@
 
 #include "loadables.h"
 #include "gnu-quote.h"
-#include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -204,29 +203,10 @@ nohup_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
     argv[argc] = NULL;
 
-    /* Keep Bash's SIGCHLD handler from collecting our command child while
-       retaining pending notifications for unrelated background jobs. */
     bos_child_wait child_wait;
-    if (bos_child_wait_begin (&child_wait) < 0) {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        free (argv); return EXECUTION_FAILURE;
-    }
-
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    /* In a child bash forked just for this builtin, run CMD in place (GNU
-       nohup execs it); that branch never returns. */
-    pid_t pid = bos_owns_process () ? 0 : fork ();
-    if (pid < 0) {
-        builtin_error ("fork: %s", strerror (errno));
-        bos_child_wait_end (&child_wait);
-        free (argv);
-        return EXECUTION_FAILURE;
-    }
+    pid_t pid = bos_program_start (&child_wait, 1);
+    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
     if (pid == 0) {
-        bos_prepare_child ();
-        bos_child_wait_child (&child_wait);
         /* Only the command child owns nohup's fd and signal changes. */
         struct sigaction sa;
         memset (&sa, 0, sizeof sa);
@@ -236,27 +216,20 @@ nohup_builtin (WORD_LIST *list)
             builtin_error ("sigaction(SIGHUP): %s", strerror (errno));
             _exit (EXECUTION_FAILURE);
         }
+        int given = fcntl (STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
         if (bn_redirect_tty () < 0)
             _exit (BN_USAGE_FAILURE);
+        const char *name = bos_qaf (argv[0]);
         bos_exec_program (argv[0], argv, NULL, 1);
-        int err = errno;
-        fprintf (stderr, "nohup: failed to run command %s: %s\n",
-                 bos_qaf (argv[0]), strerror (err));
-        _exit (err == ENOENT ? 127 : 126);
+        /* The message is for who called nohup, and not for nohup.out. */
+        int error = errno;
+        if (given < 0 || dup2 (given, STDERR_FILENO) < 0)
+            _exit (error == ENOENT ? 127 : 126);
+        errno = error;
+        bos_program_missed ("nohup: failed to run command ", name, BN_USAGE_FAILURE);
     }
     free (argv);
-    int status = 0;
-    int wrc;
-    while ((wrc = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
-        ;
-    bos_child_wait_end (&child_wait);
-    if (wrc < 0) {
-        builtin_error ("waitpid: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    if (WIFEXITED (status))   return WEXITSTATUS (status);
-    if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
-    return EXECUTION_FAILURE;
+    return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 char *nohup_doc[] = {

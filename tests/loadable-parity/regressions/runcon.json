@@ -57,6 +57,17 @@
       "script": "set +e\nruncon x true\ne1=$?\nruncon -c true\ne2=$?\nruncon -c nosuch-cmd-zz\ne3=$?\nruncon --user=u true\ne4=$?\nruncon true -c\ne5=$?\nset -e\ntest \"$e1\" = 125 && test \"$e2\" = 125 && test \"$e3\" = 125 && test \"$e4\" = 125 && test \"$e5\" = 125",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "options-of-the-command",
+      "kind": "parity",
+      "purpose": "Options after the context belong to the command.",
+      "requires": [
+        "runcon"
+      ],
+      "script": "runcon a:b:c:d ls -E --nothing",
+      "expected_status": 125,
+      "stderr": "exact"
     }
   ]
 }

@@ -481,14 +481,9 @@ timeout_builtin (WORD_LIST *list)
                 close (pfd);
             }
         }
+        const char *name = bos_q (argv[0]);
         bos_exec_program (argv[0], argv, NULL, 1);
-        /* Preserve execvp's error across diagnostic formatting and flushing. */
-        int exec_error = errno;
-        char *q = bos_quote (argv[0]);
-        fprintf (stderr, "timeout: failed to run command %s: %s\n",
-                 q ? q : argv[0], strerror (exec_error));
-        fflush (stderr);
-        _exit (exec_error == ENOENT ? 127 : 126);
+        bos_program_missed ("timeout: failed to run command ", name, 125);
     }
     if (!foreground && !bto_share_group)
         setpgid (child, child);  /* close parent/child process-group setup race */
@@ -605,18 +600,15 @@ timeout_builtin (WORD_LIST *list)
     bto_unrelay (saved_act, relayed);
     bto_restore (&prev_set, pidfd);
 
-    /* /bin/timeout: waitpid() callers must see the signal GNU timeout dies
-       by. Outside --foreground its SIGKILL reaches its own group, itself
+    /* Who waits for /bin/timeout must see the signal GNU timeout dies by, and
+       a shell that ran the builtin says what it says of a program. Outside --foreground its SIGKILL reaches its own group, itself
        included; before the time limit it repeats CMD's fatal signal. */
-    if (bos_shim_standalone ()) {
-        if (!foreground && (killed_hard || (timed_out && sig == SIGKILL)))
-            bto_die_by_signal (SIGKILL);
-        else if (!timed_out && !killed_hard && WIFSIGNALED (status))
-            bto_die_by_signal (WTERMSIG (status));
-    } else if (!foreground && (killed_hard || (timed_out && sig == SIGKILL))) {
-        /* The builtin has no separate monitor for the parent to report. */
-        fprintf (stderr, "timeout: %s\n", strsignal (SIGKILL));
-    }
+    int end = !foreground && (killed_hard || (timed_out && sig == SIGKILL)) ? SIGKILL
+              : !timed_out && !killed_hard && WIFSIGNALED (status) ? WTERMSIG (status) : 0;
+    if (end && (forward || bos_shim_standalone ()))
+        bto_die_by_signal (end);
+    else if (end)
+        bos_program_ended (child, end);
 
     /* In the shell's own process, give the shell the signals it received. */
     for (size_t k = 0; k < BTO_NFORWARD && !forward; k++)

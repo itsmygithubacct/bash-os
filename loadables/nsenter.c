@@ -319,6 +319,7 @@ nsenter_builtin (WORD_LIST *list)
 {
     ne_prog = bos_shim_prog_name ("nsenter");
     ne_words = list;
+    bos_becomes_program = 1;
     return bos_run_apart_output (list, ne_main);
 }
 

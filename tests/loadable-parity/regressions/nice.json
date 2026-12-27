@@ -59,6 +59,44 @@
       "expected_status": 0,
       "stdout": "nice -5: 5\nnice -+5: 5\nnice -n 5: 5\nnice -n+5: 5\nnice --adjustment=5: 5\nnice -5 -3: 3\nnice -n 5 -n 3: 3\nnice -n 99999999999999999999: 19\n0\nrc=7\n",
       "stderr": "empty"
+    },
+    {
+      "id": "wrappers-become-the-program",
+      "kind": "parity",
+      "purpose": "In the background nice, nohup, chrt, ionice, taskset, stdbuf, prlimit and env become their program: $! is its process ID.",
+      "requires": [
+        "nice",
+        "nohup",
+        "chrt",
+        "ionice",
+        "taskset",
+        "stdbuf",
+        "prlimit",
+        "env"
+      ],
+      "script": "for w in nice nohup 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'stdbuf -oL' 'prlimit --core=0' env; do\n  $w /bin/sh -c 'echo $$ > id; exit 7' < /dev/null 2> /dev/null & p=$!\n  wait $p || r=$?\n  read -r id < id\n  if [ \"$id\" = \"$p\" ]; then echo \"$w $r same\"; else echo \"$w $r other\"; fi\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "wrappers-without-a-program",
+      "kind": "parity",
+      "purpose": "The status when the program is missing or no program, and when the message about it cannot be written.",
+      "requires": [
+        "nice",
+        "nohup",
+        "chrt",
+        "ionice",
+        "taskset",
+        "stdbuf",
+        "prlimit",
+        "env",
+        "timeout",
+        "setsid"
+      ],
+      "script": "set +e\nmkdir dir; echo x > plain\nfor w in nice nohup 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'stdbuf -oL' 'prlimit --core=0' env 'timeout 5' 'setsid -w'; do for p in ./nothere ./dir ./plain; do\n  $w $p < /dev/null 2> err; a=$?; $w $p < /dev/null 2>&-; echo \"$w $p $a $?\"; cat err\ndone; done",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

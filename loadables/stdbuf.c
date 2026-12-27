@@ -27,7 +27,6 @@
 
 #include "loadables.h"
 #include "gnu-quote.h"
-#include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -235,7 +234,7 @@ stdbuf_builtin (WORD_LIST *list)
     int have_in = 0, have_out = 0, have_err = 0, ended = 0;
     WORD_LIST *command = NULL;
     char **argv = NULL;
-    int argc, i, status;
+    int argc, i;
     pid_t pid;
 
     input[0] = output[0] = error[0] = 0;
@@ -369,26 +368,9 @@ stdbuf_builtin (WORD_LIST *list)
         argv[i++] = p->word->word;
 
     bos_child_wait child_wait;
-    if (bos_child_wait_begin (&child_wait) < 0) {
-        builtin_error ("SIGCHLD setup: %s", strerror (errno));
-        free (argv);
-        return EXECUTION_FAILURE;
-    }
-    maybe_make_export_env ();
-    fflush (stdout);
-    fflush (stderr);
-    pid = bos_owns_process () ? 0 : fork ();
-    if (pid < 0) {
-        builtin_error ("fork: %s", strerror (errno));
-        bos_child_wait_end (&child_wait);
-        free (argv);
-        return EXECUTION_FAILURE;
-    }
+    pid = bos_program_start (&child_wait, 1);
+    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
     if (pid == 0) {
-        int err;
-        char *quoted;
-        bos_prepare_child ();
-        bos_child_wait_child (&child_wait);
         if (have_in)
             stdbuf_export ("_STDBUF_I", input);
         if (have_out)
@@ -398,31 +380,12 @@ stdbuf_builtin (WORD_LIST *list)
         stdbuf_preload ();
         array_needs_making = 1;
         maybe_make_export_env ();
+        const char *name = bos_q (argv[0]);
         bos_exec_program (argv[0], argv, NULL, 1);
-        err = errno;
-        quoted = bos_q (argv[0]);
-        fprintf (stderr, "stdbuf: failed to run command %s: %s\n",
-                 quoted ? quoted : argv[0], strerror (err));
-        free (quoted);
-        _exit (err == ENOENT ? 127 : 126);
+        bos_program_missed ("stdbuf: failed to run command ", name, 125);
     }
     free (argv);
-    status = 0;
-    {
-        int wrc;
-        while ((wrc = bos_wait_program (pid, &status)) < 0 && errno == EINTR)
-            ;
-        bos_child_wait_end (&child_wait);
-        if (wrc < 0) {
-            builtin_error ("waitpid: %s", strerror (errno));
-            return EXECUTION_FAILURE;
-        }
-    }
-    if (WIFEXITED (status))
-        return WEXITSTATUS (status);
-    if (WIFSIGNALED (status))
-        return 128 + WTERMSIG (status);
-    return EXECUTION_FAILURE;
+    return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 char *stdbuf_doc[] = {

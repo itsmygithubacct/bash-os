@@ -15,6 +15,8 @@
 #include "flags.h"
 #include "unwind_prot.h"
 #include "stdout-block.h"
+#include "child-wait.h"
+#include "shim-prog-name.h"
 
 /* Set by patches/builtin-sole-child.patch in the child bash forks for one
    simple command (`CMD &`, a pipeline element). Weak, so a harness linked
@@ -31,6 +33,21 @@ BOS_SHARED int bos_owns_process (void);
 BOS_SHARED void bos_prepare_child (void);
 
 BOS_SHARED void bos_builtin_environment (char **envp);
+
+/* For a builtin that runs one program and waits for it: a process for that. 0
+   is the side of the program, -1 comes after a message. LAST: nothing is left
+   to do afterwards. The builtin that is a command of its own, or all that this
+   process is for, then becomes the program, as Debian's do, and a signal for
+   the one reaches the other. */
+BOS_SHARED pid_t bos_program_start (bos_child_wait *guard, int last);
+
+/* It cannot be run: "BEFORE NAME: reason" and the end of this process with 127
+   or 126, or with FAIL when that could not be written. */
+BOS_SHARED void bos_program_missed (const char *before, const char *name, int fail)
+    __attribute__ ((noreturn));
+
+/* Wait for it: its status as the shell gives it, or FAIL after a message. */
+BOS_SHARED int bos_program_end (const bos_child_wait *guard, pid_t pid, int fail);
 
 BOS_SHARED int bos_program_builtin (const char *program);
 
@@ -96,6 +113,51 @@ bos_prepare_child (void)
     subshell_level++;
     return_catch_flag = loop_level = running_trap = 0;
     funcnest = evalnest = sourcenest = 0;
+}
+
+BOS_SHARED pid_t
+bos_program_start (bos_child_wait *guard, int last)
+{
+    if (bos_child_wait_begin (guard) < 0) {
+        builtin_error ("SIGCHLD setup: %s", strerror (errno));
+        return -1;
+    }
+    maybe_make_export_env ();
+    fflush (stdout);
+    fflush (stderr);
+    pid_t pid = last && (bos_shim_standalone () || bos_owns_process ()) ? 0 : fork ();
+    if (pid < 0) {
+        int error = errno;
+        bos_child_wait_end (guard);
+        builtin_error ("fork: %s", strerror (error));
+    } else if (pid == 0) {
+        bos_prepare_child ();
+        bos_child_wait_child (guard);
+    }
+    return pid;
+}
+
+BOS_SHARED void
+bos_program_missed (const char *before, const char *name, int fail)
+{
+    int error = errno;
+    if (fprintf (stderr, "%s%s: %s\n", before, name, strerror (error)) < 0 || fflush (stderr) == EOF)
+        _exit (fail);
+    _exit (error == ENOENT ? 127 : 126);
+}
+
+BOS_SHARED int
+bos_program_end (const bos_child_wait *guard, pid_t pid, int fail)
+{
+    int status = 0;
+    pid_t got = bos_wait_program (pid, &status);
+    int error = errno;
+    bos_child_wait_end (guard);
+    if (got < 0) {
+        builtin_error ("waitpid: %s", strerror (error));
+        return fail;
+    }
+    return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
 }
 
 /* Only env supplies a replacement environment. A fresh variable context also

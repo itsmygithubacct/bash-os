@@ -99,6 +99,17 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "closed-output-nothing-to-copy",
+      "kind": "parity",
+      "purpose": "A closed standard output is an error before a file is opened, also with nothing to copy.",
+      "requires": [
+        "cat"
+      ],
+      "script": "set +e\n: > e\ncat e >&-; echo $?\ncat < e >&-; echo $?\ncat - nothere < e >&-; echo $?",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

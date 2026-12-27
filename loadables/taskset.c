@@ -35,7 +35,6 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
-#include "child-wait.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
 
@@ -226,50 +225,21 @@ static int
 bts_run_command (const cpu_set_t *set, char **argv)
 {
   bos_child_wait child_wait;
-  if (bos_child_wait_begin (&child_wait) < 0) {
-      builtin_error ("SIGCHLD setup: %s", strerror (errno));
-      return EXECUTION_FAILURE;
-  }
-
-  maybe_make_export_env ();
-  fflush (stdout);
-  fflush (stderr);
-  /* The shim exits after this call. A background builtin can also be
-     the sole command in its process. In either case keep the PID. */
-  pid_t pid = bos_shim_standalone () || bos_owns_process () ? 0 : fork ();
+  pid_t pid = bos_program_start (&child_wait, 1);
   if (pid < 0)
-    {
-      int e = errno;
-      bos_child_wait_end (&child_wait);
-      builtin_error ("fork: %s", strerror (e));
-      return EXECUTION_FAILURE;
-    }
+    return EXECUTION_FAILURE;
   if (pid == 0)
     {
-      bos_child_wait_child (&child_wait);
       if (sched_setaffinity (0, sizeof *set, set) < 0)
         {
           fprintf (stderr, "taskset: failed to set pid %ld's affinity: %s\n", (long) getpid (), strerror (errno));
           _exit (EXECUTION_FAILURE);
         }
       execvp (argv[0], argv);
-      int err = errno;
-      fprintf (stderr, "taskset: failed to execute %s: %s\n", argv[0], strerror (err));
-      _exit (err == ENOENT ? 127 : 126);
+      bos_program_missed ("taskset: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
 
-  int status = 0;
-  pid_t w;
-  while ((w = bos_wait_program (pid, &status)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&child_wait);
-  if (w < 0)
-    {
-      builtin_error ("waitpid: %s", strerror (errno));
-      return EXECUTION_FAILURE;
-    }
-  if (WIFEXITED (status)) return WEXITSTATUS (status);
-  if (WIFSIGNALED (status)) return 128 + WTERMSIG (status);
-  return EXECUTION_FAILURE;
+  return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
 /* Show PID's affinity and, given WANT, set it and show the result. */
