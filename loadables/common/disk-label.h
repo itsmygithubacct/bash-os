@@ -34,6 +34,8 @@ struct dl_part {
     uint64_t start, size;
     uint8_t type, boot;                 /* DOS */
     uint64_t ebr;                       /* a logical one: where its sector is */
+    unsigned char chs[6];               /* what the entry on the disk says for */
+    uint64_t chs_start, chs_size;       /* this place, when chs_size is not 0 */
     unsigned char *sector;              /* and what that had */
     unsigned char wipe;                 /* old signatures in it are to go */
     unsigned char where;                /* its entries there: 128 + 4 * data + link; 0: the usual 0 and 1 */
@@ -266,6 +268,10 @@ dl_dos_entry (struct dl_part *p, const unsigned char *e, uint64_t base)
     p->type = e[4];
     p->start = base + dl_le32 (e + 8);
     p->size = dl_le32 (e + 12);
+    memcpy (p->chs, e + 1, 3);
+    memcpy (p->chs + 3, e + 5, 3);
+    p->chs_start = p->start;
+    p->chs_size = p->size;
     p->used = p->size || p->type || p->start != base || p->boot || memcmp (e, "\0\0\0\0\0\0\0", 8);
 }
 
@@ -479,6 +485,10 @@ dl_protective (const struct dl_disk *d)
     return 0;
 }
 
+/* The only kind of table to look for: DL_DOS, DL_GPT, another value for none
+   of the two; 0 for both. */
+static int dl_only;
+
 /* Open PATH and read its table; an errno. SECTOR 0: what the device says. */
 static int
 dl_open (struct dl_disk *d, const char *path, int writable, uint32_t sector)
@@ -519,6 +529,7 @@ dl_open (struct dl_disk *d, const char *path, int writable, uint32_t sector)
         d->physical = d->io_min = d->io_opt = sector;
     }
     d->sectors = d->bytes / d->sector;
+    d->bytes = d->sectors * d->sector;
     d->mbr = calloc (1, d->sector);
     if (!d->mbr || dl_read (d, 0, d->mbr, d->sector)) {
         int error = d->mbr ? errno ? errno : EINVAL : ENOMEM;
@@ -526,10 +537,10 @@ dl_open (struct dl_disk *d, const char *path, int writable, uint32_t sector)
         return error;
     }
     dl_defaults (d, 0);
-    if (dl_protective (d) && !dl_read_gpt (d, writable))
+    if ((!dl_only || dl_only == DL_GPT) && dl_protective (d) && !dl_read_gpt (d, writable))
         return 0;
     dl_clear (d);
-    if (d->mbr[510] == 0x55 && d->mbr[511] == 0xaa && dl_read_dos (d)) {
+    if ((!dl_only || dl_only == DL_DOS) && d->mbr[510] == 0x55 && d->mbr[511] == 0xaa && dl_read_dos (d)) {
         dl_close (d);
         return ENOMEM;
     }
@@ -735,7 +746,9 @@ dl_by_start (const void *a, const void *b)
 }
 
 /* The free ranges into OUT (room for slots + 1): of the disk, or with INSIDE
-   of the extended partition. The partition SKIP counts as free. */
+   of the extended partition. The partition SKIP counts as free; without one
+   the ranges are for a new partition, and the sectors in front of a logical
+   one go with it, for its link. */
 static int
 dl_free (const struct dl_disk *d, int inside, int skip, struct dl_range *out)
 {
@@ -752,9 +765,17 @@ dl_free (const struct dl_disk *d, int inside, int skip, struct dl_range *out)
         return 0;
     for (int i = from; i < to; i++) {
         const struct dl_part *p = &d->part[i];
-        if (p->used && p->size && i != skip)
+        if (!p->used || !p->size || i == skip)
+            continue;
+        uint64_t front = p->start;
+        if (inside) {
+            if (skip < 0)
+                front = p->start > at + d->first ? p->start - d->first : at;
             /* The link of the first one can be far in front of it. */
-            used[n++] = (struct dl_range) { inside && p->ebr > at ? p->ebr : p->start, p->start + p->size - 1 };
+            if (p->ebr > at && p->ebr < front)
+                front = p->ebr;
+        }
+        used[n++] = (struct dl_range) { front, p->start + p->size - 1 };
     }
     qsort (used, (size_t) n, sizeof *used, dl_by_start);
     for (int i = 0; i < n && at <= end; i++) {
