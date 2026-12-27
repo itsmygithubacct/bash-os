@@ -15,21 +15,30 @@ All notable changes to bash-os are recorded here. Versions follow
   options of man-db's. `man`, `whatis` and `apropos` use the same path: they
   read all of `/etc/manpath.config`, honour `$MANPATH` with an empty entry,
   `$SYSTEM`, `-m` and `-C`, and stop at a line that is wrong.
-- `readelf`, `objdump`, `strip` and `addr2line` are new commands for ELF files
-  and archives; `addr2line` names the source line of an address.
+- `readelf`, `objdump`, `objcopy`, `strip` and `addr2line` are new commands for
+  ELF files and archives; `objcopy` converts and edits them, and `addr2line`
+  names the source line of an address. `c++filt` decodes the names of C++.
   `objdump -d` knows the common x86 instructions; `strip` can also write a
   separate file with the debug data.
 - `ftp` and `tftp` are new commands for the older file transfer protocols, by
   dialog or script; `ftp` also takes addresses of files.
 - `parallel` is a new command that runs shell jobs side by side on this
   machine, with the options of GNU parallel for input, output, retries and logs.
-- `ethtool`, `lspci` and `dmidecode` are new commands that show network
-  interfaces, PCI devices and what the firmware says about the machine;
-  `ethtool` changes settings, too.
+- `ethtool`, `lspci`, `lsusb` and `dmidecode` are new commands that show network
+  interfaces, PCI and USB devices and what the firmware says about the machine;
+  `ethtool` changes settings, too. `hdparm` is new for the settings of disks.
 - `socat` is a new command that joins two files, pipes, terminals, programs or
   sockets, also with TLS. `arping` is new and asks for neighbours by ARP.
 - `mkfs.vfat`, `mkfs.fat`, `mkdosfs`, `fsck.fat` and `fatlabel` are new commands
   that make, check and name FAT file systems.
+- `parted`, `gdisk`, `sgdisk`, `cgdisk` and `fixparts` are new commands that
+  show, change, check and repair the partition tables of disks and images.
+- `mtr` is a new command that follows the path to a host and its losses, as a
+  live view or a report, and `tcptraceroute` one that traces with TCP.
+- `ldconfig` is a new command that keeps the links and the cache of the shared
+  libraries.
+- `git` knows `fast-import`, `fast-export`, `commit-graph`, `replay` and
+  `merge-tree`, and more of the commands for scripts; `docs/git.md` lists them.
 - `htop` is a new command that shows processes, processors and memory live, and
   `sar` reports and records the activity of the system in the files of sysstat.
 - `tc` is a new command for the queues, classes and filters of network
