@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "apt-get",
+  "reference": "Debian 13 apt 3.0.4",
+  "coverage": [
+    "Version, option parsing and dispatch"
+  ],
+  "exclusions": [
+    "Package transactions are tested only in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check options and exit codes",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexport LC_ALL=C\nexec 2>&1\napt-get -o APT::Color=0 -v\necho rc=$?\napt-get -o APT::Color=0 --version\necho rc=$?\napt-get -o APT::Color=0 bogus\necho rc=$?\napt-get -o APT::Color=0 -o broken\necho rc=$?\napt-get -o APT::Color=0 --quiet=bad\necho rc=$?\napt-get -o APT::Color=0 -c\necho rc=$?\napt-get -o APT::Color=0 -Z\necho rc=$?\napt-get -o APT::Color=0 --unknown\necho rc=$?\n",
+      "expected_status": 0,
+      "stdout": "apt 3.0.4 (amd64)\nSupported modules:\n*Ver: Standard .deb\n*Pkg:  Debian dpkg interface (Priority 30)\n Pkg:  Debian APT solver interface (Priority -1000)\n Pkg:  Debian APT planner interface (Priority -1000)\n S.L: 'deb' Debian binary tree\n S.L: 'deb-src' Debian source tree\n Idx: Debian Source Index\n Idx: Debian Package Index\n Idx: Debian Translation Index\n Idx: Debian dpkg status file\n Idx: Debian deb file\n Idx: Debian dsc file\n Idx: Debian control file\n Idx: EDSP scenario file\n Idx: EIPP scenario file\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\n*Ver: Standard .deb\n*Pkg:  Debian dpkg interface (Priority 30)\n Pkg:  Debian APT solver interface (Priority -1000)\n Pkg:  Debian APT planner interface (Priority -1000)\n S.L: 'deb' Debian binary tree\n S.L: 'deb-src' Debian source tree\n Idx: Debian Source Index\n Idx: Debian Package Index\n Idx: Debian Translation Index\n Idx: Debian dpkg status file\n Idx: Debian deb file\n Idx: Debian dsc file\n Idx: Debian control file\n Idx: EDSP scenario file\n Idx: EIPP scenario file\nrc=0\nE: Invalid operation bogus\nrc=100\nE: Option broken: Configuration item specification must have an =<val>.\nrc=100\nE: Option --quiet=bad requires an integer argument, not 'bad'\nrc=100\nE: Option -c requires an argument.\nrc=100\nE: Command line option 'Z' [from -Z] is not understood in combination with the other options.\nrc=100\nE: Command line option --unknown is not understood in combination with the other options\nrc=100\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "commands",
+      "kind": "contract",
+      "purpose": "Check commands and exit codes",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexport LC_ALL=C\nexec 2>&1\napt-get -o APT::Color=0 moo\necho rc=$?\napt-get -o APT::Color=0 -s bogus\necho rc=$?\napt-get -o APT::Color=0 -y bogus\necho rc=$?\napt-get -o APT::Color=0 --print-uris bogus\necho rc=$?\n",
+      "expected_status": 0,
+      "stdout": "                 (__) \n                 (oo) \n           /------\\/ \n          / |    ||   \n         *  /\\---/\\ \n            ~~   ~~   \n...\"Have you mooed today?\"...\nrc=0\nE: Command line option 's' [from -s] is not understood in combination with the other options.\nrc=100\nE: Invalid operation bogus\nrc=100\nE: Invalid operation bogus\nrc=100\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Usage lines and accepted option combinations",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexec 2>&1\nexport LC_ALL=C\nfirst() {\n    \"$@\" >result 2>&1\n    rc=$?\n    { read -r version; read -r usage; } <result\n    printf '%s\\n%s\\nrc=%s\\n' \"$version\" \"$usage\" \"$rc\"\n}\nfirst apt-get \nfirst apt-get help\nfirst apt-get --help\nfirst apt-get -h\nfirst apt-get -o APT::Color=0 --no-color -qv\nfirst apt-get -o APT::Color=0 --audit --version\nfirst apt-get -o APT::Color=0 -V -v\nfirst apt-get -o APT::Color=0 --silent=3 -v\nfirst apt-get -o APT::Color=0 --option=bad -v\nfirst apt-get -o APT::Color=0 -oAPT::Color=0 -v\nfirst apt-get -o APT::Color=0 --color=wrong -v\nfirst apt-get -o APT::Color=0 --no-install-recommends -v\nfirst apt-get -o APT::Color=0 --assume-no -v\nfirst apt-get -o APT::Color=0 -dyumv\nfirst apt-get -o APT::Color=0 -f -v\nfirst apt-get -o APT::Color=0 --purge -v\nfirst apt-get -o APT::Color=0 --reinstall -v\nfirst apt-get -o APT::Color=0 --no-download -v\nfirst apt-get -o APT::Color=0 --no-remove -v\nfirst apt-get -o APT::Color=0 --allow-downgrades -v\nfirst apt-get -o APT::Color=0 --list-cleanup -v\n",
+      "expected_status": 0,
+      "stdout": "apt 3.0.4 (amd64)\nUsage: apt-get [options] command\nrc=1\napt 3.0.4 (amd64)\nUsage: apt-get [options] command\nrc=0\napt 3.0.4 (amd64)\nUsage: apt-get [options] command\nrc=0\napt 3.0.4 (amd64)\nUsage: apt-get [options] command\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\nE: Command line option 'V' [from -V] is not understood in combination with the other options.\n\nrc=100\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\nE: Option --option=bad: Configuration item specification must have an =<val>.\n\nrc=100\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\nE: Sense wrong is not understood, try true or false.\n\nrc=100\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\nE: Command line option 'f' [from -f] is not understood in combination with the other options.\n\nrc=100\nE: Command line option --purge is not understood in combination with the other options\n\nrc=100\nE: Command line option --reinstall is not understood in combination with the other options\n\nrc=100\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\napt 3.0.4 (amd64)\nSupported modules:\nrc=0\nE: Command line option --list-cleanup is not understood in combination with the other options\n\nrc=100\n",
+      "stderr": "empty"
+    }
+  ]
+}

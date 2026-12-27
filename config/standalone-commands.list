@@ -132,8 +132,12 @@ ssh-copy-id
 ssh-add
 ssh-agent
 ssh-keyscan
+apt
 apt-cache
+apt-cdrom
 apt-config
+apt-get
+apt-mark
 service
 invoke-rc.d
 update-rc.d

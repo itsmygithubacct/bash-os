@@ -4291,7 +4291,11 @@
     },
     {
       "loadables": [
-        "apt-cache"
+        "apt",
+        "apt-cache",
+        "apt-cdrom",
+        "apt-get",
+        "apt-mark"
       ],
       "kind": "cli",
       "packages": [

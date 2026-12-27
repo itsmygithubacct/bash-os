@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "loadable": "apt-cdrom",
+  "reference": "Debian 13 apt 3.0.4",
+  "coverage": [
+    "Version, option parsing and dispatch"
+  ],
+  "exclusions": [
+    "Package transactions are tested only in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check options and exit codes",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexport LC_ALL=C\nexec 2>&1\napt-cdrom -o APT::Color=0 -v\necho rc=$?\napt-cdrom -o APT::Color=0 --version\necho rc=$?\napt-cdrom -o APT::Color=0 bogus\necho rc=$?\napt-cdrom -o APT::Color=0 -o broken\necho rc=$?\napt-cdrom -o APT::Color=0 --quiet=bad\necho rc=$?\napt-cdrom -o APT::Color=0 -c\necho rc=$?\napt-cdrom -o APT::Color=0 -Z\necho rc=$?\napt-cdrom -o APT::Color=0 --unknown\necho rc=$?\n",
+      "expected_status": 0,
+      "stdout": "apt 3.0.4 (amd64)\nrc=0\napt 3.0.4 (amd64)\nrc=0\nE: Invalid operation bogus\nrc=100\nE: Option broken: Configuration item specification must have an =<val>.\nrc=100\nE: Option --quiet=bad requires an integer argument, not 'bad'\nrc=100\nE: Option -c requires an argument.\nrc=100\nE: Command line option 'Z' [from -Z] is not understood in combination with the other options.\nrc=100\nE: Command line option --unknown is not understood in combination with the other options\nrc=100\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "commands",
+      "kind": "contract",
+      "purpose": "Check commands and exit codes",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexport LC_ALL=C\nexec 2>&1\napt-cdrom -o APT::Color=0 moo\necho rc=$?\n",
+      "expected_status": 0,
+      "stdout": "E: Invalid operation moo\nrc=100\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Usage lines and accepted option combinations",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexec 2>&1\nexport LC_ALL=C\nfirst() {\n    \"$@\" >result 2>&1\n    rc=$?\n    { read -r version; read -r usage; } <result\n    printf '%s\\n%s\\nrc=%s\\n' \"$version\" \"$usage\" \"$rc\"\n}\nfirst apt-cdrom \nfirst apt-cdrom help\nfirst apt-cdrom --help\nfirst apt-cdrom -h\nfirst apt-cdrom -o APT::Color=0 --no-color -qv\nfirst apt-cdrom -o APT::Color=0 --audit --version\nfirst apt-cdrom -o APT::Color=0 -V -v\nfirst apt-cdrom -o APT::Color=0 --silent=3 -v\nfirst apt-cdrom -o APT::Color=0 --option=bad -v\nfirst apt-cdrom -o APT::Color=0 -oAPT::Color=0 -v\nfirst apt-cdrom -o APT::Color=0 --color=wrong -v\n",
+      "expected_status": 0,
+      "stdout": "apt 3.0.4 (amd64)\nUsage: apt-cdrom [options] command\nrc=1\napt 3.0.4 (amd64)\nUsage: apt-cdrom [options] command\nrc=0\napt 3.0.4 (amd64)\nUsage: apt-cdrom [options] command\nrc=0\napt 3.0.4 (amd64)\nUsage: apt-cdrom [options] command\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\nE: Command line option 'V' [from -V] is not understood in combination with the other options.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\nE: Option --option=bad: Configuration item specification must have an =<val>.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\nE: Sense wrong is not understood, try true or false.\n\nrc=100\n",
+      "stderr": "empty"
+    }
+  ]
+}

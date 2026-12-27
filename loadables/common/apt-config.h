@@ -1106,7 +1106,10 @@ ac_end (int ok)
         ac_say_errno ('E', "Write error", "write");
     for (size_t i = 0; i < ac_message_count; i++)
         if (ac_messages[i].kind != 'N' || (ac_at_work && (audit || quiet < 1))) {
-            fprintf (stderr, "%c: ", ac_messages[i].kind);
+            if (ac_number ("APT::Output-Version", 0) >= 30)
+                fprintf (stderr, "%s: ", ac_messages[i].kind == 'E' ? "Error" : ac_messages[i].kind == 'W' ? "Warning" : "Notice");
+            else
+                fprintf (stderr, "%c: ", ac_messages[i].kind);
             for (const char *t = ac_messages[i].text; *t; t++)
                 fprintf (stderr, *t == '\n' ? "%c   " : "%c", *t);
             putc ('\n', stderr);

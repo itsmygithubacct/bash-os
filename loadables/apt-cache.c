@@ -1202,14 +1202,14 @@ static const char *const ap_commands[] = {
     "dotty", "xvcg", "show", "pkgnames", "showauto", "policy", "madison", NULL
 };
 
-static void
-ap_main (int argc, char **argv)
+void
+bos_apt_cache_main (int argc, char **argv)
 {
     struct ac_words words = { NULL, 0 };
     const char *command = ac_command (argc, argv, ap_commands);
     int ok;
 
-    if (!ac_start ("apt-cache"))
+    if (!ac_start (argv[0]))
         ac_end (0);
     if (!ac_options (argc, argv, ap_options, command, &words))
         ac_end (0);
@@ -1227,6 +1227,8 @@ ap_main (int argc, char **argv)
         }
         ac_end (1);
     }
+    if (!strcmp (argv[0], "apt") && !isatty (1) && !ac_bool ("Apt::Cmd::Disable-Script-Warning", 0))
+        fputs ("\nWARNING: apt does not have a stable CLI interface. Use with caution in scripts.\n\n", stderr);
     ac_at_work = 1;
     if (!command || !strcmp (command, "add")) {
         ac_say ('E', "Invalid operation %s", words.at[0]);
@@ -1272,7 +1274,7 @@ ap_main (int argc, char **argv)
 int
 apt_cache_builtin (WORD_LIST *list)
 {
-    return bos_run_apart (list, ap_main);
+    return bos_run_apart (list, bos_apt_cache_main);
 }
 
 char *apt_cache_doc[] = {

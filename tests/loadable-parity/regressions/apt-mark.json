@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "loadable": "apt-mark",
+  "reference": "Debian 13 apt 3.0.4",
+  "coverage": [
+    "Version, option parsing and dispatch"
+  ],
+  "exclusions": [
+    "Package transactions are tested only in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check options and exit codes",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexport LC_ALL=C\nexec 2>&1\napt-mark -o APT::Color=0 -v\necho rc=$?\napt-mark -o APT::Color=0 --version\necho rc=$?\napt-mark -o APT::Color=0 bogus\necho rc=$?\napt-mark -o APT::Color=0 -o broken\necho rc=$?\napt-mark -o APT::Color=0 --quiet=bad\necho rc=$?\napt-mark -o APT::Color=0 -c\necho rc=$?\napt-mark -o APT::Color=0 -Z\necho rc=$?\napt-mark -o APT::Color=0 --unknown\necho rc=$?\n",
+      "expected_status": 0,
+      "stdout": "apt 3.0.4 (amd64)\nrc=0\napt 3.0.4 (amd64)\nrc=0\nE: Invalid operation bogus\nrc=100\nE: Option broken: Configuration item specification must have an =<val>.\nrc=100\nE: Option --quiet=bad requires an integer argument, not 'bad'\nrc=100\nE: Option -c requires an argument.\nrc=100\nE: Command line option 'Z' [from -Z] is not understood in combination with the other options.\nrc=100\nE: Command line option --unknown is not understood in combination with the other options\nrc=100\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "commands",
+      "kind": "contract",
+      "purpose": "Check commands and exit codes",
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nexport APT_CONFIG=$PWD/config\nmkdir none\n: >empty\nprintf '%s\\n' 'Dir::Etc::Parts \"./none\";' 'Dir::Etc::Main \"-\";' 'Dir::Etc::sourcelist \"./empty\";' 'Dir::Etc::sourceparts \"./none\";' 'Dir::State::status \"./status\";' 'Dir::State::extended_states \"./states\";' 'Dir::Cache::pkgcache \"\";' 'Dir::Cache::srcpkgcache \"\";' 'APT::Color \"false\";' 'Apt::Cmd::Disable-Script-Warning \"false\";' >config\nprintf '%s\\n' 'Package: bos-one' 'Status: install ok installed' 'Priority: optional' 'Section: misc' 'Installed-Size: 10' 'Architecture: all' 'Version: 2' 'Description: First item' ' continued' '' 'Package: bos-two' 'Status: hold ok installed' 'Architecture: amd64' 'Version: 1' 'Depends: bos-one' 'Description: Second item' '' >status\nprintf '%s\\n' 'Package: bos-one' 'Architecture: amd64' 'Auto-Installed: 1' '' >states\nset +e\nexport LC_ALL=C\nexec 2>&1\napt-mark -o APT::Color=0 showmanual bos-no-such-pkg\necho rc=$?\napt-mark -o APT::Color=0 showauto bos-no-such-pkg\necho rc=$?\napt-mark -o APT::Color=0 showhold bos-no-such-pkg\necho rc=$?\napt-mark -o APT::Color=0 -s showauto\necho rc=$?\n",
+      "expected_status": 0,
+      "stdout": "rc=0\nrc=0\nrc=0\nE: Command line option 's' [from -s] is not understood in combination with the other options.\nrc=100\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "database",
+      "kind": "contract",
+      "purpose": "Read installed packages and automatic and hold flags",
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nexport APT_CONFIG=$PWD/config\nmkdir none\n: >empty\nprintf '%s\\n' 'Dir::Etc::Parts \"./none\";' 'Dir::Etc::Main \"-\";' 'Dir::Etc::sourcelist \"./empty\";' 'Dir::Etc::sourceparts \"./none\";' 'Dir::State::status \"./status\";' 'Dir::State::extended_states \"./states\";' 'Dir::Cache::pkgcache \"\";' 'Dir::Cache::srcpkgcache \"\";' 'APT::Color \"false\";' 'Apt::Cmd::Disable-Script-Warning \"true\";' >config\nprintf '%s\\n' 'Package: bos-one' 'Status: install ok installed' 'Priority: optional' 'Section: misc' 'Installed-Size: 10' 'Architecture: all' 'Version: 2' 'Description: First item' ' continued' '' 'Package: bos-two' 'Status: hold ok installed' 'Architecture: amd64' 'Version: 1' 'Depends: bos-one' 'Description: Second item' '' >status\nprintf '%s\\n' 'Package: bos-one' 'Architecture: amd64' 'Auto-Installed: 1' '' >states\ncheck() { \"$@\" >result 2>&1; rc=$?; while IFS= read -r line; do printf '%s\\n' \"${line//\"$PWD\"/DIR}\"; done <result; echo rc=$rc; }\ncheck apt-mark showauto\ncheck apt-mark showmanual\ncheck apt-mark showinstall\ncheck apt-mark showhold\ncheck apt-mark showremove\ncheck apt-mark showpurge\ncheck apt-mark showauto bos-two\ncheck apt-mark showmanual bos-two\n",
+      "expected_status": 0,
+      "stdout": "bos-one\nrc=0\nbos-two\nrc=0\nbos-one\nrc=0\nbos-two\nrc=0\nrc=0\nrc=0\nrc=0\nbos-two\nrc=0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Usage lines and accepted option combinations",
+      "script": "mkdir none\nprintf '%s\\n' 'Dir::Etc::parts \"./none\";' 'Dir::Etc::main \"./absent\";' >config\nexport APT_CONFIG=$PWD/config\nset +e\nexec 2>&1\nexport LC_ALL=C\nfirst() {\n    \"$@\" >result 2>&1\n    rc=$?\n    { read -r version; read -r usage; } <result\n    printf '%s\\n%s\\nrc=%s\\n' \"$version\" \"$usage\" \"$rc\"\n}\nfirst apt-mark \nfirst apt-mark help\nfirst apt-mark --help\nfirst apt-mark -h\nfirst apt-mark -o APT::Color=0 --no-color -qv\nfirst apt-mark -o APT::Color=0 --audit --version\nfirst apt-mark -o APT::Color=0 -V -v\nfirst apt-mark -o APT::Color=0 --silent=3 -v\nfirst apt-mark -o APT::Color=0 --option=bad -v\nfirst apt-mark -o APT::Color=0 -oAPT::Color=0 -v\nfirst apt-mark -o APT::Color=0 --color=wrong -v\n",
+      "expected_status": 0,
+      "stdout": "apt 3.0.4 (amd64)\nUsage: apt-mark [options] {auto|manual} pkg1 [pkg2 ...]\nrc=1\napt 3.0.4 (amd64)\nUsage: apt-mark [options] {auto|manual} pkg1 [pkg2 ...]\nrc=0\napt 3.0.4 (amd64)\nUsage: apt-mark [options] {auto|manual} pkg1 [pkg2 ...]\nrc=0\napt 3.0.4 (amd64)\nUsage: apt-mark [options] {auto|manual} pkg1 [pkg2 ...]\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\nE: Command line option 'V' [from -V] is not understood in combination with the other options.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\nE: Option --option=bad: Configuration item specification must have an =<val>.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\nE: Sense wrong is not understood, try true or false.\n\nrc=100\n",
+      "stderr": "empty"
+    }
+  ]
+}

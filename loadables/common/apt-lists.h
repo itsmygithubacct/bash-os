@@ -46,6 +46,7 @@ al_trim (struct al_text t)
 /* ---- files of paragraphs ---- */
 
 struct al_file {
+    const struct al_source *source;
     enum { AL_PACKAGES, AL_STATUS, AL_TRANSLATION, AL_SOURCES } kind;
     char *path, *shown;                 /* the shown name of the source, as policy has it */
     const char *data;
@@ -239,7 +240,7 @@ al_yes (const char *s, int otherwise)
 /* ---- the lists of sources ---- */
 
 struct al_source {
-    char *uri, *dist, *where;
+    char *uri, *dist, *where, *trusted, *signed_by;
     int source;                         /* deb-src */
     struct ac_words parts, archs, languages;
     unsigned int targets;               /* a bit for each of al_target_names */
@@ -340,6 +341,7 @@ al_replace (const char *text, const char *from, const char *to)
 
 struct al_entry {
     char *uri, *dist, *arch, *arch_more, *arch_less, *lang, *lang_more, *lang_less, *target, *target_more, *target_less;
+    char *trusted, *signed_by;
     char *wants[3];                     /* yes or no for one kind */
     struct ac_words parts;
 };
@@ -407,6 +409,8 @@ al_source_add (const struct al_entry *e, int source, const char *where)
     s->dist = al_replace (e->dist, "$(ARCH)", ac_find ("APT::Architecture", DP_NATIVE));
     s->where = strdup (where);
     s->source = source;
+    s->trusted = e->trusted;
+    s->signed_by = e->signed_by;
     s->parts = e->parts;
     s->archs = ac_list ("APT::Architectures");
     al_change (&s->archs, e->arch, e->arch_more, e->arch_less);
@@ -451,6 +455,8 @@ static int
 al_option (struct al_entry *e, const char *name, const char *value)
 {
     static const struct { const char *name; size_t at; } known[] = {
+        { "trusted", offsetof (struct al_entry, trusted) },
+        { "signed-by", offsetof (struct al_entry, signed_by) },
         { "arch", offsetof (struct al_entry, arch) }, { "arch+", offsetof (struct al_entry, arch_more) },
         { "arch-", offsetof (struct al_entry, arch_less) }, { "lang", offsetof (struct al_entry, lang) },
         { "lang+", offsetof (struct al_entry, lang_more) }, { "lang-", offsetof (struct al_entry, lang_less) },
@@ -630,6 +636,8 @@ al_read_paragraphs (const char *path)
                         if (value)
                             al_option (&e, names[i][1], value);
                     }
+                    e.trusted = al_field_text (p, "Trusted");
+                    e.signed_by = al_field_text (p, "Signed-By");
                     e.uri = uris.at[u];
                     e.dist = suites.at[s];
                     e.parts = parts;
@@ -819,6 +827,7 @@ al_index (const struct al_source *s, const struct al_release *r, const char *bas
     }
     if (!f)
         return;
+    f->source = s;
     f->shown = strdup (shown);
     f->component = part ? strdup (part) : NULL;
     f->arch = arch ? strdup (arch) : NULL;

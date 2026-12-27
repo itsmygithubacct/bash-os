@@ -272,6 +272,10 @@
         "dpkg-deb"
       ]
     },
+    "apt": { "requires": ["apt-cache", "dpkg"], "helpers": ["_mbedtls"] },
+    "apt-get": { "requires": ["apt"] },
+    "apt-mark": { "requires": ["apt"] },
+    "apt-cdrom": { "requires": ["apt"] },
     "dpkg": {
       "requires": [
         "dpkg-deb",
