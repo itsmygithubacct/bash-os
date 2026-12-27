@@ -7,7 +7,7 @@ set -euo pipefail
 gcc=${ARM32_CC:-arm-linux-gnueabihf-gcc}
 for arg in "$@"; do
   case ${arg##*/} in
-    resize2fs.c|sfdisk.c|openssl.c|_mbedtls_x25519.c|_mbedtls_rsa_min.c)
+    resize2fs.c|openssl.c|_mbedtls_x25519.c|_mbedtls_rsa_min.c)
       read -ra flags <<< "${ARM32_FLAGS:---target=arm-linux-gnueabihf -march=armv7-a -mfpu=vfpv3-d16}"
       exec "${ARM32_CLANG:-clang}" "${flags[@]}" -fforce-enable-int128 -U__SIZEOF_INT128__ "$@" ;;
   esac
