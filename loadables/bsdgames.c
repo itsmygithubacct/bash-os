@@ -18910,8 +18910,8 @@ static int bg_sail_fire_side(bg_sail_game *g, bg_sail_ship *sp,
     if (index > 8) index = 8;
     if (index < 0) index = 0;
 
-    if (!rakehim) hit = bg_sail_HDT[index][range_to - 1];
-    else          hit = bg_sail_HDTrake[index][range_to - 1];
+    int near = range_to > 0 ? range_to - 1 : 0;     /* 0: at the same point */
+    hit = rakehim ? bg_sail_HDTrake[index][near] : bg_sail_HDT[index][near];
     if (rakehim && sternrake) hit++;
     hit += bg_sail_QUAL[index][sp->qual - 1];
     for (n = 0; n < 3; n++)

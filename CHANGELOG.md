@@ -98,6 +98,7 @@ All notable changes to bash-os are recorded here. Versions follow
 - `print` of `awk` opens its file, and reads `OFS` and `ORS`, after the arguments: they may
   close the file (it then wrote to freed memory and the text was lost), read `OFS=x` from
   the command line, or `exit`.
+- `sail` reads its table of hits correctly when both ships are at the same point.
 - Ctrl-C ends a game with a screen, also `canfield` and `sail`, and the game can be
   started again in the same shell. After it the shell has its own handling of `INT`,
   `TERM` and `HUP` again: traps work, and Ctrl-C and `kill` end a script.
