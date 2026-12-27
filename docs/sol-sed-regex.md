@@ -7,7 +7,7 @@ own `[[ string =~ re ]]`. Non-glibc builds use this length-aware GNU engine for
 their regular expressions: musl's regexec has no `REG_STARTEND` and stops at a
 NUL, and its matcher has no `[[.a.]]` or `[[=e=]]`. Awk and grep use the
 private engine in every build. Grep also enables anchor propagation for
-repeat copies. `BASHED_PORTABLE_REGEX` and `BASHOS_PORTABLE_REGEX` select the
+repeat copies, with the syntax bit `RE_BASHOS_REPEAT_ANCHORS`. `BASHED_PORTABLE_REGEX` and `BASHOS_PORTABLE_REGEX` select the
 private engine for ed and `=~` on glibc. Defining `BASHSED_PORTABLE_REGEX`
 selects the private engine on glibc as well, so the same production path can
 be checked with native address and undefined-behavior sanitizers.
@@ -19,8 +19,9 @@ context for word boundaries. BRE/ERE and case/multiline options use the same
 syntax settings on both backends. The engine uses the active libc locale;
 non-glibc locale databases and collation support are not identical to glibc's.
 
-The public regex API and syntax variable are renamed and have internal
-linkage. The engine does not override the shell's `regcomp`/`regexec`, and
+The public regex API and syntax variable are renamed. The shell has one copy
+of the engine, in `loadables/_runtime/runtime.c`; a command that is compiled as
+a module, and the shell's own `=~`, have their own. The engine does not override the shell's `regcomp`/`regexec`, and
 no helper library or command companion is required. The existing build stages
 common headers and includes their contents in its cache key.
 
@@ -39,7 +40,7 @@ compiler compatibility definitions, and replaces the one-use dynamic capture
 array with a checked allocation while retaining its failure and cleanup paths.
 It also makes a bracket range with a multibyte endpoint (`[à-ü]`) an error,
 `Invalid collation character`, as glibc does in C.UTF-8, which has no collation
-table. `BASHOS_REGEX_WIDE_RANGES` turns that off; awk defines it because gawk
-brings its own engine and accepts such ranges.
+table. The syntax bit `RE_BASHOS_WIDE_RANGES` turns that off; awk sets it because
+gawk brings its own engine and accepts such ranges.
 It does not change the regex matching algorithms. GCC or Clang overflow and
 attribute builtins are required, as with the supported Bash-OS toolchains.

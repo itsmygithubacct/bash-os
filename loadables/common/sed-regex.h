@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <limits.h>
 #include <assert.h>
+#include "runtime.h"
 #ifndef __glibc_likely
 # define __glibc_likely(x) __builtin_expect (!!(x), 1)
 # define __glibc_unlikely(x) __builtin_expect (!!(x), 0)
@@ -261,13 +262,19 @@ typedef unsigned long int reg_syntax_t;
 /* If this bit is set, then no_sub will be set to 1 during
    re_compile_pattern.  */
 # define RE_NO_SUB (RE_CONTEXT_INVALID_DUP << 1)
+
+/* Bash-OS: a bracket range may have multibyte endpoints. */
+# define RE_BASHOS_WIDE_RANGES (RE_NO_SUB << 1)
+
+/* Bash-OS: each copy of a repeated group keeps the constraint of an anchor. */
+# define RE_BASHOS_REPEAT_ANCHORS (RE_BASHOS_WIDE_RANGES << 1)
 #endif
 
 /* This global variable defines the particular regexp syntax to use (for
    some interfaces).  When a regexp is compiled, the syntax used is
    stored in the pattern buffer, so changing this does not affect
    already-compiled regexps.  */
-static reg_syntax_t re_syntax_options;
+BOS_STATE reg_syntax_t re_syntax_options;
 
 #ifdef __USE_GNU
 /* Define combinations of the above bits for the standard possibilities.
@@ -608,7 +615,7 @@ typedef struct
 #ifdef __USE_GNU
 /* Sets the current default syntax to SYNTAX, and return the old syntax.
    You can also simply assign to the 're_syntax_options' variable.  */
-static reg_syntax_t re_set_syntax (reg_syntax_t __syntax);
+BOS_SHARED reg_syntax_t re_set_syntax (reg_syntax_t __syntax);
 
 /* Compile the regular expression PATTERN, with length LENGTH
    and syntax given by the global 're_syntax_options', into the buffer
@@ -618,7 +625,7 @@ static reg_syntax_t re_set_syntax (reg_syntax_t __syntax);
    Note that the translate table must either have been initialized by
    'regcomp', with a malloc'ed value, or set to NULL before calling
    'regfree'.  */
-static const char *re_compile_pattern (const char *__pattern, size_t __length,
+BOS_SHARED const char *re_compile_pattern (const char *__pattern, size_t __length,
 				       struct re_pattern_buffer *__buffer)
     _Attr_access_ ((__read_only__, 1, 2));
 
@@ -626,7 +633,7 @@ static const char *re_compile_pattern (const char *__pattern, size_t __length,
 /* Compile a fastmap for the compiled pattern in BUFFER; used to
    accelerate searches.  Return 0 if successful and -2 if was an
    internal error.  */
-static int re_compile_fastmap (struct re_pattern_buffer *__buffer);
+BOS_SHARED int re_compile_fastmap (struct re_pattern_buffer *__buffer);
 
 
 /* Search in the string STRING (with length LENGTH) for the pattern
@@ -634,7 +641,7 @@ static int re_compile_fastmap (struct re_pattern_buffer *__buffer);
    characters.  Return the starting position of the match, -1 for no
    match, or -2 for an internal error.  Also return register
    information in REGS (if REGS and BUFFER->no_sub are nonzero).  */
-static regoff_t re_search (struct re_pattern_buffer *__buffer,
+BOS_SHARED regoff_t re_search (struct re_pattern_buffer *__buffer,
 			   const char *__String, regoff_t __length,
 			   regoff_t __start, regoff_t __range,
 			   struct re_registers *__regs)
@@ -643,7 +650,7 @@ static regoff_t re_search (struct re_pattern_buffer *__buffer,
 
 /* Like 're_search', but search in the concatenation of STRING1 and
    STRING2.  Also, stop searching at index START + STOP.  */
-static regoff_t re_search_2 (struct re_pattern_buffer *__buffer,
+BOS_SHARED regoff_t re_search_2 (struct re_pattern_buffer *__buffer,
 			     const char *__string1, regoff_t __length1,
 			     const char *__string2, regoff_t __length2,
 			     regoff_t __start, regoff_t __range,
@@ -655,14 +662,14 @@ static regoff_t re_search_2 (struct re_pattern_buffer *__buffer,
 
 /* Like 're_search', but return how many characters in STRING the regexp
    in BUFFER matched, starting at position START.  */
-static regoff_t re_match (struct re_pattern_buffer *__buffer,
+BOS_SHARED regoff_t re_match (struct re_pattern_buffer *__buffer,
 			  const char *__String, regoff_t __length,
 			  regoff_t __start, struct re_registers *__regs)
     _Attr_access_ ((__read_only__, 2, 3));
 
 
 /* Relates to 're_match' as 're_search_2' relates to 're_search'.  */
-static regoff_t re_match_2 (struct re_pattern_buffer *__buffer,
+BOS_SHARED regoff_t re_match_2 (struct re_pattern_buffer *__buffer,
 			    const char *__string1, regoff_t __length1,
 			    const char *__string2, regoff_t __length2,
 			    regoff_t __start, struct re_registers *__regs,
@@ -683,7 +690,7 @@ static regoff_t re_match_2 (struct re_pattern_buffer *__buffer,
    Unless this function is called, the first search or match using
    BUFFER will allocate its own register data, without
    freeing the old data.  */
-static void re_set_registers (struct re_pattern_buffer *__buffer,
+BOS_SHARED void re_set_registers (struct re_pattern_buffer *__buffer,
 			      struct re_registers *__regs,
 			      __re_size_t __num_regs,
 			      regoff_t *__starts, regoff_t *__ends);
@@ -691,8 +698,8 @@ static void re_set_registers (struct re_pattern_buffer *__buffer,
 
 #if defined _REGEX_RE_COMP || (defined _LIBC && defined __USE_MISC)
 /* 4.2 bsd compatibility.  */
-static char *re_comp (const char *);
-static int re_exec (const char *);
+BOS_SHARED char *re_comp (const char *);
+BOS_SHARED int re_exec (const char *);
 #endif
 
 /* For plain 'restrict', use glibc's __restrict if defined.
@@ -731,21 +738,21 @@ static int re_exec (const char *);
 #endif
 
 /* POSIX compatibility.  */
-static int regcomp (regex_t *_Restrict_ __preg,
+BOS_SHARED int regcomp (regex_t *_Restrict_ __preg,
 		    const char *_Restrict_ __pattern,
 		    int __cflags);
 
-static int regexec (const regex_t *_Restrict_ __preg,
+BOS_SHARED int regexec (const regex_t *_Restrict_ __preg,
 		    const char *_Restrict_ __String, size_t __nmatch,
 		    regmatch_t __pmatch[_Restrict_arr_
 					_REGEX_NELTS (__nmatch)],
 		    int __eflags);
 
-static size_t regerror (int __errcode, const regex_t *_Restrict_ __preg,
+BOS_SHARED size_t regerror (int __errcode, const regex_t *_Restrict_ __preg,
 			char *_Restrict_ __errbuf, size_t __errbuf_size)
     _Attr_access_ ((__write_only__, 3, 4));
 
-static void regfree (regex_t *__preg);
+BOS_SHARED void regfree (regex_t *__preg);
 
 #if defined __GNUC__ && 4 < __GNUC__ + (6 <= __GNUC_MINOR__)
 # pragma GCC diagnostic pop
@@ -757,6 +764,7 @@ static void regfree (regex_t *__preg);
 
 #endif /* regex.h */
 
+#ifdef BOS_BODIES
 /* Upstream lib/regex_internal.h */
 /* Extended regular expression matching and search library.
    Copyright (C) 2002-2022 Free Software Foundation, Inc.
@@ -3536,7 +3544,7 @@ weak_alias (__re_compile_pattern, re_compile_pattern)
    syntax, so it can be changed between regex compilations.  */
 /* This has no initializer because initialized variables in Emacs
    become read-only after dumping.  */
-static reg_syntax_t re_syntax_options;
+BOS_STATE reg_syntax_t re_syntax_options;
 
 
 /* Specify the precise syntax of regexps for compilation.  This provides
@@ -4983,14 +4991,11 @@ calc_eclosure_iter (re_node_set *new_set, re_dfa_t *dfa, Idx node, bool root)
   if (dfa->nodes[node].constraint
       && dfa->edests[node].nelem
       && (!dfa->nodes[dfa->edests[node].elems[0]].duplicated
-#ifdef BASHOS_REGEX_REPEAT_ANCHORS
           /* Interval expansion also marks its copies as duplicated.
              They still need the constraint from this anchor. */
-          || (BASHOS_REGEX_REPEAT_ANCHORS
+          || ((dfa->syntax & RE_BASHOS_REPEAT_ANCHORS)
               && ((dfa->nodes[dfa->edests[node].elems[0]].constraint
-                   & dfa->nodes[node].constraint) != dfa->nodes[node].constraint))
-#endif
-          ))
+                   & dfa->nodes[node].constraint) != dfa->nodes[node].constraint))))
     {
       err = duplicate_node_closure (dfa, node, node, node,
 				    dfa->nodes[node].constraint);
@@ -5997,12 +6002,11 @@ build_range_exp (bitset_t sbcset, re_charset_t *mbcset, Idx *range_alloc,
     end_wc = ((end_elem->type == SB_CHAR || end_elem->type == COLL_SYM)
 	      ? parse_byte (end_ch, dfa) : end_elem->opr.wch);
 
-#ifndef BASHOS_REGEX_WIDE_RANGES
   /* Bash-OS: the only locales are C, POSIX and C.UTF-8. They have no
      collation table, and there glibc takes no multibyte range endpoint. */
-  if (start_elem->type == MB_CHAR || end_elem->type == MB_CHAR)
+  if (!(syntax & RE_BASHOS_WIDE_RANGES)
+      && (start_elem->type == MB_CHAR || end_elem->type == MB_CHAR))
     return REG_ECOLLATE;
-#endif
   if (start_wc == WEOF || end_wc == WEOF)
     return REG_ECOLLATE;
   else if (__glibc_unlikely ((syntax & RE_NO_EMPTY_RANGES)
@@ -11329,6 +11333,7 @@ sift_ctx_init (re_sift_context_t *sctx, re_dfastate_t **sifted_sts,
   sctx->last_str_idx = last_str_idx;
   re_node_set_init_empty (&sctx->limits);
 }
+#endif
 
 /* Bash supplies its own TYPE_SIGNED after including this private engine. */
 #undef TYPE_SIGNED

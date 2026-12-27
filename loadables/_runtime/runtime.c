@@ -21,4 +21,6 @@
 #include "text-table.h"
 #include "utility-signal.h"
 #include "uuid-text.h"
+/* Last: it gives regcomp and others new names. */
+#include "sed-regex.h"
 #endif

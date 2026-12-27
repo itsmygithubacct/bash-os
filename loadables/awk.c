@@ -86,10 +86,9 @@
 #include <errno.h>
 #include <limits.h>
 /* Records may hold NUL bytes, so matching needs REG_STARTEND and GNU syntax
-   bits: use sed's private copy of the GNU regex engine. glibc has both, but
-   refuses ranges such as [à-ü] in C.UTF-8, which gawk, with an engine of its
-   own, takes. */
-#define BASHOS_REGEX_WIDE_RANGES 1
+   bits: use the GNU regex engine of sed. glibc has both, but refuses ranges
+   such as [à-ü] in C.UTF-8, which gawk, with an engine of its own, takes:
+   RE_BASHOS_WIDE_RANGES. */
 #include "sed-regex.h"
 #include <math.h>
 #include <ctype.h>
@@ -519,7 +518,7 @@ bawk_regcomp_raw (regex_t *re, const char *pat, size_t len)
     re->fastmap = malloc (256);
     if (!re->fastmap) return "out of memory";
     /* gawk takes a * with nothing before it for an ordinary character. */
-    reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED | RE_BACKSLASH_ESCAPE_IN_LISTS)
+    reg_syntax_t saved = re_set_syntax ((RE_SYNTAX_POSIX_EXTENDED | RE_BACKSLASH_ESCAPE_IN_LISTS | RE_BASHOS_WIDE_RANGES)
                                         & ~(RE_DOT_NOT_NULL | RE_CONTEXT_INDEP_OPS | RE_CONTEXT_INVALID_OPS));
     const char *error = re_compile_pattern (pat, len, re);
     re_set_syntax (saved);

@@ -48,10 +48,9 @@
 #include <ctype.h>
 #include <wchar.h>
 #include <wctype.h>
-/* The private GNU engine supports counted records and keeps anchor
-   constraints on copies of repeated groups. */
+/* The GNU engine of sed supports counted records and keeps anchor constraints
+   on copies of repeated groups: RE_BASHOS_REPEAT_ANCHORS. */
 static int bg_repeat_anchors = 1;
-#define BASHOS_REGEX_REPEAT_ANCHORS bg_repeat_anchors
 #include "sed-regex.h"
 #include <fnmatch.h>
 #include <dirent.h>
@@ -2472,14 +2471,12 @@ bg_regcomp (regex_t *re, const char *pat, int flags)
     if (flags & REG_NEWLINE) syntax = (syntax & ~RE_DOT_NEWLINE) | RE_HAT_LISTS_NOT_NEWLINE;
     if (flags & REG_ICASE) syntax |= RE_ICASE;
     if (flags & REG_NOSUB) syntax |= RE_NO_SUB;
+    if (bg_repeat_anchors && bg_repeats_anchor (pat)) syntax |= RE_BASHOS_REPEAT_ANCHORS;
     memset (re, 0, sizeof *re);
     re->fastmap = malloc (256);
     if (!re->fastmap) return "memory exhausted";
     reg_syntax_t saved = re_set_syntax (syntax);
-    int check_anchors = bg_repeat_anchors;
-    bg_repeat_anchors = check_anchors && bg_repeats_anchor (pat);
     const char *error = re_compile_pattern (pat, strlen (pat), re);
-    bg_repeat_anchors = check_anchors;
     re_set_syntax (saved);
     if (error) { regfree (re); return error; }
     re->newline_anchor = !!(flags & REG_NEWLINE);
