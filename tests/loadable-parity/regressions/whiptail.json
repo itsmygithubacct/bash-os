@@ -1,0 +1,217 @@
+{
+  "version": 1,
+  "loadable": "whiptail",
+  "reference": "Debian 13 whiptail in the reference container.",
+  "coverage": [
+    "Version and output channels, option validation and terminal diagnostics."
+  ],
+  "exclusions": [
+    "Screen contents and key sequences require a PTY."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Check version behavior against Debian.",
+      "script": "whiptail --version",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 0,
+      "stdout": "whiptail (newt): 0.52.25\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "short-version",
+      "kind": "contract",
+      "purpose": "Check short version behavior against Debian.",
+      "script": "whiptail -v",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 0,
+      "stdout": "whiptail (newt): 0.52.25\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "upper-version",
+      "kind": "contract",
+      "purpose": "Check upper version behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail -V",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "-V: unknown option\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "print-version",
+      "kind": "contract",
+      "purpose": "Check print version behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --print-version",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "--print-version: unknown option\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stdout",
+      "kind": "contract",
+      "purpose": "Check stdout behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --stdout --version",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "--stdout: unknown option\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown",
+      "kind": "contract",
+      "purpose": "Check unknown behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --unknown",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "--unknown: unknown option\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "incomplete",
+      "kind": "contract",
+      "purpose": "Check incomplete behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --title",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "--title: missing argument\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "numeric",
+      "kind": "contract",
+      "purpose": "Check numeric behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --output-fd bad",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "bad: invalid numeric value\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "labels",
+      "kind": "contract",
+      "purpose": "Check labels behavior against Debian.",
+      "script": "whiptail --yes-button Go --no-button Stop --title=Header --version",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 0,
+      "stdout": "whiptail (newt): 0.52.25\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-term",
+      "kind": "contract",
+      "purpose": "Check no term behavior against Debian.",
+      "script": "exec 2>&1\nunset TERM\nwhiptail --msgbox text 8 40",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "TERM environment variable needs set.\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "dumb",
+      "kind": "contract",
+      "purpose": "Check dumb behavior against Debian.",
+      "script": "exec 2>&1\nTERM=dumb whiptail --yesno text 8 40",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "Your terminal lacks the ability to clear the screen or position the cursor.\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "negative",
+      "kind": "contract",
+      "purpose": "Check negative behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --msgbox text -1 -1",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 1,
+      "stdout": "-1: unknown option\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-file",
+      "kind": "contract",
+      "purpose": "Check missing file behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --textbox /srv/fixture/missing 8 40",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 255,
+      "stdout": "/srv/fixture/missing: No such file or directory\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "nonexistent-fd",
+      "kind": "contract",
+      "purpose": "Check nonexistent fd behavior against Debian.",
+      "script": "exec 2>&1\nwhiptail --output-fd 99 --msgbox hi 8 40",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 255,
+      "stdout": "Cannot open output-fd\n: Bad file descriptor\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-operands",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(whiptail 2>&1 >/dev/null); then rc=0; else rc=$?; fi\n[[ $result == *--msgbox* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 0,
+      "stdout": "help 255\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "long-help",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(whiptail --help); then rc=0; else rc=$?; fi\n[[ $result == *--msgbox* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "short-help",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(whiptail -h); then rc=0; else rc=$?; fi\n[[ $result == *--msgbox* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "whiptail"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    }
+  ]
+}
