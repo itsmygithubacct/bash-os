@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "loadable": "strace",
+  "reference": "Debian 13 strace 6.13 in the reference container",
+  "coverage": [
+    "Option parsing, diagnostics and status without ptrace"
+  ],
+  "exclusions": [
+    "Native tracing requires the container and executable fixtures"
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "purpose": "No operands and missing option values",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace ; echo $?\nstrace -Q; echo $?\nstrace --bogus; echo $?\nstrace -o; echo $?\nstrace --trace; echo $?\n",
+      "stdout": "strace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: invalid option -- 'Q'\nTry 'strace -h' for more information.\n1\nstrace: unrecognized option '--bogus'\nTry 'strace -h' for more information.\n1\nstrace: option requires an argument -- 'o'\nTry 'strace -h' for more information.\n1\nstrace: option '--trace' requires an argument\nTry 'strace -h' for more information.\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "bounds",
+      "purpose": "Numeric and symbolic option validation",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -s -1; echo $?\nstrace -a x; echo $?\nstrace -I 6; echo $?\nstrace -X no; echo $?\nstrace -U bad; echo $?\nstrace -S bad; echo $?\nstrace --syscall-limit=0; echo $?\nstrace -p xyz; echo $?\n",
+      "stdout": "strace: invalid -s argument: '-1'\nTry 'strace -h' for more information.\n1\nstrace: invalid -a argument: 'x'\nTry 'strace -h' for more information.\n1\nstrace: invalid -I argument: '6'\nTry 'strace -h' for more information.\n1\nstrace: invalid -X argument: 'no'\nTry 'strace -h' for more information.\n1\nstrace: unknown column name: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid sortby: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --syscall-limit argument: '0'\nTry 'strace -h' for more information.\n1\nstrace: Invalid process id: 'xyz'\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "qualifiers",
+      "purpose": "Validate syscall sets, signals, classes and status",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -e trace=badcall; echo $?\nstrace -e trace=read,badcall,close; echo $?\nstrace -e trace=%bad; echo $?\nstrace --trace=99999; echo $?\nstrace -e signal=BAD; echo $?\nstrace --status=bad; echo $?\nstrace -e trace=; echo $?\nstrace -e trace=?unknown; echo $?\n",
+      "stdout": "strace: invalid system call 'badcall'\n1\nstrace: invalid system call 'badcall'\n1\nstrace: invalid system call '%bad'\n1\nstrace: invalid system call '99999'\n1\nstrace: invalid signal 'BAD'\n1\nstrace: invalid status 'bad'\n1\nstrace: invalid system call ''\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "inject",
+      "purpose": "Fault and injection grammar",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -e inject=write:bad; echo $?\nstrace -e fault=read:when=0; echo $?\nstrace --inject=write:error=BAD; echo $?\nstrace --fault=badcall; echo $?\n",
+      "stdout": "strace: invalid inject argument 'write:bad'\n1\nstrace: invalid fault argument 'read:when=0'\n1\nstrace: invalid inject argument 'write:error=BAD'\n1\nstrace: invalid system call 'badcall'\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "conflicts",
+      "purpose": "Incompatible options and executable resolution",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -cC; echo $?\nstrace -ff -c missing; echo $?\nstrace -w missing; echo $?\nstrace -b bad; echo $?\nstrace /srv/fixture/no-such-program; echo $?\nstrace missing-command; echo $?\n",
+      "stdout": "strace: -c/--summary-only and -C/--summary are mutually exclusive\nTry 'strace -h' for more information.\n1\nstrace: (-c/--summary-only or -C/--summary) and -ff/--output-separately are mutually exclusive\nTry 'strace -h' for more information.\n1\nstrace: -w/--summary-wall-clock must be given with (-c/--summary-only or -C/--summary)\nTry 'strace -h' for more information.\n1\nstrace: Syscall 'bad' for -b isn't supported\n1\nstrace: Cannot stat '/srv/fixture/no-such-program': No such file or directory\n1\nstrace: Cannot find executable 'missing-command'\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "more-options",
+      "purpose": "Descriptor sets and long option values",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace --trace-fds=-1; echo $?\nstrace --trace-fds=1-3; echo $?\nstrace -e read=bad; echo $?\nstrace -e write=1,bad; echo $?\nstrace --decode-fds=bad; echo $?\nstrace --decode-pids=bad; echo $?\nstrace --quiet=bad; echo $?\nstrace --strings-in-hex=bad; echo $?\nstrace --syscall-times=bad; echo $?\nstrace --relative-timestamps=bad; echo $?\nstrace --absolute-timestamps=bad; echo $?\nstrace --stack-trace=bad; echo $?\nstrace -s 1073741824; echo $?\nstrace -U calls missing; echo $?\n",
+      "stdout": "strace: invalid descriptor '-1'\n1\nstrace: invalid descriptor '1-3'\n1\nstrace: invalid descriptor 'bad'\n1\nstrace: invalid descriptor 'bad'\n1\nstrace: invalid decode-fds 'bad'\n1\nstrace: invalid decode-pids 'bad'\n1\nstrace: invalid quiet 'bad'\n1\nstrace: invalid --strings-in-hex argument: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --syscall-times argument: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --relative-timestamps argument: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --absolute-timestamps argument: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --stack-trace argument: 'bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid -s argument: '1073741824'\nTry 'strace -h' for more information.\n1\nstrace: -U/--summary-columns must be given with (-c/--summary-only or -C/--summary)\nTry 'strace -h' for more information.\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "classes",
+      "purpose": "Accept portable classes, regular expressions and option combinations before checking for a program",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -e trace=%file,%desc,%process,%memory,%network,%ipc,%signal,%clock,%creds,%pure; echo $?\nstrace --trace=%%stat,%%statfs; echo $?\nstrace -e trace=/^read -e signal=!SIGINT; echo $?\nstrace -ff -qq -ttt -T -r -xx -yy -X verbose -n -a 30 -s 40; echo $?\nstrace --summary-only -w -S calls -U calls,errors,name; echo $?\nstrace --inject=write:error=EIO:when=2+3; echo $?\nstrace --fault=read:when=1..4+2; echo $?\nstrace -E TRACE_VAR=example -D -I waiting -f --seccomp-bpf; echo $?\n",
+      "stdout": "strace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "metadata",
+      "purpose": "Help and version use standard output",
+      "kind": "contract",
+      "script": "strace -V | head -n 1\nfor opt in -h --help; do text=$(strace \"$opt\") || exit 1; [[ $text == Usage:* && $text == *--trace* && $text == *--summary* ]] || exit 2; echo help; done\n",
+      "stdout": "strace -- version 6.13\nhelp\nhelp\n",
+      "stderr": "empty",
+      "expected_status": 0
+    }
+  ]
+}

@@ -1,1723 +1,2221 @@
 /* SPDX-License-Identifier: MIT */
-/* strace.c — minimal ptrace(2) syscall tracer (ML-T4-01 / Stage missing-
- * loadables T4). Bash-os debug tool. Strace upstream is 50KLoC+; the
- * full thing is out of scope. This is a focused subset that decodes
- * the ~50 most-common Linux syscalls for x86_64/aarch64 and prints them
- * to stderr in roughly strace-compatible shape, including a bounded set
- * of common flag/mode/signal argument decoders.
- *
- * --- SCOPE / SUBSET ---
- *
- * Architecture: x86_64 and aarch64. musl-static.
- *
- * Decoded syscalls (~50; rest print as `syscall_NNN(...)`):
- *   I/O      : read, write, pread64, pwrite64, readv, writev, lseek,
- *              dup, dup2, dup3, pipe, pipe2, fcntl, ioctl
- *   File     : open, openat, close, access, faccessat, stat, fstat,
- *              lstat, newfstatat, getdents64, unlink, unlinkat
- *   Mem      : mmap, mprotect, munmap, brk
- *   Proc     : execve, exit, exit_group, wait4, getpid, getppid,
- *              clone, fork, vfork
- *   Sig      : rt_sigaction, rt_sigprocmask, kill, tgkill
- *   Misc     : arch_prctl, set_tid_address, set_robust_list, prlimit64,
- *              getuid, geteuid, getgid, getegid
- *
- * Output shape per call (stderr):
- *   syscallname(decoded-args) = return-value
- *
- * --- VERBS ---
- *
- *   strace [-f] [-T] [--summary|-c] [-o FILE] [-e trace=LIST] -- COMMAND [ARG...]
- *       Fork+exec COMMAND. Trace it; print one line per syscall to
- *       stderr (or -o FILE). LIST is a comma-separated set of syscall
- *       names or numbers to print. -f enables PTRACE_O_TRACEFORK |
- *       TRACEVFORK | TRACECLONE so children are followed.
- *
- *   strace [-f] [-T] [--summary|-c] [-o FILE] [-e trace=LIST] -p PID
- *       Attach to an existing PID, trace until it exits or the trace is
- *       interrupted, then detach on tracer-side failure paths.
- *
- *   strace --version
- *       Print the subset signature.
- *
- *   strace --help
- *       Brief help.
- *
- * --- LIMITS ---
- *
- * - Strings are decoded by PTRACE_PEEKDATA word reads up to a fixed
- *   80-byte cap then "..." truncated. Embedded NULs terminate the
- *   string. No quoting of unprintable bytes beyond `\n \t \r`.
- * - argv[] / envp[] for execve are not enumerated; only the path is
- *   decoded. This matches what the acceptance test asserts.
- * - openat-family dirfd args decode AT_FDCWD; other dirfd values print
- *   numerically.
- * - struct stat / struct timespec / sockaddr decoders are NOT
- *   implemented; pointer args show as 0xADDR.
- * - Signals delivered to the tracee mid-syscall are forwarded with
- *   `--- SIG... ---` shape, but signo decoding is symbolic for the
- *   common ones only (SIGINT/SIGTERM/SIGSEGV/SIGCHLD).
- * - `-p PID` enumerates `/proc/PID/task` on Linux and attaches already-existing
- *   threads present at attach time. Threads created after attach require `-f`.
- *
- * --- LICENSE ---
- * MIT — same boilerplate shape as other project-local loadables.
- */
-
+/* Native Linux syscall tracer. The tracer, its options and its wait queue
+   live in a private process. Only tracees share the output stream. */
 #include <config.h>
-#if defined (HAVE_UNISTD_H)
-#  include <unistd.h>
-#endif
-
-#include <stdio.h>
-#include <stdlib.h>
-#include <stdarg.h>
-#include <string.h>
-#include <errno.h>
+#include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
-#include <signal.h>
-#include <sys/ptrace.h>
-#include <sys/wait.h>
-#include <sys/user.h>
-#include <sys/types.h>
-#include <sys/syscall.h>
-#include <sys/uio.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <inttypes.h>
 #include <time.h>
+#include <poll.h>
+#include <sys/epoll.h>
+#include <sched.h>
+#include <regex.h>
+
+#include <pwd.h>
+#include <grp.h>
 #include <elf.h>
-
+#include <sys/ptrace.h>
+#include <sys/user.h>
+#include <sys/uio.h>
+#include <sys/stat.h>
+#include <sys/sysmacros.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/utsname.h>
+#include <sys/ioctl.h>
+#include <sys/un.h>
+#include <arpa/inet.h>
 #include "loadables.h"
-#include "child-wait.h"
+#include "run-apart.h"
+#include "gnu-longopt.h"
+static WORD_LIST *arguments;
+#include "signal-names.h"
+#include "elf-read.h"
+#include "bashcred_privdrop.h"
 
-#define BASHSTRACE_VERSION "0.6 (x86_64/aarch64 ~50-syscall subset, common flag decoders, attach threads)"
+typedef unsigned long Word;
+typedef unsigned char Set[512];
+typedef struct { const char *name, *fmt; } Call;
+static Call calls[512];
 
-/* PTRACE_O_TRACESYSGOOD distinguishes syscall-stops (signo == SIGTRAP|0x80)
- * from real SIGTRAP. Without it we'd have to disambiguate by inspecting
- * the syscall register, which is racier on enter-vs-exit transitions. */
-#ifndef PTRACE_O_TRACESYSGOOD
-# define PTRACE_O_TRACESYSGOOD 0x00000001
-#endif
-#ifndef PTRACE_O_TRACEFORK
-# define PTRACE_O_TRACEFORK 0x00000002
-#endif
-#ifndef PTRACE_O_TRACEVFORK
-# define PTRACE_O_TRACEVFORK 0x00000004
-#endif
-#ifndef PTRACE_O_TRACECLONE
-# define PTRACE_O_TRACECLONE 0x00000008
-#endif
-#ifndef PTRACE_O_TRACEEXEC
-# define PTRACE_O_TRACEEXEC 0x00000010
-#endif
-#ifndef PTRACE_O_TRACEEXIT
-# define PTRACE_O_TRACEEXIT 0x00000040
-#endif
-
-#ifndef NT_PRSTATUS
-# define NT_PRSTATUS 1
-#endif
-
-/* Architecture syscall-register adapters normalize the active task into this
- * neutral shape before filtering/printing. */
-struct bs_syscall_regs {
-    long nr;
-    unsigned long args[6];
-    long ret;
-};
-
-#if defined(__aarch64__)
-/* musl exposes the kernel regset through ptrace GETREGSET on aarch64, but not
- * every build environment provides a convenient user_pt_regs declaration. */
-struct bs_aarch64_user_pt_regs {
-    unsigned long long regs[31];
-    unsigned long long sp;
-    unsigned long long pc;
-    unsigned long long pstate;
-};
-#endif
-
-/* --- syscall-name table (sparse; gaps print as "syscall_NNN") --------- */
-
-struct bs_sc_def {
-    int nr;
-    const char *name;
-    /* argmask: per-arg decoder; lowest 4 bits per arg, six args max.
-     * 0=hex/long, 1=string (pointer), 2=fd, 3=int, 4=oflags, 5=ptr,
-     * 6=dirfd (AT_FDCWD aware), 7=lseek whence, 8=file mode,
-     * 9=access mask, 10=mmap prot, 11=mmap flags, 12=signal,
-     * 13=rt_sigprocmask how, 14=fcntl cmd, 15=misc flags.
-     * We pack 6 nybbles into a uint32; arg N is at bits (N*4..N*4+3). */
-    unsigned int argmask;
-    int nargs;
-};
-
-enum {
-    BS_LONG  = 0,
-    BS_STR   = 1,
-    BS_FD    = 2,
-    BS_INT   = 3,
-    BS_OFLG  = 4,
-    BS_PTR   = 5,
-    BS_DIRFD = 6,
-    BS_SEEK  = 7,
-    BS_MODE  = 8,
-    BS_ACCESS = 9,
-    BS_PROT  = 10,
-    BS_MMAPF = 11,
-    BS_SIG   = 12,
-    BS_SIGHOW = 13,
-    BS_FCNTL = 14,
-    BS_FLAGS = 15,
-};
-
-/* Pack up to six arg-kind nybbles into one unsigned int. Function-style
- * macros only — these have to evaluate at file scope as part of the
- * `bs_sc_table` initializer, so a real function call would not work. */
-#define M1(a)               ((unsigned)(a))
-#define M2(a,b)             ((unsigned)(a) | ((unsigned)(b) << 4))
-#define M3(a,b,c)           (M2(a,b) | ((unsigned)(c) << 8))
-#define M4(a,b,c,d)         (M3(a,b,c) | ((unsigned)(d) << 12))
-#define M5(a,b,c,d,e)       (M4(a,b,c,d) | ((unsigned)(e) << 16))
-#define M6(a,b,c,d,e,f)     (M5(a,b,c,d,e) | ((unsigned)(f) << 20))
-
-/* x86_64 syscall numbers per arch/x86/entry/syscalls/syscall_64.tbl.
- * argmask MN packs N kind-nybbles; nargs is the natural-language count
- * for printing (which may exceed the decoded args). */
-static const struct bs_sc_def bs_sc_table_x86_64[] = {
-    {   0, "read",            M3(BS_FD, BS_PTR, BS_LONG),               3 },
-    {   1, "write",           M3(BS_FD, BS_STR, BS_LONG),               3 },
-    {   2, "open",            M3(BS_STR, BS_OFLG, BS_INT),              3 },
-    {   3, "close",           M1(BS_FD),                                1 },
-    {   4, "stat",            M2(BS_STR, BS_PTR),                       2 },
-    {   5, "fstat",           M2(BS_FD, BS_PTR),                        2 },
-    {   6, "lstat",           M2(BS_STR, BS_PTR),                       2 },
-    {   8, "lseek",           M3(BS_FD, BS_LONG, BS_SEEK),              3 },
-    {   9, "mmap",            M6(BS_PTR, BS_LONG, BS_PROT, BS_MMAPF, BS_FD, BS_LONG), 6 },
-    {  10, "mprotect",        M3(BS_PTR, BS_LONG, BS_PROT),             3 },
-    {  11, "munmap",          M2(BS_PTR, BS_LONG),                      2 },
-    {  12, "brk",             M1(BS_PTR),                               1 },
-    {  13, "rt_sigaction",    M3(BS_SIG, BS_PTR, BS_PTR),               4 },
-    {  14, "rt_sigprocmask",  M3(BS_SIGHOW, BS_PTR, BS_PTR),            4 },
-    {  16, "ioctl",           M3(BS_FD, BS_LONG, BS_LONG),              3 },
-    {  17, "pread64",         M3(BS_FD, BS_PTR, BS_LONG),               4 },
-    {  18, "pwrite64",        M3(BS_FD, BS_PTR, BS_LONG),               4 },
-    {  19, "readv",           M3(BS_FD, BS_PTR, BS_INT),                3 },
-    {  20, "writev",          M3(BS_FD, BS_PTR, BS_INT),                3 },
-    {  21, "access",          M2(BS_STR, BS_ACCESS),                    2 },
-    {  22, "pipe",            M1(BS_PTR),                               1 },
-    {  32, "dup",             M1(BS_FD),                                1 },
-    {  33, "dup2",            M2(BS_FD, BS_FD),                         2 },
-    {  39, "getpid",          0,                                        0 },
-    {  56, "clone",           M3(BS_LONG, BS_PTR, BS_PTR),              5 },
-    {  57, "fork",            0,                                        0 },
-    {  58, "vfork",           0,                                        0 },
-    {  59, "execve",          M2(BS_STR, BS_PTR),                       3 },
-    {  60, "exit",            M1(BS_INT),                               1 },
-    {  61, "wait4",           M3(BS_INT, BS_PTR, BS_INT),               4 },
-    {  62, "kill",            M2(BS_INT, BS_SIG),                       2 },
-    {  72, "fcntl",           M2(BS_FD, BS_FCNTL),                      3 },
-    { 102, "getuid",          0,                                        0 },
-    { 104, "getgid",          0,                                        0 },
-    { 107, "geteuid",         0,                                        0 },
-    { 108, "getegid",         0,                                        0 },
-    { 110, "getppid",         0,                                        0 },
-    { 158, "arch_prctl",      M2(BS_INT, BS_PTR),                       2 },
-    { 200, "tgkill",          M3(BS_INT, BS_INT, BS_SIG),               3 },
-    { 217, "getdents64",      M3(BS_FD, BS_PTR, BS_LONG),               3 },
-    { 218, "set_tid_address", M1(BS_PTR),                               1 },
-    { 231, "exit_group",      M1(BS_INT),                               1 },
-    { 257, "openat",          M4(BS_DIRFD, BS_STR, BS_OFLG, BS_MODE),   4 },
-    { 262, "newfstatat",      M4(BS_DIRFD, BS_STR, BS_PTR, BS_FLAGS),   4 },
-    { 263, "unlinkat",        M3(BS_DIRFD, BS_STR, BS_FLAGS),           3 },
-    { 269, "faccessat",       M3(BS_DIRFD, BS_STR, BS_ACCESS),          3 },
-    { 273, "set_robust_list", M2(BS_PTR, BS_LONG),                      2 },
-    { 293, "pipe2",           M2(BS_PTR, BS_INT),                       2 },
-    { 302, "prlimit64",       M4(BS_INT, BS_INT, BS_PTR, BS_PTR),       4 },
-    { 318, "getrandom",       M3(BS_PTR, BS_LONG, BS_FLAGS),            3 },
-    {  -1, NULL,              0,                                        0 }
-};
-
-/* aarch64 syscall numbers per include/uapi/asm-generic/unistd.h. The arm64
- * table intentionally omits x86_64-only legacy names such as open/stat/lstat,
- * fork/vfork, dup2, pipe, and arch_prctl. */
-static const struct bs_sc_def bs_sc_table_aarch64[] = {
-    {  23, "dup",             M1(BS_FD),                                1 },
-    {  24, "dup3",            M3(BS_FD, BS_FD, BS_INT),                 3 },
-    {  25, "fcntl",           M2(BS_FD, BS_FCNTL),                      3 },
-    {  29, "ioctl",           M3(BS_FD, BS_LONG, BS_LONG),              3 },
-    {  34, "mkdirat",         M3(BS_DIRFD, BS_STR, BS_MODE),            3 },
-    {  35, "unlinkat",        M3(BS_DIRFD, BS_STR, BS_FLAGS),           3 },
-    {  37, "linkat",          M4(BS_DIRFD, BS_STR, BS_DIRFD, BS_STR),   5 },
-    {  38, "renameat",        M4(BS_DIRFD, BS_STR, BS_DIRFD, BS_STR),   4 },
-    {  47, "faccessat",       M3(BS_DIRFD, BS_STR, BS_ACCESS),          3 },
-    {  56, "openat",          M4(BS_DIRFD, BS_STR, BS_OFLG, BS_MODE),   4 },
-    {  57, "close",           M1(BS_FD),                                1 },
-    {  59, "pipe2",           M2(BS_PTR, BS_INT),                       2 },
-    {  62, "lseek",           M3(BS_FD, BS_LONG, BS_SEEK),              3 },
-    {  63, "read",            M3(BS_FD, BS_PTR, BS_LONG),               3 },
-    {  64, "write",           M3(BS_FD, BS_STR, BS_LONG),               3 },
-    {  65, "readv",           M3(BS_FD, BS_PTR, BS_INT),                3 },
-    {  66, "writev",          M3(BS_FD, BS_PTR, BS_INT),                3 },
-    {  67, "pread64",         M3(BS_FD, BS_PTR, BS_LONG),               4 },
-    {  68, "pwrite64",        M3(BS_FD, BS_PTR, BS_LONG),               4 },
-    {  78, "readlinkat",      M4(BS_DIRFD, BS_STR, BS_PTR, BS_LONG),    4 },
-    {  79, "newfstatat",      M4(BS_DIRFD, BS_STR, BS_PTR, BS_INT),     4 },
-    {  80, "fstat",           M2(BS_FD, BS_PTR),                        2 },
-    {  93, "exit",            M1(BS_INT),                               1 },
-    {  94, "exit_group",      M1(BS_INT),                               1 },
-    { 113, "clock_gettime",   M2(BS_INT, BS_PTR),                       2 },
-    { 130, "tgkill",          M3(BS_INT, BS_INT, BS_SIG),               3 },
-    { 131, "tkill",           M2(BS_INT, BS_SIG),                       2 },
-    { 134, "rt_sigaction",    M3(BS_SIG, BS_PTR, BS_PTR),               4 },
-    { 135, "rt_sigprocmask",  M3(BS_SIGHOW, BS_PTR, BS_PTR),            4 },
-    { 160, "uname",           M1(BS_PTR),                               1 },
-    { 169, "gettimeofday",    M2(BS_PTR, BS_PTR),                       2 },
-    { 172, "getpid",          0,                                        0 },
-    { 173, "getppid",         0,                                        0 },
-    { 174, "getuid",          0,                                        0 },
-    { 175, "geteuid",         0,                                        0 },
-    { 176, "getgid",          0,                                        0 },
-    { 177, "getegid",         0,                                        0 },
-    { 178, "gettid",          0,                                        0 },
-    { 214, "brk",             M1(BS_PTR),                               1 },
-    { 215, "munmap",          M2(BS_PTR, BS_LONG),                      2 },
-    { 220, "clone",           M3(BS_LONG, BS_PTR, BS_PTR),              5 },
-    { 221, "execve",          M2(BS_STR, BS_PTR),                       3 },
-    { 222, "mmap",            M6(BS_PTR, BS_LONG, BS_PROT, BS_MMAPF, BS_FD, BS_LONG), 6 },
-    { 226, "mprotect",        M3(BS_PTR, BS_LONG, BS_PROT),             3 },
-    { 233, "madvise",         M3(BS_PTR, BS_LONG, BS_FLAGS),            3 },
-    { 260, "wait4",           M3(BS_INT, BS_PTR, BS_INT),               4 },
-    { 261, "prlimit64",       M4(BS_INT, BS_INT, BS_PTR, BS_PTR),       4 },
-    { 278, "getrandom",       M3(BS_PTR, BS_LONG, BS_FLAGS),            3 },
-    { 293, "rseq",            M4(BS_PTR, BS_LONG, BS_FLAGS, BS_LONG),   4 },
-    {  -1, NULL,              0,                                        0 }
-};
-
-static const struct bs_sc_def *
-bs_active_sc_table(void)
+static void
+init_calls(void)
 {
-#if defined(__aarch64__)
-    return bs_sc_table_aarch64;
+#ifdef __aarch64__
+#define SC(x,a,n,f) if (a >= 0) calls[a] = (Call){#n,f};
 #else
-    return bs_sc_table_x86_64;
+#define SC(x,a,n,f) if (x >= 0) calls[x] = (Call){#n,f};
 #endif
+#include "strace-calls.h"
+#undef SC
 }
 
-static const struct bs_sc_def *
-bs_lookup(int nr)
-{
-    const struct bs_sc_def *table = bs_active_sc_table();
-    for (int i = 0; table[i].name; i++)
-        if (table[i].nr == nr) return &table[i];
-    return NULL;
-}
+#define EN(name) { #name, name }
+static const struct { const char *name; int number; } en_table[] = {
+    EN (EPERM), EN (ENOENT), EN (ESRCH), EN (EINTR), EN (EIO), EN (ENXIO), EN (E2BIG), EN (ENOEXEC), EN (EBADF), EN (ECHILD),
+    EN (EAGAIN), EN (ENOMEM), EN (EACCES), EN (EFAULT), EN (ENOTBLK), EN (EBUSY), EN (EEXIST), EN (EXDEV), EN (ENODEV),
+    EN (ENOTDIR), EN (EISDIR), EN (EINVAL), EN (ENFILE), EN (EMFILE), EN (ENOTTY), EN (ETXTBSY), EN (EFBIG), EN (ENOSPC),
+    EN (ESPIPE), EN (EROFS), EN (EMLINK), EN (EPIPE), EN (EDOM), EN (ERANGE), EN (EDEADLK), EN (ENAMETOOLONG), EN (ENOLCK),
+    EN (ENOSYS), EN (ENOTEMPTY), EN (ELOOP), EN (EWOULDBLOCK), EN (ENOMSG), EN (EIDRM), EN (ECHRNG), EN (EL2NSYNC),
+    EN (EL3HLT), EN (EL3RST), EN (ELNRNG), EN (EUNATCH), EN (ENOCSI), EN (EL2HLT), EN (EBADE), EN (EBADR), EN (EXFULL),
+    EN (ENOANO), EN (EBADRQC), EN (EBADSLT), EN (EDEADLOCK), EN (EBFONT), EN (ENOSTR), EN (ENODATA), EN (ETIME), EN (ENOSR),
+    EN (ENONET), EN (ENOPKG), EN (EREMOTE), EN (ENOLINK), EN (EADV), EN (ESRMNT), EN (ECOMM), EN (EPROTO), EN (EMULTIHOP),
+    EN (EDOTDOT), EN (EBADMSG), EN (EOVERFLOW), EN (ENOTUNIQ), EN (EBADFD), EN (EREMCHG), EN (ELIBACC), EN (ELIBBAD),
+    EN (ELIBSCN), EN (ELIBMAX), EN (ELIBEXEC), EN (EILSEQ), EN (ERESTART), EN (ESTRPIPE), EN (EUSERS), EN (ENOTSOCK),
+    EN (EDESTADDRREQ), EN (EMSGSIZE), EN (EPROTOTYPE), EN (ENOPROTOOPT), EN (EPROTONOSUPPORT), EN (ESOCKTNOSUPPORT),
+    EN (EOPNOTSUPP), EN (EPFNOSUPPORT), EN (EAFNOSUPPORT), EN (EADDRINUSE), EN (EADDRNOTAVAIL), EN (ENETDOWN), EN (ENETUNREACH),
+    EN (ENETRESET), EN (ECONNABORTED), EN (ECONNRESET), EN (ENOBUFS), EN (EISCONN), EN (ENOTCONN), EN (ESHUTDOWN),
+    EN (ETOOMANYREFS), EN (ETIMEDOUT), EN (ECONNREFUSED), EN (EHOSTDOWN), EN (EHOSTUNREACH), EN (EALREADY), EN (EINPROGRESS),
+    EN (ESTALE), EN (EUCLEAN), EN (ENOTNAM), EN (ENAVAIL), EN (EISNAM), EN (EREMOTEIO), EN (EDQUOT), EN (ENOMEDIUM),
+    EN (EMEDIUMTYPE), EN (ECANCELED), EN (ENOKEY), EN (EKEYEXPIRED), EN (EKEYREVOKED), EN (EKEYREJECTED), EN (EOWNERDEAD),
+    EN (ENOTRECOVERABLE), EN (ERFKILL), EN (EHWPOISON), EN (ENOTSUP)
+};
+enum { EN_COUNT = sizeof en_table / sizeof *en_table };
+#undef EN
 
-static int
-bs_lookup_nr(const char *name, int *nr_out)
-{
-    if (!name || !*name) return -1;
-    if (!strncmp(name, "syscall_", 8))
-        name += 8;
-    char *end = NULL;
-    errno = 0;
-    long v = strtol(name, &end, 10);
-    if (!errno && end && *end == '\0' && v >= 0 && v < 512) {
-        *nr_out = (int)v;
-        return 0;
-    }
-    const struct bs_sc_def *table = bs_active_sc_table();
-    for (int i = 0; table[i].name; i++) {
-        if (!strcmp(table[i].name, name)) {
-            *nr_out = table[i].nr;
-            return 0;
-        }
-    }
-    return -1;
-}
+typedef struct {
+    unsigned first, last, step;
+    int replace, sig;
+    long result, before, after;
+} Injection;
 
-/* --- output sink ------------------------------------------------------ */
-/* We buffer at line granularity to keep tracer+tracee interleavings
- * readable when -f follows children. */
-static FILE *bs_out = NULL;
-static volatile sig_atomic_t bs_stop = 0;
-static volatile sig_atomic_t bs_stop_sig = 0;
+typedef struct {
+    int nr;
+    long count, errors;
+    int64_t total, min, max;
+} Stat;
 
-static void bs_emit(const char *fmt, ...)
+typedef struct Task {
+    struct Task *next;
+    pid_t pid;
+    FILE *out;
+    Word a[6], ip, sp;
+    int nr, active, show, split, injected, attached, newborn;
+    char unknown[48], *head;
+    Call call;
+    int64_t start, cpu;
+    unsigned socklen, hits[512];
+} Task;
+
+static struct {
+    Set trace, raw, abbrev, verbose, signals;
+    Injection inject[512];
+    Stat stats[512];
+    int follow, separate, append, quiet, summary, wall, sort, columns[10];
+    int align, limit, hex, style, fd, number, ip, absolute, relative, duration;
+    int status, interrupt, forcepid, kill_exit, stack, frames, seccomp, daemon;
+    int absolute_digits, relative_digits, duration_digits, custom_columns;
+    int detach, comm, debug, count, npaths, npids, nenv;
+    long maxcalls, overhead;
+    char *output, *user, *argv0, **paths, **env, *fds, *reads, *writes;
+    pid_t *pids, root;
+    FILE *out;
+    Task *tasks, *pending;
+    int64_t previous;
+} opt = { .align=40, .limit=32, .status=31, .frames=256, .maxcalls=LONG_MAX,
+          .columns={1,2,5,6,7,8} };
+
+static void __attribute__((noreturn,format(printf,2,3)))
+fail(int hint, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(bs_out, fmt, ap);
+    fputs("strace: ", stderr);
+    vfprintf(stderr, fmt, ap);
     va_end(ap);
-    fflush(bs_out);
+    fputc('\n', stderr);
+    if (hint) fputs("Try 'strace -h' for more information.\n", stderr);
+    _exit(1);
 }
 
-static void
-bs_stop_handler(int signo)
+static long
+number(const char *s)
 {
-    bs_stop = 1;
-    bs_stop_sig = signo;
-}
-
-/* --- string peek ------------------------------------------------------ */
-/* Read NUL-terminated string from tracee at `addr`, up to MAX bytes.
- * Buffer is caller-owned; result is always NUL-terminated. */
-static void
-bs_peek_string(pid_t pid, unsigned long addr, char *buf, size_t cap)
-{
-    size_t off = 0;
-    buf[0] = '\0';
-    if (addr == 0) return;
-    while (off + sizeof(long) <= cap) {
-        errno = 0;
-        long w = ptrace(PTRACE_PEEKDATA, pid, addr + off, NULL);
-        if (errno) { buf[off] = '\0'; return; }
-        memcpy(buf + off, &w, sizeof(long));
-        for (size_t i = 0; i < sizeof(long); i++) {
-            if (buf[off + i] == '\0') return;  /* hit NUL inside this word */
-        }
-        off += sizeof(long);
-    }
-    buf[cap - 1] = '\0';
-}
-
-/* Print a quoted-string representation suitable for the trace line.
- * - At most 80 bytes shown; truncated as "..." past that.
- * - \n \t \r as backslash escapes; everything else printable as-is;
- *   non-printables shown as \xNN. */
-static void
-bs_print_quoted(unsigned long addr, pid_t pid)
-{
-    if (addr == 0) { bs_emit("NULL"); return; }
-    char raw[256];
-    bs_peek_string(pid, addr, raw, sizeof(raw));
-    size_t n = strlen(raw);
-    size_t cap = n > 80 ? 80 : n;
-    fputc('"', bs_out);
-    for (size_t i = 0; i < cap; i++) {
-        unsigned char c = (unsigned char)raw[i];
-        switch (c) {
-            case '\n': fputs("\\n", bs_out); break;
-            case '\t': fputs("\\t", bs_out); break;
-            case '\r': fputs("\\r", bs_out); break;
-            case '\\': fputs("\\\\", bs_out); break;
-            case '"':  fputs("\\\"", bs_out); break;
-            default:
-                if (c >= 32 && c < 127) fputc(c, bs_out);
-                else fprintf(bs_out, "\\x%02x", c);
-        }
-    }
-    fputc('"', bs_out);
-    if (n > 80) fputs("...", bs_out);
-}
-
-/* Print a write(2) buffer: at most `len` bytes from the tracee (80 shown,
- * "..." past that), so bytes beyond the count are never read or shown.
- * Embedded NULs print as \0. An unreadable buffer prints as its address. */
-static void
-bs_print_buffer(unsigned long addr, pid_t pid, unsigned long len)
-{
-    unsigned char raw[80];
-    size_t want = len > sizeof(raw) ? sizeof(raw) : (size_t)len;
-    size_t got = 0;
-    if (addr == 0 && len > 0) { bs_emit("NULL"); return; }
-    /* Aligned word reads never cross into a page past the buffer. */
-    while (got < want) {
-        unsigned long at = addr + got;
-        unsigned long base = at & ~(unsigned long)(sizeof(long) - 1);
-        size_t off = (size_t)(at - base);
-        errno = 0;
-        long w = ptrace(PTRACE_PEEKDATA, pid, base, NULL);
-        if (errno) break;
-        size_t take = sizeof(long) - off;
-        if (take > want - got) take = want - got;
-        memcpy(raw + got, (unsigned char *)&w + off, take);
-        got += take;
-    }
-    if (got < want) { bs_emit("0x%lx", addr); return; }
-    fputc('"', bs_out);
-    for (size_t i = 0; i < got; i++) {
-        unsigned char c = raw[i];
-        switch (c) {
-            case '\0': fputs("\\0", bs_out); break;
-            case '\n': fputs("\\n", bs_out); break;
-            case '\t': fputs("\\t", bs_out); break;
-            case '\r': fputs("\\r", bs_out); break;
-            case '\\': fputs("\\\\", bs_out); break;
-            case '"':  fputs("\\\"", bs_out); break;
-            default:
-                if (c >= 32 && c < 127) fputc(c, bs_out);
-                else fprintf(bs_out, "\\x%02x", c);
-        }
-    }
-    fputc('"', bs_out);
-    if (len > got) fputs("...", bs_out);
-}
-
-/* --- arg printer ------------------------------------------------------ */
-
-static void
-bs_print_or_list(const char **sep, const char *name)
-{
-    bs_emit("%s%s", *sep, name);
-    *sep = "|";
-}
-
-static void
-bs_print_mode(unsigned long mode)
-{
-    bs_emit("0%lo", mode & 07777UL);
-}
-
-static void
-bs_print_access_mask(unsigned long mask)
-{
-    if (mask == F_OK) {
-        bs_emit("F_OK");
-        return;
-    }
-    const char *sep = "";
-    if (mask & R_OK) bs_print_or_list(&sep, "R_OK");
-    if (mask & W_OK) bs_print_or_list(&sep, "W_OK");
-    if (mask & X_OK) bs_print_or_list(&sep, "X_OK");
-    mask &= ~(unsigned long)(R_OK | W_OK | X_OK);
-    if (mask) bs_emit("%s0x%lx", sep, mask);
-}
-
-static void
-bs_print_prot(unsigned long prot)
-{
-    if (prot == PROT_NONE) {
-        bs_emit("PROT_NONE");
-        return;
-    }
-    const char *sep = "";
-    if (prot & PROT_READ)  bs_print_or_list(&sep, "PROT_READ");
-    if (prot & PROT_WRITE) bs_print_or_list(&sep, "PROT_WRITE");
-    if (prot & PROT_EXEC)  bs_print_or_list(&sep, "PROT_EXEC");
-    prot &= ~(unsigned long)(PROT_READ | PROT_WRITE | PROT_EXEC);
-    if (prot) bs_emit("%s0x%lx", sep, prot);
-}
-
-static void
-bs_print_mmap_flags(unsigned long flags)
-{
-    const char *sep = "";
-#ifdef MAP_SHARED
-    if ((flags & MAP_SHARED) == MAP_SHARED) bs_print_or_list(&sep, "MAP_SHARED");
-#endif
-#ifdef MAP_PRIVATE
-    if ((flags & MAP_PRIVATE) == MAP_PRIVATE) bs_print_or_list(&sep, "MAP_PRIVATE");
-#endif
-#ifdef MAP_FIXED
-    if (flags & MAP_FIXED) bs_print_or_list(&sep, "MAP_FIXED");
-#endif
-#ifdef MAP_ANONYMOUS
-    if (flags & MAP_ANONYMOUS) bs_print_or_list(&sep, "MAP_ANONYMOUS");
-#elif defined(MAP_ANON)
-    if (flags & MAP_ANON) bs_print_or_list(&sep, "MAP_ANON");
-#endif
-#ifdef MAP_GROWSDOWN
-    if (flags & MAP_GROWSDOWN) bs_print_or_list(&sep, "MAP_GROWSDOWN");
-#endif
-#ifdef MAP_DENYWRITE
-    if (flags & MAP_DENYWRITE) bs_print_or_list(&sep, "MAP_DENYWRITE");
-#endif
-#ifdef MAP_EXECUTABLE
-    if (flags & MAP_EXECUTABLE) bs_print_or_list(&sep, "MAP_EXECUTABLE");
-#endif
-#ifdef MAP_LOCKED
-    if (flags & MAP_LOCKED) bs_print_or_list(&sep, "MAP_LOCKED");
-#endif
-#ifdef MAP_POPULATE
-    if (flags & MAP_POPULATE) bs_print_or_list(&sep, "MAP_POPULATE");
-#endif
-#ifdef MAP_NONBLOCK
-    if (flags & MAP_NONBLOCK) bs_print_or_list(&sep, "MAP_NONBLOCK");
-#endif
-#ifdef MAP_STACK
-    if (flags & MAP_STACK) bs_print_or_list(&sep, "MAP_STACK");
-#endif
-#ifdef MAP_HUGETLB
-    if (flags & MAP_HUGETLB) bs_print_or_list(&sep, "MAP_HUGETLB");
-#endif
-    unsigned long known = 0;
-#ifdef MAP_SHARED
-    known |= MAP_SHARED;
-#endif
-#ifdef MAP_PRIVATE
-    known |= MAP_PRIVATE;
-#endif
-#ifdef MAP_FIXED
-    known |= MAP_FIXED;
-#endif
-#ifdef MAP_ANONYMOUS
-    known |= MAP_ANONYMOUS;
-#elif defined(MAP_ANON)
-    known |= MAP_ANON;
-#endif
-#ifdef MAP_GROWSDOWN
-    known |= MAP_GROWSDOWN;
-#endif
-#ifdef MAP_DENYWRITE
-    known |= MAP_DENYWRITE;
-#endif
-#ifdef MAP_EXECUTABLE
-    known |= MAP_EXECUTABLE;
-#endif
-#ifdef MAP_LOCKED
-    known |= MAP_LOCKED;
-#endif
-#ifdef MAP_POPULATE
-    known |= MAP_POPULATE;
-#endif
-#ifdef MAP_NONBLOCK
-    known |= MAP_NONBLOCK;
-#endif
-#ifdef MAP_STACK
-    known |= MAP_STACK;
-#endif
-#ifdef MAP_HUGETLB
-    known |= MAP_HUGETLB;
-#endif
-    flags &= ~known;
-    if (flags) bs_emit("%s0x%lx", sep, flags);
-    else if (!*sep) bs_emit("0");
+    char *end;
+    if (!s || !isdigit((unsigned char)*s)) return -1;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    return errno || *end ? -1 : v;
 }
 
 static const char *
-bs_signal_name(long sig)
+signame_of(int n)
 {
-    switch ((int)sig) {
-        case SIGHUP:  return "SIGHUP";
-        case SIGINT:  return "SIGINT";
-        case SIGQUIT: return "SIGQUIT";
-        case SIGILL:  return "SIGILL";
-        case SIGABRT: return "SIGABRT";
-        case SIGFPE:  return "SIGFPE";
-        case SIGKILL: return "SIGKILL";
-        case SIGSEGV: return "SIGSEGV";
-        case SIGPIPE: return "SIGPIPE";
-        case SIGALRM: return "SIGALRM";
-        case SIGTERM: return "SIGTERM";
-        case SIGUSR1: return "SIGUSR1";
-        case SIGUSR2: return "SIGUSR2";
-        case SIGCHLD: return "SIGCHLD";
-        case SIGCONT: return "SIGCONT";
-        case SIGSTOP: return "SIGSTOP";
-        case SIGTSTP: return "SIGTSTP";
-        case SIGTTIN: return "SIGTTIN";
-        case SIGTTOU: return "SIGTTOU";
-        default:      return NULL;
+    static char names[65][20];
+    if (n < 0 || n > 64) return "?";
+    if (!names[n][0]) {
+        if (n == 0) return "0";
+        if (n == SIGIO) return "SIGIO";
+        if (n >= 32) snprintf(names[n], 20, "SIGRT_%d", n-32);
+        else for (int i=0; i<SK_SIGNALS; i++)
+            if (sk_signals[i].number == n) snprintf(names[n], 20, "SIG%s", sk_signals[i].name);
     }
+    return names[n];
 }
 
-static void
-bs_print_signal(long sig)
+static int
+in_list(const char *list, const char *s)
 {
-    const char *name = bs_signal_name(sig);
-    if (name) bs_emit("%s", name);
-    else bs_emit("%ld", sig);
-}
-
-static void
-bs_print_sigmask_how(long how)
-{
-    switch ((int)how) {
-        case SIG_BLOCK:   bs_emit("SIG_BLOCK"); break;
-        case SIG_UNBLOCK: bs_emit("SIG_UNBLOCK"); break;
-        case SIG_SETMASK: bs_emit("SIG_SETMASK"); break;
-        default:          bs_emit("%ld", how); break;
+    size_t n = strlen(s);
+    while (*list) {
+        size_t len = strcspn(list, ",");
+        if (len == n && !memcmp(list, s, n)) return 1;
+        list += len;
+        if (*list) list++;
     }
+    return 0;
+}
+
+#define EQ(a,b) (!strcmp((a),(b)))
+#define IS(s) EQ(name,s)
+#define ONE(s) in_list(s,name)
+static int
+class_match(const char *group, Call c)
+{
+    const char *name = c.name;
+    if (*group == '%') group++;
+    else if (!in_list("file,desc,process,memory,ipc,net,network,signal",group)) return 0;
+    if (EQ(group,"file")) return strchr(c.fmt,'p') != NULL || IS("getcwd");
+    if (EQ(group,"desc") && class_match("network",c)) return 0;
+    if (EQ(group,"desc")) return strpbrk(c.fmt,"fDL") || ONE("open,creat,select,pselect6,eventfd,eventfd2,epoll_create,epoll_create1,inotify_init,inotify_init1,memfd_create,timerfd_create");
+    if (EQ(group,"process")) return ONE("clone,clone3,fork,vfork,execve,execveat,exit,exit_group,wait4,waitid,kill,tkill,tgkill,pidfd_open,pidfd_send_signal");
+    if (EQ(group,"net") || EQ(group,"network")) return ONE("socket,socketpair,bind,connect,listen,accept,accept4,getsockname,getpeername,getsockopt,setsockopt,sendto,recvfrom,sendmsg,recvmsg,sendmmsg,recvmmsg,shutdown");
+    if (EQ(group,"signal")) return !strncmp(name,"rt_sig",6) || ONE("kill,tgkill,tkill,pause,sigaltstack,signalfd,signalfd4,rt_tgsigqueueinfo,pidfd_send_signal");
+    if (EQ(group,"memory")) return ONE("brk,mmap,munmap,mremap,mprotect,msync,mincore,madvise,mlock,munlock,mlockall,munlockall,mlock2,shmat,shmdt,mbind,get_mempolicy,set_mempolicy,pkey_mprotect,remap_file_pages,mseal");
+    if (EQ(group,"ipc")) return !strncmp(name,"sem",3) || !strncmp(name,"shm",3) || !strncmp(name,"msg",3) || !strncmp(name,"mq_",3);
+    if (EQ(group,"creds")) return strstr(name,"uid") || strstr(name,"gid") || ONE("getgroups,setgroups,capget,capset");
+    if (EQ(group,"clock")) return ONE("time,gettimeofday,settimeofday,adjtimex,clock_gettime,clock_settime,clock_adjtime,clock_getres");
+    if (EQ(group,"pure")) return ONE("getpid,getppid,gettid,getuid,getgid,geteuid,getegid,getpgrp");
+    if (EQ(group,"%stat")) return ONE("stat,lstat,fstat,newfstatat,statx");
+    if (EQ(group,"fstat")) return ONE("fstat,newfstatat,statx");
+    if (EQ(group,"%statfs")) return ONE("statfs,fstatfs");
+    return 0;
 }
 
 static void
-bs_print_fcntl_cmd(long cmd)
+parse_set(Set set, const char *arg, int signals)
 {
-    switch ((int)cmd) {
-        case F_DUPFD:    bs_emit("F_DUPFD"); break;
-        case F_GETFD:    bs_emit("F_GETFD"); break;
-        case F_SETFD:    bs_emit("F_SETFD"); break;
-        case F_GETFL:    bs_emit("F_GETFL"); break;
-        case F_SETFL:    bs_emit("F_SETFL"); break;
-        case F_GETLK:    bs_emit("F_GETLK"); break;
-        case F_SETLK:    bs_emit("F_SETLK"); break;
-        case F_SETLKW:   bs_emit("F_SETLKW"); break;
-#ifdef F_DUPFD_CLOEXEC
-        case F_DUPFD_CLOEXEC: bs_emit("F_DUPFD_CLOEXEC"); break;
-#endif
-        default:         bs_emit("%ld", cmd); break;
-    }
-}
-
-static void
-bs_print_misc_flags(unsigned long flags)
-{
-    const char *sep = "";
-#ifdef AT_SYMLINK_NOFOLLOW
-    if (flags & AT_SYMLINK_NOFOLLOW) bs_print_or_list(&sep, "AT_SYMLINK_NOFOLLOW");
-#endif
-#ifdef AT_REMOVEDIR
-    if (flags & AT_REMOVEDIR) bs_print_or_list(&sep, "AT_REMOVEDIR");
-#endif
-#ifdef AT_EACCESS
-    if (flags & AT_EACCESS) bs_print_or_list(&sep, "AT_EACCESS");
-#endif
-#ifdef AT_EMPTY_PATH
-    if (flags & AT_EMPTY_PATH) bs_print_or_list(&sep, "AT_EMPTY_PATH");
-#endif
-#ifdef WNOHANG
-    if (flags & WNOHANG) bs_print_or_list(&sep, "WNOHANG");
-#endif
-#ifdef WUNTRACED
-    if (flags & WUNTRACED) bs_print_or_list(&sep, "WUNTRACED");
-#endif
-#ifdef WCONTINUED
-    if (flags & WCONTINUED) bs_print_or_list(&sep, "WCONTINUED");
-#endif
-#ifdef GRND_NONBLOCK
-    if (flags & GRND_NONBLOCK) bs_print_or_list(&sep, "GRND_NONBLOCK");
-#endif
-#ifdef GRND_RANDOM
-    if (flags & GRND_RANDOM) bs_print_or_list(&sep, "GRND_RANDOM");
-#endif
-    unsigned long known = 0;
-#ifdef AT_SYMLINK_NOFOLLOW
-    known |= AT_SYMLINK_NOFOLLOW;
-#endif
-#ifdef AT_REMOVEDIR
-    known |= AT_REMOVEDIR;
-#endif
-#ifdef AT_EACCESS
-    known |= AT_EACCESS;
-#endif
-#ifdef AT_EMPTY_PATH
-    known |= AT_EMPTY_PATH;
-#endif
-#ifdef WNOHANG
-    known |= WNOHANG;
-#endif
-#ifdef WUNTRACED
-    known |= WUNTRACED;
-#endif
-#ifdef WCONTINUED
-    known |= WCONTINUED;
-#endif
-#ifdef GRND_NONBLOCK
-    known |= GRND_NONBLOCK;
-#endif
-#ifdef GRND_RANDOM
-    known |= GRND_RANDOM;
-#endif
-    flags &= ~known;
-    if (flags) bs_emit("%s0x%lx", sep, flags);
-    else if (!*sep) bs_emit("0");
-}
-
-static void
-bs_print_arg(int kind, unsigned long val, pid_t pid)
-{
-    switch (kind) {
-        case BS_FD:
-            bs_emit("%d", (int)(long)val);
-            break;
-        case BS_DIRFD:
-            if ((int)(long)val == AT_FDCWD)
-                bs_emit("AT_FDCWD");
-            else
-                bs_emit("%d", (int)(long)val);
-            break;
-        case BS_SEEK:
-            switch ((int)(long)val) {
-                case SEEK_SET: bs_emit("SEEK_SET"); break;
-                case SEEK_CUR: bs_emit("SEEK_CUR"); break;
-                case SEEK_END: bs_emit("SEEK_END"); break;
-                default:       bs_emit("%d", (int)(long)val); break;
-            }
-            break;
-        case BS_INT:
-            bs_emit("%d", (int)(long)val);
-            break;
-        case BS_STR:
-            bs_print_quoted(val, pid);
-            break;
-        case BS_OFLG: {
-            /* Decode the common O_* combinations. */
-            unsigned long f = val;
-            int acc = f & 3;
-            const char *accs = acc == 0 ? "O_RDONLY"
-                             : acc == 1 ? "O_WRONLY"
-                             : acc == 2 ? "O_RDWR"   : "O_ACCMODE";
-            bs_emit("%s", accs);
-            if (f & 0x40)     bs_emit("|O_CREAT");
-            if (f & 0x80)     bs_emit("|O_EXCL");
-            if (f & 0x200)    bs_emit("|O_TRUNC");
-            if (f & 0x400)    bs_emit("|O_APPEND");
-            if (f & 0x800)    bs_emit("|O_NONBLOCK");
-            if (f & 0x80000)  bs_emit("|O_CLOEXEC");
-            if (f & 0x10000)  bs_emit("|O_DIRECTORY");
-            break;
+    int invert = 0;
+    while (*arg == '!') { invert ^= 1; arg++; }
+    memset(set, invert, sizeof(Set));
+    char *copy = strdup(arg), *rest = copy, *s;
+    while ((s = strsep(&rest, ","))) {
+        int optional = *s == '?';
+        s += optional;
+        if (EQ(s,"none")) continue;
+        if (EQ(s,"all")) { memset(set,!invert,sizeof(Set)); continue; }
+        if (signals) {
+            int sig = sk_signal(s);
+            if (sig < 0 && number(s) <= 64) sig = number(s);
+            if (sig < 0) fail(0,"invalid signal '%s'",s);
+            set[sig] = !invert;
+            continue;
         }
-        case BS_MODE:
-            bs_print_mode(val);
-            break;
-        case BS_ACCESS:
-            bs_print_access_mask(val);
-            break;
-        case BS_PROT:
-            bs_print_prot(val);
-            break;
-        case BS_MMAPF:
-            bs_print_mmap_flags(val);
-            break;
-        case BS_SIG:
-            bs_print_signal((long)val);
-            break;
-        case BS_SIGHOW:
-            bs_print_sigmask_how((long)val);
-            break;
-        case BS_FCNTL:
-            bs_print_fcntl_cmd((long)val);
-            break;
-        case BS_FLAGS:
-            bs_print_misc_flags(val);
-            break;
-        case BS_PTR:
-        case BS_LONG:
-        default:
-            if (val == 0) bs_emit("NULL");
-            else if ((long)val > -4096L && (long)val < 4096L)
-                bs_emit("%ld", (long)val);
-            else
-                bs_emit("0x%lx", val);
-            break;
+        regex_t re;
+        int regex = *s == '/', found = 0;
+        if (regex && regcomp(&re,s+1,REG_EXTENDED|REG_NOSUB)) fail(0,"invalid system call '%s'",s);
+        long nr = number(s);
+        for (int i=0; i<512; i++) {
+            Call c = calls[i];
+            if (!c.name) continue;
+            if (regex ? !regexec(&re,c.name,0,NULL,0) :
+                nr == i || EQ(s,c.name) || class_match(s,c) ||
+                (*s=='%' && EQ(s+1,c.name) && in_list("stat,lstat,statfs,fstatfs",c.name))) {
+                set[i] = !invert;
+                found++;
+            }
+        }
+        if (regex) regfree(&re);
+        if (!found && !optional && !regex && !in_list("%stat,%lstat,%statfs,%fstatfs",s))
+            fail(0,"invalid system call '%s'",s);
+    }
+    free(copy);
+}
+
+static long
+microseconds(char *s)
+{
+    char *end;
+    double val = strtod(s,&end);
+    if (end == s) return -1;
+    if (EQ(end,"s")) val *= 1000000;
+    else if (EQ(end,"ms")) val *= 1000;
+    else if (EQ(end,"ns")) val /= 1000;
+    else if (*end && !EQ(end,"us")) return -1;
+    return val >= 0 && val <= INT_MAX ? (long)val : -1;
+}
+
+static void
+injection(const char *arg, int fault)
+{
+    char *copy = strdup(arg), *rest = copy, *which = strsep(&rest,":"), *s;
+    Injection rule = {.first=1,.last=UINT_MAX,.step=1,.result=-ENOSYS};
+    while ((s=strsep(&rest,":"))) {
+        char *key = strsep(&s,"=");
+        if (!s) goto bad;
+        long n = number(s);
+        if (EQ(key,"error") && !rule.replace) {
+            for (int i=0; i<EN_COUNT; i++)
+                if (EQ(s,en_table[i].name)) n = en_table[i].number;
+            if (n < 1 || n > 4095) goto bad;
+            rule.result = -n;
+            rule.replace = 1;
+        } else if (!fault && EQ(key,"retval") && n >= 0 && !rule.replace) {
+            rule.result = n;
+            rule.replace = 1;
+        } else if (!fault && EQ(key,"signal") && sk_signal(s)>0) {
+            rule.sig = sk_signal(s);
+        } else if (!fault && EQ(key,"delay_enter")) {
+            if ((rule.before=microseconds(s)) < 0) goto bad;
+        } else if (!fault && EQ(key,"delay_exit")) {
+            if ((rule.after=microseconds(s)) < 0) goto bad;
+        } else if (EQ(key,"when")) {
+            char *range = strsep(&s,"+"), *first = strsep(&range,".");
+            long start = number(first), end = s ? UINT_MAX : start, step = 1;
+            if (range) {
+                if (*range != '.') goto bad;
+                end = number(range+1);
+            }
+            if (s && *s) step = number(s);
+            if (start<1 || end<start || end>UINT_MAX || step<1 || step>UINT_MAX) goto bad;
+            rule.first=start; rule.last=end; rule.step=step;
+        } else goto bad;
+    }
+    if (fault) rule.replace=1;
+    if (!rule.replace && !rule.sig && !rule.before && !rule.after) goto bad;
+    Set mask;
+    parse_set(mask,which,0);
+    for (int i=0; i<512; i++) if (mask[i]) opt.inject[i]=rule;
+    free(copy);
+    return;
+bad:
+    fail(0,"invalid %s argument '%s'",fault?"fault":"inject",arg);
+}
+
+static void
+qualify(char *key, char *s)
+{
+    if (in_list("trace-fd,trace-fds,fd,fds,read,reads,r,write,writes,w",key)) {
+        char *copy=strdup(s+(*s=='!')), *rest=copy, *p;
+        while ((p=strsep(&rest,",")))
+            if (!in_list("all,none",p) && (number(p)<0 || number(p)>INT_MAX))
+                fail(0,"invalid descriptor '%s'",p);
+        free(copy);
+    }
+    if (in_list("trace,t",key)) parse_set(opt.trace,s,0);
+    else if (in_list("signal,signals,s",key)) parse_set(opt.signals,s,1);
+    else if (in_list("raw,x",key)) parse_set(opt.raw,s,0);
+    else if (in_list("abbrev,a",key)) parse_set(opt.abbrev,s,0);
+    else if (in_list("verbose,v",key)) parse_set(opt.verbose,s,0);
+    else if (in_list("inject,fault",key)) injection(s,EQ(key,"fault"));
+    else if (in_list("trace-fd,trace-fds,fd,fds",key)) opt.fds=s;
+    else if (in_list("read,reads,r",key)) opt.reads=s;
+    else if (in_list("write,writes,w",key)) opt.writes=s;
+    else if (EQ(key,"decode-fds")) {
+        char *copy=strdup(s+(*s=='!')), *rest=copy, *p;
+        while ((p=strsep(&rest,",")))
+            if (!in_list("all,none,path,socket,dev,eventfd,pidfd,signalfd",p))
+                fail(0,"invalid decode-fds '%s'",p);
+        free(copy);
+        opt.fd=EQ(s,"none")?0:EQ(s,"path")?1:2;
+    }
+    else if (EQ(key,"decode-pids") || in_list("quiet,silent,silence,q",key)) {
+        int pids=EQ(key,"decode-pids"), neg=*s=='!', bits=0;
+        s+=neg;
+        char *p;
+        while ((p=strsep(&s,","))) {
+            if (EQ(p,"all")) bits=7;
+            else if (EQ(p,"none")) continue;
+            else if (pids) {
+                if (EQ(p,"comm")) bits|=1;
+                else if (!EQ(p,"pidns")) fail(0,"invalid decode-pids '%s'",p);
+            } else if (EQ(p,"attach")) bits|=1;
+            else if (EQ(p,"exit")) bits|=2;
+            else if (EQ(p,"path-resolution")) bits|=4;
+            else if (!in_list("personality,thread-execve,superseded",p)) fail(0,"invalid quiet '%s'",p);
+        }
+        if (neg) bits^=7;
+        if (pids) opt.comm=bits&1;
+        else opt.quiet=bits;
+    }
+    else if (EQ(key,"status")) {
+        int invert = *s=='!', bits=0;
+        s+=invert;
+        char *p;
+        while ((p=strsep(&s,","))) {
+            if (EQ(p,"successful")) bits|=1;
+            else if (EQ(p,"failed")) bits|=2;
+            else if (EQ(p,"unfinished")) bits|=4;
+            else if (EQ(p,"unavailable")) bits|=8;
+            else if (EQ(p,"detached")) bits|=16;
+            else if (EQ(p,"all")) bits=31;
+            else if (!EQ(p,"none")) fail(0,"invalid status '%s'",p);
+        }
+        opt.status=invert?31^bits:bits;
+    } else {
+        s[-1]='=';
+        parse_set(opt.trace,key,0);
     }
 }
 
 static int
-bs_read_syscall_regs(pid_t pid, struct bs_syscall_regs *out)
+column(const char *s)
 {
-    memset(out, 0, sizeof(*out));
-#if defined(__x86_64__)
-    struct user_regs_struct r;
-    if (ptrace(PTRACE_GETREGS, pid, NULL, &r) < 0)
-        return -1;
-    out->nr = (long)r.orig_rax;
-    out->args[0] = r.rdi;
-    out->args[1] = r.rsi;
-    out->args[2] = r.rdx;
-    out->args[3] = r.r10;
-    out->args[4] = r.r8;
-    out->args[5] = r.r9;
-    out->ret = (long)r.rax;
-    return 0;
-#elif defined(__aarch64__)
-    struct bs_aarch64_user_pt_regs r;
-    struct iovec iov;
-    memset(&r, 0, sizeof(r));
-    iov.iov_base = &r;
-    iov.iov_len = sizeof(r);
-    if (ptrace(PTRACE_GETREGSET, pid, (void *)(long)NT_PRSTATUS, &iov) < 0)
-        return -1;
-    out->nr = (long)r.regs[8];
-    for (int i = 0; i < 6; i++)
-        out->args[i] = (unsigned long)r.regs[i];
-    out->ret = (long)r.regs[0];
-    return 0;
+    static const char *groups[] = {
+        "none,nothing", "time,time-percent", "total-time,time-total",
+        "min-time,time-min,shortest", "max-time,time-max,longest",
+        "avg-time,time-avg", "calls,count", "errors,error", "name,syscall,syscall-name"
+    };
+    for (int i=0; i<=8; i++) if (in_list(groups[i],s)) return i;
+    return -1;
+}
+
+static void
+usage(void)
+{
+    puts("Usage: strace [OPTIONS] PROG [ARGS] or strace [OPTIONS] -p PID\n"
+         "Observe Linux system calls and signals. Trace output goes to standard error.\n"
+         "  -f, --follow-forks          include new processes and threads\n"
+         "  -ff, --output-separately   split -o output by process ID\n"
+         "  -o, --output=FILE          write the trace to FILE (-A appends)\n"
+         "  -p, --attach=PID           observe an existing process\n"
+         "  -E, --env=VAR[=VALUE]      change the program environment\n"
+         "  -u, --user=USER            run the program with these credentials\n"
+         "  -D, --daemonize            run the tracer in the background\n"
+         "  -I, --interruptible=N      select signal handling (1..4)\n"
+         "  -e, --trace=LIST           select names, numbers, /regex or %classes\n"
+         "  -e signal=LIST             show only selected signals\n"
+         "  -e inject=LIST:ACTION      override calls with error=ERR or retval=N\n"
+         "  -P, --trace-path=PATH      match paths and open descriptors\n"
+         "  -z, -Z                     show successes or failures\n"
+         "  -c, --summary-only         show only statistics\n"
+         "  -C, --summary              include statistics with the trace\n"
+         "  -w, -S KEY, -U LIST        use elapsed time, sort or select columns\n"
+         "  -t, -tt, -ttt, -r, -T     show clock, relative or duration fields\n"
+         "  -i, -n, -k                 show instruction address, call number or stack\n"
+         "  -s N, -a N                set string length and result column\n"
+         "  -x, -xx, -X STYLE          control hexadecimal and symbolic output\n"
+         "  -y, -yy, -Y                annotate descriptors and process IDs\n"
+         "  -q, -qq, -v                reduce messages or expand structures\n"
+         "  -h, --help                 display this guide\n"
+         "  -V, --version              show compatibility version");
+}
+
+static int
+precision(const char *s, const char *option)
+{
+    if (!s) return 6;
+    if (!strncmp(s,"precision:",10)) s+=10;
+    if (in_list("s,sec,seconds",s)) return 0;
+    if (in_list("ms,msec,milliseconds",s)) return 3;
+    if (in_list("us,usec,microseconds",s)) return 6;
+    if (in_list("ns,nsec,nanoseconds",s)) return 9;
+    fail(1,"invalid --%s argument: '%s'",option,s);
+}
+
+static int
+options(int argc)
+{
+    enum { QUAL=256, LIMIT, KILL_EXIT, SECCOMP, ARGV0, FORCEPID, FRAMES, SPLIT };
+#define ARG(s,c) {s,BOS_REQ_ARG,c}
+#define FLAG(s,c) {s,BOS_NO_ARG,c}
+#define MAY(s,c) {s,BOS_OPT_ARG,c}
+    static const struct bos_longopt longs[] = {
+        FLAG("help",'h'), FLAG("version",'V'), FLAG("follow-forks",'f'),
+        FLAG("output-separately",SPLIT), FLAG("output-append-mode",'A'),
+        ARG("output",'o'), ARG("env",'E'), ARG("user",'u'), ARG("attach",'p'),
+        ARG("argv0",ARGV0), ARG("detach-on",'b'), MAY("daemonize",'D'),
+        ARG("interruptible",'I'), ARG("syscall-limit",LIMIT), FLAG("kill-on-exit",KILL_EXIT),
+        FLAG("seccomp-bpf",SECCOMP), ARG("trace-path",'P'), FLAG("successful-only",'z'),
+        FLAG("failed-only",'Z'), ARG("columns",'a'), FLAG("instruction-pointer",'i'),
+        FLAG("syscall-number",'n'), MAY("stack-trace",'k'), ARG("stack-trace-frame-limit",FRAMES),
+        MAY("quiet",'q'), MAY("silent",'q'), MAY("silence",'q'), MAY("relative-timestamps",'r'),
+        MAY("timestamps",'t'), MAY("absolute-timestamps",'t'), MAY("syscall-times",'T'),
+        ARG("string-limit",'s'), FLAG("no-abbrev",'v'), MAY("strings-in-hex",'x'),
+        ARG("const-print-style",'X'), MAY("decode-fds",'y'), ARG("decode-pids",QUAL),
+        FLAG("always-show-pid",FORCEPID), FLAG("summary-only",'c'), FLAG("summary",'C'),
+        FLAG("summary-wall-clock",'w'), ARG("summary-sort-by",'S'), ARG("summary-columns",'U'),
+        ARG("summary-syscall-overhead",'O'), FLAG("debug",'d'), ARG("trace",QUAL),
+        ARG("trace-fds",QUAL), ARG("signal",QUAL), ARG("status",QUAL), ARG("raw",QUAL),
+        ARG("abbrev",QUAL), ARG("verbose",QUAL), ARG("inject",QUAL), ARG("fault",QUAL),
+        ARG("read",QUAL), ARG("write",QUAL), {0}
+    };
+#undef ARG
+#undef FLAG
+#undef MAY
+    memset(opt.trace,1,sizeof(Set));
+    memset(opt.signals,1,sizeof(Set));
+    memset(opt.abbrev,1,sizeof(Set));
+    memset(opt.verbose,1,sizeof(Set));
+    opt.paths=calloc(2*(size_t)argc,sizeof(char *));
+    opt.env=calloc(argc,sizeof(char *));
+    opt.pids=calloc(1+argc,sizeof(pid_t));
+    int ch, last_status=0;
+    bos_getopt g;
+    bos_getopt_init(&g,"strace","ACDE:FI:O:P:S:TU:VX:Ya:b:cdfe:hikno:p:qrs:tu:vwxyzZ",longs,arguments);
+    g.posix=g.no_hint=1;
+    while ((ch=bos_getopt_next(&g))!=-1) {
+        char *s=(char *)g.optarg;
+        long n=number(s);
+        switch (ch) {
+        case 'h': usage(); return -1;
+        case 'V': puts("strace -- version 6.13\nMIT licensed bash-os builtin (native ABI)"); return -1;
+        case 'f': if (opt.follow++) opt.separate=1; break;
+        case 'F': opt.follow=1; break;
+        case SPLIT: opt.follow=opt.separate=1; break;
+        case 'A': opt.append=1; break;
+        case 'o': opt.output=s; break;
+        case 'u': opt.user=s; break;
+        case ARGV0: opt.argv0=s; break;
+        case 'b':
+            if (!EQ(s,"execve")) fail(0,"Syscall '%s' for -b isn't supported",s);
+            opt.detach=1; break;
+        case 'p':
+            while (s) {
+                char *p=strsep(&s," ,\t\n");
+                if (!*p) continue;
+                n=number(p);
+                if (n<=0 || n>INT_MAX) fail(0,"Invalid process id: '%s'",p);
+                opt.pids=realloc(opt.pids,(opt.npids+1)*sizeof(pid_t));
+                opt.pids[opt.npids++]=n;
+            }
+            break;
+        case 'E': opt.env[opt.nenv++]=s; break;
+        case 'P': opt.paths[opt.npaths++]=s; break;
+        case 'D':
+            if (!s) opt.daemon++;
+            else if (EQ(s,"grandchild")) opt.daemon=1;
+            else if (in_list("pgroup,pgrp",s)) opt.daemon=2;
+            else if (EQ(s,"session")) opt.daemon=3;
+            else goto invalid;
+            break;
+        case 'I':
+            if (EQ(s,"anywhere")) n=1;
+            if (EQ(s,"waiting")) n=2;
+            if (EQ(s,"never")) n=3;
+            if (EQ(s,"never_tstp")) n=4;
+            if (n<1 || n>4) goto invalid;
+            opt.interrupt=n; break;
+        case LIMIT:
+            if (n<=0) fail(1,"invalid --syscall-limit argument: '%s'",s);
+            opt.maxcalls=n; break;
+        case FRAMES:
+            if (n<=0 || n>INT_MAX) fail(1,"invalid --stack-trace-frame-limit argument: '%s'",s);
+            opt.frames=n; break;
+        case KILL_EXIT: opt.kill_exit=1; break;
+        case SECCOMP: opt.seccomp=1; break;
+        case FORCEPID: opt.forcepid=1; break;
+        case QUAL: qualify((char *)g.longname,s); break;
+        case 'e': {
+            char *key=strsep(&s,"=");
+            if (s) qualify(key,s);
+            else parse_set(opt.trace,key,0);
+            break;
+        }
+        case 'q': if (s) qualify("quiet",s); else opt.quiet=opt.quiet?opt.quiet==1?3:7:1; break;
+        case 'c': case 'C':
+            if (opt.summary && opt.summary!=ch) fail(1,"-c/--summary-only and -C/--summary are mutually exclusive");
+            opt.summary=ch; break;
+        case 'S':
+            if ((opt.sort=column(s))<0) fail(1,"invalid sortby: '%s'",s);
+            opt.sort++; break;
+        case 'w': opt.wall=1; break;
+        case 'U': {
+            opt.custom_columns=1;
+            int i=0;
+            while (s) {
+                char *p=strsep(&s,",");
+                int col=column(p);
+                if (col<=0 || i>=8) fail(1,"unknown column name: '%s'",p);
+                opt.columns[i++]=col;
+            }
+            opt.columns[i]=0;
+            break;
+        }
+        case 'O': if ((opt.overhead=microseconds(s))<0) goto invalid; break;
+        case 'a': case 's':
+            if (n<0 || n>(ch=='s'?INT_MAX/2:INT_MAX)) goto invalid;
+            if (ch=='a') opt.align=n; else opt.limit=n;
+            break;
+        case 'X':
+            if (!in_list("raw,abbrev,verbose",s)) goto invalid;
+            opt.style=EQ(s,"raw")?1:EQ(s,"verbose")?2:0; break;
+        case 'x':
+            if (!s) opt.hex++;
+            else if (EQ(s,"all")) opt.hex=2;
+            else if (EQ(s,"non-ascii")) opt.hex=1;
+            else if (EQ(s,"none")) opt.hex=0;
+            else fail(1,"invalid --strings-in-hex argument: '%s'",s);
+            break;
+        case 'y': if (s) qualify("decode-fds",s); else opt.fd++; break;
+        case 'Y': opt.comm=1; break;
+        case 'i': opt.ip=1; break;
+        case 'n': opt.number=1; break;
+        case 'k':
+            if (s && !EQ(s,"symbol")) fail(1,"invalid --stack-trace argument: '%s'",s);
+            opt.stack=1; break;
+        case 'd': opt.debug=1; break;
+        case 'v': memset(opt.abbrev,0,sizeof(Set)); break;
+        case 'r': opt.relative=1; opt.relative_digits=precision(s,"relative-timestamps"); break;
+        case 't':
+            if (!s) {
+                opt.absolute++;
+                opt.absolute_digits=opt.absolute>1?6:0;
+            } else {
+                opt.absolute=1;
+                char *p;
+                while ((p=strsep(&s,","))) {
+                    if (!strncmp(p,"format:",7)) p+=7;
+                    if (EQ(p,"unix")) opt.absolute=3;
+                    else if (EQ(p,"time")) opt.absolute=1;
+                    else opt.absolute_digits=precision(p,"absolute-timestamps");
+                }
+            }
+            break;
+        case 'T': opt.duration=1; opt.duration_digits=precision(s,"syscall-times"); break;
+        case 'z': case 'Z':
+            if (last_status && last_status!=ch)
+                fputs("strace: Only the last of -z/--successful-only/-Z/--failed-only options will take effect. See status qualifier for more complex filters.\n",stderr);
+            last_status=ch; opt.status=ch=='z'?1:2; break;
+        default:
+            fputs("Try 'strace -h' for more information.\n",stderr);
+            _exit(1);
+        }
+        continue;
+invalid:
+        fail(1,"invalid -%c argument: '%s'",ch,s);
+    }
+    int first=argc-g.noperands;
+    bos_getopt_free(&g);
+    if (!opt.npids && first==argc) fail(1,"must have PROG [ARGS] or -p PID");
+    if (opt.custom_columns && !opt.summary)
+        fail(1,"-U/--summary-columns must be given with (-c/--summary-only or -C/--summary)");
+    if (opt.summary=='c') {
+        const struct { int set; const char *option; } warnings[]={
+            {opt.ip,"-i/--instruction-pointer"},{opt.stack,"-k/--stack-trace"},
+            {opt.number,"-n/--syscall-number"},{opt.relative,"-r/--relative-timestamps"},
+            {opt.absolute,"-t/--absolute-timestamps"},{opt.duration,"-T/--syscall-times"},
+            {opt.fd,"-y/--decode-fds"},{0,NULL}
+        };
+        for (int i=0; warnings[i].option; i++) if (warnings[i].set)
+            fprintf(stderr,"strace: %s has no effect with -c/--summary-only\n",warnings[i].option);
+    }
+    if (opt.wall && !opt.summary) fail(1,"-w/--summary-wall-clock must be given with (-c/--summary-only or -C/--summary)");
+    if (opt.summary && opt.separate) fail(1,"(-c/--summary-only or -C/--summary) and -ff/--output-separately are mutually exclusive");
+    if (opt.sort && !opt.summary) fputs("strace: -S/--summary-sort-by has no effect without (-c/--summary-only or -C/--summary)\n",stderr);
+    if (opt.seccomp && !opt.follow) fputs("strace: --seccomp-bpf cannot be used without -f/--follow-forks, disabling\n",stderr);
+    if (opt.append && !opt.output)
+        fputs("strace: -A/--output-append-mode has no effect without -o/--output\n",stderr);
+    int n=opt.npaths;
+    for (int i=0; i<n; i++) {
+        char *path=realpath(opt.paths[i],NULL);
+        if (path && !EQ(path,opt.paths[i])) {
+            if (!(opt.quiet&4)) fprintf(stderr,"strace: Requested path \"%s\" resolved into \"%s\"\n",opt.paths[i],path);
+            opt.paths[opt.npaths++]=path;
+        } else free(path);
+    }
+    if (!opt.output) opt.separate=0;
+    return first;
+}
+
+/* A short read at the end of a mapping is legitimate for strings. */
+static size_t
+fetch(pid_t pid, Word addr, void *dest, size_t size)
+{
+    if (!addr || !size || addr+size<addr) return 0;
+    struct iovec local={dest,size}, remote={(void *)addr,size};
+    ssize_t got=process_vm_readv(pid,&local,1,&remote,1,0);
+    if (got>=0) return got;
+    size_t done=0;
+    while (done<size) {
+        Word p=addr+done, off=p%sizeof(Word);
+        errno=0;
+        Word w=ptrace(PTRACE_PEEKDATA,pid,(void *)(p-off),NULL);
+        if (errno) break;
+        size_t n=sizeof(w)-off;
+        if (n>size-done) n=size-done;
+        memcpy((char *)dest+done,(char *)&w+off,n);
+        done+=n;
+    }
+    return done;
+}
+
+#define GET(p,a,v) (fetch(p,a,&(v),sizeof(v))==sizeof(v))
+#define out(...) fprintf(fp,__VA_ARGS__)
+static void
+address(FILE *fp, Word x)
+{
+    if (x) out("%#lx",x);
+    else out("NULL");
+}
+
+static void
+quoted(FILE *fp, const unsigned char *s, size_t n, int hex)
+{
+    if (hex==1) {
+        for (size_t i=0; i<n; i++)
+            if ((s[i]<32 && !isspace(s[i])) || s[i]>=127) { hex=2; break; }
+    }
+    fputc('"',fp);
+    for (size_t i=0; i<n; i++) {
+        int c=s[i];
+        if (hex>=2) out("\\x%02x",c);
+        else if (c=='"' || c=='\\') out("\\%c",c);
+        else if (c>=32 && c<127) fputc(c,fp);
+        else if (c>=9 && c<=13) out("\\%c","abtnvfr"[c-7]);
+        else out(i+1<n && s[i+1]>='0' && s[i+1]<='7'?"\\%03o":"\\%o",c);
+    }
+    fputc('"',fp);
+}
+
+static void
+string_arg(FILE *fp, pid_t pid, Word addr, Word size, int string, int path, int hex)
+{
+    size_t cap=path?PATH_MAX:(size_t)opt.limit;
+    if (cap>1048576) cap=1048576;
+    size_t want=string?cap+1:size>cap?cap:size;
+    unsigned char *buf=malloc(want+1);
+    if (!buf) { address(fp,addr); return; }
+    size_t got=fetch(pid,addr,buf,want);
+    if ((!got && want) || (!string && got<want)) address(fp,addr);
+    else {
+        size_t n=string?strnlen((char *)buf,got):size;
+        quoted(fp,buf,n>cap?cap:n,hex);
+        if (n>cap) out("...");
+    }
+    free(buf);
+}
+
+static void
+vector(FILE *fp, Task *t, Word addr, int env)
+{
+    Word ptr;
+    if (!GET(t->pid,addr,ptr)) { address(fp,addr); return; }
+    int count=env && opt.abbrev[t->nr];
+    if (!count) out("[");
+    int i=0;
+    for (; i<131072 && ptr; i++) {
+        if (!count) {
+            if (i) out(", ");
+            if ((opt.abbrev[t->nr] && i>=opt.limit) || i>=4096) { out("..."); break; }
+            string_arg(fp,t->pid,ptr,0,1,0,opt.hex);
+        }
+        if (!GET(t->pid,addr+(i+1)*sizeof(ptr),ptr)) break;
+    }
+    if (count) out("%#lx /* %d var%s */",addr,i,i==1?"":"s");
+    else out("]");
+}
+
+static int
+descriptor_path(pid_t pid, int fd, char *buf, struct stat *st)
+{
+    char file[80];
+    if (fd==AT_FDCWD) snprintf(file,sizeof(file),"/proc/%d/cwd",pid);
+    else snprintf(file,sizeof(file),"/proc/%d/fd/%d",pid,fd);
+    ssize_t n=readlink(file,buf,PATH_MAX-1);
+    if (n<0) return 0;
+    buf[n]=0;
+    if (st && stat(file,st)<0) st->st_mode=0;
+    return 1;
+}
+
+/* Cache only the kernel socket identities, never descriptor numbers.
+   Descriptors can be closed and reused between any two stops. */
+static struct { Word inode, peer; int type; } pairs[256];
+static unsigned pair_slot;
+
+static void
+remember_pair(pid_t pid, int *fds, int type)
+{
+    Word inode[2];
+    for (int i=0; i<2; i++) {
+        char path[PATH_MAX];
+        if (!descriptor_path(pid,fds[i],path,NULL) || sscanf(path,"socket:[%lu]",&inode[i])!=1) return;
+    }
+    for (int i=0; i<2; i++) {
+        unsigned slot=pair_slot++%256;
+        pairs[slot].inode=inode[i];
+        pairs[slot].peer=inode[1-i];
+        pairs[slot].type=type&15;
+    }
+}
+
+static void
+descriptor(FILE *fp, pid_t pid, int fd)
+{
+    if (fd!=AT_FDCWD || opt.style) out("%d",fd);
+    if (fd==AT_FDCWD && opt.style!=1) out("%s",opt.style?" /* AT_FDCWD */":"AT_FDCWD");
+    char buf[PATH_MAX];
+    struct stat st;
+    if (!opt.fd || !descriptor_path(pid,fd,buf,opt.fd>1?&st:NULL)) return;
+    Word inode;
+    if (opt.fd>1 && sscanf(buf,"socket:[%lu]",&inode)==1) {
+        for (int i=0; i<256; i++) if (pairs[i].inode==inode) {
+            out("<UNIX-%s:[%lu->%lu]>",pairs[i].type==SOCK_STREAM?"STREAM":
+                pairs[i].type==SOCK_DGRAM?"DGRAM":"SEQPACKET",inode,pairs[i].peer);
+            return;
+        }
+    }
+    out("<");
+    for (unsigned char *p=(unsigned char *)buf; *p; p++) {
+        if (*p=='<' || *p=='>' || *p<' ' || *p>=127) out("\\%03o",*p);
+        else fputc(*p,fp);
+    }
+    if (opt.fd>1 && (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)))
+        out("<%s %u:%u>",S_ISCHR(st.st_mode)?"char":"block",major(st.st_rdev),minor(st.st_rdev));
+    out(">");
+}
+
+typedef struct { Word val; const char *text; } Flag;
+#define BIT(x) {x,#x}
+static const Flag
+    opens[]={BIT(O_TMPFILE),BIT(O_CREAT),BIT(O_EXCL),BIT(O_NOCTTY),BIT(O_TRUNC),
+             BIT(O_APPEND),BIT(O_NONBLOCK),BIT(O_SYNC),BIT(O_DSYNC),BIT(O_ASYNC),
+             BIT(O_DIRECT),{0x8000,"O_LARGEFILE"},BIT(O_CLOEXEC),BIT(O_DIRECTORY),
+             BIT(O_NOFOLLOW),BIT(O_NOATIME),BIT(O_PATH),{0}},
+    maps[]={BIT(MAP_SHARED),BIT(MAP_PRIVATE),{8,"MAP_DROPPABLE"},BIT(MAP_FIXED),BIT(MAP_ANONYMOUS),
+            BIT(MAP_GROWSDOWN),BIT(MAP_DENYWRITE),BIT(MAP_EXECUTABLE),BIT(MAP_LOCKED),
+            BIT(MAP_NORESERVE),BIT(MAP_POPULATE),BIT(MAP_NONBLOCK),BIT(MAP_STACK),
+            BIT(MAP_HUGETLB),{0x100000,"MAP_FIXED_NOREPLACE"},{0}},
+    prots[]={BIT(PROT_READ),BIT(PROT_WRITE),BIT(PROT_EXEC),BIT(PROT_GROWSDOWN),BIT(PROT_GROWSUP),{0}},
+    access_bits[]={BIT(R_OK),BIT(W_OK),BIT(X_OK),{0}},
+    at_bits[]={BIT(AT_SYMLINK_NOFOLLOW),BIT(AT_SYMLINK_FOLLOW),BIT(AT_NO_AUTOMOUNT),BIT(AT_EMPTY_PATH),{0}},
+    random_bits[]={{1,"GRND_NONBLOCK"},{2,"GRND_RANDOM"},{4,"GRND_INSECURE"},{0}},
+    poll_bits[]={BIT(POLLIN),BIT(POLLPRI),BIT(POLLOUT),BIT(POLLERR),BIT(POLLHUP),BIT(POLLNVAL),BIT(POLLRDHUP),{0}},
+    action_bits[]={BIT(SA_NOCLDSTOP),BIT(SA_NOCLDWAIT),{0x4000000,"SA_RESTORER"},
+                   BIT(SA_ONSTACK),BIT(SA_RESTART),BIT(SA_NODEFER),{0x80000000,"SA_RESETHAND"},BIT(SA_SIGINFO),{0}},
+    waits[]={BIT(WNOHANG),BIT(WUNTRACED),BIT(WCONTINUED),{0}},
+    families[]={BIT(AF_UNSPEC),BIT(AF_UNIX),BIT(AF_INET),BIT(AF_INET6),BIT(AF_NETLINK),BIT(AF_PACKET),{0}},
+    kinds[]={BIT(SOCK_STREAM),BIT(SOCK_DGRAM),BIT(SOCK_RAW),BIT(SOCK_SEQPACKET),{0}},
+    sock_bits[]={BIT(SOCK_CLOEXEC),BIT(SOCK_NONBLOCK),{0}},
+    msg_bits[]={BIT(MSG_OOB),BIT(MSG_PEEK),BIT(MSG_DONTROUTE),BIT(MSG_CTRUNC),BIT(MSG_TRUNC),
+                BIT(MSG_DONTWAIT),BIT(MSG_EOR),BIT(MSG_WAITALL),BIT(MSG_NOSIGNAL),BIT(MSG_MORE),{0}},
+    cmds[]={BIT(F_DUPFD),BIT(F_GETFD),BIT(F_SETFD),BIT(F_GETFL),BIT(F_SETFL),BIT(F_GETLK),
+            BIT(F_SETLK),BIT(F_SETLKW),BIT(F_DUPFD_CLOEXEC),BIT(F_GETPIPE_SZ),BIT(F_SETPIPE_SZ),{0}},
+    ioctls[]={BIT(TCGETS),BIT(TCSETS),BIT(TIOCGWINSZ),BIT(TIOCSWINSZ),BIT(FIONREAD),
+              BIT(FIONBIO),BIT(TIOCGPGRP),BIT(TIOCSPGRP),BIT(FIOCLEX),{0}},
+    seek[]={BIT(SEEK_SET),BIT(SEEK_CUR),BIT(SEEK_END),BIT(SEEK_DATA),BIT(SEEK_HOLE),{0}},
+    blocks[]={BIT(SIG_BLOCK),BIT(SIG_UNBLOCK),BIT(SIG_SETMASK),{0}},
+    limits[]={BIT(RLIMIT_CPU),BIT(RLIMIT_FSIZE),BIT(RLIMIT_DATA),BIT(RLIMIT_STACK),BIT(RLIMIT_CORE),
+              BIT(RLIMIT_RSS),BIT(RLIMIT_NPROC),BIT(RLIMIT_NOFILE),BIT(RLIMIT_MEMLOCK),BIT(RLIMIT_AS),
+              BIT(RLIMIT_SIGPENDING),BIT(RLIMIT_MSGQUEUE),BIT(RLIMIT_NICE),BIT(RLIMIT_RTPRIO),{0}},
+    clocks[]={BIT(CLOCK_REALTIME),BIT(CLOCK_MONOTONIC),BIT(CLOCK_PROCESS_CPUTIME_ID),BIT(CLOCK_THREAD_CPUTIME_ID),
+              BIT(CLOCK_MONOTONIC_RAW),BIT(CLOCK_REALTIME_COARSE),BIT(CLOCK_MONOTONIC_COARSE),BIT(CLOCK_BOOTTIME),{0}},
+    arch[]={{0x1001,"ARCH_SET_GS"},{0x1002,"ARCH_SET_FS"},{0x1003,"ARCH_GET_FS"},{0x1004,"ARCH_GET_GS"},{0}},
+    advice[]={BIT(MADV_NORMAL),BIT(MADV_RANDOM),BIT(MADV_SEQUENTIAL),BIT(MADV_WILLNEED),BIT(MADV_DONTNEED),
+              BIT(MADV_FREE),BIT(MADV_HUGEPAGE),BIT(MADV_NOHUGEPAGE),BIT(MADV_DONTDUMP),{0}},
+    stat_bits[]={{0xfff,"STATX_ALL"},{0x7ff,"STATX_BASIC_STATS"},{1,"STATX_TYPE"},{2,"STATX_MODE"},{4,"STATX_NLINK"},
+                 {8,"STATX_UID"},{16,"STATX_GID"},{32,"STATX_ATIME"},{64,"STATX_MTIME"},
+                 {128,"STATX_CTIME"},{256,"STATX_INO"},{512,"STATX_SIZE"},{1024,"STATX_BLOCKS"},
+                 {2048,"STATX_BTIME"},{4096,"STATX_MNT_ID"},{8192,"STATX_DIOALIGN"},{0}};
+
+static const char *
+lookup(const Flag *f, Word x)
+{
+    for (; f->text; f++) if (f->val==x) return f->text;
+    return NULL;
+}
+
+static void
+symbol(FILE *fp, Word x, const char *s, int decimal)
+{
+    if (!s || opt.style) out(decimal?"%ld":"%#lx",x);
+    if (s && opt.style!=1) out(opt.style?" /* %s */":"%s",s);
+}
+
+static void
+flags(FILE *fp, Word x, const Flag *f, const char *base, Word mask)
+{
+    if (opt.style) {
+        out("%#lx",x);
+        if (opt.style==1 || (!x && !base)) return;
+        out(" /* ");
+    }
+    x &= ~mask;
+    if (base) out("%s",base);
+    for (; f->text; f++)
+        if (f->val && (x&f->val)==f->val) {
+            out("%s%s",base?"|":"",f->text);
+            base=f->text;
+            x &= ~f->val;
+        }
+    if (x || !base) out("%s%#lx",base?"|":"",x);
+    if (opt.style) out(" */");
+}
+
+static void
+mode_arg(FILE *fp, mode_t m)
+{
+    const char *type=S_ISREG(m)?"REG":S_ISDIR(m)?"DIR":S_ISLNK(m)?"LNK":
+        S_ISCHR(m)?"CHR":S_ISBLK(m)?"BLK":S_ISFIFO(m)?"IFO":S_ISSOCK(m)?"SOCK":NULL;
+    if (type && opt.style) {
+        out("%#o",m);
+        if (opt.style==1) return;
+        out(" /* ");
+    }
+    if (type) {
+        out("S_IF%s|",type);
+        if (m&S_ISUID) out("S_ISUID|");
+        if (m&S_ISGID) out("S_ISGID|");
+        if (m&S_ISVTX) out("S_ISVTX|");
+    }
+    out("%#o",m&(type?0777:07777));
+    if (type && opt.style==2) out(" */");
+}
+
+static void
+stat_arg(FILE *fp, const struct stat *st, int full)
+{
+    out("{");
+    if (full) out("st_dev=makedev(%#x, %#x), st_ino=%ju, ",major(st->st_dev),minor(st->st_dev),(uintmax_t)st->st_ino);
+    out("st_mode=");
+    mode_arg(fp,st->st_mode);
+    if (full) out(", st_nlink=%ju, st_uid=%u, st_gid=%u, st_blksize=%jd, st_blocks=%jd",
+                  (uintmax_t)st->st_nlink,st->st_uid,st->st_gid,(intmax_t)st->st_blksize,(intmax_t)st->st_blocks);
+    if (S_ISCHR(st->st_mode) || S_ISBLK(st->st_mode))
+        out(", st_rdev=makedev(%#x, %#x)",major(st->st_rdev),minor(st->st_rdev));
+    else out(", st_size=%jd",(intmax_t)st->st_size);
+    if (!full) out(", ...");
+    else out(", st_atime=%jd, st_mtime=%jd, st_ctime=%jd",(intmax_t)st->st_atime,(intmax_t)st->st_mtime,(intmax_t)st->st_ctime);
+    out("}");
+}
+
+static void
+sigset_arg(FILE *fp, Word mask)
+{
+    if (__builtin_popcountl(mask)>32) { out("~"); mask=~mask; }
+    out("[");
+    int sep=0;
+    for (int i=1; i<=64; i++) if (mask&(1UL<<(i-1))) {
+        out("%s%s",sep?" ":"",i==32?"RTMIN":i==64?"RTMAX":signame_of(i)+3);
+        sep=1;
+    }
+    out("]");
+}
+
+static void
+sockaddr_arg(FILE *fp, Task *t, Word addr, Word len)
+{
+    union { struct sockaddr sa; struct sockaddr_un un; struct sockaddr_in v4; struct sockaddr_in6 v6; } u={0};
+    if (len>sizeof(u)) len=sizeof(u);
+    if (len<2 || fetch(t->pid,addr,&u,len)!=len) { address(fp,addr); return; }
+    int af=u.sa.sa_family;
+    out("{sa_family=");
+    symbol(fp,af,lookup(families,af),1);
+    char buf[INET6_ADDRSTRLEN];
+    if (af==AF_UNIX && len>2) {
+        int offset=!u.un.sun_path[0];
+        out(", sun_path=%s",offset?"@":"");
+        quoted(fp,(unsigned char *)u.un.sun_path+offset,strnlen(u.un.sun_path+offset,len-2-offset),opt.hex);
+    } else if (af==AF_INET)
+        out(", sin_port=htons(%u), sin_addr=inet_addr(\"%s\")",ntohs(u.v4.sin_port),inet_ntop(af,&u.v4.sin_addr,buf,sizeof(buf)));
+    else if (af==AF_INET6)
+        out(", sin6_port=htons(%u), sin6_flowinfo=htonl(%u), inet_pton(AF_INET6, \"%s\", &sin6_addr), sin6_scope_id=%u",
+            ntohs(u.v6.sin6_port),ntohl(u.v6.sin6_flowinfo),inet_ntop(af,&u.v6.sin6_addr,buf,sizeof(buf)),u.v6.sin6_scope_id);
+    out("}");
+}
+
+static void
+limit_value(FILE *fp, Word n, int bytes)
+{
+    if (opt.style) {
+        out("%lu",n);
+        if (opt.style==1 || (n!=ULONG_MAX && (!bytes || !n || n%1024))) return;
+        out(" /* ");
+    }
+    if (n==ULONG_MAX) out("RLIM64_INFINITY");
+    else if (bytes && n && !(n%1024)) out("%lu*1024",n/1024);
+    else out("%lu",n);
+    if (opt.style==2) out(" */");
+}
+
+static void
+array_arg(FILE *fp, Task *t, Word ptr, Word len, int poll_array, long ret)
+{
+    Word remaining=ret<0?0:(Word)ret;
+    out("[");
+    for (Word i=0; i<len; i++) {
+        if (i) out(", ");
+        if (i>=1024 || (opt.abbrev[t->nr] && i>=(Word)opt.limit)) { out("..."); break; }
+        if (poll_array) {
+            struct pollfd p;
+            if (!GET(t->pid,ptr+i*sizeof(p),p)) { out("..."); break; }
+            out("{fd="); descriptor(fp,t->pid,p.fd);
+            out(", events="); flags(fp,p.events,poll_bits,NULL,0);
+            out("}");
+        } else {
+            struct iovec v;
+            if (!GET(t->pid,ptr+i*sizeof(v),v)) { out("..."); break; }
+            out("{iov_base=");
+            Word size=v.iov_len;
+            if (strstr(t->call.name,"read")) {
+                if (size>remaining) size=remaining;
+                remaining-=size;
+            }
+            string_arg(fp,t->pid,(Word)v.iov_base,size,0,0,opt.hex);
+            out(", iov_len=%zu}",v.iov_len);
+        }
+    }
+    out("]");
+}
+
+static int
+output_arg(Task *t, int i)
+{
+    const char *name=t->call.name;
+    char c=t->call.fmt[i];
+    if (strchr("RScDGYU",c)) return 1;
+    if (c=='A' || c=='B') return i==2 || IS("rt_sigpending");
+    if (c=='q') return i==3 || IS("getrlimit");
+    if (c=='T') return ONE("clock_gettime,clock_getres,sched_rr_get_interval") ||
+        (IS("clock_nanosleep") && i==3) || (IS("nanosleep") && i==1);
+    if (ONE("sigaltstack,getgroups")) return i==1;
+    if (IS("getsockopt")) return i==3;
+    if (ONE("epoll_wait,epoll_pwait,epoll_pwait2")) return i==1;
+    if (c=='t') return IS("gettimeofday");
+    if (c=='V') return strstr(name,"read")!=NULL;
+    if (c=='b') return !ONE("connect,bind,sendto");
+    return (IS("statx") && i==4) || (IS("ioctl") && i==2);
+}
+
+static int
+fd_set_arg(FILE *fp, Task *t, Word addr, const char *label)
+{
+    unsigned long words[1024];
+    Word n=t->a[0];
+    if (n>sizeof(words)*8) n=sizeof(words)*8;
+    size_t bytes=(n+63)/64*sizeof(Word);
+    if (!addr || fetch(t->pid,addr,words,bytes)!=bytes) {
+        if (!label) address(fp,addr);
+        return 0;
+    }
+    int count=0;
+    for (Word i=0; i<n; i++) if (words[i/64]&(1UL<<(i%64))) {
+        if (!count) out("%s[",label?label:"");
+        else out(" ");
+        descriptor(fp,t->pid,i);
+        count++;
+    }
+    if (count) out("]");
+    else if (!label) out("[]");
+    return count;
+}
+
+static void
+argument(FILE *fp, Task *t, int i, long ret)
+{
+    const char *name=t->call.name;
+    char c=t->call.fmt[i];
+    Word *a=t->a, x=a[i], next=i<5?a[i+1]:0;
+    unsigned u=x;
+    pid_t pid=t->pid;
+    if (opt.raw[t->nr]) { out("%#lx",x); return; }
+    if (output_arg(t,i) && (ret<0 || !opt.verbose[t->nr] || !x)) {
+        address(fp,x);
+        return;
+    }
+    if (IS("epoll_create1")) {
+        symbol(fp,u,u==EPOLL_CLOEXEC?"EPOLL_CLOEXEC":NULL,0); return;
+    }
+    if (IS("epoll_ctl") && i==1) {
+        static const Flag ops[]={BIT(EPOLL_CTL_ADD),BIT(EPOLL_CTL_MOD),BIT(EPOLL_CTL_DEL),{0}};
+        symbol(fp,u,lookup(ops,u),1); return;
+    }
+    if ((ONE("epoll_wait,epoll_pwait,epoll_pwait2") && i==1) ||
+        (IS("epoll_ctl") && i==3 && a[1]!=EPOLL_CTL_DEL)) {
+        static const Flag events[]={BIT(EPOLLIN),BIT(EPOLLPRI),BIT(EPOLLOUT),BIT(EPOLLERR),BIT(EPOLLHUP),
+            BIT(EPOLLRDHUP),BIT(EPOLLONESHOT),BIT(EPOLLET),{0}};
+        int array=i==1;
+        if (array) out("[");
+        for (long j=0; j<(array?ret:1); j++) {
+            struct epoll_event ev;
+            if (j) out(", ");
+            if (j>=1024 || !GET(pid,x+j*sizeof(ev),ev)) { address(fp,x); break; }
+            out("{events="); flags(fp,ev.events,events,NULL,0);
+            out(", data=%#" PRIx64 "}",(uint64_t)ev.data.u64);
+        }
+        if (array) out("]");
+        return;
+    }
+    if (ONE("select,pselect6") && i>=1 && i<=3) {
+        fd_set_arg(fp,t,x,NULL); return;
+    }
+    if (ONE("getsockopt,setsockopt") && i>0 && a[1]==SOL_SOCKET) {
+        static const Flag sockopts[]={BIT(SO_REUSEADDR),BIT(SO_REUSEPORT),BIT(SO_TYPE),BIT(SO_ERROR),
+            BIT(SO_KEEPALIVE),BIT(SO_LINGER),BIT(SO_BROADCAST),BIT(SO_SNDBUF),BIT(SO_RCVBUF),
+            BIT(SO_RCVTIMEO),BIT(SO_SNDTIMEO),BIT(SO_ACCEPTCONN),BIT(SO_PASSCRED),{0}};
+        if (i==1) { symbol(fp,u,"SOL_SOCKET",1); return; }
+        if (i==2) { symbol(fp,u,lookup(sockopts,u),1); return; }
+        unsigned size=a[4];
+        if (IS("getsockopt") && !GET(pid,a[4],size)) { address(fp,x); return; }
+        if (i==4 && IS("getsockopt")) { out("[%u]",size); return; }
+        int value;
+        if (i==3 && size==sizeof(value) && GET(pid,x,value)) { out("[%d]",value); return; }
+    }
+    if (IS("getgroups") && i==1 && ret>=0 && x) {
+        out("[");
+        for (long j=0; j<ret; j++) {
+            gid_t gid;
+            if (j) out(", ");
+            if (j>=1024 || !GET(pid,x+j*sizeof(gid),gid)) { out("..."); break; }
+            out("%u",gid);
+        }
+        out("]"); return;
+    }
+    switch (c) {
+    case 'd': out("%d",(int)x); return;
+    case 'u':
+        if (IS("fadvise64") && i==3) {
+            static const Flag adv[]={BIT(POSIX_FADV_NORMAL),BIT(POSIX_FADV_RANDOM),BIT(POSIX_FADV_SEQUENTIAL),
+                BIT(POSIX_FADV_WILLNEED),BIT(POSIX_FADV_DONTNEED),BIT(POSIX_FADV_NOREUSE),{0}};
+            symbol(fp,u,lookup(adv,u),1);
+        } else out("%lu",IS("close_range")?(Word)u:x);
+        return;
+    case 'l': out("%ld",x); return;
+    case 'o': out("%#lo",x); return;
+    case 'm': mode_arg(fp,x); return;
+    case 'f': descriptor(fp,pid,x); return;
+    case 'p': case 's': string_arg(fp,pid,x,0,1,c=='p',opt.hex); return;
+    case 'w': string_arg(fp,pid,x,next,0,0,opt.hex); return;
+    case 'c': case 'R':
+        string_arg(fp,pid,x,ret-(IS("getcwd") && ret>0),0,0,IS("getrandom")?2:opt.hex);
+        return;
+    case 'v': case 'e': vector(fp,t,x,c=='e'); return;
+    case 'O': {
+        int plain=ONE("dup3,pipe2");
+        const char *base=plain?NULL:(u&3)==0?"O_RDONLY":(u&3)==1?"O_WRONLY":(u&3)==2?"O_RDWR":"O_ACCMODE";
+        flags(fp,u,opens,base,plain?0:3); return;
+    }
+    case 'P': flags(fp,u,prots,u?NULL:"PROT_NONE",0); return;
+    case 'M': flags(fp,u,maps,NULL,0); return;
+    case 'F': flags(fp,u,access_bits,u?NULL:"F_OK",0); return;
+    case 'E':
+        if (u==0x200 && !IS("statx")) symbol(fp,u,IS("unlinkat")?"AT_REMOVEDIR":"AT_EACCESS",0);
+        else flags(fp,u,at_bits,IS("statx")?"AT_STATX_SYNC_AS_STAT":NULL,0);
+        return;
+    case 'z': flags(fp,u,random_bits,NULL,0); return;
+    case 'Z': flags(fp,u,waits,NULL,0); return;
+    case 'j': flags(fp,u,msg_bits,NULL,0); return;
+    case 'g': symbol(fp,u,u && u<=64?signame_of(u):NULL,1); return;
+    case 'W': symbol(fp,u,lookup(seek,u),1); return;
+    case 'C': symbol(fp,u,lookup(cmds,u),0); return;
+    case 'I': symbol(fp,u,lookup(ioctls,u),0); return;
+    case 'J': symbol(fp,u,lookup(advice,u),0); return;
+    case 'H': symbol(fp,u,lookup(blocks,u),1); return;
+    case 'k': symbol(fp,u,lookup(clocks,u),1); return;
+    case 'h': symbol(fp,u,lookup(limits,u),0); return;
+    case 'r': symbol(fp,u,lookup(arch,u),0); return;
+    case 'N': symbol(fp,u,lookup(families,u),1); return;
+    case 'K': flags(fp,u,sock_bits,lookup(kinds,u&15),15); return;
+    case 'Q':
+        symbol(fp,u,a[0]==AF_INET || a[0]==AF_INET6?
+               (u==0?"IPPROTO_IP":u==6?"IPPROTO_TCP":u==17?"IPPROTO_UDP":NULL):NULL,1);
+        return;
+    case 'b': {
+        unsigned len=next;
+        if (output_arg(t,i) && !GET(pid,next,len)) break;
+        sockaddr_arg(fp,t,x,len); return;
+    }
+    case 'D': {
+        int fds[2];
+        if (!GET(pid,x,fds)) break;
+        if (opt.fd>1 && IS("socketpair") && a[0]==AF_UNIX) remember_pair(pid,fds,a[1]);
+        out("["); descriptor(fp,pid,fds[0]); out(", "); descriptor(fp,pid,fds[1]); out("]");
+        return;
+    }
+    case 'L': case 'V':
+        if (!x) break;
+        array_arg(fp,t,x,next,c=='L',ret); return;
+    case 'G': {
+        Word off=0;
+        int n=0;
+        while (off+18<=(Word)ret && n<65536) {
+            unsigned short len;
+            if (!GET(pid,x+off+16,len) || len<18 || len>(Word)ret-off) break;
+            off+=len; n++;
+        }
+        out("%#lx /* %d entries */",x,n); return;
+    }
+    case 'S': {
+        struct stat st;
+        if (!GET(pid,x,st)) break;
+        stat_arg(fp,&st,!opt.abbrev[t->nr]); return;
+    }
+    case 'U': {
+        struct utsname uts;
+        if (!GET(pid,x,uts)) break;
+        out("{sysname="); quoted(fp,(unsigned char *)uts.sysname,strnlen(uts.sysname,sizeof(uts.sysname)),opt.hex);
+        out(", nodename="); quoted(fp,(unsigned char *)uts.nodename,strnlen(uts.nodename,sizeof(uts.nodename)),opt.hex);
+        out(", ...}"); return;
+    }
+    case 'Y': {
+        int st;
+        if (!ret || !GET(pid,x,st)) break;
+        if (WIFEXITED(st)) out("[{WIFEXITED(s) && WEXITSTATUS(s) == %d}]",WEXITSTATUS(st));
+        else if (WIFSIGNALED(st)) out("[{WIFSIGNALED(s) && WTERMSIG(s) == %s}]",signame_of(WTERMSIG(st)));
+        else out("[%#x]",st);
+        return;
+    }
+    case 'T': case 't': {
+        long tv[2];
+        if ((output_arg(t,i) && ONE("nanosleep,clock_nanosleep")) || !GET(pid,x,tv)) break;
+        out("{tv_sec=%ld, tv_%s=%ld}",tv[0],c=='T'?"nsec":"usec",tv[1]); return;
+    }
+    case 'q': {
+        Word lim[2];
+        if (!GET(pid,x,lim)) break;
+        int bytes=a[i==3?1:i-1]!=RLIMIT_NOFILE;
+        out("{rlim_cur="); limit_value(fp,lim[0],bytes);
+        out(", rlim_max="); limit_value(fp,lim[1],bytes); out("}"); return;
+    }
+    case 'B': {
+        Word mask;
+        if (!GET(pid,x,mask)) break;
+        sigset_arg(fp,mask); return;
+    }
+    case 'A': {
+        Word sa[4];
+        if (!GET(pid,x,sa)) break;
+        out("{sa_handler=");
+        if (sa[0]<2) out("%s",sa[0]?"SIG_IGN":"SIG_DFL");
+        else address(fp,sa[0]);
+        out(", sa_mask="); sigset_arg(fp,sa[3]);
+        out(", sa_flags="); flags(fp,(unsigned)sa[1],action_bits,NULL,0);
+        if (sa[1]&0x4000000) out(", sa_restorer=%#lx",sa[2]);
+        out("}"); return;
+    }
+    case 'x':
+        if (IS("clock_nanosleep") && x==1) symbol(fp,x,"TIMER_ABSTIME",0);
+        else if (IS("prctl") && a[0]==PR_CAPBSET_READ) {
+            if (!i) symbol(fp,x,"PR_CAPBSET_READ",0);
+            else if (x<BC_PD_CAP_COUNT) symbol(fp,x,bc_pd_cap_names[x],0);
+            else out("%#lx /* CAP_??? */",x);
+        } else if (IS("statx")) flags(fp,u,stat_bits,NULL,0);
+        else if (IS("fcntl") && a[1]==F_SETFD) symbol(fp,u,u==1?"FD_CLOEXEC":NULL,0);
+        else if (IS("fcntl") && (a[1]==F_DUPFD || a[1]==F_DUPFD_CLOEXEC)) out("%d",(int)x);
+        else if (IS("ioctl") && a[1]==TIOCGWINSZ) {
+            struct winsize ws;
+            if (!GET(pid,x,ws)) break;
+            out("{ws_row=%u, ws_col=%u, ws_xpixel=%u, ws_ypixel=%u}",ws.ws_row,ws.ws_col,ws.ws_xpixel,ws.ws_ypixel);
+        } else out("%#lx",x);
+        return;
+    case 'a':
+        if (IS("sigaltstack")) {
+            stack_t stack;
+            if (!GET(pid,x,stack)) break;
+            out("{ss_sp="); address(fp,(Word)stack.ss_sp);
+            out(", ss_flags=");
+            symbol(fp,stack.ss_flags,stack.ss_flags==SS_DISABLE?"SS_DISABLE":stack.ss_flags==SS_ONSTACK?"SS_ONSTACK":NULL,0);
+            out(", ss_size=%zu}",stack.ss_size); return;
+        }
+        if (IS("statx") && i==4) {
+            struct { unsigned mask, blksize; uint64_t attr; unsigned links,uid,gid; unsigned short mode,pad; uint64_t ino,size; } st;
+            if (!GET(pid,x,st)) break;
+            out("{stx_mask="); flags(fp,st.mask,stat_bits,NULL,0);
+            out(", stx_attributes=%#" PRIx64 ", stx_mode=",st.attr);
+            mode_arg(fp,st.mode);
+            out(", stx_size=%" PRIu64 ", ...}",st.size); return;
+        }
+        if (IS("openat2") && next>=24) {
+            Word how[3];
+            if (!GET(pid,x,how)) break;
+            out("{flags="); flags(fp,how[0],opens,(how[0]&3)==2?"O_RDWR":(how[0]&3)?"O_WRONLY":"O_RDONLY",3);
+            if (how[1]) out(", mode=%#lo",how[1]);
+            out(", resolve=%#lx}",how[2]); return;
+        }
+        if (i && t->call.fmt[i-1]=='b' && ret>=0) {
+            unsigned len;
+            if (!GET(pid,x,len)) break;
+            if (len!=t->socklen) out("[%u => %u]",t->socklen,len);
+            else out("[%u]",len);
+            return;
+        }
+        break;
+    }
+    address(fp,x);
+}
+
+/* Stop at the first output parameter. The remaining arguments are
+   formatted only at the return stop, after the kernel has filled them. */
+static void
+arguments_part(FILE *fp, Task *t, int entry, long ret)
+{
+    const char *name=t->call.name;
+    int n=strlen(t->call.fmt), split=n;
+    if (!opt.raw[t->nr]) {
+        if (IS("prctl") && t->a[0]==PR_CAPBSET_READ) n=2;
+        if (ONE("open,openat") && !(t->a[n-2]&O_CREAT) && (t->a[n-2]&O_TMPFILE)!=O_TMPFILE) n--;
+        if (IS("fcntl") && (t->a[1]==F_GETFD || t->a[1]==F_GETFL || t->a[1]==F_GETPIPE_SZ)) n--;
+        split=n;
+        for (int i=0; i<n; i++) if (output_arg(t,i)) { split=i; break; }
+    }
+    if (!opt.raw[t->nr] && IS("futex")) {
+        if (!entry) return;
+        static const char *const ops[]={"WAIT","WAKE","FD","REQUEUE","CMP_REQUEUE","WAKE_OP",
+            "LOCK_PI","UNLOCK_PI","TRYLOCK_PI","WAIT_BITSET","WAKE_BITSET","WAIT_REQUEUE_PI",
+            "CMP_REQUEUE_PI","LOCK_PI2"};
+        unsigned op=t->a[1]&127;
+        out("futex("); address(fp,t->a[0]); out(", ");
+        if (op<sizeof(ops)/sizeof(*ops)) {
+            char label[96];
+            snprintf(label,sizeof(label),"FUTEX_%s%s%s",ops[op],t->a[1]&128?"_PRIVATE":"",
+                     t->a[1]&256?"|FUTEX_CLOCK_REALTIME":"");
+            symbol(fp,t->a[1],label,0);
+        } else out("%#lx",t->a[1]);
+        if (op!=6 && op!=7 && op!=8 && op!=13) out(", %u",(unsigned)t->a[2]);
+        if (op==0 || op==6 || op==9 || op==11 || op==13) {
+            long tv[2];
+            out(", ");
+            if (GET(t->pid,t->a[3],tv)) out("{tv_sec=%ld, tv_nsec=%ld}",tv[0],tv[1]);
+            else address(fp,t->a[3]);
+        }
+        if (op==3 || op==4 || op==5 || op==12) out(", %u",(unsigned)t->a[3]);
+        if (op==3 || op==4 || op==5 || op==11 || op==12) { out(", "); address(fp,t->a[4]); }
+        if (op==9 || op==10) {
+            out(", "); symbol(fp,(unsigned)t->a[5],(unsigned)t->a[5]==UINT_MAX?"FUTEX_BITSET_MATCH_ANY":NULL,0);
+        } else if (op==4 || op==5 || op==12) out(", %u",(unsigned)t->a[5]);
+        return;
+    }
+    if (!opt.raw[t->nr] && IS("rt_sigreturn")) {
+        if (entry) out("rt_sigreturn(");
+        else {
+            Word mask;
+            if (ptrace(0x420a,t->pid,(void *)sizeof(mask),&mask)==0) {
+                out("{mask="); sigset_arg(fp,mask); out("}");
+            }
+        }
+        return;
+    }
+    if (!opt.raw[t->nr] && IS("clone")) {
+        if (!entry) return;
+        static const Flag bits[]={BIT(CLONE_VM),BIT(CLONE_FS),BIT(CLONE_FILES),BIT(CLONE_SIGHAND),
+            BIT(CLONE_PIDFD),BIT(CLONE_PTRACE),BIT(CLONE_VFORK),BIT(CLONE_PARENT),BIT(CLONE_THREAD),
+            BIT(CLONE_NEWNS),BIT(CLONE_SYSVSEM),BIT(CLONE_SETTLS),BIT(CLONE_PARENT_SETTID),
+            BIT(CLONE_CHILD_CLEARTID),BIT(CLONE_CHILD_SETTID),BIT(CLONE_NEWUSER),BIT(CLONE_NEWPID),
+            BIT(CLONE_NEWNET),{0}};
+        Word f=t->a[0];
+        out("clone(child_stack="); address(fp,t->a[1]);
+        out(", flags=");
+        if (f&~255UL || !(f&255)) flags(fp,f&~255UL,bits,NULL,0);
+        if (f&255) out("%s%s",f&~255UL?"|":"",signame_of(f&255));
+        if (f&CLONE_PARENT_SETTID) { out(", parent_tidptr="); address(fp,t->a[2]); }
+#ifdef __aarch64__
+        int tls=3, tid=4;
 #else
-    errno = ENOSYS;
-    (void)pid;
+        int tls=4, tid=3;
+#endif
+        if (f&CLONE_SETTLS) { out(", tls="); address(fp,t->a[tls]); }
+        if (f&(CLONE_CHILD_SETTID|CLONE_CHILD_CLEARTID)) { out(", child_tidptr="); address(fp,t->a[tid]); }
+        return;
+    }
+    if (entry) out("%s(",name);
+    for (int i=entry?0:split; i<(entry?split:n); i++) {
+        argument(fp,t,i,ret);
+        if (i+1<n) out(", ");
+    }
+}
+
+static int64_t
+now(clockid_t clock)
+{
+    struct timespec ts;
+    clock_gettime(clock,&ts);
+    return (int64_t)ts.tv_sec*1000000000+ts.tv_nsec;
+}
+
+static int
+fd_matches(const char *list, int fd)
+{
+    char s[32];
+    snprintf(s,sizeof(s),"%d",fd);
+    int neg=*list=='!';
+    list+=neg;
+    return neg ^ (EQ(list,"all") || in_list(list,s));
+}
+
+static int
+selected(Task *t)
+{
+    if (!opt.trace[t->nr]) return 0;
+    if (!opt.npaths && !opt.fds) return 1;
+    for (int i=0; t->call.fmt[i]; i++) {
+        char buf[PATH_MAX];
+        Word x=t->a[i];
+        if (t->call.fmt[i]=='f') {
+            if (opt.fds && fd_matches(opt.fds,x)) return 1;
+            if (!opt.npaths || !descriptor_path(t->pid,x,buf,NULL)) continue;
+        } else if (t->call.fmt[i]=='p' && opt.npaths) {
+            size_t n=fetch(t->pid,x,buf,sizeof(buf));
+            if (!n || !memchr(buf,0,n)) continue;
+        } else continue;
+        for (int j=0; j<opt.npaths; j++) if (EQ(buf,opt.paths[j])) return 1;
+    }
+    return 0;
+}
+
+static void
+pid_arg(FILE *fp, int pid)
+{
+    out("%d",pid);
+    if (!opt.comm) return;
+    char file[64], comm[64];
+    snprintf(file,sizeof(file),"/proc/%d/comm",pid);
+    FILE *f=fopen(file,"r");
+    if (f) {
+        if (fgets(comm,sizeof(comm),f)) {
+            comm[strcspn(comm,"\n")]=0;
+            out("<%s>",comm);
+        }
+        fclose(f);
+    }
+}
+
+static void
+prefix(FILE *fp, Task *t, int exited)
+{
+    if (!opt.separate) {
+        if (opt.forcepid || (opt.output && (opt.follow || opt.npids>1))) out("%-5d ",t->pid);
+        else if (opt.count>1) out("[pid %5d] ",t->pid);
+    }
+    if (opt.absolute) {
+        int64_t ns=now(CLOCK_REALTIME);
+        time_t sec=ns/1000000000;
+        if (opt.absolute>=3) out("%jd",(intmax_t)sec);
+        else {
+            char buf[32];
+            strftime(buf,sizeof(buf),"%T",localtime(&sec));
+            out("%s",buf);
+        }
+        if (opt.absolute_digits) {
+            long scale=opt.absolute_digits==9?1:opt.absolute_digits==6?1000:1000000;
+            out(".%0*ld",opt.absolute_digits,(long)(ns%1000000000)/scale);
+        }
+        out(" ");
+    }
+    if (opt.relative) {
+        int64_t ns=now(CLOCK_MONOTONIC);
+        double dt=opt.previous?(ns-opt.previous)*1e-9:0;
+        out(opt.absolute?"(+%*.*f) ":"%*.*f ",opt.relative_digits+7,opt.relative_digits,dt);
+        opt.previous=ns;
+    }
+    if (opt.number) out("[%4d] ",t->nr);
+    if (opt.ip) {
+        if (exited) out("[????????????????] ");
+        else out("[%016lx] ",t->ip);
+    }
+}
+
+static void
+interrupt_line(Task *t)
+{
+    Task *prev=opt.pending;
+    if (!prev || prev==t || opt.separate) return;
+    fputs(" <unfinished ...>\n",prev->out);
+    prev->split=1;
+    opt.pending=NULL;
+}
+
+static void
+begin_line(Task *t)
+{
+    size_t len;
+    FILE *fp=open_memstream(&t->head,&len);
+    if (!fp) fail(0,"open_memstream: %s",strerror(errno));
+    prefix(fp,t,0);
+    arguments_part(fp,t,1,0);
+    fclose(fp);
+    if (opt.status==31) {
+        interrupt_line(t);
+        fputs(t->head,t->out);
+        fflush(t->out);
+        opt.pending=t;
+    }
+}
+
+static void
+error_result(FILE *fp, int err)
+{
+    for (int i=0; i<EN_COUNT; i++) if (en_table[i].number==err) {
+        out("-1 %s (%s)",en_table[i].name,strerror(err)); return;
+    }
+    switch (err) {
+    case 512: out("? ERESTARTSYS (To be restarted if SA_RESTART is set)"); break;
+    case 513: out("? ERESTARTNOINTR (To be restarted)"); break;
+    case 514: out("? ERESTARTNOHAND (To be restarted if no handler)"); break;
+    case 516: out("? ERESTART_RESTARTBLOCK (Interrupted by signal)"); break;
+    default: out("-1 ERRNO_%d (%s)",err,strerror(err));
+    }
+}
+
+static void
+dump_io(FILE *fp, Task *t, long ret)
+{
+    const char *name=t->call.name;
+    char *list=ONE("read,pread64")?opt.reads:ONE("write,pwrite64")?opt.writes:NULL;
+    if (!list || !fd_matches(list,t->a[0])) return;
+    long len=list==opt.reads?ret:(long)t->a[2];
+    for (long off=0; off<len && off<1048576; off+=16) {
+        unsigned char buf[16];
+        int n=len-off<16?len-off:16;
+        if (fetch(t->pid,t->a[1]+off,buf,n)!=(size_t)n) break;
+        out(" | %05lx  ",off);
+        for (int i=0; i<16; i++) {
+            if (i==8) out(" ");
+            if (i<n) out("%02x ",buf[i]); else out("   ");
+        }
+        out(" ");
+        for (int i=0; i<16; i++)
+            fputc(i>=n?' ':buf[i]>=32 && buf[i]<127?buf[i]:'.',fp);
+        out(" |\n");
+    }
+}
+
+/* Resolve a file offset in an executable mapping. Check the device and
+   inode before inspecting a file named in another process's maps. */
+static void
+stack_symbol(FILE *fp, const char *path, unsigned maj, unsigned min, Word ino, Word offset)
+{
+    if (!ino || path[0]!='/') return;
+    struct stat st;
+    if (stat(path,&st)<0 || !S_ISREG(st.st_mode) || st.st_ino!=ino ||
+        st.st_dev!=makedev(maj,min) || st.st_size<64 || st.st_size>128*1024*1024) return;
+    int fd=open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOFOLLOW);
+    if (fd<0) return;
+    if (fstat(fd,&st)<0 || !S_ISREG(st.st_mode) || st.st_ino!=ino ||
+        st.st_dev!=makedev(maj,min) || st.st_size<64 || st.st_size>128*1024*1024) {
+        close(fd);
+        return;
+    }
+    void *data=mmap(NULL,st.st_size,PROT_READ,MAP_PRIVATE,fd,0);
+    close(fd);
+    if (data==MAP_FAILED) return;
+    struct er_file elf;
+    if (er_open(&elf,data,st.st_size)) {
+        for (size_t i=0; i<elf.count && elf.wide; i++) {
+            struct er_section *sec=&elf.sections[i];
+            if ((sec->type!=SHT_SYMTAB && sec->type!=SHT_DYNSYM) ||
+                sec->entry!=sizeof(Elf64_Sym) || sec->offset>elf.size ||
+                sec->size>elf.size-sec->offset) continue;
+            for (size_t j=0; j+sec->entry<=sec->size; j+=sec->entry) {
+                size_t pos=sec->offset+j;
+                if (ELF64_ST_TYPE(er_number(&elf,pos+4,1))!=STT_FUNC) continue;
+                size_t idx=er_number(&elf,pos+6,2);
+                if (!idx || idx>=elf.count) continue;
+                struct er_section *code=&elf.sections[idx];
+                Word start=er_number(&elf,pos+8,8)-code->addr+code->offset;
+                if (offset<start || offset-start>=er_number(&elf,pos+16,8)) continue;
+                const char *sym=er_string(&elf,sec->link,er_number(&elf,pos,4));
+                if (!*sym || strcspn(sym,"\n\r")!=strlen(sym)) continue;
+                out("%.512s+%#lx",sym,offset-start);
+                goto done;
+            }
+        }
+done:
+        er_close(&elf);
+    }
+    munmap(data,st.st_size);
+}
+
+/* Resolve native frame-pointer chains against the tracee's mapped images. */
+static void
+stack_trace(FILE *fp, Task *t)
+{
+    char path[64], line[PATH_MAX+128];
+    snprintf(path,sizeof(path),"/proc/%d/maps",t->pid);
+    FILE *mapsfile=fopen(path,"r");
+    if (!mapsfile) return;
+    Word ip=t->ip, ptr=t->sp;
+    for (int i=0; ip && i<opt.frames && i<1024; i++) {
+        rewind(mapsfile);
+        Word lo,hi,off,ino;
+        unsigned maj,min;
+        int pos=0;
+        while (fgets(line,sizeof(line),mapsfile)) {
+            if (sscanf(line,"%lx-%lx %*s %lx %x:%x %lu %n",&lo,&hi,&off,&maj,&min,&ino,&pos)!=6 ||
+                ip<lo || ip>=hi) continue;
+            line[strcspn(line,"\n")]=0;
+            if (pos>0 && (size_t)pos<strlen(line)) {
+                out(" > %s(",line+pos);
+                stack_symbol(fp,line+pos,maj,min,ino,ip-lo+off);
+                out(") [%#lx]\n",ip-lo+off);
+            }
+            break;
+        }
+        Word frame[2];
+        if (!GET(t->pid,ptr,frame) || frame[0]<=ptr || frame[0]-ptr>8388608) break;
+        ptr=frame[0]; ip=frame[1];
+    }
+    fclose(mapsfile);
+}
+
+static void
+finish_line(Task *t, long ret, int no_return, int64_t elapsed)
+{
+    const char *name=t->call.name;
+    char *tail=NULL;
+    size_t len=0;
+    FILE *fp=open_memstream(&tail,&len);
+    if (!fp) fail(0,"open_memstream: %s",strerror(errno));
+    if (t->split) {
+        prefix(fp,t,0);
+        out("<... %s resumed>",name);
+    }
+    arguments_part(fp,t,0,ret);
+    out(")");
+    fflush(fp);
+    long pad=opt.align-(long)len-(t->split?0:(long)strlen(t->head));
+    if (pad>1048576) pad=1048576;
+    out("%*s= ",pad>0?(int)pad:1,"");
+    if (no_return) out("?");
+    else if (ret<0 && ret>=-4095) error_result(fp,-ret);
+    else if (opt.raw[t->nr] || ONE("brk,mmap,mremap,shmat")) out("%#lx",ret);
+    else if (ONE("open,openat,openat2,creat,dup,dup2,dup3,socket,accept,accept4,memfd_create,epoll_create,epoll_create1,eventfd,eventfd2,inotify_init,inotify_init1,timerfd_create,signalfd,signalfd4,pidfd_open")) descriptor(fp,t->pid,ret);
+    else if (IS("umask")) out("%#lo",ret);
+    else if (IS("fcntl") && t->a[1]==F_GETFD && ret==FD_CLOEXEC) out("0x1 (flags FD_CLOEXEC)");
+    else if (IS("fcntl") && t->a[1]==F_GETFL) {
+        out("%#lx (flags ",ret);
+        flags(fp,ret,opens,(ret&3)==0?"O_RDONLY":(ret&3)==1?"O_WRONLY":"O_RDWR",3);
+        out(")");
+    } else if (ONE("getpid,getppid,gettid,fork,vfork,clone,clone3,wait4") && ret>0) pid_arg(fp,ret);
+    else out("%ld",ret);
+    if (t->injected && opt.inject[t->nr].replace) out(" (INJECTED)");
+    if (!opt.raw[t->nr] && ONE("select,pselect6") && ret>=0) {
+        if (!ret) out(" (Timeout)");
+        else {
+            out(" (");
+            int count=fd_set_arg(fp,t,t->a[1],"in ");
+            count+=fd_set_arg(fp,t,t->a[2],count?", out ":"out ");
+            count+=fd_set_arg(fp,t,t->a[3],count?", except ":"except ");
+            if (t->a[4]) {
+                out("%sleft ",count?", ":"");
+                argument(fp,t,4,ret);
+            }
+            out(")");
+        }
+    }
+    if (!opt.raw[t->nr] && ONE("poll,ppoll") && ret>=0) {
+        if (!ret) out(" (Timeout)");
+        else {
+            out(" ([");
+            int sep=0;
+            for (Word i=0; i<t->a[1] && i<1024; i++) {
+                struct pollfd p;
+                if (!GET(t->pid,t->a[0]+i*sizeof(p),p)) break;
+                if (!p.revents) continue;
+                out("%s{fd=",sep?", ":""); descriptor(fp,t->pid,p.fd);
+                out(", revents="); flags(fp,p.revents,poll_bits,NULL,0);
+                out("}"); sep=1;
+            }
+            out("])");
+        }
+    }
+    if (t->injected && (opt.inject[t->nr].before || opt.inject[t->nr].after)) out(" (DELAYED)");
+    if (opt.duration && !no_return) out(" <%.*f>",opt.duration_digits,elapsed*1e-9);
+    out("\n");
+    fclose(fp);
+    interrupt_line(t);
+    if (opt.status!=31) fputs(t->head,t->out);
+    fputs(tail,t->out);
+    free(tail);
+    dump_io(t->out,t,ret);
+    if (opt.stack && !no_return) stack_trace(t->out,t);
+    fflush(t->out);
+    opt.pending=NULL;
+}
+
+static void
+record(Task *t, long ret, int no_return, int64_t cpu)
+{
+    int64_t elapsed=now(CLOCK_MONOTONIC)-t->start;
+    int error=ret<0 && ret>=-4095;
+    if (t->show && (opt.status & (no_return?4:error?2:1))) {
+        if (opt.summary && !no_return) {
+            Stat *s=&opt.stats[t->nr];
+            int64_t dt=(opt.wall?elapsed:cpu-t->cpu)-opt.overhead*1000;
+            if (dt<0) dt=0;
+            s->nr=t->nr;
+            if (!s->count || dt<s->min) s->min=dt;
+            if (dt>s->max) s->max=dt;
+            s->count++; s->errors+=error; s->total+=dt;
+        }
+        if (t->head) finish_line(t,ret,no_return,elapsed);
+        opt.maxcalls--;
+    }
+    free(t->head); t->head=NULL;
+    t->active=t->show=t->injected=t->split=0;
+}
+
+static int64_t
+sort_value(const Stat *s)
+{
+    switch (opt.sort-1) {
+    case 0: return -s->nr;
+    case 3: return s->min;
+    case 4: return s->max;
+    case 5: return s->total/s->count;
+    case 6: return s->count;
+    case 7: return s->errors;
+    default: return s->total;
+    }
+}
+
+static int
+compare_stats(const void *a, const void *b)
+{
+    const Stat *x=a,*y=b;
+    if (opt.sort==9 && calls[x->nr].name && calls[y->nr].name)
+        return strcmp(calls[x->nr].name,calls[y->nr].name);
+    int64_t u=sort_value(x),v=sort_value(y);
+    return u==v?x->nr-y->nr:u>v?-1:1;
+}
+
+static void
+summary_row(FILE *fp, const Stat *s, const Stat *total, int rule)
+{
+    static const char *labels[]={"","% time","seconds","shortest","longest","usecs/call","calls","errors","syscall"};
+    static const int widths[]={0,6,11,8,8,11,9,9,16};
+    for (int i=0; opt.columns[i]; i++) {
+        int c=opt.columns[i], w=widths[c];
+        if (i) out(" ");
+        if (rule) out("%.*s",w,"----------------");
+        else if (!s) out("%*s",c==8?0:w,labels[c]);
+        else switch (c) {
+        case 1: out("%6.2f",s==total?100.0:total->total?100.0*s->total/total->total:0.0); break;
+        case 2: out("%11.6f",s->total*1e-9); break;
+        case 3: case 4: out("%8.6f",(c==3?s->min:s->max)*1e-9); break;
+        case 5: out("%11ld",(long)(s->total/s->count/1000)); break;
+        case 6: out("%9ld",s->count); break;
+        case 7: if (s->errors) out("%9ld",s->errors); else out("         "); break;
+        case 8: out("%s",s==total?"total":calls[s->nr].name?calls[s->nr].name:"unknown"); break;
+        }
+    }
+    out("\n");
+}
+
+static void
+summary(void)
+{
+    Stat rows[512], total={0};
+    int n=0, has_name=0;
+    for (int i=0; i<512; i++) {
+        Stat s=opt.stats[i];
+        if (!s.count) continue;
+        if (!n || s.min<total.min) total.min=s.min;
+        if (s.max>total.max) total.max=s.max;
+        total.count+=s.count; total.errors+=s.errors; total.total+=s.total;
+        rows[n++]=s;
+    }
+    if (!n) return;
+    int i=0;
+    for (; opt.columns[i]; i++) if (opt.columns[i]==8) has_name=1;
+    if (!has_name) opt.columns[i]=8;
+    qsort(rows,n,sizeof(Stat),compare_stats);
+    summary_row(opt.out,NULL,&total,0);
+    summary_row(opt.out,NULL,&total,1);
+    for (i=0; i<n; i++) summary_row(opt.out,&rows[i],&total,0);
+    summary_row(opt.out,NULL,&total,1);
+    summary_row(opt.out,&total,&total,0);
+}
+
+/* Linux PTRACE_GET_SYSCALL_INFO payload, common to both native ABIs.
+   Unlike an entry/exit toggle this also works after attach and exec. */
+struct stop_info {
+    uint8_t op, pad[3];
+    uint32_t arch;
+    uint64_t ip, sp;
+    union {
+        struct { uint64_t nr, args[6]; } entry;
+        struct { int64_t result; uint8_t error; } exit;
+    } u;
+};
+
+static int
+change_register(Task *t, int entry, long result)
+{
+#if defined(__x86_64__)
+    size_t off=entry?offsetof(struct user_regs_struct,orig_rax):offsetof(struct user_regs_struct,rax);
+    return ptrace(PTRACE_POKEUSER,t->pid,(void *)off,(void *)(entry?-1L:result));
+#elif defined(__aarch64__)
+    int nr=-1;
+    struct iovec io={&nr,sizeof(nr)};
+    if (entry) return ptrace(PTRACE_SETREGSET,t->pid,(void *)0x404,&io);
+    Word regs[34];
+    io=(struct iovec){regs,sizeof(regs)};
+    if (ptrace(PTRACE_GETREGSET,t->pid,(void *)NT_PRSTATUS,&io)<0) return -1;
+    regs[0]=result;
+    return ptrace(PTRACE_SETREGSET,t->pid,(void *)NT_PRSTATUS,&io);
+#else
+    errno=ENOTSUP;
     return -1;
 #endif
 }
 
-static int
-bs_is_entry_stop(const struct bs_syscall_regs *r)
+static Word
+frame_pointer(pid_t pid)
 {
-    return r->ret == -ENOSYS;
-}
-
-static int
-bs_is_exit_syscall(long nr)
-{
-    const struct bs_sc_def *d = bs_lookup((int)nr);
-    return d && (!strcmp(d->name, "exit") || !strcmp(d->name, "exit_group"));
-}
-
-/* --- syscall printer -------------------------------------------------- */
-static void
-bs_print_elapsed(double elapsed_sec)
-{
-    if (elapsed_sec >= 0.0)
-        bs_emit(" <%.6f>", elapsed_sec);
-}
-
-static void
-bs_print_syscall(pid_t pid, const struct bs_syscall_regs *r, int on_exit, double elapsed_sec)
-{
-    int nr = (int)r->nr;
-    const struct bs_sc_def *d = bs_lookup(nr);
-
-    if (!on_exit) {
-        if (d) {
-            bs_emit("[pid %d] %s(", (int)pid, d->name);
-            int n = d->nargs;
-            if (n > 6) n = 6;
-            for (int i = 0; i < n; i++) {
-                if (i) bs_emit(", ");
-                int kind = (d->argmask >> (i * 4)) & 0xf;
-                if (i == 1 && kind == BS_STR && !strcmp(d->name, "write"))
-                    bs_print_buffer(r->args[1], pid, r->args[2]);
-                else
-                    bs_print_arg(kind, r->args[i], pid);
-            }
-            bs_emit(")");
-        } else {
-            bs_emit("[pid %d] syscall_%d(0x%lx, 0x%lx, 0x%lx, 0x%lx, 0x%lx, 0x%lx)",
-                    (int)pid, nr, r->args[0], r->args[1], r->args[2],
-                    r->args[3], r->args[4], r->args[5]);
-        }
-        return;
-    }
-
-    /* on_exit: append the return-value tail. exit/exit_group never
-     * resume to syscall-exit; the caller skips this branch for them. */
-    long ret = r->ret;
-    if (ret < 0 && ret >= -4096L) {
-        bs_emit(" = -1 errno=%ld", -ret);
-    } else if (d && (!strcmp(d->name, "mmap") || !strcmp(d->name, "brk"))) {
-        bs_emit(" = 0x%lx", (unsigned long)ret);
-    } else {
-        bs_emit(" = %ld", ret);
-    }
-    bs_print_elapsed(elapsed_sec);
-    bs_emit("\n");
-}
-
-/* --- tracer core ------------------------------------------------------ */
-
-struct bs_state {
-    int follow;     /* -f */
-    int timing;     /* -T: append per-syscall elapsed time */
-    int summary;    /* --summary / -c: counts/errors table, suppress per-call lines */
-    int filter_enabled;
-    unsigned char trace_filter[512];
-    struct {
-        unsigned long calls;
-        unsigned long errors;
-    } summary_counts[512];
-    /* Per-PID syscall-entry tracking; tiny linear table covers a few
-     * hundred PIDs which is more than enough for `strace echo hi`. */
-    struct {
-        pid_t pid;
-        int in_syscall;
-        int printed_entry;
-        char *entry;    /* decoded while the tracee's entry memory is live */
-        long last_nr;
-        int started;    /* initial auto-attach SIGSTOP already consumed */
-        int announced;  /* this pid is included in `alive` */
-        struct timespec enter_ts;
-    } slots[256];
-    int nslots;
-};
-
-static const char *
-bs_syscall_name(int nr, char *buf, size_t bufsz)
-{
-    const struct bs_sc_def *d = bs_lookup(nr);
-    if (d) return d->name;
-    snprintf(buf, bufsz, "syscall_%d", nr);
-    return buf;
-}
-
-static void
-bs_child_wait_end(bos_child_wait *g)
-{
-    bos_child_wait_end(g);
-    /* The tracer took the SIGCHLD notices; let the shell look at its
-     * own jobs, which may have finished meanwhile. */
-    raise(SIGCHLD);
-}
-
-static int
-bs_live_slots(struct bs_state *st)
-{
-    int n = 0;
-    for (int i = 0; i < st->nslots; i++)
-        if (st->slots[i].pid > 0) n++;
-    return n;
-}
-
-static int
-bs_slot_for(struct bs_state *st, pid_t pid)
-{
-    for (int i = 0; i < st->nslots; i++)
-        if (st->slots[i].pid == pid) return i;
-    int i;
-    if (st->nslots < 256) {
-        i = st->nslots++;
-    } else {
-        /* Reuse the slot of a task that has exited or been detached. */
-        for (i = 0; i < st->nslots && st->slots[i].pid > 0; i++)
-            ;
-        if (i == st->nslots) return -1;
-    }
-    st->slots[i].pid = pid;
-    st->slots[i].in_syscall = 0;
-    st->slots[i].printed_entry = 0;
-    st->slots[i].entry = NULL;
-    st->slots[i].last_nr = -1;
-    st->slots[i].started = 0;
-    st->slots[i].announced = 0;
-    memset(&st->slots[i].enter_ts, 0, sizeof st->slots[i].enter_ts);
-    return i;
-}
-
-/* Keep each entry private until its return stop. Events and other tracees
- * can otherwise split a physical line between the entry and the result. */
-static int
-bs_save_entry(struct bs_state *st, int slot, pid_t pid,
-              const struct bs_syscall_regs *r)
-{
-    char *entry = NULL;
-    size_t size = 0;
-    FILE *saved = bs_out;
-    FILE *mem = open_memstream(&entry, &size);
-    if (!mem)
-        return -1;
-    bs_out = mem;
-    bs_print_syscall(pid, r, 0, -1.0);
-    bs_out = saved;
-    if (fclose(mem) != 0) {
-        free(entry);
-        return -1;
-    }
-    st->slots[slot].entry = entry;
+#ifdef __x86_64__
+    return ptrace(PTRACE_PEEKUSER,pid,(void *)offsetof(struct user_regs_struct,rbp),NULL);
+#elif defined(__aarch64__)
+    Word regs[34];
+    struct iovec io={regs,sizeof(regs)};
+    if (ptrace(PTRACE_GETREGSET,pid,(void *)NT_PRSTATUS,&io)==0) return regs[29];
+#endif
     return 0;
 }
 
-static void
-bs_unfinished_entry(struct bs_state *st, int slot)
-{
-    if (slot >= 0 && st->slots[slot].entry) {
-        bs_emit("%s = ?\n", st->slots[slot].entry);
-        free(st->slots[slot].entry);
-        st->slots[slot].entry = NULL;
-    }
-}
-
-static double
-bs_elapsed_since(const struct timespec *start)
-{
-    struct timespec now;
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return -1.0;
-    time_t sec = now.tv_sec - start->tv_sec;
-    long nsec = now.tv_nsec - start->tv_nsec;
-    if (nsec < 0) { sec--; nsec += 1000000000L; }
-    return (double)sec + (double)nsec / 1000000000.0;
-}
-
 static int
-bs_should_print(struct bs_state *st, long nr)
+syscall_stop(Task *t, int64_t cpu)
 {
-    if (!st->filter_enabled)
-        return 1;
-    if (nr < 0 || nr >= 512)
+    struct stop_info info={0};
+    if (ptrace(0x420e,t->pid,(void *)sizeof(info),&info)<0) {
+        if (errno!=ESRCH) fail(0,"PTRACE_GET_SYSCALL_INFO: %s",strerror(errno));
         return 0;
-    return st->trace_filter[nr] != 0;
+    }
+    if (info.op==1 || info.op==3) {
+        if (t->active) return 0;
+        t->active=1;
+        t->ip=info.ip;
+        if (opt.stack) t->sp=frame_pointer(t->pid);
+        t->nr=info.u.entry.nr<511?(int)info.u.entry.nr:511;
+        t->call=calls[t->nr];
+        if (!t->call.name) {
+            snprintf(t->unknown,sizeof(t->unknown),"syscall_%#" PRIx64,info.u.entry.nr);
+            t->call=(Call){t->unknown,"xxxxxx"};
+        }
+        memcpy(t->a,info.u.entry.args,sizeof(t->a));
+        t->show=selected(t);
+        if (t->show && opt.summary!='c') {
+            const char *b=strchr(t->call.fmt,'b');
+            if (b && b[1]=='a') {
+                t->socklen=0;
+                fetch(t->pid,t->a[b-t->call.fmt+1],&t->socklen,sizeof(t->socklen));
+            }
+            begin_line(t);
+        }
+        t->start=now(CLOCK_MONOTONIC);
+        t->cpu=cpu;
+        Injection rule=opt.inject[t->nr];
+        if (!rule.first || (t->newborn && EQ(t->call.name,"execve"))) return 0;
+        unsigned n=++t->hits[t->nr];
+        if (n<rule.first || n>rule.last || (n-rule.first)%rule.step) return 0;
+        if (rule.before) usleep(rule.before);
+        if (rule.replace && change_register(t,1,0)<0) fail(0,"cannot inject: %s",strerror(errno));
+        t->injected=1;
+        return rule.sig;
+    }
+    if (info.op==2 && t->active) {
+        if (EQ(t->call.name,"execve")) t->ip=info.ip;
+        long ret=info.u.exit.result;
+        if (t->injected) {
+            Injection rule=opt.inject[t->nr];
+            if (rule.after) usleep(rule.after);
+            if (rule.replace) {
+                ret=rule.result;
+                if (change_register(t,0,ret)<0) fail(0,"cannot inject: %s",strerror(errno));
+            }
+        }
+        record(t,ret,0,cpu);
+    }
+    return 0;
+}
+
+static FILE *
+trace_file(const char *path)
+{
+    int fd=open(path,O_WRONLY|O_CLOEXEC|O_CREAT|(opt.append?O_APPEND:O_TRUNC),0666);
+    FILE *fp=fd<0?NULL:fdopen(fd,opt.append?"a":"w");
+    if (!fp) fail(0,"Can't fopen '%s': %s",path,strerror(errno));
+    return fp;
+}
+
+static Task *
+find_task(pid_t pid)
+{
+    for (Task *t=opt.tasks; t; t=t->next) if (t->pid==pid) return t;
+    return NULL;
+}
+
+static Task *
+add_task(pid_t pid, int attached)
+{
+    Task *t=calloc(1,sizeof(*t));
+    if (!t) fail(0,"out of memory");
+    t->pid=pid;
+    t->attached=attached;
+    t->out=opt.out;
+    if (opt.separate) {
+        char path[PATH_MAX];
+        if (snprintf(path,sizeof(path),"%s.%d",opt.output,pid)>=(int)sizeof(path))
+            fail(0,"output path too long");
+        t->out=trace_file(path);
+    }
+    t->next=opt.tasks;
+    opt.tasks=t;
+    opt.count++;
+    return t;
+}
+
+static void
+remove_task(Task *t)
+{
+    Task **link=&opt.tasks;
+    while (*link!=t) link=&(*link)->next;
+    *link=t->next;
+    if (opt.pending==t) opt.pending=NULL;
+    if (opt.separate) fclose(t->out);
+    free(t->head);
+    free(t);
+    opt.count--;
+}
+
+static void
+signal_line(Task *t, int sig)
+{
+    if (opt.summary=='c' || sig<1 || sig>64 || !opt.signals[sig]) return;
+    siginfo_t si={0};
+    if (ptrace(PTRACE_GETSIGINFO,t->pid,NULL,&si)<0) return;
+    interrupt_line(NULL);
+    FILE *fp=t->out;
+    prefix(fp,t,0);
+    const char *s=signame_of(sig);
+    out("--- %s {si_signo=%s, si_code=",s,s);
+    static const Flag codes[]={BIT(SI_USER),BIT(SI_KERNEL),BIT(SI_QUEUE),BIT(SI_TKILL),BIT(SI_TIMER),{0}},
+        child[]={BIT(CLD_EXITED),BIT(CLD_KILLED),BIT(CLD_DUMPED),BIT(CLD_STOPPED),BIT(CLD_CONTINUED),BIT(CLD_TRAPPED),{0}},
+        segv[]={BIT(SEGV_MAPERR),BIT(SEGV_ACCERR),{0}};
+    int chld=sig==SIGCHLD && si.si_code>0;
+    const char *code=lookup(chld?child:sig==SIGSEGV && si.si_code>0 && si.si_code!=SI_KERNEL?segv:codes,si.si_code);
+    if (code) out("%s",code); else out("%d",si.si_code);
+    if (chld || si.si_code<=0) {
+        out(", si_pid="); pid_arg(fp,si.si_pid);
+        out(", si_uid=%u",si.si_uid);
+    }
+    if (chld) {
+        out(", si_status=");
+        if (si.si_code==CLD_EXITED) out("%d",si.si_status);
+        else out("%s",signame_of(si.si_status));
+        out(", si_utime=%ld, si_stime=%ld",(long)si.si_utime,(long)si.si_stime);
+    } else if ((sig==SIGSEGV || sig==SIGBUS || sig==SIGILL || sig==SIGFPE) && si.si_code>0) {
+        out(", si_addr="); address(fp,(Word)si.si_addr);
+    }
+    out("} ---\n");
+    fflush(fp);
+}
+
+static void
+exit_line(Task *t, int status)
+{
+    if (t->active) record(t,0,1,0);
+    if (opt.summary=='c' || (WIFEXITED(status)?(opt.quiet&2):!opt.signals[WTERMSIG(status)])) return;
+    interrupt_line(NULL);
+    FILE *fp=t->out;
+    prefix(fp,t,1);
+    if (WIFEXITED(status)) out("+++ exited with %d +++\n",WEXITSTATUS(status));
+    else out("+++ killed by %s%s +++\n",signame_of(WTERMSIG(status)),WCOREDUMP(status)?" (core dumped)":"");
+    fflush(fp);
+}
+
+static long
+trace_options(void)
+{
+    long flags=PTRACE_O_TRACESYSGOOD|PTRACE_O_TRACEEXEC;
+    if (opt.follow) flags|=PTRACE_O_TRACEFORK|PTRACE_O_TRACEVFORK|PTRACE_O_TRACECLONE;
+    if (opt.kill_exit) flags|=PTRACE_O_EXITKILL;
+    if (opt.seccomp) flags|=PTRACE_O_TRACESECCOMP;
+    return flags;
+}
+
+static volatile sig_atomic_t interrupted;
+static void
+stop_tracer(int sig)
+{
+    interrupted=sig;
+}
+
+static void
+detach_task(Task *t)
+{
+    if (ptrace(PTRACE_DETACH,t->pid,NULL,NULL)==0 && !(opt.quiet&1))
+        fprintf(stderr,"strace: Process %d detached\n",t->pid);
+    remove_task(t);
 }
 
 static int
-bs_parse_trace_filter(struct bs_state *st, const char *spec)
+trace_loop(void)
 {
-    if (!spec || !*spec) {
-        builtin_error("-e trace=: empty syscall list");
-        return EX_USAGE;
-    }
-    if (!strncmp(spec, "trace=", 6))
-        spec += 6;
-    if (!strcmp(spec, "all")) {
-        st->filter_enabled = 0;
-        memset(st->trace_filter, 0, sizeof(st->trace_filter));
-        return EXECUTION_SUCCESS;
-    }
-    st->filter_enabled = 1;
-    memset(st->trace_filter, 0, sizeof(st->trace_filter));
-    if (!strcmp(spec, "none"))
-        return EXECUTION_SUCCESS;
-
-    char *copy = strdup(spec);
-    if (!copy) {
-        builtin_error("out of memory");
-        return EXECUTION_FAILURE;
-    }
-    int rc = EXECUTION_SUCCESS;
-    for (char *tok = strtok(copy, ","); tok; tok = strtok(NULL, ",")) {
-        int nr = -1;
-        if (bs_lookup_nr(tok, &nr) < 0) {
-            builtin_error("-e trace=: unknown syscall '%s'", tok);
-            rc = EX_USAGE;
+    int rc=0;
+    while (opt.tasks && !interrupted) {
+        int status;
+        struct rusage ru;
+        pid_t pid=wait4(-1,&status,__WALL,&ru);
+        if (pid<0) {
+            if (errno==EINTR) continue;
+            if (errno==ECHILD) break;
+            fail(0,"wait4: %s",strerror(errno));
+        }
+        if (opt.debug) fprintf(stderr,"strace: wait4 returned pid %d status %#x\n",pid,status);
+        Task *t=find_task(pid);
+        if (!t) {
+            /* A new thread can stop before its parent's fork event. */
+            if (WIFSTOPPED(status)) { t=add_task(pid,0); t->newborn=1; }
+            else continue;
+        }
+        if (WIFEXITED(status) || WIFSIGNALED(status)) {
+            if (pid==opt.root) rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
+            exit_line(t,status);
+            remove_task(t);
+            continue;
+        }
+        int sig=WSTOPSIG(status), event=(unsigned)status>>16, deliver=0;
+        if (sig==(SIGTRAP|0x80) || event==PTRACE_EVENT_SECCOMP) {
+            deliver=syscall_stop(t,((int64_t)ru.ru_stime.tv_sec*1000000+ru.ru_stime.tv_usec)*1000);
+        } else if (event==PTRACE_EVENT_FORK || event==PTRACE_EVENT_VFORK || event==PTRACE_EVENT_CLONE) {
+            Word child=0;
+            if (ptrace(PTRACE_GETEVENTMSG,pid,NULL,&child)==0 && child) {
+                if (!find_task(child)) add_task(child,t->attached)->newborn=1;
+                if (!(opt.quiet&1)) fprintf(stderr,"strace: Process %lu attached\n",child);
+            }
+        } else if (event==PTRACE_EVENT_EXEC) {
+            Word old=0;
+            if (ptrace(PTRACE_GETEVENTMSG,pid,NULL,&old)==0 && old && old!=(Word)pid) {
+                Task *other=find_task(old);
+                if (other) { remove_task(t); t=other; t->pid=pid; }
+            }
+            if (opt.detach && !t->newborn) { detach_task(t); continue; }
+        } else if (sig==SIGTRAP && !event && opt.seccomp && t->newborn && pid==opt.root) {
+            opt.seccomp=0;
+        } else if (!event && !(sig==SIGSTOP && t->newborn)) {
+            signal_line(t,sig);
+            deliver=sig;
+        }
+        if (event==PTRACE_EVENT_EXEC || sig==SIGSTOP) t->newborn=0;
+        if (!opt.maxcalls) {
+            if (!(opt.quiet&1)) fputs("strace: System call limit has been reached, detaching tracees\n",stderr);
+            detach_task(t);
             break;
         }
-        st->trace_filter[nr] = 1;
+        int request=opt.seccomp && !t->active?PTRACE_CONT:PTRACE_SYSCALL;
+        if (ptrace(request,pid,NULL,(void *)(long)deliver)<0 && errno!=ESRCH)
+            fail(0,"ptrace: %s",strerror(errno));
     }
-    free(copy);
-    return rc;
+    /* Normal tracer exit releases any remaining ptrace relationships,
+       including tasks that were running when interrupted. */
+    for (Task *t=opt.tasks; t; t=t->next) fflush(t->out);
+    if (opt.summary) summary();
+    if (opt.out) fflush(opt.out);
+    return interrupted?128+interrupted:rc;
+}
+
+static char *
+executable(char *prog)
+{
+    struct stat st;
+    if (strchr(prog,'/')) {
+        if (stat(prog,&st)<0) fail(0,"Cannot stat '%s': %s",prog,strerror(errno));
+        return prog;
+    }
+    char *path=getenv("PATH");
+    char *dirs=strdup(path?path:"/bin:/usr/bin"), *rest=dirs, *dir;
+    while ((dir=strsep(&rest,":"))) {
+        char buf[PATH_MAX];
+        if (snprintf(buf,sizeof(buf),"%s/%s",*dir?dir:".",prog)>=(int)sizeof(buf)) continue;
+        if (!stat(buf,&st) && S_ISREG(st.st_mode) && !access(buf,X_OK)) return strdup(buf);
+    }
+    fail(0,"Cannot find executable '%s'",prog);
 }
 
 static void
-bs_summary_record(struct bs_state *st, long nr, long ret, int has_ret)
+credentials(void)
 {
-    if (nr < 0 || nr >= 512) return;
-    if (!bs_should_print(st, nr)) return;
-    st->summary_counts[nr].calls++;
-    if (has_ret && ret < 0 && ret >= -4096L)
-        st->summary_counts[nr].errors++;
+    if (!opt.user) return;
+    char *s=opt.user, *user=strsep(&s,":");
+    uid_t uid;
+    gid_t gid;
+    if (s) {
+        long u=number(user),g=number(s);
+        if (u<0 || u>=UINT_MAX || g<0 || g>=UINT_MAX) fail(0,"invalid user '%s'",user);
+        uid=u; gid=g;
+        if (setgroups(0,NULL)<0) fail(0,"setgroups: %s",strerror(errno));
+    } else {
+        struct passwd *pw=getpwnam(user);
+        if (!pw) fail(0,"Cannot find user '%s'",user);
+        uid=pw->pw_uid; gid=pw->pw_gid;
+        if (initgroups(user,gid)<0) fail(0,"initgroups: %s",strerror(errno));
+    }
+    if (setgid(gid)<0 || setuid(uid)<0) fail(0,"cannot change credentials: %s",strerror(errno));
+}
+
+/* A classic BPF program returning TRACE for selected native syscall
+   numbers. If the kernel refuses the filter, use normal syscall stops. */
+static int
+install_filter(void)
+{
+    struct insn { uint16_t code; uint8_t yes,no; uint32_t k; } code[1028];
+    int n=0;
+    code[n++]=(struct insn){0x20,0,0,0}; /* load seccomp_data.nr */
+    for (int i=0; i<512; i++) if (opt.trace[i] || opt.inject[i].first) {
+        code[n++]=(struct insn){0x15,0,1,i};
+        code[n++]=(struct insn){6,0,0,0x7ff00000}; /* SECCOMP_RET_TRACE */
+    }
+    code[n++]=(struct insn){6,0,0,0x7fff0000}; /* SECCOMP_RET_ALLOW */
+    struct { unsigned short len; struct insn *filter; } prog={n,code};
+    return prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)==0 && prctl(PR_SET_SECCOMP,2,&prog)==0;
 }
 
 static void
-bs_print_summary(struct bs_state *st)
+run_program(char *file, char **argv)
 {
-    bs_emit("%-18s %8s %8s\n", "syscall", "calls", "errors");
-    for (int nr = 0; nr < 512; nr++) {
-        if (!st->summary_counts[nr].calls) continue;
-        char namebuf[32];
-        bs_emit("%-18s %8lu %8lu\n",
-                bs_syscall_name(nr, namebuf, sizeof namebuf),
-                st->summary_counts[nr].calls,
-                st->summary_counts[nr].errors);
-    }
-}
-
-static int
-bs_set_trace_options(struct bs_state *st, pid_t pid)
-{
-    long opts = PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXEC;
-    if (st->follow)
-        opts |= PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE;
-    if (ptrace(PTRACE_SETOPTIONS, pid, NULL, opts) < 0) {
-        builtin_error("PTRACE_SETOPTIONS: %s", strerror(errno));
-        return -1;
-    }
-    return 0;
-}
-
-static void
-bs_detach_all(struct bs_state *st)
-{
-    for (int i = 0; i < st->nslots; i++) {
-        if (st->slots[i].pid > 0) {
-            ptrace(PTRACE_DETACH, st->slots[i].pid, NULL, NULL);
-            st->slots[i].pid = -1;
+    bos_pipe_as_given();
+    /* Bash supplies its own environment functions. Keep -E entirely
+       local to this exec, including removals and repeated replacements. */
+    extern char **environ;
+    size_t count=0;
+    while (environ[count]) count++;
+    char **env=calloc(count+opt.nenv+1,sizeof(*env));
+    if (!env) fail(0,"out of memory");
+    memcpy(env,environ,count*sizeof(*env));
+    for (int i=0; i<opt.nenv; i++) {
+        char *s=opt.env[i];
+        size_t len=strcspn(s,"="), j=0;
+        while (j<count && (strncmp(env[j],s,len) || env[j][len]!='=')) j++;
+        if (s[len]) {
+            env[j]=s;
+            if (j==count) count++;
+        } else if (j<count) {
+            memmove(env+j,env+j+1,(count-j)*sizeof(*env));
+            count--;
         }
     }
-}
-
-static int
-bs_enumerate_tasks(pid_t pid, pid_t *tasks, int max_tasks)
-{
-    char path[64];
-    snprintf(path, sizeof path, "/proc/%ld/task", (long)pid);
-    DIR *dir = opendir(path);
-    if (!dir) {
-        tasks[0] = pid;
-        return 1;
-    }
-
-    int n = 0;
-    int have_pid = 0;
-    struct dirent *de;
-    while ((de = readdir(dir)) != NULL) {
-        if (de->d_name[0] == '.')
-            continue;
-        char *end = NULL;
-        errno = 0;
-        long v = strtol(de->d_name, &end, 10);
-        if (errno || !end || *end != '\0' || v <= 0)
-            continue;
-        if ((pid_t)v == pid)
-            have_pid = 1;
-        if (n < max_tasks)
-            tasks[n++] = (pid_t)v;
-    }
-    closedir(dir);
-
-    if (!have_pid && n < max_tasks)
-        tasks[n++] = pid;
-    if (n == 0) {
-        tasks[0] = pid;
-        n = 1;
-    }
-    return n;
-}
-
-/* Wait for a state change of a task this tracer follows. waitpid(-1)
- * would also reap the shell's own background jobs, so poll only the
- * known tasks and sleep on SIGCHLD, which the child guard keeps blocked.
- * A new -f child is known from its parent's fork event before it is
- * waited for. Returns the pid, or -1 with errno EINTR or ECHILD. */
-static pid_t
-bs_wait_traced(struct bs_state *st, int *status)
-{
-    static int cursor;
-    sigset_t chld;
-    sigemptyset(&chld);
-    sigaddset(&chld, SIGCHLD);
-    for (;;) {
-        int known = 0;
-        for (int n = 0; n < st->nslots; n++) {
-            int i = (cursor + n) % st->nslots;
-            pid_t pid = st->slots[i].pid;
-            if (pid <= 0)
-                continue;
-            pid_t w = waitpid(pid, status, __WALL | WNOHANG);
-            if (w == pid) {
-                cursor = i + 1;
-                return w;
-            }
-            if (w < 0 && errno == ECHILD) {
-                /* Gone without a report (a thread whose id an exec
-                 * took over); stop waiting for it. */
-                st->slots[i].pid = -1;
-                continue;
-            }
-            known++;
+    if (opt.argv0) argv[0]=opt.argv0;
+    credentials();
+    if (opt.daemon) {
+        int syncfd[2];
+        if (pipe2(syncfd,O_CLOEXEC)<0) fail(0,"pipe: %s",strerror(errno));
+        pid_t target=getpid(), tracer=fork();
+        if (tracer<0) fail(0,"fork: %s",strerror(errno));
+        if (!tracer) {
+            close(syncfd[0]);
+            if (opt.daemon==2) setpgid(0,0);
+            if (opt.daemon>=3) setsid();
+            if (ptrace(PTRACE_SEIZE,target,NULL,(void *)trace_options())<0 ||
+                ptrace(PTRACE_INTERRUPT,target,NULL,NULL)<0)
+                fail(0,"ptrace: %s",strerror(errno));
+            if (!(opt.quiet&1)) fprintf(stderr,"strace: Process %d attached\n",target);
+            opt.root=target;
+            add_task(target,0)->newborn=1;
+            if (write(syncfd[1],"x",1)!=1) _exit(1);
+            close(syncfd[1]);
+            return;
         }
-        if (!known) {
-            errno = ECHILD;
-            return -1;
-        }
-        /* Re-poll at least once a second in case a notice coalesced. */
-        struct timespec ts = { 1, 0 };
-        if (sigtimedwait(&chld, NULL, &ts) < 0 && errno == EINTR)
-            return -1;
-    }
-}
-
-static int
-bs_trace_loop(struct bs_state *st, pid_t root, int attached_root)
-{
-    int status;
-    int exit_code = 0;
-    int alive = bs_live_slots(st);
-    if (alive <= 0) {
-        int root_slot = bs_slot_for(st, root);
-        /* The exec path already consumed this task's initial SIGSTOP. */
-        if (root_slot >= 0) {
-            st->slots[root_slot].started = 1;
-            st->slots[root_slot].announced = 1;
-        }
-        alive = 1;
-    }
-
-    while (alive > 0) {
-        pid_t w = bs_wait_traced(st, &status);
-        if (w < 0) {
-            if (errno == EINTR) {
-                if (bs_stop && attached_root) {
-                    bs_detach_all(st);
-                    if (!st->summary)
-                        bs_emit("[pid %d] +++ detached on signal %d +++\n",
-                                (int)root, (int)bs_stop_sig);
-                    return 128 + (bs_stop_sig ? bs_stop_sig : SIGINT);
-                }
-                continue;
-            }
-            if (errno == ECHILD) break;
-            if (attached_root)
-                bs_detach_all(st);
-            builtin_error("waitpid: %s", strerror(errno));
-            return EXECUTION_FAILURE;
-        }
-        int slot = bs_slot_for(st, w);
-
-        if (WIFEXITED(status)) {
-            bs_unfinished_entry(st, slot);
-            if (!st->summary)
-                bs_emit("[pid %d] +++ exited with %d +++\n", (int)w, WEXITSTATUS(status));
-            if (w == root) exit_code = WEXITSTATUS(status);
-            if (slot >= 0) st->slots[slot].pid = -1;
-            alive--;
-            continue;
-        }
-        if (WIFSIGNALED(status)) {
-            bs_unfinished_entry(st, slot);
-            if (!st->summary)
-                bs_emit("[pid %d] +++ killed by signal %d +++\n", (int)w, WTERMSIG(status));
-            if (w == root) exit_code = 128 + WTERMSIG(status);
-            if (slot >= 0) st->slots[slot].pid = -1;
-            alive--;
-            continue;
-        }
-        if (WIFSTOPPED(status)) {
-            int sig = WSTOPSIG(status);
-            int deliver = 0;
-            if (sig == (SIGTRAP | 0x80)) {
-                /* Syscall-stop. A task that has entered a syscall is past
-                 * its initial auto-attach stop. */
-                struct bs_syscall_regs r;
-                if (slot >= 0)
-                    st->slots[slot].started = 1;
-                if (bs_read_syscall_regs(w, &r) == 0 && slot >= 0) {
-                    int entry_stop = bs_is_entry_stop(&r);
-                    if (!st->slots[slot].in_syscall && !entry_stop) {
-                        /* Attach can begin with an unpaired syscall-exit stop. */
-                    } else if (!st->slots[slot].in_syscall || entry_stop) {
-                        bs_unfinished_entry(st, slot);
-                        st->slots[slot].printed_entry = bs_should_print(st, r.nr);
-                        if (st->timing && st->slots[slot].printed_entry)
-                            clock_gettime(CLOCK_MONOTONIC, &st->slots[slot].enter_ts);
-                        if (st->slots[slot].printed_entry && !st->summary &&
-                            bs_save_entry(st, slot, w, &r) < 0) {
-                            builtin_error("cannot buffer syscall entry: %s", strerror(errno));
-                            bs_detach_all(st);
-                            return EXECUTION_FAILURE;
-                        }
-                        st->slots[slot].in_syscall = 1;
-                        st->slots[slot].last_nr = r.nr;
-                        /* exit / exit_group never return; flush the
-                         * line now so the trace ends with the call. */
-                        if (st->slots[slot].printed_entry && bs_is_exit_syscall(r.nr)) {
-                            if (st->summary)
-                                bs_summary_record(st, r.nr, 0, 0);
-                            else
-                                {
-                                    bs_emit("%s", st->slots[slot].entry);
-                                    free(st->slots[slot].entry);
-                                    st->slots[slot].entry = NULL;
-                                    bs_emit(" = ?");
-                                    if (st->timing)
-                                        bs_print_elapsed(bs_elapsed_since(&st->slots[slot].enter_ts));
-                                    bs_emit("\n");
-                                }
-                            st->slots[slot].in_syscall = 0;
-                            st->slots[slot].printed_entry = 0;
-                        }
-                    } else {
-                        if (st->slots[slot].printed_entry) {
-                            if (st->summary)
-                                bs_summary_record(st, st->slots[slot].last_nr, r.ret, 1);
-                            else {
-                                bs_emit("%s", st->slots[slot].entry);
-                                free(st->slots[slot].entry);
-                                st->slots[slot].entry = NULL;
-                                bs_print_syscall(w, &r, 1,
-                                                 st->timing ? bs_elapsed_since(&st->slots[slot].enter_ts) : -1.0);
-                            }
-                        }
-                        st->slots[slot].in_syscall = 0;
-                        st->slots[slot].printed_entry = 0;
-                    }
-                }
-            } else if (status >> 16 == PTRACE_EVENT_FORK
-                    || status >> 16 == PTRACE_EVENT_VFORK
-                    || status >> 16 == PTRACE_EVENT_CLONE) {
-                unsigned long new_pid = 0;
-                ptrace(PTRACE_GETEVENTMSG, w, NULL, &new_pid);
-                /* No banner: the event arrives while the fork's entry is
-                 * held for its return stop, whose line reports the child.
-                 * Printing it here would put it before that call. */
-                /* Count the child once. Its first SIGSTOP is resumed below;
-                 * resuming here as well would let it exit before `alive`
-                 * includes it when that stop arrives first. */
-                if (new_pid > 0) {
-                    int child = bs_slot_for(st, (pid_t)new_pid);
-                    if (child >= 0 && !st->slots[child].announced) {
-                        st->slots[child].announced = 1;
-                        alive++;
-                    } else if (child < 0) {
-                        /* No slot left to follow it: take its attach stop
-                         * and let it run untraced. */
-                        int cst;
-                        while (waitpid((pid_t)new_pid, &cst, __WALL) < 0 && errno == EINTR)
-                            ;
-                        ptrace(PTRACE_DETACH, (pid_t)new_pid, NULL, NULL);
-                    }
-                }
-            } else if (status >> 16 == PTRACE_EVENT_EXEC) {
-                /* Likewise reported by the held execve line (= 0). */
-            } else if (slot >= 0 && !st->slots[slot].started
-                    && sig == SIGSTOP && (status >> 16) == 0) {
-                /* Fork/vfork/clone auto-attach stops the new task with
-                 * SIGSTOP. Injecting that signal stops it again, so the
-                 * child never runs. Suppress it once, then trace the child. */
-                if (!st->slots[slot].announced) {
-                    st->slots[slot].announced = 1;
-                    alive++;
-                }
-                bs_set_trace_options(st, w);
-                st->slots[slot].started = 1;
-                deliver = 0;
-            } else {
-                /* Real signal: forward to tracee on resume. */
-                if (!st->summary)
-                    bs_emit("[pid %d] --- signal %d ---\n", (int)w, sig);
-                deliver = sig;
-            }
-            if (ptrace(PTRACE_SYSCALL, w, NULL, (void *)(long)deliver) < 0) {
-                /* Tracee may have died between our wait and resume; that's
-                 * fine — we'll observe its exit on the next waitpid. */
-                if (errno != ESRCH)
-                    bs_emit("[pid %d] PTRACE_SYSCALL: %s\n", (int)w, strerror(errno));
-            }
-        }
-    }
-
-    if (st->summary)
-        bs_print_summary(st);
-    return exit_code;
-}
-
-static int
-bs_run_exec(struct bs_state *st, char **argv)
-{
-    bos_child_wait guard;
-    if (bos_child_wait_begin(&guard) < 0) {
-        builtin_error("SIGCHLD guard: %s", strerror(errno));
-        return EXECUTION_FAILURE;
-    }
-    pid_t child = fork();
-    if (child < 0) {
-        bs_child_wait_end(&guard);
-        builtin_error("fork: %s", strerror(errno));
-        return EXECUTION_FAILURE;
-    }
-    if (child == 0) {
-        bos_child_wait_child(&guard);
-        /* Tracee. */
-        if (ptrace(PTRACE_TRACEME, 0, NULL, NULL) < 0) {
-            fprintf(stderr, "strace: PTRACE_TRACEME: %s\n", strerror(errno));
-            _exit(127);
-        }
-        /* Stop self so the parent can attach options before resumption. */
+        close(syncfd[1]);
+        char c;
+        if (read(syncfd[0],&c,1)!=1) _exit(1);
+    } else {
+        if (ptrace(PTRACE_TRACEME,0,NULL,NULL)<0) fail(0,"ptrace: %s",strerror(errno));
         raise(SIGSTOP);
-        execvp(argv[0], argv);
-        fprintf(stderr, "strace: execvp %s: %s\n", argv[0], strerror(errno));
-        _exit(127);
+        /* Install only after the tracer has enabled TRACESECCOMP. In
+           particular, raise itself may use getpid, gettid and tgkill. */
+        if (opt.seccomp && !install_filter()) raise(SIGTRAP);
     }
-
-    /* Parent / tracer. */
-    int status;
-    while (waitpid(child, &status, 0) < 0) {
-        if (errno == EINTR) continue;
-        bs_child_wait_end(&guard);
-        builtin_error("waitpid: %s", strerror(errno));
-        return EXECUTION_FAILURE;
-    }
-    if (!WIFSTOPPED(status)) {
-        bs_child_wait_end(&guard);
-        builtin_error("child did not stop as expected (status=0x%x)", status);
-        return EXECUTION_FAILURE;
-    }
-
-    if (bs_set_trace_options(st, child) < 0) {
-        kill(child, SIGKILL);
-        while (waitpid(child, NULL, 0) < 0 && errno == EINTR)
-            ;
-        bs_child_wait_end(&guard);
-        return EXECUTION_FAILURE;
-    }
-    if (ptrace(PTRACE_SYSCALL, child, NULL, NULL) < 0) {
-        bs_child_wait_end(&guard);
-        builtin_error("PTRACE_SYSCALL kick: %s", strerror(errno));
-        return EXECUTION_FAILURE;
-    }
-
-    int exit_code = bs_trace_loop(st, child, 0);
-    bs_child_wait_end(&guard);
-    return exit_code;
+    execve(file,argv,env);
+    fail(0,"exec: %s",strerror(errno));
 }
 
-static int
-bs_run_attach(struct bs_state *st, pid_t pid)
+static void
+start_trace(char *file, char **argv)
 {
-    if (pid <= 0) {
-        builtin_error("-p: PID must be > 0");
-        return EX_USAGE;
-    }
-    struct sigaction sa, old_int, old_term;
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = bs_stop_handler;
-    sigemptyset(&sa.sa_mask);
-    bs_stop = 0;
-    bs_stop_sig = 0;
-    /* As on the exec path, keep bash's SIGCHLD handler from reaping a
-       tracee's attach SIGSTOP or a new child's first stop. */
-    bos_child_wait guard;
-    if (bos_child_wait_begin(&guard) < 0) {
-        builtin_error("SIGCHLD guard: %s", strerror(errno));
-        return EXECUTION_FAILURE;
-    }
-    sigaction(SIGINT, &sa, &old_int);
-    sigaction(SIGTERM, &sa, &old_term);
-
-#define BS_ATTACH_RETURN(_rc) do {                 \
-        sigaction(SIGINT, &old_int, NULL);         \
-        sigaction(SIGTERM, &old_term, NULL);       \
-        bs_child_wait_end(&guard);         \
-        return (_rc);                              \
-    } while (0)
-
-    pid_t tasks[256];
-    int ntasks = bs_enumerate_tasks(pid, tasks, 256);
-    int attached = 0;
-
-    for (int i = 0; i < ntasks; i++) {
-        pid_t tid = tasks[i];
-        if (bs_slot_for(st, tid) < 0) {
-            bs_detach_all(st);
-            builtin_error("-p: too many tasks under PID %ld", (long)pid);
-            BS_ATTACH_RETURN(EXECUTION_FAILURE);
-        }
-        if (ptrace(PTRACE_ATTACH, tid, NULL, NULL) < 0) {
-            if (errno == ESRCH && tid != pid) {
-                int slot = bs_slot_for(st, tid);
-                if (slot >= 0) st->slots[slot].pid = -1;
-                continue;
-            }
-            builtin_error("PTRACE_ATTACH %ld: %s", (long)tid, strerror(errno));
-            int rc = errno == ESRCH ? EX_USAGE : EXECUTION_FAILURE;
-            bs_detach_all(st);
-            BS_ATTACH_RETURN(rc);
-        }
-        attached++;
-    }
-
-    if (attached == 0) {
-        builtin_error("PTRACE_ATTACH %ld: no live tasks", (long)pid);
-        BS_ATTACH_RETURN(EX_USAGE);
-    }
-
-    for (int i = 0; i < st->nslots; i++) {
-        pid_t tid = st->slots[i].pid;
-        if (tid <= 0)
-            continue;
-        int status;
-        while (waitpid(tid, &status, __WALL) < 0) {
-            if (errno == EINTR) {
-                if (bs_stop) {
-                    bs_detach_all(st);
-                    BS_ATTACH_RETURN(128 + (bs_stop_sig ? bs_stop_sig : SIGINT));
-                }
-                continue;
-            }
-            bs_detach_all(st);
-            builtin_error("waitpid attach %ld: %s", (long)tid, strerror(errno));
-            BS_ATTACH_RETURN(EXECUTION_FAILURE);
-        }
-        if (!WIFSTOPPED(status)) {
-            bs_detach_all(st);
-            builtin_error("attached task %ld did not stop as expected (status=0x%x)",
-                          (long)tid, status);
-            BS_ATTACH_RETURN(EXECUTION_FAILURE);
-        }
-        if (bs_set_trace_options(st, tid) < 0) {
-            bs_detach_all(st);
-            BS_ATTACH_RETURN(EXECUTION_FAILURE);
-        }
-    }
-
-    for (int i = 0; i < st->nslots; i++) {
-        pid_t tid = st->slots[i].pid;
-        if (tid <= 0)
-            continue;
-        if (ptrace(PTRACE_SYSCALL, tid, NULL, NULL) < 0) {
-            bs_detach_all(st);
-            builtin_error("PTRACE_SYSCALL kick %ld: %s", (long)tid, strerror(errno));
-            BS_ATTACH_RETURN(EXECUTION_FAILURE);
-        }
-    }
-    /* Attach already waited out each task's initial SIGSTOP. */
-    for (int i = 0; i < st->nslots; i++) {
-        if (st->slots[i].pid > 0) {
-            st->slots[i].started = 1;
-            st->slots[i].announced = 1;
-        }
-    }
-    int rc = bs_trace_loop(st, pid, 1);
-    BS_ATTACH_RETURN(rc);
-#undef BS_ATTACH_RETURN
+    if (opt.daemon) { run_program(file,argv); return; }
+    pid_t pid=fork();
+    if (pid<0) fail(0,"fork: %s",strerror(errno));
+    if (!pid) { run_program(file,argv); _exit(1); }
+    int status;
+    if (waitpid(pid,&status,0)<0) fail(0,"waitpid: %s",strerror(errno));
+    if (!WIFSTOPPED(status)) _exit(1);
+    if (opt.seccomp) opt.kill_exit=1;
+    opt.root=pid;
+    add_task(pid,0)->newborn=1;
+    if (ptrace(PTRACE_SETOPTIONS,pid,NULL,(void *)trace_options())<0 ||
+        ptrace(opt.seccomp?PTRACE_CONT:PTRACE_SYSCALL,pid,NULL,NULL)<0)
+        fail(0,"ptrace: %s",strerror(errno));
 }
 
-/* --- builtin entry ---------------------------------------------------- */
+static void
+attach_one(pid_t pid)
+{
+    if (find_task(pid)) return;
+    if (ptrace(PTRACE_SEIZE,pid,NULL,(void *)trace_options())<0 ||
+        ptrace(PTRACE_INTERRUPT,pid,NULL,NULL)<0)
+        fail(0,"attach: ptrace(PTRACE_SEIZE, %d): %s",pid,strerror(errno));
+    add_task(pid,1);
+    if (!(opt.quiet&1)) fprintf(stderr,"strace: Process %d attached\n",pid);
+}
+
+static void
+strace_main(int argc, char **argv)
+{
+    init_calls();
+    int first=options(argc);
+    if (first<0) return;
+    char *file=first<argc?executable(argv[first]):NULL;
+    if (!opt.follow || opt.npids || opt.daemon || opt.detach || opt.maxcalls!=LONG_MAX)
+        opt.seccomp=0;
+    if (opt.output && file) opt.quiet|=1;
+    opt.out=opt.output && !opt.separate?trace_file(opt.output):stderr;
+    if (file) start_trace(file,argv+first);
+    for (int i=0; i<opt.npids; i++) {
+        pid_t pid=opt.pids[i];
+        attach_one(pid);
+        if (opt.follow) {
+            char path[64];
+            snprintf(path,sizeof(path),"/proc/%d/task",pid);
+            DIR *dir=opendir(path);
+            if (!dir) continue;
+            struct dirent *entry;
+            while ((entry=readdir(dir))) {
+                long n=number(entry->d_name);
+                if (n>0 && n<=INT_MAX) attach_one(n);
+            }
+            closedir(dir);
+        }
+    }
+    bos_pipe_as_given();
+    if (!opt.interrupt) opt.interrupt=opt.daemon?4:opt.output && file?3:2;
+    struct sigaction sa={0};
+    sigemptyset(&sa.sa_mask);
+    sa.sa_handler=opt.interrupt>=3?SIG_IGN:stop_tracer;
+    sigaction(SIGINT,&sa,NULL);
+    sigaction(SIGTERM,&sa,NULL);
+    sigaction(SIGHUP,&sa,NULL);
+    sigaction(SIGQUIT,&sa,NULL);
+    if (opt.interrupt==4) signal(SIGTSTP,SIG_IGN);
+    int status=trace_loop();
+    if (opt.out!=stderr && fclose(opt.out)) fail(0,"write: %s",strerror(errno));
+    _exit(status);
+}
 
 int
 strace_builtin(WORD_LIST *list)
 {
-    struct bs_state st;
-    memset(&st, 0, sizeof(st));
-    const char *out_path = NULL;
-    pid_t attach_pid = -1;
-    bs_out = stderr;
-
-    WORD_LIST *p = list;
-    while (p) {
-        const char *w = p->word->word;
-        if (!strcmp(w, "--")) { p = p->next; break; }
-        if (!strcmp(w, "-f")) { st.follow = 1; p = p->next; continue; }
-        if (!strcmp(w, "-T")) { st.timing = 1; p = p->next; continue; }
-        if (!strcmp(w, "--summary") || !strcmp(w, "-c")) {
-            st.summary = 1;
-            p = p->next;
-            continue;
-        }
-        if (!strcmp(w, "-e")) {
-            p = p->next;
-            if (!p) { builtin_error("-e requires trace=LIST"); builtin_usage(); return EX_USAGE; }
-            int frc = bs_parse_trace_filter(&st, p->word->word);
-            if (frc != EXECUTION_SUCCESS) { builtin_usage(); return frc; }
-            p = p->next;
-            continue;
-        }
-        if (!strncmp(w, "-e", 2) && w[2] != '\0') {
-            int frc = bs_parse_trace_filter(&st, w + 2);
-            if (frc != EXECUTION_SUCCESS) { builtin_usage(); return frc; }
-            p = p->next;
-            continue;
-        }
-        if (!strncmp(w, "--trace=", 8)) {
-            int frc = bs_parse_trace_filter(&st, w + 8);
-            if (frc != EXECUTION_SUCCESS) { builtin_usage(); return frc; }
-            p = p->next;
-            continue;
-        }
-        if (!strcmp(w, "-o")) {
-            p = p->next;
-            if (!p) { builtin_error("-o requires FILE"); builtin_usage(); return EX_USAGE; }
-            out_path = p->word->word;
-            p = p->next;
-            continue;
-        }
-        if (!strcmp(w, "-p")) {
-            char *end = NULL;
-            long v;
-            p = p->next;
-            if (!p) { builtin_error("-p requires PID"); builtin_usage(); return EX_USAGE; }
-            errno = 0;
-            v = strtol(p->word->word, &end, 10);
-            if (errno || !end || *end != '\0' || v <= 0) {
-                builtin_error("-p: bad PID: %s", p->word->word);
-                builtin_usage();
-                return EX_USAGE;
-            }
-            if (attach_pid > 0) {
-                builtin_error("-p specified more than once");
-                builtin_usage();
-                return EX_USAGE;
-            }
-            attach_pid = (pid_t)v;
-            p = p->next;
-            continue;
-        }
-        if (!strncmp(w, "-p", 2) && w[2] != '\0') {
-            char *end = NULL;
-            long v;
-            errno = 0;
-            v = strtol(w + 2, &end, 10);
-            if (errno || !end || *end != '\0' || v <= 0) {
-                builtin_error("-p: bad PID: %s", w + 2);
-                builtin_usage();
-                return EX_USAGE;
-            }
-            if (attach_pid > 0) {
-                builtin_error("-p specified more than once");
-                builtin_usage();
-                return EX_USAGE;
-            }
-            attach_pid = (pid_t)v;
-            p = p->next;
-            continue;
-        }
-        if (!strcmp(w, "--version")) {
-            printf("strace %s\n", BASHSTRACE_VERSION);
-            return EXECUTION_SUCCESS;
-        }
-        if (!strcmp(w, "--help") || !strcmp(w, "-h")) {
-            builtin_usage();
-            return EXECUTION_SUCCESS;
-        }
-        if (w[0] == '-' && w[1] != '\0') {
-            builtin_error("unknown flag: %s (try --help)", w);
-            builtin_usage();
-            return EX_USAGE;
-        }
-        break;
-    }
-
-    if (attach_pid > 0 && p) {
-        builtin_error("-p PID cannot be combined with COMMAND");
-        builtin_usage();
-        return EX_USAGE;
-    }
-
-    if (attach_pid < 0 && (!p || !p->word || !p->word->word)) {
-        builtin_error("COMMAND required");
-        builtin_usage();
-        return EX_USAGE;
-    }
-
-    /* Pack the tail into a NULL-terminated argv. */
-    int n = 0;
-    char **argv = NULL;
-    if (attach_pid < 0) {
-        for (WORD_LIST *q = p; q; q = q->next) n++;
-        argv = malloc(sizeof(char *) * (n + 1));
-        if (!argv) { builtin_error("out of memory"); return EXECUTION_FAILURE; }
-        int i = 0;
-        for (WORD_LIST *q = p; q; q = q->next) argv[i++] = q->word->word;
-        argv[n] = NULL;
-    }
-
-    if (out_path) {
-        bs_out = fopen(out_path, "w");
-        if (!bs_out) {
-            builtin_error("open %s: %s", out_path, strerror(errno));
-            free(argv);
-            return EXECUTION_FAILURE;
-        }
-    }
-
-    int rc = attach_pid > 0 ? bs_run_attach(&st, attach_pid) : bs_run_exec(&st, argv);
-
-    for (int i = 0; i < st.nslots; i++)
-        free(st.slots[i].entry);
-    if (out_path && bs_out) { fclose(bs_out); bs_out = stderr; }
-    free(argv);
-    return rc < 0 ? EXECUTION_FAILURE : (rc == 0 ? EXECUTION_SUCCESS : rc);
+    arguments=list;
+    int rc=bos_run_apart(list,strace_main);
+    arguments=NULL;
+    return rc;
 }
 
 char *strace_doc[] = {
-    "Minimal ptrace(2) syscall tracer (x86_64/aarch64, ~50-syscall decoded subset).",
-    "",
+    "Minimal ptrace(2) syscall tracer for native x86-64 and arm64 programs.",
     "    strace [-f] [-T] [--summary|-c] [-o FILE] [-e trace=LIST] -- COMMAND [ARG...]",
-    "        Fork+exec COMMAND under PTRACE_SYSCALL. One trace line per",
-    "        syscall enter+exit to stderr (or FILE). LIST is comma-separated",
-    "        syscall names or numbers. -f follows children via",
-    "        PTRACE_O_TRACEFORK|VFORK|CLONE.",
-    "        -T appends per-syscall elapsed time in seconds.",
-    "        --summary / -c suppresses per-call lines and prints calls/errors.",
-    "    strace [-f] [-T] [--summary|-c] [-o FILE] [-e trace=LIST] -p PID",
-    "        Attach to PID and trace it until exit. On Linux, existing threads",
-    "        under /proc/PID/task are attached at startup.",
-    "    strace --version",
-    "        Print the subset version signature.",
-    "",
-    "Decoded syscalls cover the common ~50: read/write/open/close/execve",
-    "and friends, with common flag/mode/signal arguments rendered",
-    "symbolically. Others render as `syscall_NNN(0xa0, 0xa1, ...)`.",
-    "String pointers (path, buf) are quoted up to 80 bytes; longer strings",
-    "are truncated. argv[]/envp[] for execve are not enumerated. ptrace",
-    "requires either CAP_SYS_PTRACE or yama.ptrace_scope <= 1.",
-    (char *)NULL
+    "    strace [-f] [-e trace=LIST] -p PID",
+    "Use -c for statistics alone, -C to include calls, and --help for more options.",
+    "Attaching to an unrelated process requires either CAP_SYS_PTRACE or permission",
+    "under the current kernel tracing policy.",
+    NULL
 };
 
 struct builtin strace_struct = {
-    "strace",
-    strace_builtin,
-    BUILTIN_ENABLED,
-    strace_doc,
-    "strace [-f] [-T] [--summary|-c] [-o FILE] [-e trace=LIST] [-p PID | -- COMMAND [ARG...]]",
-    0
+    "strace",strace_builtin,BUILTIN_ENABLED,strace_doc,
+    "strace [OPTIONS] [-p PID | -- COMMAND [ARG...]]",0
 };
