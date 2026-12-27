@@ -83,6 +83,15 @@ bdate_name_error (const char *name, int error)
     free (q);
 }
 
+/* A list of dates that cannot be read; "-" is named as what it stands for. */
+static void
+bdate_read_error (const char *name, int error)
+{
+    char *q = bos_quotef (strcmp (name, "-") ? name : "standard input");
+    fprintf (stderr, "date: %s: read error: %s\n", q ? q : name, strerror (error));
+    free (q);
+}
+
 static void
 date_invalid (const char *value)
 {
@@ -232,7 +241,8 @@ bd_batch (const char *path, const char *fmt, int utc, int debug)
     int is_stdin = !strcmp (path, "-");
     FILE *fp = is_stdin ? bos_own_stdin () : fopen (path, "r");
     if (!fp) {
-        bdate_name_error (path, errno);
+        if (is_stdin) bdate_read_error (path, errno);
+        else bdate_name_error (path, errno);
         return EXECUTION_FAILURE;
     }
     int rc = EXECUTION_SUCCESS;
@@ -261,7 +271,7 @@ bd_batch (const char *path, const char *fmt, int utc, int debug)
             rc = EXECUTION_FAILURE;
     }
     if (ferror (fp)) {
-        bdate_name_error (path, errno);
+        bdate_read_error (path, errno);
         rc = EXECUTION_FAILURE;
     }
     free (line);

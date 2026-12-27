@@ -466,6 +466,9 @@ patch -p0 -s < "$HERE/patches/restricted-shell.patch" >>"$LOG" 2>&1 \
 # ". gettext.sh" reads a text in the shell where PATH has no such file.
 patch -p0 -s < "$HERE/patches/gettext-sh.patch" >>"$LOG" 2>&1 \
   || die "gettext-sh.patch did not apply (see $LOG)"
+# A coreutils program that could not write its message to standard error fails.
+patch -p0 -s < "$HERE/patches/utility-stderr-status.patch" >>"$LOG" 2>&1 \
+  || die "utility-stderr-status.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

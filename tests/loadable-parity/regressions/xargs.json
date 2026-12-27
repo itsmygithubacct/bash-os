@@ -881,6 +881,16 @@
       "timeout": 15,
       "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8\necho a b | xargs -p echo; echo $?\nprintf 'a\\nb\\n' | xargs -n1 -p echo; echo $?\n",
       "stdout": "echo a bxargs: failed to open /dev/tty for reading: No such device or address\n1\necho axargs: failed to open /dev/tty for reading: No such device or address\n1\n"
+    },
+    {
+      "id": "trace-lost",
+      "kind": "contract",
+      "purpose": "-t: where the command cannot be shown it does not run, and xargs ends",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho 1 2 3 | xargs -t -n1 echo 2>&-; echo $?; echo 1 2 3 | xargs -t -n1 echo 2> /dev/full; echo $?\necho 1 2 3 | xargs -t -I{} echo {} 2>&-; echo $?; echo 1 2 3 | xargs -t -P2 -n1 echo 2>&-; echo $?; echo 1 2 | xargs -t echo 2>&1; echo $?\n",
+      "stdout": "1\n1\n1\n1\necho 1 2\n1 2\n0\n"
     }
   ]
 }

@@ -219,6 +219,8 @@ shas_line (char *line, const struct shas_kind **kind, char **digest, int *mode, 
     }
 }
 
+static int shas_lines;          /* printed so far */
+
 static int
 shas_check (const char *file, const struct shas_kind *asked, const struct shas_checks *o)
 {
@@ -230,6 +232,7 @@ shas_check (const char *file, const struct shas_kind *asked, const struct shas_c
     ssize_t n;
     FILE *in = fd < 0 ? NULL : fdopen (fd, "r");
     if (!in) {
+        if (fd < 0 && errno == EBADF) { shas_say ("%s: no properly formatted SHA checksum lines found", shown); return 1; }
         shas_say ("%s: %s", shown, strerror (errno));
         if (fd >= 0) close (fd);
         return 2;
@@ -253,13 +256,13 @@ shas_check (const char *file, const struct shas_kind *asked, const struct shas_c
         if (trouble) {
             shas_say ("%s: %s", name, strerror (trouble));
             unread++;
-            if (!o->status) printf ("%s: FAILED open or read\n", name);
+            if (!o->status) { printf ("%s: FAILED open or read\n", name); shas_lines++; }
         } else if (strcasecmp (hex, digest)) {
             failed++;
-            if (!o->status) printf ("%s: FAILED\n", name);
+            if (!o->status) { printf ("%s: FAILED\n", name); shas_lines++; }
         } else {
             matched++;
-            if (!o->status && !o->quiet) printf ("%s: OK\n", name);
+            if (!o->status && !o->quiet) { printf ("%s: OK\n", name); shas_lines++; }
         }
     }
     trouble = ferror (in) && errno != EISDIR ? errno : 0;
@@ -362,6 +365,7 @@ shasum_builtin (WORD_LIST *list)
     }
     if (rc == 1) fputs ("Try 'shasum --help' for more information.\n", stderr);
     if (rc < 0) {
+        shas_lines = 0;
         char **names = g.noperands ? g.operands : input, hex[129];
         rc = 0;
         for (; *names && !bos_program_is_dead (); names++) {
@@ -372,12 +376,20 @@ shasum_builtin (WORD_LIST *list)
             } else {
                 int trouble = shas_file (*names, mode, kind, hex);
                 if (bos_program_is_dead ()) break;
-                if (!trouble) shas_print (*names, hex, mode, tag ? kind->tag : NULL);
+                if (!trouble) { shas_print (*names, hex, mode, tag ? kind->tag : NULL); shas_lines++; }
                 else { shas_say ("%s: %s", *names, strerror (trouble)); rc = 1; }
             }
         }
     }
     bos_getopt_free (&g);
+    /* Perl finds a lost write at its end, but not that of a single line. */
+    errno = 0;
+    if ((fflush (stdout) == EOF || ferror (stdout)) && shas_lines > 1 && errno != EPIPE) {
+        int why = fcntl (STDOUT_FILENO, F_GETFD) < 0 ? EBADF : errno ? errno : ENOSPC;
+        fprintf (stderr, "Unable to flush stdout: %s\n", strerror (why));
+        clearerr (stdout);
+        rc = 1;
+    }
     return sh_chkwrite (rc);
 }
 

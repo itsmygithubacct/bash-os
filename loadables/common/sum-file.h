@@ -132,7 +132,11 @@ static int sum_unescape(char *s)
 static int sum_verify(const char *file, const struct sum_options *o)
 {
     FILE *f = !strcmp(file, "-") ? bos_own_stdin() : fopen(file, "r");
-    if (!f) { builtin_error("%s: %s", sum_file_label(file), strerror(errno)); return 1; }
+    if (!f) {
+        if (strcmp(file, "-")) builtin_error("%s: %s", sum_file_label(file), strerror(errno));
+        else builtin_error("%s: read error", sum_list_label(file));
+        return 1;
+    }
     char *line = NULL;
     size_t cap = 0, number = 0, valid = 0, matched = 0, bad = 0, mismatched = 0, unreadable = 0;
     int rc = 0;
@@ -212,7 +216,7 @@ malformed:
         if (o->warn && !o->status) builtin_error("%s: %zu: improperly formatted %s checksum line", sum_list_label(file), number, SUM_FORMAT_NAME);
     }
     int readable = !ferror(f);
-    if (!readable) { if (!o->status) builtin_error("%s: read error", sum_list_label(file)); rc = 1; }
+    if (!readable) { builtin_error("%s: read error", sum_list_label(file)); rc = 1; }
     free(line);
     if (fclose(f)) rc = 1;
     /* GNU's summary: with no well-formed line only that error (shown even

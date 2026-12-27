@@ -438,6 +438,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "seq 40000 > data\nfor n in 0 1 3 15 16 17 31 32 33 65535 65536 65537 131073; do\n  head -c $n data > part\n  cksum < part\n  { head -c 5 part; tail -c +6 part; } | cat | cksum\ndone"
+    },
+    {
+      "id": "lost-messages",
+      "kind": "contract",
+      "purpose": "a warning that cannot be written makes the status 1; an unreadable list is told, also with --status",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf 'b\\na\\n' > x; { cksum -a md5 x; echo bad; } > m; mkdir d\nfor r in '' '2>&-' '2>/dev/full' '2>/dev/null'; do eval \"cksum -a md5 -c m $r\" 2>/dev/null; echo \"$r $?\"; done\ncksum -a md5 -c - <&- 2>&1; echo $?; cksum -a md5 --status -c - <&- 2>&1; echo $?; cksum -a md5 --status -c d 2>&1; echo $?\ncksum -c d 2>&1; echo $?\n",
+      "stdout": "x: OK\n 0\nx: OK\n2>&- 1\nx: OK\n2>/dev/full 1\nx: OK\n2>/dev/null 0\ncksum: 'standard input': read error\ncksum: standard input: Bad file descriptor\n1\ncksum: 'standard input': read error\ncksum: standard input: Bad file descriptor\n1\ncksum: d: read error\n1\ncksum: d: read error\n1\n"
     }
   ]
 }

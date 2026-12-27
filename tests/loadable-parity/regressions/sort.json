@@ -494,6 +494,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nprintf '%s\\n' 3 1 -nan nan x '' 5 5.0 5 2 1e400 inf -inf -1e400 -0 0 0x1p3 8 1e-4000 9007199254740993 9007199254740992 + '1,5' > f\nfor o in -g -gr -gs -gu -gmu '-gu -S 1k' '-k1,1g -u' '-gm'; do echo \"## $o\"; sort $o f; done\nseq -f '%g z' 3000 -1 1 > n\ncat n n | sort -g -u -S 1k | cksum\nsort -g n | sort -gc && echo sorted"
+    },
+    {
+      "id": "lost-messages",
+      "kind": "contract",
+      "purpose": "--debug on a standard error that cannot be written ends with 2",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf 'b\\na\\n' > x; sort --debug x 2>&- > /dev/null; echo $?; sort --debug x 2>/dev/full >/dev/null; echo $?; sort x 2>&-; echo $?\n",
+      "stdout": "2\n2\na\nb\n0\n"
     }
   ]
 }

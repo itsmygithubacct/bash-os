@@ -97,16 +97,26 @@ bt_getdelim (char **line, size_t *cap, int delim, FILE *f)
     return bos_program_is_dead () ? -1 : getdelim (line, cap, delim, f);
 }
 
+/* The first failed write ends tail, whatever files are left. */
+static int bt_output_lost;
+
+static int
+bt_write_error (void)
+{
+    if (!bt_output_lost)
+        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+    bt_output_lost = 1;
+    return -1;
+}
+
 static int
 bt_write (const void *p, size_t n)
 {
     if (n == 0) return 0;
     if (bos_program_is_dead ())
         return -1;
-    if (fwrite (p, 1, n, stdout) != n || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-        return -1;
-    }
+    if (fwrite (p, 1, n, stdout) != n || ferror (stdout))
+        return bt_write_error ();
     return 0;
 }
 
@@ -608,10 +618,8 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
        separates it from the previous file's output. */
     while ((r = read (f->fd, buf, bufsz)) > 0) {
         if (show_headers && *last_emitted != idx) {
-            if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout)) {
-                builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-                return -1;
-            }
+            if (printf ("\n==> %s <==\n", f->path) < 0 || ferror (stdout))
+                return bt_write_error ();
             *last_emitted = idx;
         }
         if (bt_write (buf, (size_t) r) < 0) return -1;
@@ -645,10 +653,8 @@ bt_follow_drain_one (struct bt_follow_file *f, int idx, int n_paths,
     }
     if (wrote)
         f->unchanged_ms = 0;
-    if (fflush (stdout) == EOF) {
-        builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-        return -1;
-    }
+    if (fflush (stdout) == EOF)
+        return bt_write_error ();
     return 0;
 }
 
@@ -1418,7 +1424,7 @@ operands:;
         if (follow)
             follow_retry = 1;
         else
-            fprintf (stderr, "tail: warning: --retry ignored; --retry is useful mainly when following\n");
+            fprintf (stderr, "tail: warning: --retry ignored; --retry is useful only when following\n");
     }
     if (bt_watch_pid && !follow) {
         fprintf (stderr, "tail: warning: PID ignored; --pid=PID is useful only when following\n");
@@ -1441,6 +1447,7 @@ operands:;
     }
     int rc = EXECUTION_SUCCESS;
     FILE *stdin_f = NULL;
+    bt_output_lost = 0;
     if (n_files == 0) {
         /* No FILE reads standard input. -f is ignored for a pipe or FIFO.
            A regular file is followed, as GNU tail does. */
@@ -1453,10 +1460,8 @@ operands:;
             bt_process_named (NULL, stdin_f, n_bytes, from_start, start_count,
                               n_lines, delim) < 0)
             rc = EXECUTION_FAILURE;
-        if (fflush (stdout) == EOF) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
-            rc = EXECUTION_FAILURE;
-        }
+        if (fflush (stdout) == EOF)
+            bt_write_error (), rc = EXECUTION_FAILURE;
         /* No operand: -f follows a regular file on stdin. A pipe or FIFO
            is not followed (POSIX). -F was already refused above. */
         if (follow && rc == EXECUTION_SUCCESS && bt_stdin_regular (stdin_f)) {
@@ -1487,7 +1492,7 @@ operands:;
            header when that operand is followed (GNU starts from the last
            file): 1 = a named file (last in PATHS), 2 = standard input. */
         int last_followed = 0;
-        for (WORD_LIST *p = list; p && !bos_program_is_dead (); p = p->next) {
+        for (WORD_LIST *p = list; p && !bt_output_lost && !bos_program_is_dead (); p = p->next) {
             /* GNU treats "-" as standard input (header "standard input"). */
             int is_stdin = (strcmp (p->word->word, "-") == 0);
             FILE *f;
@@ -1565,8 +1570,8 @@ operands:;
                 last_followed = 1;
             }
         }
-        if (fflush (stdout) == EOF) {
-            builtin_error ("write error: %s", strerror (errno ? errno : EIO));
+        if (bt_output_lost || fflush (stdout) == EOF) {
+            bt_write_error ();
             rc = EXECUTION_FAILURE;
             follow = 0;             /* nobody would see it */
         }

@@ -61,17 +61,24 @@
       "script": "export LC_ALL=C\nset +e +o pipefail\nprintf abc > a; printf 'x\\r\\n' > nl; printf 0110 > bits; A=a9993e364706816aba3e25717850c26c9cd0d89d\n{ shasum a; shasum -a 512224 --tag a; shasum -U nl; shasum -0 bits; echo \"  ${A^^} *a\"; echo '# note'; } > good; echo \"$A  nosuch\" > miss; echo \"${A/a/b}  a\" > bad; { shasum a; echo junk; } > junk; echo \"SHA1 (a) = ${A}x\" > tag; : > none; shasum -a 512224 a > short\nfor f in good miss bad junk tag none short nolist; do for o in '' -q -s --strict '-s --strict' --ignore-missing '-a 512224'; do echo \"== $f $o\"; shasum $o -c $f 2> /dev/null; echo \"$?\"; done; done; shasum -c miss good 2> /dev/null; echo $?; shasum -c < good; echo $?"
     },
     {
-      "id": "full",
+      "id": "lost-output",
       "kind": "contract",
-      "purpose": "A failed write is an error.",
-      "requires": [
-        "shasum"
-      ],
+      "purpose": "output that cannot be written is no failure for shasum; a closed list has no lines",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "export LC_ALL=C\nset +e +o pipefail\nprintf abc > a; shasum a > /dev/full 2> /dev/null; echo $?",
-      "stdout": "1\n"
+      "script": "set +e\necho a > x; { sha256sum x; echo bad; } > m\nshasum x > /dev/full 2> e; echo $?; cat e; shasum -c m 2>&-; echo $?; shasum -c - <&- 2>&1; echo $?\n",
+      "stdout": "0\nx: OK\n0\nshasum: standard input: no properly formatted SHA checksum lines found\n1\n"
+    },
+    {
+      "id": "full",
+      "kind": "contract",
+      "purpose": "A failed write of two lines is an error; that of one goes unseen.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e +o pipefail\nprintf abc > a; for r in \"> /dev/full\" \">&-\"; do eval \"shasum a $r\" 2>&1; echo $?; eval \"shasum a a 2>&1 $r\"; echo $?; done; shasum a a 2>&1 > /dev/full; echo $?\n",
+      "stdout": "0\nUnable to flush stdout: No space left on device\n1\n0\nUnable to flush stdout: Bad file descriptor\n1\nUnable to flush stdout: No space left on device\n1\n"
     }
   ]
 }

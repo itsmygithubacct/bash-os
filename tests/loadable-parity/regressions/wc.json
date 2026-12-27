@@ -368,6 +368,16 @@
       "timeout": 15,
       "script": "exec 2>&1; set +e; export LC_ALL=C.UTF-8\nprintf 'one two\\nthree\\n' > a; printf 'x\\n' > b; mkdir d; printf 'a\\0b\\0' > n\nwc --files0-from=<(printf 'a\\0b\\0'); wc -l --files0-from=<(printf 'a\\0b\\0'); wc --files0-from=<(printf 'a\\0d\\0')\nwhile read -r l; do echo \"[$l]\"; done < n > /dev/null\nwc --files0-from=n; wc --files0-from=- < n; wc --files0-from=/dev/stdin < n\n",
       "stdout": "2 3 14 a\n1 1 2 b\n3 4 16 total\n2 a\n1 b\n3 total\n2 3 14 a\n0 0 0 d\nwc: d: Is a directory\n2 3 14 total\n 2  3 14 a\n 1  1  2 b\n 3  4 16 total\n 2  3 14 a\n 1  1  2 b\n 3  4 16 total\n 2  3 14 a\n 1  1  2 b\n 3  4 16 total\n"
+    },
+    {
+      "id": "debug",
+      "kind": "contract",
+      "purpose": "--debug is taken; what it says is about the processor",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho a b > x; wc --debug x 2> /dev/null; echo $?; wc --deb -l x 2> /dev/null; echo $?\n",
+      "stdout": "1 2 4 x\n0\n1 x\n0\n"
     }
   ]
 }

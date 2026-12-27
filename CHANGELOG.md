@@ -122,6 +122,15 @@ All notable changes to bash-os are recorded here. Versions follow
   and maximum of `vec`, and the searches of `pkg` are written once each.
 - The random numbers, terminal handling and word lists of the games are written once;
   a game with `--seed` is the same as before.
+- `tar` and `gzip` no longer write a message into the archive they are making
+  when standard error and standard input or output are closed.
+- The coreutils, `tar` and `xz` end with their failure status when a message
+  for standard error cannot be written, and `xargs -t` then ends before the
+  command it could not show. When output cannot be written, the coreutils give
+  the reason in the same cases as Debian's; `strings`, `nm` and `size` do not
+  mind, and `tail` says it once.
+- `md5sum -c`, `cksum -c`, their relatives and `date -f` name standard input as
+  Debian's do when it cannot be read, also with `--status`. `wc` takes `--debug`.
 
 ## 0.1.12 — 2026-12-27
 

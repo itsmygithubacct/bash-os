@@ -538,6 +538,7 @@ wc_main (WORD_LIST *list)
         if (!strcmp (w, "--words")) { wflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--bytes")) { cflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--chars")) { mflag = 1; list = list->next; continue; }
+        if (!strcmp (w, "--debug")) { list = list->next; continue; }     /* about the processor only */
         if (!strcmp (w, "--max-line-length")) { Lflag = 1; list = list->next; continue; }
         if (!strcmp (w, "--files0-from")) {
             if (!list->next) { bos_shim_missing_arg (w, 0, "wc"); return EXECUTION_FAILURE; }

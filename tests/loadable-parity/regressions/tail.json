@@ -287,6 +287,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nmkdir dir; echo hello > data\nfor args in '-n 2' '-n +2' '-c 5' '-c +1'; do\n  for from in '/proc/self/mem' 'dir' 'data /proc/self/mem data' '-q /proc/self/mem data' '-' '' '- data'; do\n    [[ $args == -c* && $from == *data* ]] && continue   # GNU's gives up there\n    echo \"## $args $from\"\n    tail $args $from < dir 2>&1 && echo 0 || echo $?\n  done\ndone"
+    },
+    {
+      "id": "one-write-error",
+      "kind": "contract",
+      "purpose": "one failed write ends tail, whatever files follow; the words about --retry",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho a > x; tail -c 11 x x 2>&1 >&-; echo $?; tail -c 11 x x x 2>&1 > /dev/full; echo $?; tail --retry x 2>&1; echo $?; tail --retry x 2>&-; echo $?\n",
+      "stdout": "tail: write error: Bad file descriptor\n1\ntail: write error: No space left on device\n1\ntail: warning: --retry ignored; --retry is useful only when following\na\n0\na\n1\n"
     }
   ]
 }

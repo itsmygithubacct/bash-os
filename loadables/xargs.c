@@ -543,6 +543,7 @@ bx_batch_reserve (bx_batch_buffers *buffers, size_t capacity, int tmpl_n)
    serial and parallel paths and are applied at each launch. */
 typedef struct {
     int prepared;
+    int untraced;               /* -t could not show a command: xargs ends */
     int mask_error;
     int sigchld_taken;          /* a wait consumed a pending SIGCHLD */
     int stdin_ready;            /* 1: descriptors below are open; -1: unavailable */
@@ -1322,6 +1323,16 @@ bx_launch (char **argv, const sigset_t *mask, bx_spawn_state *state)
     return pid;
 }
 
+/* -t: show a command line before it runs. Where that cannot be written the
+   command does not run, as in GNU xargs. */
+static int
+bx_trace (char **argv, int n)
+{
+    bx_print_command (argv, n);
+    fputc ('\n', stderr);
+    return fflush (stderr) != EOF && !ferror (stderr);
+}
+
 /* Run argv[0..n-1]. Returns one of BX_OK / BX_ANY_FAIL / BX_FATAL_255 /
    BX_SIGNALED / BX_NOEXEC / BX_NOTFOUND / BX_BAD. The child encodes its
    own failure to exec: exit 126 = found-but-cannot-exec, exit 127 =
@@ -1337,10 +1348,7 @@ static int
 bx_run (char **argv, int n, int tflag, bx_spawn_state *state,
         const sigset_t *mask)
 {
-    if (tflag) {
-        bx_print_command (argv, n);
-        fputc ('\n', stderr);
-    }
+    if (tflag && !bx_trace (argv, n)) { state->untraced = 1; return BX_BAD; }
     pid_t pid = bx_launch (argv, mask, state);
     if (pid > 0) {
         int status = 0;
@@ -1392,10 +1400,7 @@ bx_restore_signal_mask (void *mask)
 static pid_t
 bx_spawn (char **argv, int n, int tflag, bx_spawn_state *state)
 {
-    if (tflag) {
-        bx_print_command (argv, n);
-        fputc ('\n', stderr);
-    }
+    if (tflag && !bx_trace (argv, n)) { state->untraced = 1; return -1; }
 
     sigset_t empty;
     sigemptyset (&empty);
@@ -1577,7 +1582,7 @@ bx_launch_batch (char **argv, int total, int tmpl_n, int pflag, int tflag,
         r = bx_launch_batch (sub, tmpl_n + half, tmpl_n, pflag, tflag, prompt_error,
                              max_p, pool_pids, pool_cmds, pool_n, pool_fatal,
                              state, prev_mask, rc);
-        if (*prompt_error || state->mask_error || bx_is_fatal (r) || *pool_fatal ||
+        if (*prompt_error || state->untraced || state->mask_error || bx_is_fatal (r) || *pool_fatal ||
             state->exec_too_big || r == BX_BAD)
             break;
         if (start + half >= n) break;
@@ -2197,7 +2202,7 @@ xargs_builtin (WORD_LIST *list)
             for (int i = 0; i < tmpl_n; i++) free (argv[i]);
             free (argv);
             free (arg);
-            if (prompt_error) { rc = BX_BAD; goto cleanup; }
+            if (prompt_error || spawn_state.untraced) { rc = BX_BAD; goto cleanup; }
             if (spawn_state.mask_error) { rc = BX_BAD; goto cleanup; }
             /* GNU xargs aborts after a fatal child (signaled, 255, or
                exec failure). Drop the rest of stdin and stop. */
@@ -2306,7 +2311,7 @@ xargs_builtin (WORD_LIST *list)
                    not fit; -n and -L batches already ran below. */
                 int r = BX_LAUNCH_BATCH ();
                 batch_n = 0; batch_bytes = 0;
-                if (prompt_error) { rc = BX_BAD; goto cleanup; }
+                if (prompt_error || spawn_state.untraced) { rc = BX_BAD; goto cleanup; }
                 if (spawn_state.mask_error) { rc = BX_BAD; goto cleanup; }
                 if (bx_is_fatal (r) || pool_fatal) {
                     stop = bx_is_stop_status (r) ? BX_STOP_FATAL : BX_STOP_ERROR;
@@ -2347,7 +2352,7 @@ xargs_builtin (WORD_LIST *list)
                 (max_l > 0 && input.line - batch_line >= (size_t) max_l)) {
                 int r = BX_LAUNCH_BATCH ();
                 batch_n = 0; batch_bytes = 0;
-                if (prompt_error) { rc = BX_BAD; goto cleanup; }
+                if (prompt_error || spawn_state.untraced) { rc = BX_BAD; goto cleanup; }
                 if (spawn_state.mask_error) { rc = BX_BAD; goto cleanup; }
                 if (bx_is_fatal (r) || pool_fatal) {
                     stop = bx_is_stop_status (r) ? BX_STOP_FATAL : BX_STOP_ERROR;
@@ -2390,7 +2395,7 @@ xargs_builtin (WORD_LIST *list)
 #undef BX_LAUNCH_BATCH
     }
 
-    if (prompt_error) { rc = BX_BAD; goto cleanup; }
+    if (prompt_error || spawn_state.untraced) { rc = BX_BAD; goto cleanup; }
 
     /* A successful empty read runs CMD once unless -r or -I suppresses it.
        A parse error must not fall through to an empty-input invocation. */
@@ -2412,7 +2417,7 @@ xargs_builtin (WORD_LIST *list)
         }
         if (spawn_state.mask_error) bx_mask_interval_cleanup (&spawn_state);
         free (argv);
-        if (prompt_error) rc = BX_BAD;
+        if (prompt_error || spawn_state.untraced) rc = BX_BAD;
     }
 
 cleanup:

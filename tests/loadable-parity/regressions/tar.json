@@ -2089,6 +2089,16 @@
       "kind": "parity",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "closed-standard-files",
+      "kind": "contract",
+      "purpose": "with standard input, output or error closed, no message gets into the archive or a file",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nmkdir s d; echo hello > s/x; p=$PWD\nfor r in '<&- 2>&-' '>&- 2>&-' '<&- >&- 2>&-' '2>&-' '<&-'; do eval \"tar cf t.tar $p/s/x $r\" 2> /dev/null; echo \"$r $?\"; tar tf t.tar | sed \"s|${p#/}||\"; done\ntar cf - s 2>&- | tar xf - -C d >&- 2>&-; echo $?; cat d/s/x; tar cvf t2.tar s >&- 2>&-; echo $?; tar tf t2.tar\n",
+      "stdout": "<&- 2>&- 2\n/s/x\n>&- 2>&- 2\n/s/x\n<&- >&- 2>&- 2\n/s/x\n2>&- 2\n/s/x\n<&- 0\n/s/x\n0\nhello\n2\ns/\ns/x\n"
     }
   ]
 }

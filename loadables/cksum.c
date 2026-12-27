@@ -633,6 +633,8 @@ bck_hash_name (const char *name, enum bck_alg alg, char *hex, int quiet, int *mi
     return 0;
 }
 
+static int bck_stdin_used;      /* some input was standard input */
+
 static int
 bck_verify (const char *file, const struct bck_check *o)
 {
@@ -643,7 +645,12 @@ bck_verify (const char *file, const struct bck_check *o)
     };
     int from_stdin = !strcmp (file, "-");
     FILE *f = from_stdin ? bos_own_stdin () : fopen (file, "r");
-    if (!f) { builtin_error ("%s: %s", bck_file_label (file), strerror (errno)); return 1; }
+    if (!f) {
+        if (!from_stdin) builtin_error ("%s: %s", bck_file_label (file), strerror (errno));
+        else builtin_error ("%s: read error", bck_list_label (file));
+        if (from_stdin) bck_stdin_used = 1;
+        return 1;
+    }
     char *line = NULL;
     size_t cap = 0, number = 0, valid = 0, matched = 0, bad = 0, mismatched = 0, unreadable = 0;
     enum bck_alg last = o->alg;
@@ -754,12 +761,14 @@ malformed:
         if (o->warn && !o->status)
             builtin_error ("%s: %zu: improperly formatted %s checksum line", bck_list_label (file), number, bck_alg_tag (last));
     }
-    if (ferror (f)) { if (!o->status) builtin_error ("%s: read error", bck_list_label (file)); rc = 1; }
+    int readable = !ferror (f);
+    if (!readable) { builtin_error ("%s: read error", bck_list_label (file)); rc = 1; }
     free (line);
     if (fclose (f)) rc = 1;
     /* As GNU: a list with no well-formed line gets only that error, even
        under --status; otherwise the WARNING counts come first and "no file
        was verified" (--ignore-missing found no good one) last. */
+    if (!valid && !readable) return 1;
     if (!valid) {
         builtin_error ("%s: no properly formatted checksum lines found", bck_list_label (file));
         return 1;
@@ -822,7 +831,6 @@ bck_print_digest (enum bck_alg alg, const char *name,
 }
 
 static int cksum_main (WORD_LIST *);
-static int bck_stdin_used;      /* some input was standard input */
 
 /* Options may follow the operands and short options may share a word, as
    getopt allows (round 69, a7-003). */

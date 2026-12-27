@@ -79,6 +79,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "lost-messages",
+      "kind": "contract",
+      "purpose": "a warning that cannot be written makes the status 1; an unreadable list is told, also with --status",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf 'b\\na\\n' > x; { md5sum x; echo bad; } > m; mkdir d\nfor r in '' '2>&-' '2>/dev/full' '2>/dev/null'; do eval \"md5sum -c m $r\" 2>/dev/null; echo \"$r $?\"; done\nmd5sum -c - <&- 2>&1; echo $?; md5sum --status -c - <&- 2>&1; echo $?; md5sum --status -c d 2>&1; echo $?\n",
+      "stdout": "x: OK\n 0\nx: OK\n2>&- 1\nx: OK\n2>/dev/full 1\nx: OK\n2>/dev/null 0\nmd5sum: 'standard input': read error\nmd5sum: standard input: Bad file descriptor\n1\nmd5sum: 'standard input': read error\nmd5sum: standard input: Bad file descriptor\n1\nmd5sum: d: read error\n1\n"
     }
   ]
 }

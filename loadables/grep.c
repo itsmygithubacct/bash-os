@@ -3208,7 +3208,7 @@ grep_main (WORD_LIST *list)
         }
     }
     long total = 0;
-    int err = 0;
+    int err = 0, lost = 0;
     if (n_files == 0)
     {
         if (o.rflag) { paths[n_files++] = "."; o.implicit_dot = 1; }
@@ -3226,17 +3226,22 @@ grep_main (WORD_LIST *list)
                          : bg_grep_file (&o, AT_FDCWD, paths[i], paths[i], n_files, 0);
         if (c < 0) err = 1; else total += c;
     }
+    lost = ferror (stdout) && !o.out_errno;
+    errno = 0;
     fflush (stdout);
     /* 0 if any line was selected, 1 if none, 2 on an error; with -q a
        match wins over an earlier error, as GNU. */
     if (o.qflag && total > 0) rc = 0;
     else if (err) rc = 2;
     else rc = total > 0 ? 0 : 1;
-out:
+out:;
+    /* What failed before the end, at a message, leaves no reason. */
+    int why = errno;
     if (fflush (stdout) == EOF || ferror (stdout))
     {
-        int e = o.out_errno ? o.out_errno : errno;
-        builtin_error ("write error: %s", strerror (e ? e : EIO));
+        int e = fcntl (STDOUT_FILENO, F_GETFD) < 0 ? EBADF : lost ? 0 : o.out_errno ? o.out_errno : why ? why : EIO;
+        if (e) builtin_error ("write error: %s", strerror (e));
+        else builtin_error ("write error");
         clearerr (stdout);
         rc = 2;
     }

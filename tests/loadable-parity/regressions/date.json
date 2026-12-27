@@ -718,6 +718,16 @@
       "expected_status": 0,
       "stdout": "123456: invalid\n 123456: invalid\n1 2 3: invalid\n99 99: invalid\n2026 05 01: invalid\n 2026 31: invalid\n31 12 1: invalid\n2026 05: invalid\n12345: invalid\n1234567: invalid\n20260501123456: invalid\n20260501, 12: invalid\n991231, 1234: invalid\n12,: invalid\n991231 = 1999-12-31 00:00:00\n 991231 = 1999-12-31 00:00:00\n000229 = 2000-02-29 00:00:00\n 000229 = 2000-02-29 00:00:00\n260501 = 2026-05-01 00:00:00\n690101 = 1969-01-01 00:00:00\n680101 = 2068-01-01 00:00:00\n20260501 = 2026-05-01 00:00:00\n 20260501 = 2026-05-01 00:00:00\n20260501 1234 = 2026-05-01 12:34:00\n991231 12:30 = 1999-12-31 12:30:00\n20260501 -1 day = 2026-04-30 00:00:00\n1-2-3 = 0001-02-03 00:00:00\n99-9-9 = 1999-09-09 00:00:00\n26-5-1 = 2026-05-01 00:00:00\nfri, 20260501 = 2026-05-01 00:00:00\n",
       "stderr": "empty"
+    },
+    {
+      "id": "list-read-error",
+      "kind": "contract",
+      "purpose": "a list of dates that cannot be read, and what --debug says when nobody can hear it",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nmkdir d; date -f - <&- 2>&1; echo $?; date -f d 2>&1; echo $?; date -f - < d 2>&1; echo $?; date -f nosuch 2>&1; echo $?\ndate --debug -d @0 +%s 2>&-; echo $?; date --debug -d @0 +%s 2> /dev/full; echo $?\n",
+      "stdout": "date: 'standard input': read error: Bad file descriptor\n1\ndate: d: read error: Is a directory\n1\ndate: 'standard input': read error: Is a directory\n1\ndate: nosuch: No such file or directory\n1\n0\n1\n0\n1\n"
     }
   ]
 }

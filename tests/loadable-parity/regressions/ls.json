@@ -208,6 +208,16 @@
       "timeout": 15,
       "script": "set +e; export LC_ALL=C.UTF-8\nL() { rm -rf w; mkdir w; cd w; touch \"$@\"; for o in -m \"-m -w30\" -C \"-C -w14\" -x; do echo \"== $o\"; ls $o | cat -v; done; cd ..; }\nL $'\\343\\211.txt' $'\\343\\237.txt'; L $'x\\211.txt' b $'\\377'; L a b $'x\\211y' $'\\303\\211' c $'\\343z' dd; L $'a\\nb' $'c\\td' e $'f\\001'\n",
       "stdout": "== -m\nM-cM-^I.txt,\nM-cM-^_.txt\n== -m -w30\nM-cM-^I.txt,\nM-cM-^_.txt\n== -C\nM-cM-^I.txtM-cM-^_.txt\n== -C -w14\nM-cM-^I.txtM-cM-^_.txt\n== -x\nM-cM-^I.txtM-cM-^_.txt\n== -m\nb, xM-^I.txt, M-^?\n== -m -w30\nb, xM-^I.txt, M-^?\n== -C\nb  xM-^I.txt    M-^?\n== -C -w14\nb  xM-^I.txt    M-^?\n== -x\nb  xM-^I.txt    M-^?\n== -m\na, b, c, dd, xM-^Iy, M-CM-^I, M-cz\n== -m -w30\na, b, c, dd, xM-^Iy, M-CM-^I, M-cz\n== -C\na  b  c  dd  xM-^Iy\tM-CM-^I  M-cz\n== -C -w14\na  c   xM-^Iy\t  M-cz\nb  dd  M-CM-^I\n== -x\na  b  c  dd  xM-^Iy\tM-CM-^I  M-cz\n== -m\na\nb,\nc\td,\ne, f^A\n== -m -w30\na\nb,\nc\td,\ne, f^A\n== -C\na\nbc\td    e  f^A\n== -C -w14\na\nbc\td    e  f^A\n== -x\na\nbc\td    e  f^A\n"
+    },
+    {
+      "id": "lost-output",
+      "kind": "contract",
+      "purpose": "a write error is told beside a missing file, with its reason when the last write fails",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho > x; ls -d x nosuch 2>&1 >&-; echo $?; ls -d x nosuch 2>&1 > /dev/full; echo $?; ls -d x 2>&1 > /dev/full; echo $?\ncat x nosuch 2>&1 > /dev/full; echo $?; cut -c1 x nosuch 2>&1 > /dev/full; echo $?; printenv HOME nosuch 2>&1 > /dev/full; echo $?\ngrep -v b x nosuch 2>&1 > /dev/full; echo $?; grep -v b x 2>&1 > /dev/full; echo $?; grep -v b x nosuch 2>&1 >&-; echo $?\nexpr a = a 2>&- > /dev/full; echo $?; dd if=x of=y 2>&-; echo $?; dd if=x of=y 2> /dev/full; echo $?\n",
+      "stdout": "ls: cannot access 'nosuch': No such file or directory\nls: write error: Bad file descriptor\n2\nls: cannot access 'nosuch': No such file or directory\nls: write error: No space left on device\n2\nls: write error: No space left on device\n2\ncat: write error: No space left on device\n1\ncut: nosuch: No such file or directory\ncut: write error\n1\nprintenv: write error: No space left on device\n2\ngrep: nosuch: No such file or directory\ngrep: write error\n2\ngrep: write error: No space left on device\n2\ngrep: nosuch: No such file or directory\ngrep: write error: Bad file descriptor\n2\n3\n1\n1\n"
     }
   ]
 }

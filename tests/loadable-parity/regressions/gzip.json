@@ -529,6 +529,16 @@
       "timeout": 15,
       "script": "set +e\necho hello > a; gzip -c a > z; cp z b.z; cp z c.Z; cp z d-z; cp z e.gz; cp z f-gz; cp z g.x\nfor n in b c d e; do gzip -dc $n; gzip -t $n; echo $?; done; gzip -dc f 2>&1; gzip -dc -S .x g\nfor n in no no.gz no.Z no.z no.tgz no.taz no-gz no_z no.GZ no.x; do gzip -dc $n 2>&1; gzip -l $n 2>&1 | head -n 1; done\ngzip -d b c d; ls | tr '\\n' ' '\n",
       "stdout": "hello\n0\nhello\n0\nhello\n0\nhello\n0\ngzip: f.gz: No such file or directory\nhello\ngzip: no.gz: No such file or directory\ngzip: no.gz: No such file or directory\ngzip: no.gz: No such file or directory\ngzip: no.gz: No such file or directory\ngzip: no.Z: No such file or directory\ngzip: no.Z: No such file or directory\ngzip: no.z: No such file or directory\ngzip: no.z: No such file or directory\ngzip: no.tgz: No such file or directory\ngzip: no.tgz: No such file or directory\ngzip: no.taz: No such file or directory\ngzip: no.taz: No such file or directory\ngzip: no-gz: No such file or directory\ngzip: no-gz: No such file or directory\ngzip: no_z: No such file or directory\ngzip: no_z: No such file or directory\ngzip: no.GZ: No such file or directory\ngzip: no.GZ: No such file or directory\ngzip: no.x.gz: No such file or directory\ngzip: no.x.gz: No such file or directory\na b c d e.gz f-gz g.x z "
+    },
+    {
+      "id": "closed-standard-files",
+      "kind": "contract",
+      "purpose": "with standard output and error closed, -v does not write into the new file",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\necho hello > x; gzip -kv x >&- 2>&-; echo $?; gzip -dc x.gz; echo $?; gzip -c x >&- 2> e; echo $?\n",
+      "stdout": "0\nhello\n0\n1\n"
     }
   ]
 }
