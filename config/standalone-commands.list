@@ -371,6 +371,7 @@ link
 ln
 locale
 login
+localedef
 logname
 losetup
 ls

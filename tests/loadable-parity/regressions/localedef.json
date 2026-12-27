@@ -1,0 +1,125 @@
+{
+  "version": 1,
+  "loadable": "localedef",
+  "reference": "Debian 13 libc-bin localedef with a private locale prefix.",
+  "coverage": [
+    "Option and input diagnostics, individual category bytes, archive indexing and updates."
+  ],
+  "cases": [
+    {
+      "id": "no_name",
+      "kind": "contract",
+      "purpose": "Require an output name in compilation mode.",
+      "script": "localedef --prefix=.",
+      "expected_status": 4,
+      "stdout": "Try `localedef --help' or `localedef --usage' for more information.\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown_option",
+      "kind": "contract",
+      "purpose": "Reject unknown long options.",
+      "script": "localedef --prefix=. --nonesuch",
+      "expected_status": 4,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "localedef: unrecognized option '--nonesuch'\nTry `localedef --help' or `localedef --usage' for more information.\n"
+    },
+    {
+      "id": "missing_argument",
+      "kind": "contract",
+      "purpose": "Check an incomplete short option cluster.",
+      "script": "localedef --prefix=. -cf",
+      "expected_status": 4,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "localedef: option requires an argument -- 'f'\nTry `localedef --help' or `localedef --usage' for more information.\n"
+    },
+    {
+      "id": "missing_input",
+      "kind": "contract",
+      "purpose": "Report an unavailable definition and character map.",
+      "script": "localedef --prefix=. -f nonexistent-map --inputfile=absent ./out",
+      "expected_status": 4,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "[error] character map file `nonexistent-map' not found: No such file or directory\n[error] cannot open locale definition file `absent': No such file or directory\n"
+    },
+    {
+      "id": "absent_archive",
+      "kind": "contract",
+      "purpose": "An absent default archive under a prefix lists no locales.",
+      "script": "localedef --prefix=. --list-archive",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "explicit_archive",
+      "kind": "contract",
+      "purpose": "An explicit missing archive is an error.",
+      "script": "localedef --prefix=. --list-archive absent",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "cannot open locale archive \"absent\": No such file or directory\n"
+    },
+    {
+      "id": "add_missing",
+      "kind": "contract",
+      "purpose": "An unavailable compiled directory is skipped.",
+      "script": "mkdir -p usr/lib/locale\nlocaledef --prefix=. --add-to-archive absent",
+      "expected_status": 0,
+      "stdout": "Adding absent\n",
+      "stderr": "exact",
+      "stderr_text": "stat of \"absent\" failed: No such file or directory: ignored\n"
+    },
+    {
+      "id": "delete_missing",
+      "kind": "contract",
+      "purpose": "Deleting unknown names diagnoses each one.",
+      "script": "mkdir -p usr/lib/locale\nlocaledef --prefix=. --delete-from-archive one two",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "locale \"one\" not in archive\nlocale \"two\" not in archive\n"
+    },
+    {
+      "id": "categories",
+      "kind": "contract",
+      "purpose": "Check category headers, offsets and values for a partial locale.",
+      "script": "cat >def <<'END'\nLC_NUMERIC\ndecimal_point \",\"\nthousands_sep \".\"\ngrouping 3;3\nEND LC_NUMERIC\nLC_PAPER\nheight 111\nwidth 222\nEND LC_PAPER\nLC_MESSAGES\nyesexpr \"^[yY]\"\nnoexpr \"^[nN]\"\nyesstr \"Yes\"\nnostr \"No\"\nEND LC_MESSAGES\nEND\nrc=0\nlocaledef --prefix=. --quiet -i def -f UTF-8 ./test || rc=$?\necho \"$rc\"\ncd test\nmd5sum LC_CTYPE LC_COLLATE LC_NUMERIC LC_TIME LC_PAPER LC_MONETARY LC_ADDRESS LC_MESSAGES/SYS_LC_MESSAGES",
+      "expected_status": 0,
+      "stdout": "1\n7b90528bd3d1e124c2e953726840fde0  LC_CTYPE\ndd8d0e53b63929a04b1c90ef6b95d684  LC_COLLATE\n78980ab1e8723d4c8602ce7d8ac14fc8  LC_NUMERIC\n9fec0a0fce9630a39a1ea9b3daa64dfa  LC_TIME\n570986a274e9e28de243f1388486ff0c  LC_PAPER\n5abc92e1c056dc2a828a3613c177206f  LC_MONETARY\n0b9503adb080cd7010899ca4f1c6c636  LC_ADDRESS\nf12e20f46624d25c613fc01bb955ce63  LC_MESSAGES/SYS_LC_MESSAGES\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "archive",
+      "kind": "contract",
+      "purpose": "Check the archive bytes, codeset alias and changes to individual names.",
+      "script": "cat >def <<'END'\nLC_NUMERIC\ndecimal_point \",\"\nthousands_sep \".\"\ngrouping 3;3\nEND LC_NUMERIC\nLC_PAPER\nheight 111\nwidth 222\nEND LC_PAPER\nLC_MESSAGES\nyesexpr \"^[yY]\"\nnoexpr \"^[nN]\"\nyesstr \"Yes\"\nnostr \"No\"\nEND LC_MESSAGES\nEND\nrc=0\nlocaledef --prefix=. --quiet -i def -f UTF-8 ./test || rc=$?\necho \"$rc\"\nmkdir -p usr/lib/locale\nlocaledef --prefix=. --add-to-archive ./test\nmd5sum usr/lib/locale/locale-archive\nlocaledef --prefix=. --list-archive\nlocaledef --prefix=. --delete-from-archive test\nlocaledef --prefix=. --list-archive usr/lib/locale/locale-archive",
+      "expected_status": 0,
+      "stdout": "1\nAdding ./test\nb43ced67bb5f86202da3fa65351bb64d  usr/lib/locale/locale-archive\ntest\ntest.utf8\ntest.utf8\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "duplicate",
+      "kind": "contract",
+      "purpose": "Reject a duplicate archive name without replacement.",
+      "script": "cat >def <<'END'\nLC_NUMERIC\ndecimal_point \",\"\nthousands_sep \".\"\ngrouping 3;3\nEND LC_NUMERIC\nLC_PAPER\nheight 111\nwidth 222\nEND LC_PAPER\nLC_MESSAGES\nyesexpr \"^[yY]\"\nnoexpr \"^[nN]\"\nyesstr \"Yes\"\nnostr \"No\"\nEND LC_MESSAGES\nEND\nrc=0\nlocaledef --prefix=. --quiet -i def -f UTF-8 ./test || rc=$?\necho \"$rc\"\nmkdir -p usr/lib/locale\nlocaledef --prefix=. --quiet --add-to-archive ./test\nlocaledef --prefix=. --add-to-archive ./test",
+      "expected_status": 255,
+      "stdout": "1\nAdding ./test\n",
+      "stderr": "exact",
+      "stderr_text": "locale 'test' already exists\n"
+    },
+    {
+      "id": "big_endian",
+      "kind": "contract",
+      "purpose": "Compile from stdin in big endian order with the default character map.",
+      "script": "rc=0\nprintf 'LC_PAPER\\nheight 200\\nwidth 123\\nEND LC_PAPER\\n' | localedef --prefix=. -c --quiet --big-endian ./paper || rc=$?\necho \"$rc\"\nmd5sum paper/LC_PAPER paper/LC_TIME paper/LC_CTYPE",
+      "expected_status": 0,
+      "stdout": "1\n64c720a0d9f67dbd06ef03a6e53a45e0  paper/LC_PAPER\n4e758b3e1bc971086c1f69e64b334465  paper/LC_TIME\n773bd881551977c78158e8efa6f1ffc6  paper/LC_CTYPE\n",
+      "stderr": "empty"
+    }
+  ]
+}

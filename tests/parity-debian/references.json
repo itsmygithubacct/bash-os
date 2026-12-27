@@ -184,6 +184,7 @@
       "loadables": [
         "getconf",
         "iconv",
+        "localedef",
         "pldd",
         "tzselect",
         "zdump"

@@ -578,6 +578,7 @@ scrub|scrub
 bignum|bignum add|sub|mul|divmod|mod|modexp|cmp|bits|shl|shr [-x] ARGS...
 tz|tz
 locale|locale
+localedef|localedef [OPTION...] NAME
 scm|scm
 notify|notify
 cluster|cluster
