@@ -97,20 +97,13 @@ with tempfile.TemporaryDirectory() as tmp:
                  ('-p', '-n', 'noext4', 'ext.img'), ('-p', '-u', 'raid', 'ext.img'),
                  ('-p', '-O1MiB', '-S512', 'offset')]:
         compare(*args, status=2)
-    # Several util-linux releases turn the internal ambiguous result into a
-    # generic probe failure. Check the documented exit independently on those.
-    for opts, expected in [((), b''), (('-o', 'udev'), b'ID_FS_AMBIVALENT=filesystem:ext4:1.0 filesystem:iso9660\n')]:
-        args = ['-p', *opts, 'collision']
-        ref = subprocess.run([oracle, *args], capture_output=True, env=env, cwd=directory)
-        if ref.returncode == 8:
-            compare(*args, status=8)
-        else:
-            assert ref.returncode == 2 and not ref.stdout and not ref.stderr, (args, ref)
-            result = subprocess.run([shell, '-c', 'PATH=; builtin blkid "$@"', 'blkid', *args],
-                                    capture_output=True, env=env, cwd=directory, timeout=10)
-            assert result.returncode == 8 and result.stdout == expected, (args, result)
-            assert (not result.stderr if opts else b'ambivalent result' in result.stderr)
-            checks += 1
+    # Two file systems at once: Debian 13 gives status 2 and says nothing,
+    # older releases of util-linux have status 8 and a message.
+    for opts in [(), ('-o', 'udev')]:
+        result = subprocess.run([shell, '-c', 'PATH=; builtin blkid "$@"', 'blkid', '-p', *opts, 'collision'],
+                                capture_output=True, env=env, cwd=directory, timeout=10)
+        assert (result.returncode, result.stdout, result.stderr) == (2, b'', b''), (opts, result)
+        checks += 1
     for args in [('-p', '--unknown'), ('-p', '-O'), ('-p', '--probe=yes', 'ext.img')]:
         compare(*args, status=1, exact_error=False)
     for args in [('-p',), ('-p', '-o', 'list', 'ext.img'), ('-p', '-O', 'bad', 'ext.img')]:

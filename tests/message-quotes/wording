@@ -1,3 +1,4 @@
+addr2line --bogus
 awk
 bc --bogus
 blockdev --setra x f
@@ -103,6 +104,8 @@ man --bogus
 mkfs --bogus
 nc -q
 nm --bogus
+objdump
+objdump --bogus
 passwd --bogus
 passwd -x x root
 peekfd
@@ -114,6 +117,8 @@ pstree --bogus
 pstree -C x
 pstree -H x
 ranlib
+readelf
+readelf --bogus
 rsync
 rsync --info=x f g
 rsync nosuch d
@@ -162,6 +167,8 @@ strace nosuchcmd
 strings --bogus
 strings -e q f
 strings -t q f
+strip
+strip --bogus
 sudo --bogus
 sudo -Z
 sysctl --bogus

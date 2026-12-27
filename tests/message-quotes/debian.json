@@ -2028,7 +2028,7 @@
 "objcopy nosuch": {"C.UTF-8": [1, ["objcopy: 'nosuch': No such file"]]},
 "ranlib nosuch": {"C.UTF-8": [1, ["ranlib: 'nosuch': No such file"]]},
 "ranlib": {"C.UTF-8": [1, ["  -t                           Update the archive's symbol map timestamp"]]},
-"socat": {"C.UTF-8": [1, ["2026/12/16 12:44:03 socat[263638] E exactly 2 addresses required (there are 0); use option \"-h\" for help"]], "C": [1, ["2026/12/16 12:44:03 socat[263642] E exactly 2 addresses required (there are 0); use option \"-h\" for help"]]},
+"socat": {"C.UTF-8": [1, ["socat: E exactly 2 addresses required (there are 0); use option \"-h\" for help"]], "C": [1, ["socat: E exactly 2 addresses required (there are 0); use option \"-h\" for help"]]},
 "groff --bogus": {"C.UTF-8": [1, ["groff: unrecognized option '--bogus'"]]},
 "openssl nosuch": {"C.UTF-8": [1, ["Invalid command 'nosuch'; type \"help\" for a list."]]},
 "tree --bogus": {"C.UTF-8": [1, ["tree: Invalid argument `--bogus'."]]},

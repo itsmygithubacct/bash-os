@@ -127,6 +127,7 @@ openssh-server
 openssh-sftp-server
 openssl
 pamtester
+parallel
 parted
 passwd
 patch
@@ -172,6 +173,7 @@ tcpdump
 telnet
 tftp-hpa
 time
+tnftp
 traceroute
 tree
 tree-sitter-cli

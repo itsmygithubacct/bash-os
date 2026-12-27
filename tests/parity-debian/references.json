@@ -749,7 +749,8 @@
       "kind": "cli",
       "packages": [
         "tnftp"
-      ]
+      ],
+      "notes": "Debian's ftp comes from tnftp; terminal dialog and help wording are ours."
     },
     {
       "loadables": [
@@ -1592,7 +1593,8 @@
       ],
       "programs": [
         "socat"
-      ]
+      ],
+      "notes": "Address types and options that need hardware or a kernel module are outside the comparison."
     },
     {
       "loadables": [
@@ -3679,7 +3681,8 @@
       "kind": "cli",
       "packages": [
         "parted"
-      ]
+      ],
+      "notes": "Alignment data of real disks and rescue of lost partitions depend on the device."
     },
     {
       "loadables": [
