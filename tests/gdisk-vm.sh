@@ -5,7 +5,7 @@ export LC_ALL=C
 [[ -f /etc/hostname && ! -s /etc/hostname ]] || exit 77
 for drive in a b; do
     [[ -b /dev/sd$drive && $(cat /sys/block/sd$drive/size) == 1048576 ]] || exit 77
-    [[ $(lsblk -dn -o SERIAL "/dev/sd$drive") == SCRATCH${drive^^} ]] || exit 77
+    [[ $(lsblk -dn -o SERIAL "/dev/sd$drive") == SCRATCH[AB] ]] || exit 77
 done
 [[ -x ./bash ]] || exit 77
 ./bash -c '[[ $(type -t sgdisk) == builtin && $(type -t gdisk) == builtin ]]'

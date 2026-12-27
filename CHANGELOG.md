@@ -200,6 +200,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `ip` knows all objects of Debian's: `xfrm`, `macsec`, `l2tp`, `fou`, `ila`,
   `ioam`, `sr`, `mptcp`, `tcp_metrics`, `ntable`, `addrlabel`, `mroute`,
   `stats` and routes with MPLS and segment routing.
+- `jq` follows the 1.7.1 of Debian 13 in its filters, numbers, dates, options,
+  colours, messages and statuses; it had those of 1.8.
 
 ## 0.1.12 — 2026-12-27
 

@@ -4,7 +4,7 @@ set -eu -o pipefail
 [[ -f /etc/hostname && ! -s /etc/hostname && -x ./bash ]] || exit 77
 for d in a b; do
     [[ -b /dev/sd$d && $(< /sys/class/block/sd$d/size) == 1048576 ]] || exit 77
-    [[ $(lsblk -ndo SERIAL /dev/sd$d) == SCRATCH${d^^} ]] || exit 77
+    [[ $(lsblk -ndo SERIAL /dev/sd$d) == SCRATCH[AB] ]] || exit 77
 done
 ulimit -v 4000000 -t 60
 export LC_ALL=C.UTF-8 TZ=UTC

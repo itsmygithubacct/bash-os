@@ -3,7 +3,7 @@
 set -eu
 [[ -f /etc/hostname && ! -s /etc/hostname && -b /dev/sda && -b /dev/sdb &&
    $(cat /sys/block/sda/size) == 1048576 && $(cat /sys/block/sdb/size) == 1048576 &&
-   $(lsblk -ndo SERIAL /dev/sda) == SCRATCHA && $(lsblk -ndo SERIAL /dev/sdb) == SCRATCHB ]] ||
+   $(lsblk -ndo SERIAL /dev/sda /dev/sdb | sort) == $'SCRATCHA\nSCRATCHB' ]] ||
     { echo "Requires disposable test VM" >&2; exit 1; }
 ulimit -v 4000000 -t 60
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive
