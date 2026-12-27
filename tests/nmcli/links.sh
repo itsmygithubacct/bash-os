@@ -24,6 +24,9 @@ cat >/run/bus.conf <<'X'
 <busconfig><listen>unix:path=/run/bus</listen><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/><allow user="*"/></policy></busconfig>
 X
 ip link set lo up; ip link add base type dummy; ip link set base up
+# A stand-in for wpa_supplicant, in front of the one there may be.
+mount -t tmpfs none /usr/local/sbin && cp tests/nmcli/supplicant.py /usr/local/sbin/wpa_supplicant && chmod 755 /usr/local/sbin/wpa_supplicant || exit 1
+[[ ! -e /usr/sbin/wpa_supplicant ]] || mount --bind /usr/local/sbin/wpa_supplicant /usr/sbin/wpa_supplicant || exit 1
 n=0
 # file NAME TYPE LINK [LINE...]: a connection; LINE after "-" goes to [connection]
 file() {
@@ -51,6 +54,9 @@ file late dummy du1 -autoconnect=false
 [[ $have == *' vrf '* ]] && file vrf vrf vr0 '[vrf]' table=900
 [[ $have == *' gre '* ]] && file gre ip-tunnel gr0 '[ip-tunnel]' mode=2 remote=10.0.0.9 local=10.0.0.8 input-key=5
 [[ $have == *' wireguard '* ]] && file wireguard wireguard wg0 '[wireguard]' "private-key=$KEY" mtu=1300 "[wireguard-peer.$KEY]" 'endpoint=10.0.0.9:51820' 'allowed-ips=10.3.0.0/24;'
+[[ $have == *' veth '* ]] && ip link add lan0 type veth peer name lan1 && ip link set lan1 up &&
+  login() { file "$1" ethernet lan0 -autoconnect=false '[802-1x]' 'eap=peap;' identity=joe phase2-auth=mschapv2 "${@:2}" '[ipv4]' method=manual address1=10.4.0.1/24 '[ipv6]' method=disabled; } &&
+  login inside 'password=open sesame' "ca-cert=data:;base64,$(printf 'a certificate' | base64)" && login unknown
 dbus-daemon --config-file=/run/bus.conf --nofork --nopidfile 2>/run/bus.log &
 for _ in {1..100}; do [[ -S /run/bus ]] && break; sleep .05; done
 "$D/service" 2>/run/service.log & S=$!
@@ -92,6 +98,15 @@ is 'going back: what was deleted is there' "$(ip -o -4 addr show dev du0 | grep 
 is 'and what is new has gone' "$(ip link show dev du2 2>&1; ls $C | grep extra)" 'Device "du2" does not exist.'
 K=$(point CheckpointCreate aouu 0 1 0); b call $N "$(device du0)" $N.Device Disconnect >/dev/null; until_ 10 state du0; until_ 100 state du0
 is 'by itself after its time' "$(state du0) $(get $P $N Checkpoints)" '100 0'
+if [[ $have == *' veth '* ]]; then
+  up() { b call $N $P $N ActivateConnection ooo "$(connection "$1")" / / >/dev/null; }
+  up inside; until_ 100 state lan0
+  is 'a cable with a login' "$(state lan0) $(ip -o -4 addr show dev lan0 | grep -o 10.4.0.1/24)" '100 10.4.0.1/24'
+  is 'what the supplicant was told' "$(grep -v '^start' /run/supplicant.log | LC_ALL=C sort)" $'ca_cert holds a certificate mode 600\neap PEAP\neapol_flags 0\nfragment_size 1266\nidentity joe\nkey_mgmt IEEE8021X\npassword open sesame\nphase2 "auth=MSCHAPV2"'
+  up unknown; until_ 30 state lan0
+  is 'nobody knows the password' "$(get "$(device lan0)" $N.Device StateReason) $(ls -A /run/NetworkManager/wpa)" '30 0 '
+  is 'each supplicant has ended' "$(grep -c '^end' /run/supplicant.log)" "$(grep -c '^start' /run/supplicant.log)"
+fi
 b call $N $P $N Enable b false >/dev/null; until_ 10 state du0; sleep .3
 is 'without networking none is left' "$(ip -o link | grep -c ' \(du\|br\|po\|bo\|ve\|vl\|mv\|vx\|vr\|wg\)[0-9]')" 0
 has 'what is not ours stays' "$(link base)" UP
