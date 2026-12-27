@@ -18,11 +18,12 @@ mg_add (struct mg_table *t, char *key, char *value)
         t->items = xrealloc (t->items, t->room * sizeof *t->items);
     }
     /* Measured with one-letter substitutions in keys of increasing length.
-       Both lengths include the trailing zero in man-db. */
+       Both lengths include the trailing zero in man-db. Debian's GDBM
+       sign-extends each byte before the unsigned shift, including UTF-8. */
     size_t n = strlen (key) + 1;
     uint32_t h = n * 0x238f13afu;
     for (size_t i = 0; i < n; i++)
-        h += (uint32_t) (unsigned char) key[i] << (i * 5 % 24);
+        h += (uint32_t) (signed char) key[i] << (i * 5 % 24);
     h = (h * 1103515243u + 12345u) & INT32_MAX;
     t->items[t->used++] = (struct mg_item) { key, value, h };
     t->bytes += n + strlen (value) + 1;

@@ -46,6 +46,7 @@ struct mi_index { struct mi_record *r; size_t n, room; };
 static struct {
     const char *me;                     /* the command */
     int warn;                           /* about the environment, manpath does */
+    int trace;                          /* mandb -d */
     int apropos, all, exact, wildcard, regex, whole;
     char *sections, *manpath, *language, *systems, *config;
     int width;
@@ -332,6 +333,23 @@ mi_config_line (char *s)
     int words = sscanf (s + strlen (names[i]), "%511s %511s", word[0], word[1]);
     if (words < (i == 1 ? 2 : 1))
         return 0;
+    if (mi.trace) {
+        if (i == 0) fprintf (stderr, "  Mandatory mandir `%s'.\n", word[0]);
+        if (i == 1) fprintf (stderr, "  Path `%s' mapped to mandir `%s'.\n", word[0], word[1]);
+        if (i == 2) fprintf (stderr, "  Global mandir `%s', catdir `%s'.\n", word[0], word[words - 1]);
+        if (i == 4) {
+            const char *p = s + strlen (names[i]);
+            fputs ("  Added sections: ", stderr);
+            int first = 1;
+            while (*(p += strspn (p, " \t\r\n")) && *p != '#') {
+                size_t len = strcspn (p, " \t\r\n");
+                fprintf (stderr, "%s`%.*s'", first ? "" : ", ", (int) len, p);
+                first = 0;
+                p += len;
+            }
+            fputs (".\n", stderr);
+        }
+    }
     if (i == 0 && mi.musts < MI_DIRS)
         mi.must[mi.musts++] = savestring (word[0]);
     if (i == 1 && mi.maps < MI_DIRS) {
@@ -354,6 +372,7 @@ mi_config (const char *path)
     size_t room = 0;
     if (!f)
         return -1;
+    if (mi.trace) fprintf (stderr, "From the config file %s:\n", path);
     while (getline (&line, &room, f) > 0) {
         char *s = line + strspn (line, " \t\n\v\f\r");
         if (*s && *s != '#' && !mi_config_line (s)) {
@@ -442,8 +461,10 @@ mi_listed (const char *list, const char *dir)
 static void
 mi_append_new (char **list, const char *dir)
 {
-    if (mi_is_folder (dir) && !mi_listed (*list, dir))
+    if (mi_is_folder (dir) && !mi_listed (*list, dir)) {
+        if (mi.trace) fprintf (stderr, "  adding %s to manpath\n", dir);
         mi_append (list, dir, strlen (dir));
+    }
 }
 
 /* The trees that belong to $PATH, and those that are always there. */
@@ -464,10 +485,12 @@ mi_usual_trees (void)
             n--;
         for (int i = 0; i < mi.maps; i++)
             if (strlen (mi.map[i][0]) == n && !memcmp (mi.map[i][0], p, n)) {
+                if (!known && mi.trace) fprintf (stderr, "path directory %.*s is in the config file\n", (int) n, p);
                 mi_append_new (&list, mi.map[i][1]);
                 known = 1;
             }
         if (!known && n && n < 4000) {
+            if (mi.trace) fprintf (stderr, "path directory %.*s is not in the config file\n", (int) n, p);
             size_t up = n;
             while (up && p[up - 1] != '/')
                 up--;
@@ -484,6 +507,7 @@ mi_usual_trees (void)
         p += all + (p[all] == ':');
     }
     free (path);
+    if (mi.trace) fputs ("adding mandatory man directories\n", stderr);
     for (int i = 0; i < mi.musts; i++)
         mi_append_new (&list, mi.must[i]);
     return list ? list : savestring ("");

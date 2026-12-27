@@ -2,7 +2,7 @@
 /* Source and formatted NAME sections, shared by lexgrog and mandb. */
 struct mlex_names {
     char *name[256], *description[256];
-    int n, link, blocks, heading;
+    int n, link, blocks, heading, unresolved;
     char *block[256];
     char filters[8];
 };
@@ -48,6 +48,7 @@ mlex_line (struct rf_text *line, const char *s, int macro)
             continue;
         }
         if (c == '"' && macro) continue;
+        if (c == '\\' && !*s) break;
         if (c == '\\' && *s) {
             c = *s++;
             if (c == '"') break;
@@ -65,7 +66,10 @@ mlex_line (struct rf_text *line, const char *s, int macro)
                 else if (*s) s++;
                 continue;
             }
-            if (c == '*' && (*s == '(' || *s == '[')) c = *s++;
+            if (c == '*') {
+                if (*s == '(' || *s == '[') c = *s++;
+                else { if (*s) s++; continue; }
+            }
             if (c == '(' || c == '[') {
                 size_t n = c == '(' ? strnlen (s, 2) : strcspn (s, "]");
                 int dash = n == 2 && (!strncmp (s, "en", 2) || !strncmp (s, "em", 2) ||
@@ -74,11 +78,19 @@ mlex_line (struct rf_text *line, const char *s, int macro)
                 const char *quote = n == 2 && !strncmp (s, "lq", 2) ? "“" :
                                     n == 2 && !strncmp (s, "rq", 2) ? "”" : NULL;
                 int cpp = n == 2 && !strncmp (s, "C+", 2);
+                uint32_t glyph = 0;
+                if (!dash && !apostrophe && !cpp && !quote && n && n < 16) {
+                    char key[16];
+                    memcpy (key, s, n);
+                    key[n] = 0;
+                    glyph = rf_named (key);
+                }
                 s += n;
                 if (c == '[' && *s) s++;
-                if (cpp || quote) {
+                if (cpp || quote || glyph) {
                     if (space) rf_puts (line, " ");
-                    rf_puts (line, cpp ? "C++" : quote);
+                    if (glyph) rf_putc (line, glyph);
+                    else rf_puts (line, cpp ? "C++" : quote);
                     space = 0;
                     continue;
                 }
@@ -95,12 +107,33 @@ mlex_line (struct rf_text *line, const char *s, int macro)
     }
 }
 
+/* NAME headings seen in the translated manual trees. */
+static int
+mlex_heading (char *title)
+{
+    static const char *const names[] = {
+        "NAME", "Name", "NAAM", "BEZEICHNUNG", "NOME", "NOM", "NOMBRE",
+        "NAMN", "NUME", "名前", "НАЗВА", "NAZWA", "名称", "이름", "НАЗИВ",
+        "НАЗВАНИЕ", "NAVN", "AD", "NAMA", "IME", "ІМʼЯ", "İSİM", "名稱",
+        "ИМЯ", "NÉV", "JMÉNO", "名 稱", "NIMI", NULL
+    };
+    size_t n = strlen (title);
+    if (n >= 2 && *title == '"' && title[n - 1] == '"') {
+        title[n - 1] = 0;
+        title++;
+    }
+    for (int i = 0; names[i]; i++)
+        if (!strcmp (title, names[i])) return 1;
+    return 0;
+}
+
 static char *
 mlex_parse (struct mlex_names *d, char *source, int cat)
 {
     struct rf_text line = { 0 };
     int active = 0, lineno = 0, tbl = 0, eqn = 0, pic = 0, grap = 0, refer = 0;
     for (char *s; source && (s = strsep (&source, "\n"));) {
+        if (line.n > 65536) break;
         lineno++;
         if (active > 0 && (!strncmp (s, ".TS", 3) || !strncmp (s, ".EQ", 3) ||
                            !strncmp (s, ".PS", 3))) {
@@ -120,25 +153,30 @@ mlex_parse (struct mlex_names *d, char *source, int cat)
                 else *p++ = *q;
             }
             *p = 0;
-            if (!active && lineno > 1 && !strcmp (mlex_strip (s), "NAME")) active = 1;
-            else if (active && *s && isspace ((unsigned char) *s)) mlex_line (&line, s, 0);
-            else if (active && line.n && *s) active = -1;
+            /* A blank line ends the description, even if the next
+               nonblank line is a right-aligned footer. Require that
+               following line so a truncated cat page still fails. */
+            if (!active) {
+                if (lineno > 1 && mlex_heading (mlex_strip (s))) active = 1;
+            } else if (!s[strspn (s, " \t\r")]) {
+                if (line.n) active = 2;
+            } else if (active == 2) active = -1;
+            else if (isspace ((unsigned char) *s)) mlex_line (&line, s, 0);
+            else if (line.n) break;
             continue;
         }
         if (!strncasecmp (s, ".SH", 3) && isspace ((unsigned char) s[3])) {
             char *title = mlex_strip (s + 3);
             if (active) active = -1;
-            else if (!strcmp (title, "NAME") || !strcmp (title, "Name") || !strcasecmp (title, "\"NAME\"") ||
-                     !strcasecmp (title, "NAAM") || !strcasecmp (title, "BEZEICHNUNG") ||
-                     !strcasecmp (title, "NOME") || !strcasecmp (title, "NOM") || !strcasecmp (title, "NOMBRE")) active = d->heading = 1;
+            else if (mlex_heading (title)) active = d->heading = 1;
+            else if (!strncmp (title, "NAME", 4) || !strncmp (title, "Name", 4)) d->heading = 1;
             continue;
         }
         if (!active || !strncmp (s, ".\\\"", 3) || !strncmp (s, "'\\\"", 3)) continue;
-        if ((!*s && line.n) || !strncmp (s, ".SS", 3) || !strcmp (s, ".PP") ||
-            !strcmp (s, ".sp") || !strcmp (s, ".P") || !strcmp (s, ".LP")) { if (line.n) active = -1; continue; }
+        if ((!*s && line.n) || !strncmp (s, ".SS", 3) || !strcmp (s, ".sp")) { if (line.n) active = -1; continue; }
         if (*s == 39 && line.n) { active = -1; continue; }
         if (*s != '.') mlex_line (&line, s, 0);
-        else if (!strcmp (s, ".br")) {
+        else if (!strcmp (s, ".br") || !strcmp (s, ".P") || !strcmp (s, ".PP") || !strcmp (s, ".LP")) {
             int before = d->n;
             mlex_split (d, line.s);
             if (d->n != before) d->block[d->blocks++] = line.s;
@@ -147,20 +185,32 @@ mlex_parse (struct mlex_names *d, char *source, int cat)
         } else {
             char *args = s + strcspn (s, " \t");
             if (*args) *args++ = 0;
+            if (!strcmp (s, ".Dq")) {
+                rf_puts (&line, " \"");
+                rf_puts (&line, args);
+                rf_puts (&line, "\"");
+                continue;
+            }
             if (!strcmp (s, ".Nd")) mlex_line (&line, "-", 0);
             else if (strcmp (s, ".Nm") && strcmp (s, ".Tn") && (!s[1] || strspn (s + 1, "BIR") != strlen (s + 1))) {
                 if (line.n) active = -1;
                 continue;
             }
-            mlex_line (&line, args, 1);
+            mlex_line (&line, args, strcmp (s, ".Nd") != 0);
         }
-        if (line.n > 65536) break;
     }
     if (cat && active != -1) { free (line.s); return NULL; }
-    if (d->heading && line.s && !strstr (line.s, " -") && !strpbrk (line.s, " ,") &&
-        *line.s && d->n < 256) {
-        d->name[d->n] = line.s;
-        d->description[d->n++] = "";
+    /* mandb retains complete names even when the description is
+       missing. lexgrog only emits records with a description. */
+    const char *separator = line.s ? strstr (line.s, " -") : NULL;
+    if (!d->n && d->heading && line.s && !strcmp (mi.me, "mandb") && (!separator || !separator[2])) {
+        char *rest = line.s;
+        while (rest && d->n < 256) {
+            char *part = mlex_strip (strsep (&rest, ","));
+            if (!*part || strpbrk (part, " \t") || strlen (part) > 1024) break;
+            d->name[d->n] = part;
+            d->description[d->n++] = "";
+        }
     } else mlex_split (d, line.s);
     snprintf (d->filters, sizeof d->filters, "%s%s%s%s%s", tbl ? "t" : "", eqn ? "e" : "",
               pic ? "p" : "", grap ? "g" : "", refer ? "r" : "");
@@ -324,6 +374,7 @@ mlex_read (struct mlex_names *d, const char *path, int cat)
     const char *current = path;
     for (int depth = 0; ; depth++) {
         if (depth == 12) {
+            d->unresolved = 1;
             if (!mm.quiet || mm.test) fprintf (stderr, "%s: %s is self referencing\n", mi.me, path);
             return NULL;
         }
@@ -343,6 +394,7 @@ mlex_read (struct mlex_names *d, const char *path, int cat)
         bm.page = current;
         char target[PATH_MAX];
         int found = bm_include_path (name, target, sizeof target);
+        if (!found) d->unresolved = 1;
         if (!found && (!mm.quiet || mm.test)) fprintf (stderr, "%s: can't resolve %s\n", mi.me, name);
         free (t.s);
         if (!found) return NULL;
@@ -352,6 +404,7 @@ mlex_read (struct mlex_names *d, const char *path, int cat)
     char *cookie = NULL;
     size_t n = 0;
     const char *encoding = mlex_encoding (&t, &cookie, &n);
+    if (mm.debug) fprintf (stderr, "trying encoding %s -> UTF-8//IGNORE\n", encoding);
     t = mlex_convert (t, encoding, "UTF-8");
     char *storage = mlex_parse (d, t.s, cat);
     free (t.s);
@@ -371,7 +424,6 @@ mlex_lex (int argc, char **argv)
     for (int i = 0; i < argc; i++) {
         struct mlex_names d = { 0 };
         char *storage = mlex_read (&d, argv[i], mm.cat);
-        if (d.n == 1 && !*d.description[0]) d.n = 0;
         if (!d.n) {
             printf ("%s: parse failed\n", argv[i]);
             status = 2;
