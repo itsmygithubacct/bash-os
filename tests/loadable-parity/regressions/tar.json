@@ -2139,6 +2139,16 @@
       "timeout": 15,
       "script": "exec 2>&1; echo hi > f; tar -cf z -H pax --pax-option=LIBARCHIVE.creationtime:=1,comment:=c f; tar -tf z; tar --warning=no-unknown-keyword -tf z; tar -tf z --pax-option='delete=LIB*'\n",
       "stdout": "tar: Ignoring unknown extended header keyword 'LIBARCHIVE.creationtime'\nf\nf\nf\n"
+    },
+    {
+      "id": "pax_global_and_own_records",
+      "kind": "contract",
+      "purpose": "records given with := are in the global header too, and need no header of their own",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "echo hi > f; for o in b:=2,a=1 a=1,b:=2,delete=atime b:=2 a=1; do echo \"$o\"; tar -cf z -H pax --owner=u:1 --group=g:2 --mtime=@86400 --pax-option=\"$o,delete=atime,delete=ctime\" f f; { grep -ao '6 [ab]=.' z || :; }; wc -c < z; done\n",
+      "stdout": "b:=2,a=1\n6 a=1\n6 b=2\n10240\na=1,b:=2,delete=atime\n6 a=1\n6 b=2\n10240\nb:=2\n10240\na=1\n6 a=1\n10240\n"
     }
   ]
 }

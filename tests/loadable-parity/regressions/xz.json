@@ -100,6 +100,16 @@
       "timeout": 15,
       "script": "exec 2> err; set +e; export LC_ALL=C.UTF-8\nxz --robot -l no1 no2; echo $?; xz --robot -lvv no1; xz -lv no1 no2; echo $?; xz -lv no1; xz -l no1 no2\necho hi | xz --check=none > q.xz; xz --robot -l q.xz; xz -l q.xz q.xz; xz -lv no1 q.xz > o; { read -r a; read -r b; read -r c; echo \"$a:$b:$c\"; } < o; : > e; xz -lv e q.xz > o; { read -r a; read -r b; read -r c; echo \"$a:$b:$c\"; } < o\nexec 2>&1; while IFS= read -r l; do echo \"e $l\"; done < err\n",
       "stdout": "totals\t0\t0\t0\t0\t---\tNone\t0\t0\n1\ntotals\t0\t0\t0\t0\t---\tNone\t0\t0\t0\tyes\t50000002\nno1 (1/2)\n\nno2 (2/2)\n1\nno1 (1/1)\nname\tq.xz\nfile\t1\t1\t60\t3\t---\tNone\t0\ntotals\t1\t1\t60\t3\t---\tNone\t0\t1\nStrms  Blocks   Compressed Uncompressed  Ratio  Check   Filename\n    1       1         60 B          3 B    ---  None    q.xz\n    1       1         60 B          3 B    ---  None    q.xz\n-------------------------------------------------------------------------------\n    2       2        120 B          6 B    ---  None    2 files\nno1 (1/2)::q.xz (2/2)\ne (1/2)::q.xz (2/2)\ne xz: no1: No such file or directory\ne xz: no2: No such file or directory\ne xz: no1: No such file or directory\ne xz: no1: No such file or directory\ne xz: no2: No such file or directory\ne xz: no1: No such file or directory\ne xz: no1: No such file or directory\ne xz: no2: No such file or directory\ne xz: no1: No such file or directory\ne xz: e: File is empty\n"
+    },
+    {
+      "id": "memory_limits",
+      "kind": "contract",
+      "purpose": "how compression adjusts to a memory limit",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; echo a > f; for o in \"-M 1 -9 -T2\" \"-M 1 --lzma2=dict=2MiB\" \"-M 20MiB --lzma2=dict=2MiB -T1\" \"-M 40MiB -vv -T4 --lzma2=dict=1MiB\" \"-M 40MiB -T4 --no-adjust --lzma2=dict=1MiB\" \"-M 100MiB -T1 -9 --no-adjust\"; do echo \"# $o\"; xz $o -kc f 2>&1 >/dev/null; done\n",
+      "stdout": "# -M 1 -9 -T2\nxz: Switching to single-threaded mode to not exceed the memory usage limit of 1 MiB\nxz: Memory usage limit is too low for the given filter setup.\nxz: 13 MiB of memory is required. The limit is 1 B.\n# -M 1 --lzma2=dict=2MiB\nxz: Switching to single-threaded mode to not exceed the memory usage limit of 1 MiB\nxz: Memory usage limit is too low for the given filter setup.\nxz: 13 MiB of memory is required. The limit is 1 B.\n# -M 20MiB --lzma2=dict=2MiB -T1\nxz: Adjusted LZMA2 dictionary size from 2 MiB to 1 MiB to not exceed the memory usage limit of 20 MiB\n# -M 40MiB -vv -T4 --lzma2=dict=1MiB\nxz: Filter chain: --lzma2=dict=1MiB,lc=3,lp=0,pb=2,mode=normal,nice=64,mf=bt4,depth=0\nxz: Using up to 4 threads.\nxz: 87 MiB of memory is required. The limit is 40 MiB.\nxz: Decompression will need 2 MiB of memory.\nxz: Reduced the number of threads from 4 to 1 to not exceed the memory usage limit of 40 MiB\nf: 68 B / 2 B > 9.999\n# -M 40MiB -T4 --no-adjust --lzma2=dict=1MiB\n# -M 100MiB -T1 -9 --no-adjust\nxz: Memory usage limit is too low for the given filter setup.\nxz: 674 MiB of memory is required. The limit is 100 MiB.\n"
     }
   ]
 }

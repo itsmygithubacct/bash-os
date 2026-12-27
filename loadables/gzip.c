@@ -66,6 +66,9 @@ struct gzip_list_state {
 };
 
 /* Where reading of FD begins: standard input may have been read already. */
+/* Whether a member of this run has a file name. */
+static int gzip_named;
+
 static long long gzip_start(int fd)
 {
     off_t at = lseek(fd, 0, SEEK_CUR);
@@ -257,6 +260,7 @@ static int gzip_decode(int in, int out, unsigned long *mtime, const char *name, 
     if (used < 2 || head[0] != 0x1f || head[1] != 0x8b) {
         fputc('\n', stderr);
         builtin_error("%s: %s", name, used < 2 ? "unexpected end of file" : "not in gzip format");
+        bgz_cut |= used < 2;
         return 1;
     }
     return bgz_decode_named(in, out, mtime, name, head, used);
@@ -510,6 +514,7 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     if (!force_copy && (bad_header == -2 || bad_header == -3)) {
         fputc('\n', stderr);
         builtin_error("%s: %s", from_stdin ? "stdin" : file, bad_header == -2 ? "not in gzip format" : "unexpected end of file");
+        bgz_cut |= bad_header != -2;
         rc = 1; goto done;
     }
     if (!filter) {
@@ -539,7 +544,10 @@ static int gzip_one(const char *file, const struct gzip_options *o, struct gzip_
     }
     const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
     unsigned long mtime = 0;
-    int save_name = (o->name != 0 || shortened) && !from_stdin;
+    /* Standard input gets a name only when a file with one came before it. */
+    int save_name = from_stdin ? o->name != 0 && gzip_named : o->name != 0 || shortened;
+    if (from_stdin) base = "stdin";
+    else gzip_named |= save_name;
     /* -v needs both byte counts: spool a stream input or output. */
     int src = in, dst = out;
     long long bytes_in = gzip_fd_size(in), bytes_out = -1;
@@ -634,7 +642,7 @@ static int gzip_tree(const char *dir, const struct gzip_options *o, struct gzip_
     if (!d) { builtin_error("%s: %s", dir, strerror(errno)); return 1; }
     int rc = 0;
     struct dirent *de;
-    while ((de = readdir(d))) {
+    while (!bgz_cut && (de = readdir(d))) {
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         size_t len = strlen(dir);
         char *path = malloc(len + strlen(de->d_name) + 2);
@@ -724,6 +732,7 @@ static int gzip_list_one(const char *file, const struct gzip_options *o, struct 
     if (bad < 0 || size < 18 || pread(src, trailer, 8, start + size - 8) != 8) {
         fputc('\n', stderr);
         builtin_error("%s: %s", shown, bad == -3 || (bad == 0 && size < 18) ? "unexpected end of file" : "not in gzip format");
+        bgz_cut |= bad == -3 || (bad == 0 && size < 18);
         ls->header_bytes = 0;   /* as GNU gzip's totals then count */
         rc = 1;
         goto out;
@@ -830,14 +839,14 @@ static int gzip_run(WORD_LIST *list, int decode)
     }
     int in_env = defaults != NULL;
     bos_getopt g;
-    bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:123456789", longopts, in_env ? defaults : list);
+    bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:Z123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
     for (;;) {
         c = bos_getopt_next(&g);
         if (in_env && c == -1 && !g.noperands) {
             if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
             bos_getopt_free(&g);
-            bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:123456789", longopts, list);
+            bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:Z123456789", longopts, list);
             g.no_hint = 1;
             in_env = 0;
             continue;
@@ -867,6 +876,10 @@ static int gzip_run(WORD_LIST *list, int decode)
                 fputs("Try `gzip --help' for more information.\n", stderr);
                 bos_getopt_free(&g); rc = 1; goto done;
             case 'a': if (!o.quiet) builtin_error("option --ascii ignored on this system"); break;
+            case 'Z':
+                builtin_error("-Z not supported in this version");
+                fputs("Try `gzip --help' for more information.\n", stderr);
+                bos_getopt_free(&g); rc = 1; goto done;
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
             case 'h': case BOS_OPT_HELP:
@@ -888,11 +901,14 @@ static int gzip_run(WORD_LIST *list, int decode)
     bos_getopt_free(&g);
     if (!*o.suffix) { builtin_error("invalid suffix ''"); rc = 1; goto done; }
     if (!used) files[used++] = "-";
-    for (size_t i = 0; i < used; i++) {
+    bgz_cut = 0;
+    gzip_named = 0;
+    /* A file that ends too early ends the whole run, as in GNU gzip. */
+    for (size_t i = 0; i < used && !bgz_cut; i++) {
         int result = gzip_one(files[i], &o, &ls, 0);
         if (result == 1 || !rc) rc = result;
     }
-    if (o.list && used > 1 && !o.quiet && !ls.first && ls.total_in > 0 && ls.total_out > 0) {
+    if (!bgz_cut && o.list && used > 1 && !o.quiet && !ls.first && ls.total_in > 0 && ls.total_out > 0) {
         if (o.verbose) fputs("                            ", stdout);
         printf("%19lld %19lld ", ls.total_in, ls.total_out);
         gzip_ratio(stdout, ls.total_out - (ls.total_in - ls.header_bytes), ls.total_out);

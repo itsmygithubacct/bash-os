@@ -46,7 +46,7 @@ struct xz_opt {
     int check_set;
     uint32_t threads;           /* 0 is one per processor */
     int threads_auto, threads_mt;
-    uint64_t block_size, mem_compress, mem_decompress;
+    uint64_t block_size, mem_compress, mem_decompress, mem_threads;
     const char *suffix;
     lzma_filter chain[LZMA_FILTERS_MAX + 1];
     int filters;
@@ -272,6 +272,14 @@ static int xz_limit(const char *text, const char *name, uint64_t *out)
     return 0;
 }
 
+/* What decoding in several threads may use: a quarter of the memory unless
+   an option says otherwise, and never more than decoding may use at all. */
+static uint64_t xz_thread_limit(const struct xz_opt *o)
+{
+    uint64_t v = o->mem_threads == UINT64_MAX ? xz_physmem() / 4 : o->mem_threads;
+    return v < o->mem_decompress ? v : o->mem_decompress;
+}
+
 /* ---- filter options ---- */
 
 static int xz_word(const char *value, const char *const *names, const int *vals, uint32_t *out)
@@ -460,9 +468,15 @@ static int xz_prepare(struct xz_job *j, const struct xz_opt *o)
     char a[64], b[64];
     memset(j, 0, sizeof *j);
     j->o = o;
-    if (o->filters)
+    if (o->filters) {
         memcpy(j->chain, o->chain, sizeof j->chain);
-    else {
+        /* A copy of its own, since the dictionary may have to shrink. */
+        lzma_filter *last = &j->chain[o->filters - 1];
+        if (last->options && (last->id == LZMA_FILTER_LZMA1 || last->id == LZMA_FILTER_LZMA2)) {
+            j->lzma = *(lzma_options_lzma *)last->options;
+            last->options = &j->lzma;
+        }
+    } else {
         if (lzma_lzma_preset(&j->lzma, o->preset)) {
             builtin_error("Unsupported LZMA1/LZMA2 preset: %u", o->preset & LZMA_PRESET_LEVEL_MASK);
             return -1;
@@ -528,27 +542,30 @@ static int xz_prepare(struct xz_job *j, const struct xz_opt *o)
         limit = xz_physmem() / 4;
     if (need <= limit)
         return 0;
-    if (j->use_mt && !(hard && o->no_adjust)) {
+    if (j->use_mt) {
         uint32_t before = j->mt.threads;
         while (j->mt.threads > 1 && need > limit) {
             j->mt.threads--;
             need = lzma_stream_encoder_mt_memusage(&j->mt);
         }
         if (need <= limit || !hard) {
-            if (hard && j->mt.threads != before && o->quiet < 1)
+            if (hard && j->mt.threads != before && o->verbose > 1)
                 builtin_error("Reduced the number of threads from %'u to %'u to not exceed the memory usage limit of %s",
                               before, j->mt.threads, xz_mib(a, sizeof a, limit));
             return 0;
         }
-        j->use_mt = 0;
-        need = lzma_raw_encoder_memusage(j->chain);
-        if (o->quiet < 1)
-            builtin_error("Switching to single-threaded mode to not exceed the memory usage limit of %s",
-                          xz_mib(a, sizeof a, limit));
-        if (need <= limit)
-            return 0;
+        /* The format for one thread needs less, but its output differs. */
+        if (!o->no_adjust) {
+            j->use_mt = 0;
+            need = lzma_raw_encoder_memusage(j->chain);
+            if (o->quiet < 1)
+                builtin_error("Switching to single-threaded mode to not exceed the memory usage limit of %s",
+                              xz_need(a, sizeof a, limit));
+            if (need <= limit)
+                return 0;
+        }
     }
-    if (!o->no_adjust && !o->filters && o->format != XF_RAW) {
+    if (!o->no_adjust && o->format != XF_RAW) {
         uint32_t before = j->lzma.dict_size;
         j->lzma.dict_size &= ~((UINT32_C(1) << 20) - 1);
         while (j->lzma.dict_size >= (UINT32_C(1) << 20)) {
@@ -561,6 +578,7 @@ static int xz_prepare(struct xz_job *j, const struct xz_opt *o)
                                   xz_mib((char[64]){ 0 }, 64, limit));
                 return 0;
             }
+            need = less;
             j->lzma.dict_size -= UINT32_C(1) << 20;
         }
     }
@@ -680,9 +698,7 @@ static int xz_start(struct xz_job *j, lzma_stream *strm, const struct xz_input *
             /* Blocks with their sizes in the header are decoded at once, in
                at most a quarter of the memory. */
             lzma_mt mt = { .flags = flags, .threads = o->threads ? o->threads : xz_cpus(),
-                           .memlimit_threading = xz_physmem() / 4, .memlimit_stop = o->mem_decompress };
-            if (mt.memlimit_threading > mt.memlimit_stop)
-                mt.memlimit_threading = mt.memlimit_stop;
+                           .memlimit_threading = xz_thread_limit(o), .memlimit_stop = o->mem_decompress };
             if (mt.threads > 1)
                 ret = lzma_stream_decoder_mt(strm, &mt);
             else
@@ -1098,7 +1114,7 @@ static lzma_ret xz_block_info(const unsigned char *map, size_t size, const lzma_
 }
 
 /* Join the indexes of all streams, reading the file backwards. */
-static lzma_ret xz_read_index(const unsigned char *map, size_t size, lzma_index **out, uint64_t *padding)
+static lzma_ret xz_read_index(const unsigned char *map, size_t size, lzma_index **out, uint64_t *padding, uint64_t *memory)
 {
     lzma_index *all = NULL;
     size_t end = size;
@@ -1107,7 +1123,7 @@ static lzma_ret xz_read_index(const unsigned char *map, size_t size, lzma_index 
     do {
         lzma_stream_flags head, foot;
         lzma_index *one = NULL;
-        uint64_t limit = UINT64_MAX;
+        uint64_t limit = *memory;
         size_t pad = 0, at = 0;
         while (end >= 4 && !map[end - 1] && !map[end - 2] && !map[end - 3] && !map[end - 4]) {
             end -= 4;
@@ -1126,6 +1142,8 @@ static lzma_ret xz_read_index(const unsigned char *map, size_t size, lzma_index 
         }
         ret = lzma_index_buffer_decode(&one, &limit, NULL, map + tail - foot.backward_size, &at,
                                        (size_t)foot.backward_size);
+        if (ret == LZMA_MEMLIMIT_ERROR)
+            *memory = limit;   /* how much it would need */
         if (ret != LZMA_OK)
             break;
         uint64_t whole = lzma_index_file_size(one);
@@ -1206,10 +1224,17 @@ static int xz_list_one(const char *file, const struct xz_opt *o, struct xz_total
     close(fd);
     struct xz_totals t = { .files = 1, .all_sizes = 1, .version = 50000002 };
     lzma_index *index = NULL;
-    lzma_ret ret = xz_is_xz(map, size) ? xz_read_index(map, size, &index, &t.padding) : LZMA_FORMAT_ERROR;
+    uint64_t memory = o->mem_decompress;
+    lzma_ret ret = xz_is_xz(map, size) ? xz_read_index(map, size, &index, &t.padding, &memory) : LZMA_FORMAT_ERROR;
     if (ret != LZMA_OK) {
         munmap(map, size);
-        return xz_fail(o, "%s: %s", xz_shown(file), xz_text(ret));
+        int rc = xz_fail(o, "%s: %s", xz_shown(file), xz_text(ret));
+        if (ret == LZMA_MEMLIMIT_ERROR && o->quiet < 2) {
+            char a[64], b[64];
+            builtin_error("%s of memory is required. The limit is %s.", xz_need(a, sizeof a, memory),
+                          xz_mib(b, sizeof b, o->mem_decompress));
+        }
+        return rc;
     }
     t.streams = lzma_index_stream_count(index);
     t.blocks = lzma_index_block_count(index);
@@ -1429,7 +1454,7 @@ static void xz_info_memory(const struct xz_opt *o)
         printf("%llu\t%llu\t%llu\t%llu\t%llu\t%u\n", (unsigned long long)ram,
                o->mem_compress == UINT64_MAX ? 0ULL : (unsigned long long)o->mem_compress,
                o->mem_decompress == UINT64_MAX ? 0ULL : (unsigned long long)o->mem_decompress,
-               (unsigned long long)quarter, (unsigned long long)quarter, xz_cpus());
+               (unsigned long long)xz_thread_limit(o), (unsigned long long)quarter, xz_cpus());
         return;
     }
     printf("Hardware information:\n  Amount of physical memory (RAM):  %s (%'llu B)\n"
@@ -1438,11 +1463,11 @@ static void xz_info_memory(const struct xz_opt *o)
     for (int i = 0; i < 4; i++) {
         static const char *const what[] = { "Compression:", "Decompression:", "Multi-threaded decompression:",
                                             "Default for -T0:" };
-        uint64_t v = i == 0 ? o->mem_compress : i == 1 ? o->mem_decompress : quarter;
+        uint64_t v = i == 0 ? o->mem_compress : i == 1 ? o->mem_decompress : i == 2 ? xz_thread_limit(o) : quarter;
         if (v == UINT64_MAX)
             printf("  %-33s Disabled\n", what[i]);
         else
-            printf("  %-33s %s (%'llu B)\n", what[i], xz_mib(a, sizeof a, v), (unsigned long long)v);
+            printf("  %-33s %s (%'llu B)\n", what[i], xz_need(a, sizeof a, v), (unsigned long long)v);
     }
 }
 
@@ -1517,11 +1542,11 @@ static int xz_options(struct xz_opt *o, WORD_LIST *list, bos_getopt *g, int from
         case 'M':
             if (xz_limit(arg, "memlimit", &v) < 0)
                 return 1;
-            o->mem_compress = o->mem_decompress = v;
+            o->mem_compress = o->mem_decompress = o->mem_threads = v;
             break;
         case XO_MEM_COMPRESS: if (xz_limit(arg, "memlimit-compress", &o->mem_compress) < 0) return 1; break;
         case XO_MEM_DECOMPRESS: if (xz_limit(arg, "memlimit-decompress", &o->mem_decompress) < 0) return 1; break;
-        case XO_MEM_MT: if (xz_limit(arg, "memlimit-mt-decompress", &v) < 0) return 1; break;
+        case XO_MEM_MT: if (xz_limit(arg, "memlimit-mt-decompress", &o->mem_threads) < 0) return 1; break;
         case XO_BLOCK_SIZE:
             if (xz_number(arg, "block-size", 0, LZMA_VLI_MAX, &o->block_size) < 0)
                 return 1;
@@ -1658,7 +1683,8 @@ static int xz_from_list(struct xz_job *j, struct xz_opt *o, struct xz_totals *t)
 int xz_builtin(WORD_LIST *list)
 {
     struct xz_opt o = { .preset = LZMA_PRESET_DEFAULT, .check = LZMA_CHECK_CRC64, .threads_auto = 1,
-                        .mem_compress = UINT64_MAX, .mem_decompress = UINT64_MAX };
+                        .mem_compress = UINT64_MAX, .mem_decompress = UINT64_MAX,
+                        .mem_threads = UINT64_MAX };
     const char *self = this_command_name ? this_command_name : "xz";
     WORD_LIST *env = NULL;
     bos_getopt g = { 0 };

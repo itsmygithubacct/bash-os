@@ -539,6 +539,26 @@
       "timeout": 15,
       "script": "set +e\necho hello > x; gzip -kv x >&- 2>&-; echo $?; gzip -dc x.gz; echo $?; gzip -c x >&- 2> e; echo $?\n",
       "stdout": "0\nhello\n0\n1\n"
+    },
+    {
+      "id": "stdin_after_a_file",
+      "kind": "contract",
+      "purpose": "standard input is named when a named file came before it",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "echo a > f; touch -d @86400 f; gzip -c f - < f | od -An -tx1; gzip -c - f < f | od -An -tx1; gzip -nc f - < f | od -An -tx1\n",
+      "stdout": " 1f 8b 08 08 80 51 01 00 00 03 66 00 4b e4 02 00\n 07 a1 ea dd 02 00 00 00 1f 8b 08 08 80 51 01 00\n 00 03 73 74 64 69 6e 00 4b e4 02 00 07 a1 ea dd\n 02 00 00 00\n 1f 8b 08 00 80 51 01 00 00 03 4b e4 02 00 07 a1\n ea dd 02 00 00 00 1f 8b 08 08 80 51 01 00 00 03\n 66 00 4b e4 02 00 07 a1 ea dd 02 00 00 00\n 1f 8b 08 00 00 00 00 00 00 03 4b e4 02 00 07 a1\n ea dd 02 00 00 00 1f 8b 08 00 00 00 00 00 00 03\n 4b e4 02 00 07 a1 ea dd 02 00 00 00\n"
+    },
+    {
+      "id": "truncated_file_ends_the_run",
+      "kind": "contract",
+      "purpose": "nothing is done after a file that ends too early",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; exec 2>&1; echo a > f; gzip -k f; printf x > o.gz; for a in -l -t -dc; do gzip $a f.gz o.gz f.gz 2>e; echo $?; cat e; done; gzip -Z f; echo $?\n",
+      "stdout": "         compressed        uncompressed  ratio uncompressed_name\n                 24                   2 -100.0% f\n1\n\ngzip: o.gz: unexpected end of file\n1\n\ngzip: o.gz: unexpected end of file\na\n1\n\ngzip: o.gz: unexpected end of file\ngzip: -Z not supported in this version\nTry `gzip --help' for more information.\n1\n"
     }
   ]
 }

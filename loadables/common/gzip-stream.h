@@ -116,6 +116,8 @@ static inline int bgz_encode(int in, int out, int level, const char *name, unsig
    ignores trailing garbage with a warning (exit status 2) and trailing zero
    bytes silently (warning only under -v). */
 #define BGZ_TRAILING_GARBAGE 2
+/* Set when the input ended inside a member. */
+static int bgz_cut;
 #define BGZ_TRAILING_ZEROS 3
 
 /* At a member boundary, make at least two bytes available unless EOF comes
@@ -173,7 +175,7 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
             }
             if (avail < 2) {
                 if (*name) fputc('\n', stderr);   /* gzip's blank line before the error */
-                builtin_error("%s%sunexpected end of file", name, sep); rc = 1; break;
+                builtin_error("%s%sunexpected end of file", name, sep); bgz_cut = 1; rc = 1; break;
             }
             if (z.next_in[0] != 0x1f || z.next_in[1] != 0x8b) { rc = BGZ_TRAILING_GARBAGE; break; }
             /* Concatenated gzip members are a single decompressed stream. */
@@ -188,7 +190,7 @@ static int bgz_decode_named(int in, int out, unsigned long *mtime, const char *n
             if (n < 0) { builtin_error("read: %s", strerror(errno)); rc = 1; break; }
             if (!n) {
                 if (*name) fputc('\n', stderr);
-                builtin_error("%s%sunexpected end of file", name, sep); rc = 1; break;
+                builtin_error("%s%sunexpected end of file", name, sep); bgz_cut = 1; rc = 1; break;
             }
             z.next_in = src; z.avail_in = (uInt)n;
         }
@@ -236,7 +238,7 @@ static inline int bgz_unlzw(int in, int out, const char *name, const unsigned ch
         if (!n) break;
         len += (size_t)n;
     }
-    if (len < 3) { builtin_error("%s: unexpected end of file", name); goto done; }
+    if (len < 3) { builtin_error("%s: unexpected end of file", name); bgz_cut = 1; goto done; }
     int maxbits = data[2] & 0x1f, block = data[2] & 0x80;
     if ((data[2] & 0x60) || maxbits < 9 || maxbits > 16) {
         builtin_error("%s: compressed with %d bits, can only handle 16 bits", name, maxbits); goto done;

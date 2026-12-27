@@ -211,6 +211,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - `tar --pax-option` sets the times of the header blocks, takes `:=` for them,
   and replaces records of an archive that is read; `tar` names records that it
   does not know, as in archives from other systems.
+- `xz` keeps to a memory limit as Debian's does: with `--no-adjust`, with
+  `--lzma2`, for `--list` and with `--memlimit-mt-decompress`.
+- `gzip` ends its work at a file that is cut off, as GNU gzip does.
 - `fdisk` can be built for 32-bit ARM again.
 
 ### Changed

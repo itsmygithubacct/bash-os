@@ -4096,14 +4096,18 @@ static int write_pax_ext_n(struct bashos_pax_write_context *ctx, FILE *out, cons
     int bad = 0;
     if(ctx && ctx->keywords){
         filter_pax_records(ctx->keywords, body, &len);
+        int own = len > 0;   /* with nothing else to say tar writes no header for KEY:=VALUE */
         char *global = NULL; size_t gl = 0, gc = 0;
         for(const struct pax_keyword *r = ctx->keywords; r && !bad; r = r->next){
-            if(r->kind == PAX_LOCAL)
+            if(r->kind == PAX_LOCAL && (own || !ctx->tar_words))
                 bad = append_pax_record(&body, &len, &cap, r->key, r->value) < 0;
             else if(r->kind == PAX_GLOBAL && !ctx->global_written)
                 bad = append_pax_record(&global, &gl, &gc, r->key, r->value) < 0;
         }
-        if(!bad && gl) bad = write_keyword_header(ctx, out, name, st, 'g', global, gl) < 0;
+        if(!bad && gl){
+            if(ctx->tar_words) bad = pax_add_overrides(ctx->keywords, PAX_LOCAL, &global, &gl, &gc) < 0;
+            if(!bad) bad = write_keyword_header(ctx, out, name, st, 'g', global, gl) < 0;
+        }
         free(global);
         ctx->global_written = 1;
     }
