@@ -314,7 +314,7 @@
       "id": "pass9-format-rows",
       "kind": "parity",
       "purpose": "G135: rows of a sleeping /bin/sleep in the standard, -f, -l, -lf, -j, -fj, -L, BSD j and bare-PID layouts and in an -o list of stable keys (PID and parent PID masked): values, padding, truncation of non-final text columns and the unpadded last column match procps. -f -p uses the same layout as -ef.",
-      "script": "/bin/sleep 30 </dev/null >/dev/null 2>&1 & p=$!\nn=0; while [[ ! -r /proc/$p/exe || $(</proc/$p/comm) != sleep ]] && (( n++ < 200 )); do /bin/sleep 0.01; done\n# Mask the two process IDs as whole words, keeping their width.\nmask() { local l w out=; while IFS= read -r l; do w=\" $l \"; w=${w// $p / ${p//?/P} }; w=${w// $$ / ${$//?/Q} }; w=${w# }; out+=\"${w% }\"$'\\n'; done <<< \"$1\"; printf '%s' \"$out\"; }\nshow() { mask \"$(ps \"$@\")\"; }\nshow -p $p\nshow -f -p $p\nshow -l -p $p\nshow -lf -p $p\nshow -j -p $p\nshow -fj -p $p\nshow -L -p $p\nshow j $p\nshow $p\nshow -f $p\nshow -l $p\nshow -o f,state,uid,user,group,gid,euid,egroup,ruser,pri,ni,cls,class,policy,rtprio,sched,sz,vsz,tty,tname,tpgid,wchan,comm,ucmd,fname,exe,args,pid -p $p\nshow -o args,pid -p $p\nshow -o pid=,comm= -p $p\nkill $p; wait $p 2>/dev/null || true\n",
+      "script": "printf -v t0 '%(%H:%M)T' -1\n/bin/sleep 30 </dev/null >/dev/null 2>&1 & p=$!\nn=0; while [[ ! -r /proc/$p/exe || $(</proc/$p/comm) != sleep ]] && (( n++ < 200 )); do /bin/sleep 0.01; done\nprintf -v t1 '%(%H:%M)T' -1\n# Mask the two process IDs as whole words, keeping their width, and the start time if it is right.\nmask() { local l w out=; while IFS= read -r l; do w=\" $l \"; w=${w// $p / ${p//?/P} }; w=${w// $$ / ${$//?/Q} }; w=${w// $t0 / HH:MM }; w=${w// $t1 / HH:MM }; w=${w# }; out+=\"${w% }\"$'\\n'; done <<< \"$1\"; printf '%s' \"$out\"; }\nshow() { mask \"$(ps \"$@\")\"; }\nshow -p $p\nshow -f -p $p\nshow -l -p $p\nshow -lf -p $p\nshow -j -p $p\nshow -fj -p $p\nshow -L -p $p\nshow j $p\nshow $p\nshow -f $p\nshow -l $p\nshow -o f,state,uid,user,group,gid,euid,egroup,ruser,pri,ni,cls,class,policy,rtprio,sched,sz,vsz,tty,tname,tpgid,wchan,comm,ucmd,fname,exe,args,pid -p $p\nshow -o args,pid -p $p\nshow -o pid=,comm= -p $p\nkill $p; wait $p 2>/dev/null || true\n",
       "expected_status": 0,
       "stderr": "empty",
       "requires": [
@@ -372,7 +372,7 @@
         "ps",
         "sed"
       ],
-      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( ( read -t 20 <&3 ) & read -t 20 <&3; wait ) & c=$!\nfor i in {1..200}; do g=$(ps --ppid \"$c\" -o pid= | sed 's/ //g'); [[ -n $g ]] && break; read -t 0.05 -u 3 x || :; done\n{ ps -H -o comm,ppid -p $$,\"$c\",\"$g\" | sed -E \"s/ +[0-9]+$//\"; ps -ejH -p $$ | sed -n 1p; ps -H -p $$,\"$c\",\"$g\" -o comm=; } | sed -E 's/bash(-os)?(-static)?/SH/g'\nprintf 'x\\nx\\n' >&3; wait \"$c\"\n",
+      "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 3<>\"$f\"; rm -f \"$f\"\n( ( read -t 20 <&3 ) & read -t 20 <&3; wait ) & c=$!\nfor i in {1..200}; do g=$(ps --ppid \"$c\" -o pid= | sed 's/ //g') || :; [[ -n $g ]] && break; read -t 0.05 -u 3 x || :; done\n{ ps -H -o comm,ppid -p $$,\"$c\",\"$g\" | sed -E \"s/ +[0-9]+$//\"; ps -ejH -p $$ | sed -n 1p; ps -H -p $$,\"$c\",\"$g\" -o comm=; } | sed -E 's/bash(-os)?(-static)?/SH/g'\nprintf 'x\\nx\\n' >&3; wait \"$c\"\n",
       "expected_status": 0,
       "stderr": "empty"
     },

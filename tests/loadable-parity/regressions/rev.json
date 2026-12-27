@@ -58,7 +58,7 @@
       "requires": [
         "rev"
       ],
-      "script": "printf 'middle\\n' | rev - 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nprintf 'middle\\n' | rev - ./-",
+      "script": "printf 'middle\\n' > in\nrev - < in 2>&1 || echo $?\nprintf 'a file\\n' > ./-\nrev - ./- < in",
       "expected_status": 0,
       "stderr": "empty"
     },
