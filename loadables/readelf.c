@@ -1569,7 +1569,10 @@ static int object(const unsigned char *data,size_t size)
     }
     if (opt['d'] && !original_count) dynamic_table();
     int rc=0;
-    if (broken) goto finish;
+    if (broken) {
+        if (image) elf.sections=original,elf.count=original_count;   /* the tables here are not to be freed */
+        goto finish;
+    }
     memset(versions,0,sizeof versions);
     versym=dyn?find_type(0x6fffffff):NULL;
     /* The loader can locate version records even if section types were lost. */
