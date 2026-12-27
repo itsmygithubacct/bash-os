@@ -113,6 +113,7 @@
       ]
     },
     "findfs": { "libs": ["-lblkid"], "requires": ["blkid"] },
+    "parted": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "partx": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "sfdisk": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "swaplabel": { "libs": ["-lblkid"], "requires": ["blkid"] },

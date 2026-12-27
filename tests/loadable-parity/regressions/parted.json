@@ -1,0 +1,201 @@
+{
+  "version": 1,
+  "loadable": "parted",
+  "reference": "Recorded with GNU parted 3.6 on Debian 13.",
+  "coverage": [
+    "Read-only image queries, options and command dialogue."
+  ],
+  "exclusions": [
+    "Partition changes and block devices are exercised in the disposable VM.",
+    "Help wording is original."
+  ],
+  "cases": [
+    {
+      "id": "sectors",
+      "kind": "contract",
+      "purpose": "Display the DOS fixture using sectors output.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nparted -sm disk unit s print free | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "BYT;\nIMAGE:8192s:file:512:512:msdos::;\n1:32s:2047s:2016s:free;\n1:2048s:4095s:2048s:::boot;\n1:4096s:8191s:4096s:free;\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "json",
+      "kind": "contract",
+      "purpose": "Display the DOS fixture using json output.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nparted -sj disk unit MiB print free | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "{\n   \"disk\": {\n      \"path\": \"IMAGE\",\n      \"size\": \"4.00MiB\",\n      \"model\": \"\",\n      \"transport\": \"file\",\n      \"logical-sector-size\": 512,\n      \"physical-sector-size\": 512,\n      \"label\": \"msdos\",\n      \"max-partitions\": 4,\n      \"partitions\": [\n         {\n            \"number\": 0,\n            \"start\": \"0.02MiB\",\n            \"end\": \"1.00MiB\",\n            \"size\": \"0.98MiB\",\n            \"type\": \"free\"\n         },{\n            \"number\": 1,\n            \"start\": \"1.00MiB\",\n            \"end\": \"2.00MiB\",\n            \"size\": \"1.00MiB\",\n            \"type\": \"primary\",\n            \"type-id\": \"0x83\",\n            \"flags\": [\n                \"boot\"\n            ]\n         },{\n            \"number\": 0,\n            \"start\": \"2.00MiB\",\n            \"end\": \"4.00MiB\",\n            \"size\": \"2.00MiB\",\n            \"type\": \"free\"\n         }\n      ]\n   }\n}\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "human",
+      "kind": "contract",
+      "purpose": "Display the DOS fixture using human output.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nparted --script disk print free | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "Model:  (file)\nDisk IMAGE: 4194kB\nSector size (logical/physical): 512B/512B\nPartition Table: msdos\nDisk Flags: \n\nNumber  Start   End     Size    Type     File system  Flags\n        16.4kB  1049kB  1032kB           Free Space\n 1      1049kB  2097kB  1049kB  primary               boot\n        2097kB  4194kB  2097kB           Free Space\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "units",
+      "kind": "contract",
+      "purpose": "Display the DOS fixture using units output.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nparted -ms disk unit B p unit kiB p unit % p unit chs p unit cyl p | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "BYT;\nIMAGE:4194304B:file:512:512:msdos::;\n1:1048576B:2097151B:1048576B:::boot;\nBYT;\nIMAGE:4096kiB:file:512:512:msdos::;\n1:1024kiB:2048kiB:1024kiB:::boot;\nBYT;\nIMAGE:100%:file:512:512:msdos::;\n1:25.0%:50.0%:25.0%:::boot;\nCHS;\nIMAGE:63,3,31:file:512:512:msdos::;\n64:4:32:65.5kB;\n1:16,0,0:31,3,31:::boot;\nCYL;\nIMAGE:63cyl:file:512:512:msdos::;\n64:4:32:65.5kB;\n1:16cyl:31cyl:16cyl:::boot;\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "dialogue",
+      "kind": "contract",
+      "purpose": "Display the DOS fixture using dialogue output.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nprintf 'unit s\\nprint\\nquit\\n' | parted disk | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "GNU Parted 3.6\nUsing IMAGE\nWelcome to GNU Parted! Type 'help' to view a list of commands.\n\r                                                                          \r(parted) unit s\n\r                                                                          \r(parted) print\nModel:  (file)\nDisk IMAGE: 8192s\nSector size (logical/physical): 512B/512B\nPartition Table: msdos\nDisk Flags: \n\nNumber  Start  End    Size   Type     File system  Flags\n 1      2048s  4095s  2048s  primary               boot\n\n\r                                                                          \r(parted) quit\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "align",
+      "kind": "contract",
+      "purpose": "Check both alignment policies and an absent slot.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nparted -sa opt disk align-check minimal 1 align-check opt 1 align-check opt 2",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Error: Partition doesn't exist.\n"
+    },
+    {
+      "id": "unknown",
+      "kind": "contract",
+      "purpose": "Report an image without a table.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 2M disk\nparted --machine --script disk unit s print 2>&1 | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 1,
+      "stdout": "Error: IMAGE: unrecognised disk label\nBYT;\nIMAGE:4096s:file:512:512:unknown::;\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Reject a missing device.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\nparted -sfm nonexistent print",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Error: Could not stat device nonexistent - No such file or directory.\n"
+    },
+    {
+      "id": "bad-option",
+      "kind": "contract",
+      "purpose": "Reject an undefined option.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\nparted --nonsense",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parted: unrecognized option '--nonsense'\nUsage: parted [-hlmsfv] [-a<align>] [DEVICE [COMMAND [PARAMETERS]]...]\n"
+    },
+    {
+      "id": "bad-align",
+      "kind": "contract",
+      "purpose": "Reject unknown alignment policy.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\nparted --align=bogus",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parted: invalid argument 'bogus' for '--align'\nValid arguments are:\n  - 'none'\n  - 'cylinder'\n  - 'minimal'\n  - 'optimal'\n"
+    },
+    {
+      "id": "invalid-unit",
+      "kind": "contract",
+      "purpose": "Report a bad unit without printing the table.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 4M disk\nprintf '\\x80\\0\\0\\0\\x83\\0\\0\\0\\0\\x08\\0\\0\\0\\x08\\0\\0' | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf '\\x55\\xaa' | dd of=disk bs=1 seek=510 conv=notrunc 2>/dev/null\nparted -s disk unit sector print",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "parted: invalid token: sector\n"
+    },
+    {
+      "id": "gpt-machine",
+      "kind": "contract",
+      "purpose": "Read GPT names, type GUIDs, attributes and free space.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 8M disk\nprintf %s gAAAAO4AAAABAAAA/z8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFWq | base64 -d | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf %s RUZJIFBBUlQAAAEAXAAAAMtI/YAAAAAAAQAAAAAAAAD/PwAAAAAAACIAAAAAAAAA3j8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAACAAAAAgAAAACyJZcs= | base64 -d | dd of=disk bs=1 seek=512 conv=notrunc 2>/dev/null\nprintf %s KHMqwR/40hG6SwCgyT7JOwAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAP8XAAAAAAAABQAAAAAAAABmAG8AbwA6AGIAYQByAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABt/VcGq6TEQ4TlCTPIS09PAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAA/ycAAAAAAAAAAAAAAAAAAHMAdwBhAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK89xg+DhHJHjnk9adhHfeQAAAAAAAAAAAAAAAAAAAAAACgAAAAAAAD/NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | base64 -d | dd of=disk bs=1 seek=1024 conv=notrunc 2>/dev/null\nprintf %s KHMqwR/40hG6SwCgyT7JOwAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAP8XAAAAAAAABQAAAAAAAABmAG8AbwA6AGIAYQByAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABt/VcGq6TEQ4TlCTPIS09PAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAA/ycAAAAAAAAAAAAAAAAAAHMAdwBhAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK89xg+DhHJHjnk9adhHfeQAAAAAAAAAAAAAAAAAAAAAACgAAAAAAAD/NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | base64 -d | dd of=disk bs=1 seek=8371712 conv=notrunc 2>/dev/null\nprintf %s RUZJIFBBUlQAAAEAXAAAAP5dyDQAAAAA/z8AAAAAAAABAAAAAAAAACIAAAAAAAAA3j8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA3z8AAAAAAACAAAAAgAAAACyJZcs= | base64 -d | dd of=disk bs=1 seek=8388096 conv=notrunc 2>/dev/null\nparted -ms disk unit s print free | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "BYT;\nIMAGE:16384s:file:512:512:gpt::pmbr_boot;\n1:34s:2047s:2014s:free;\n1:2048s:6143s:4096s::foo\\:bar:boot, hidden, legacy_boot, esp;\n2:6144s:10239s:4096s::swap:swap;\n3:10240s:14335s:4096s:::;\n1:14336s:16350s:2015s:free;\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "gpt-json",
+      "kind": "contract",
+      "purpose": "Read GPT names, type GUIDs, attributes and free space.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 8M disk\nprintf %s gAAAAO4AAAABAAAA/z8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFWq | base64 -d | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf %s RUZJIFBBUlQAAAEAXAAAAMtI/YAAAAAAAQAAAAAAAAD/PwAAAAAAACIAAAAAAAAA3j8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAACAAAAAgAAAACyJZcs= | base64 -d | dd of=disk bs=1 seek=512 conv=notrunc 2>/dev/null\nprintf %s KHMqwR/40hG6SwCgyT7JOwAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAP8XAAAAAAAABQAAAAAAAABmAG8AbwA6AGIAYQByAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABt/VcGq6TEQ4TlCTPIS09PAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAA/ycAAAAAAAAAAAAAAAAAAHMAdwBhAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK89xg+DhHJHjnk9adhHfeQAAAAAAAAAAAAAAAAAAAAAACgAAAAAAAD/NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | base64 -d | dd of=disk bs=1 seek=1024 conv=notrunc 2>/dev/null\nprintf %s KHMqwR/40hG6SwCgyT7JOwAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAP8XAAAAAAAABQAAAAAAAABmAG8AbwA6AGIAYQByAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABt/VcGq6TEQ4TlCTPIS09PAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAA/ycAAAAAAAAAAAAAAAAAAHMAdwBhAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK89xg+DhHJHjnk9adhHfeQAAAAAAAAAAAAAAAAAAAAAACgAAAAAAAD/NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | base64 -d | dd of=disk bs=1 seek=8371712 conv=notrunc 2>/dev/null\nprintf %s RUZJIFBBUlQAAAEAXAAAAP5dyDQAAAAA/z8AAAAAAAABAAAAAAAAACIAAAAAAAAA3j8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA3z8AAAAAAACAAAAAgAAAACyJZcs= | base64 -d | dd of=disk bs=1 seek=8388096 conv=notrunc 2>/dev/null\nparted -js disk unit s print free | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "{\n   \"disk\": {\n      \"path\": \"IMAGE\",\n      \"size\": \"16384s\",\n      \"model\": \"\",\n      \"transport\": \"file\",\n      \"logical-sector-size\": 512,\n      \"physical-sector-size\": 512,\n      \"label\": \"gpt\",\n      \"uuid\": \"00000000-0000-0000-0000-000000000000\",\n      \"max-partitions\": 128,\n      \"flags\": [\n          \"pmbr_boot\"\n      ],\n      \"partitions\": [\n         {\n            \"number\": 0,\n            \"start\": \"34s\",\n            \"end\": \"2047s\",\n            \"size\": \"2014s\",\n            \"type\": \"free\"\n         },{\n            \"number\": 1,\n            \"start\": \"2048s\",\n            \"end\": \"6143s\",\n            \"size\": \"4096s\",\n            \"type\": \"primary\",\n            \"type-uuid\": \"c12a7328-f81f-11d2-ba4b-00a0c93ec93b\",\n            \"uuid\": \"00000000-0000-0000-0000-000000000000\",\n            \"name\": \"foo:bar\",\n            \"flags\": [\n                \"boot\", \"hidden\", \"legacy_boot\", \"esp\"\n            ]\n         },{\n            \"number\": 2,\n            \"start\": \"6144s\",\n            \"end\": \"10239s\",\n            \"size\": \"4096s\",\n            \"type\": \"primary\",\n            \"type-uuid\": \"0657fd6d-a4ab-43c4-84e5-0933c84b4f4f\",\n            \"uuid\": \"00000000-0000-0000-0000-000000000000\",\n            \"name\": \"swap\",\n            \"flags\": [\n                \"swap\"\n            ]\n         },{\n            \"number\": 3,\n            \"start\": \"10240s\",\n            \"end\": \"14335s\",\n            \"size\": \"4096s\",\n            \"type\": \"primary\",\n            \"type-uuid\": \"0fc63daf-8483-4772-8e79-3d69d8477de4\",\n            \"uuid\": \"00000000-0000-0000-0000-000000000000\"\n         },{\n            \"number\": 0,\n            \"start\": \"14336s\",\n            \"end\": \"16350s\",\n            \"size\": \"2015s\",\n            \"type\": \"free\"\n         }\n      ]\n   }\n}\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "gpt-human",
+      "kind": "contract",
+      "purpose": "Read GPT names, type GUIDs, attributes and free space.",
+      "requires": [
+        "parted"
+      ],
+      "timeout": 15,
+      "script": "export LC_ALL=C\ntruncate -s 8M disk\nprintf %s gAAAAO4AAAABAAAA/z8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFWq | base64 -d | dd of=disk bs=1 seek=446 conv=notrunc 2>/dev/null\nprintf %s RUZJIFBBUlQAAAEAXAAAAMtI/YAAAAAAAQAAAAAAAAD/PwAAAAAAACIAAAAAAAAA3j8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAAAAAACAAAAAgAAAACyJZcs= | base64 -d | dd of=disk bs=1 seek=512 conv=notrunc 2>/dev/null\nprintf %s KHMqwR/40hG6SwCgyT7JOwAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAP8XAAAAAAAABQAAAAAAAABmAG8AbwA6AGIAYQByAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABt/VcGq6TEQ4TlCTPIS09PAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAA/ycAAAAAAAAAAAAAAAAAAHMAdwBhAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK89xg+DhHJHjnk9adhHfeQAAAAAAAAAAAAAAAAAAAAAACgAAAAAAAD/NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | base64 -d | dd of=disk bs=1 seek=1024 conv=notrunc 2>/dev/null\nprintf %s KHMqwR/40hG6SwCgyT7JOwAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAP8XAAAAAAAABQAAAAAAAABmAG8AbwA6AGIAYQByAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABt/VcGq6TEQ4TlCTPIS09PAAAAAAAAAAAAAAAAAAAAAAAYAAAAAAAA/ycAAAAAAAAAAAAAAAAAAHMAdwBhAHAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK89xg+DhHJHjnk9adhHfeQAAAAAAAAAAAAAAAAAAAAAACgAAAAAAAD/NwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA | base64 -d | dd of=disk bs=1 seek=8371712 conv=notrunc 2>/dev/null\nprintf %s RUZJIFBBUlQAAAEAXAAAAP5dyDQAAAAA/z8AAAAAAAABAAAAAAAAACIAAAAAAAAA3j8AAAAAAAAAAAAAAAAAAAAAAAAAAAAA3z8AAAAAAACAAAAAgAAAACyJZcs= | base64 -d | dd of=disk bs=1 seek=8388096 conv=notrunc 2>/dev/null\nparted -s disk unit s print free | sed \"s|$PWD/disk|IMAGE|g\"",
+      "expected_status": 0,
+      "stdout": "Model:  (file)\nDisk IMAGE: 16384s\nSector size (logical/physical): 512B/512B\nPartition Table: gpt\nDisk Flags: pmbr_boot\n\nNumber  Start   End     Size   File system  Name     Flags\n        34s     2047s   2014s  Free Space\n 1      2048s   6143s   4096s               foo:bar  boot, hidden, legacy_boot, esp\n 2      6144s   10239s  4096s               swap     swap\n 3      10240s  14335s  4096s\n        14336s  16350s  2015s  Free Space\n\n",
+      "stderr": "empty"
+    }
+  ]
+}

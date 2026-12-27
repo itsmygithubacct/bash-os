@@ -171,6 +171,7 @@ wdctl
 zramctl
 blkdiscard
 swaplabel
+parted
 partx
 switch_root
 pivot_root

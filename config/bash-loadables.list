@@ -228,6 +228,7 @@ wdctl|wdctl [-FInOrTx] [-f LIST] [-o LIST] [-s SEC] [-p SEC] [-g NAME] [DEVICE].
 zramctl|zramctl [-bn] [-o LIST] [DEVICE] | -r DEVICE... | [-a NAME] [-p TEXT] [-t N] -s SIZE {-f|DEVICE}
 blkdiscard|blkdiscard [-fqsvz] [-o NUM] [-l NUM] [-p NUM] DEVICE
 swaplabel|swaplabel [-L LABEL] [-U UUID] DEVICE
+parted|parted [OPTION]... [DEVICE [COMMAND [PARAMETERS]...]...]
 partx|partx [-a|-d|-s|-u] [-bglrvP] [-n M:N] [-o LIST] [-S NUM] [-t TYPE] [PARTITION] DISK
 switch_root|switch_root [-hV] NEW_ROOT INIT [ARG]...
 pivot_root|pivot_root [-hV] NEW_ROOT PUT_OLD

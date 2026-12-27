@@ -3673,6 +3673,15 @@
     },
     {
       "loadables": [
+        "parted"
+      ],
+      "kind": "cli",
+      "packages": [
+        "parted"
+      ]
+    },
+    {
+      "loadables": [
         "partx"
       ],
       "kind": "cli",
