@@ -13,7 +13,7 @@ static int rs_can_link_lnk = 1, rs_can_link_dev = 1;
 /* ----- hard links: what is known of each group ----- */
 
 enum { HL_NEW, HL_BUSY, HL_DONE };
-typedef struct rs_group { struct rs_group *next; int32_t id, last; int state; char *leader; int32_t *wait; int n, cap; } rs_group;
+typedef struct rs_group { struct rs_group *next; int32_t id, last; int state; char *leader; int32_t *wait; int n, cap, ahead; } rs_group;
 static rs_group *rs_groups[4096];
 
 static rs_group *
@@ -332,21 +332,24 @@ rs_link_to (rs_group *g, rs_file *f, int32_t ndx)
                         o.dest_kind == DEST_COPY || rs_want_items > 1 || o.info[I_NAME] > 1 ? g->leader : "");
             free (from);
         } else
-            rs_itemize (path, f, ndx, 0, &st, IT_LOCAL | IT_NAME, 0, g->leader);
+            rs_itemize (path, f, ndx, have, &st, IT_LOCAL | IT_NAME, 0, g->leader);
         if (o.remove_source)
             rs_tell_done (f, ndx);
     }
 }
 
-/* The leader of a group is in place: link those that wait, last one first. */
+/* The leader of a group is in place: link those that wait. First come those
+   that began to wait during its transfer, then the ones AHEAD of it, last one
+   first. */
 static void
 rs_group_done (rs_group *g, const char *leader)
 {
+    int ahead = g->state == HL_BUSY ? g->ahead : g->n;
     g->state = HL_DONE;
     free (g->leader);
     g->leader = rs_dup (leader);
-    while (g->n) {
-        int32_t ndx = g->wait[--g->n];
+    for (int k = 0, n = g->n; k < n; k++) {
+        int32_t ndx = g->wait[k < n - ahead ? ahead + k : n - 1 - k];
         rs_list *l;
         rs_file *f = rs_file_of (ndx, &l);
         if (f) {
@@ -354,6 +357,7 @@ rs_group_done (rs_group *g, const char *leader)
             l->busy--;
         }
     }
+    g->n = 0;
 }
 
 /* 1: nothing more to do for this one now. */
@@ -929,8 +933,11 @@ rs_ask (rs_list *l, int32_t ndx, unsigned it, int type, const char *path, rs_fil
                 close (fd);
             return;
         }
-    if (f->flags & FF_HLINKED)
-        rs_group_of (f->group)->state = HL_BUSY;
+    if (f->flags & FF_HLINKED) {
+        rs_group *g = rs_group_of (f->group);
+        g->state = HL_BUSY;
+        g->ahead = g->n;
+    }
     rs_itemize (type < 0x80 ? from : path, f, ndx, have || type < 0x80, have || type >= 0x80 ? st : fst, it | IT_TRANSFER | (o.checksum ? IT_CHANGE : 0), type, name2);
     if (o.read_batch) {
         rs_add (&io.data, &ndx, sizeof ndx);

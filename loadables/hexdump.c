@@ -926,6 +926,7 @@ hd_option (hd_prog *pg, long long *limit, long long *skip, int *verbose,
     case 'e': return hd_add_format (pg, arg);
     case 'f': return hd_add_format_file (pg, arg);
     case 'L':
+        if (arg && *arg == '=') arg++;
         if (arg && strcmp (arg, "auto") && strcmp (arg, "never") && strcmp (arg, "always")) {
             builtin_error ("unsupported color mode: '%s'", arg);
             return -1;

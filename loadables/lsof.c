@@ -2659,7 +2659,7 @@ lsof_builtin (WORD_LIST *list)
                     break;
                 case 'F': {
                     const char *f = c + 1;
-                    if (!*f && list->next && bl_field_chars_ok (list->next->word->word)) {
+                    if (!*f && list->next && !strchr ("-+", *list->next->word->word)) {
                         list = list->next;
                         f = list->word->word;
                     }

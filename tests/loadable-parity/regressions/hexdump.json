@@ -426,6 +426,16 @@
       "expected_status": 0,
       "stdout": "\u001b[37ma\u001b[0m\u001b[2mb\u001b[0m\u001b[0mc\u001b[0m\n",
       "stderr": "empty"
+    },
+    {
+      "id": "color-equals",
+      "kind": "contract",
+      "purpose": "The value of -L may follow an equals sign",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\necho a | hexdump -L=never -c; echo a | hexdump -L=always -c\necho a | hexdump -L=foo 2>&1 | head -1 || :\n",
+      "stdout": "0000000   a  \\n                                                        \n0000002\n0000000   a  \\n                                                        \n0000002\nhexdump: unsupported color mode: 'foo'\n"
     }
   ]
 }

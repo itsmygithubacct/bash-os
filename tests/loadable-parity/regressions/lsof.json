@@ -193,7 +193,10 @@
       "id": "r86-a3-003-link-count",
       "kind": "parity",
       "purpose": "r86-a3-003: +L adds an NLINK column, +L1 lists an open file whose link count is 0 and whose name ends in (deleted), +L0 lists nothing, and -L with a number is an error.",
-      "requires": ["lsof", "awk"],
+      "requires": [
+        "lsof",
+        "awk"
+      ],
       "script": ": > gone\nexec 7<gone\nrm -f gone\no=$(lsof -w +L1 -a -p $$ -d 7 2>err)\ns=$?\necho \"$o\" | awk 'NR==1 && /NLINK/{print \"l1_hdr\"}'\necho \"$o\" | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"NLINK\") c=i} NR>1 && /gone/{print \"l1\", $4, $5, $c}'\necho \"l1_s=$s\"\nexec 7<&-\no=$(lsof -w +L -a -p $$ -d 0 2>>err)\ns=$?\necho \"$o\" | awk 'NR==1 && $1==\"COMMAND\" && /NLINK/{print \"l_hdr\"}'\necho \"l_s=$s\"\no=$(lsof -w +L0 -a -p $$ -d 0 2>>err)\ns=$?\necho \"l0_s=$s l0_n=${#o}\"\nrc=0\nlsof -w -L1 -a -p $$ -d 0 >/dev/null 2>err || rc=$?\necho \"neg_s=$rc\"\nawk 'BEGIN{s=1} /no number may follow -L/{s=0} END{exit s}' err && echo neg_msg\nrm -f err gone\n",
       "expected_status": 0,
       "stderr": "empty"
@@ -202,7 +205,11 @@
       "id": "r86-a3-004-unix-nfs",
       "kind": "parity",
       "purpose": "r86-a3-004: -U lists only UNIX-domain sockets for a process, with and without -a, and -N with -V reports that no NFS file was found.",
-      "requires": ["lsof", "awk", "python3"],
+      "requires": [
+        "lsof",
+        "awk",
+        "python3"
+      ],
       "timeout": 15,
       "script": "f=$(mktemp -u); mkfifo \"$f\"; exec 8<>\"$f\"; rm -f \"$f\"\n/usr/bin/python3 -c 'import socket,sys\ns=socket.socket(socket.AF_UNIX); s.bind(\"sk\"); s.listen()\nopen(\"plain\",\"w\")\nprint(\"ready\", flush=True); sys.stdin.readline()' <&8 > rd &\nc=$!\nfor i in {1..200}; do [[ -s rd ]] && break; read -t 0.05 -u 8 x || :; done\nrows=$(lsof -w -U -a -p \"$c\" 2>err | awk 'NR>1{print $4, $5}')\necho \"and:$rows\"\nrows=$(lsof -w -U 2>>err | awk -v q=\"$c\" '$2==q{print $4, $5}')\necho \"all:$rows\"\nrc=0\no=$(lsof -w -V -N -a -p $$ -d 0 2>>err) || rc=$?\necho \"nfs_s=$rc\"\ncase $o in *'no NFS files located'*) echo nfs_msg ;; esac\nprintf 'x\\n' >&8\nwait \"$c\" || true\nrm -f err rd sk plain\n",
       "expected_status": 0,
@@ -212,7 +219,10 @@
       "id": "r86-a3-005-repeat",
       "kind": "parity",
       "purpose": "r86-a3-005: -r repeats and prints a cycle marker, +r with a count does the same when a file is listed, and +r prints no marker and fails when the first cycle lists nothing.",
-      "requires": ["lsof", "awk"],
+      "requires": [
+        "lsof",
+        "awk"
+      ],
       "timeout": 15,
       "script": "o=$(lsof -w -r1c2m- -a -p $$ -d 0 2>err)\ns=$?\necho \"$o\" | awk '$1==\"COMMAND\"{h++} $0==\"-\"{m++} NR>1 && $4 ~ /^0/{r++} END{print \"hdrs\", h+0; print \"marks\", m+0; print \"rows\", r+0}'\necho \"r_s=$s\"\no=$(lsof -w +r1c1m- -a -p $$ -d 0 2>>err)\ns=$?\necho \"$o\" | awk '$0==\"-\"{m++} END{print \"pr_marks\", m+0}'\necho \"pr_s=$s\"\nrc=0\no=$(lsof -w +r1 -a -p 2147483646 -d 0 2>>err) || rc=$?\necho \"empty_s=$rc empty_n=${#o}\"\nrm -f err\n",
       "expected_status": 0,
@@ -222,7 +232,12 @@
       "id": "r86-a3-006-options",
       "kind": "parity",
       "purpose": "r86-a3-006: -g shows PGID after PID (and after PPID with -R); -T, -Ts, -S, -E, +E, -M, -O, -Q and -V are accepted; +fg shows FILE-FLAG; -x with +d on an empty directory is a miss, not an illegal option.",
-      "requires": ["lsof", "awk", "mkdir", "rmdir"],
+      "requires": [
+        "lsof",
+        "awk",
+        "mkdir",
+        "rmdir"
+      ],
       "script": "opt() { local rc=0; lsof -w \"$@\" -a -p $$ -d 0 >/dev/null 2>>err || rc=$?; echo \"$1 s=$rc\"; }\nopt -g\nopt -T\nopt -Ts\nopt -S 5\nlsof -w -S5 -a -p $$ -d 0 >/dev/null 2>>err; echo \"S5 s=$?\"\nopt -E\nopt +E\nopt -M\nopt -O\nopt -Q\nopt -V\nopt +fg\nlsof -w -g -a -p $$ -d 0 2>>err | awk 'NR==1 && $1==\"COMMAND\" && $2==\"PID\" && $3==\"PGID\"{print \"pgid_col\"}'\nlsof -w -R -g -a -p $$ -d 0 2>>err | awk 'NR==1 && $1==\"COMMAND\" && $2==\"PID\" && $3==\"PPID\" && $4==\"PGID\"{print \"pgid_ppid\"}'\nlsof -w +fg -a -p $$ -d 0 2>>err | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"FILE-FLAG\") c=i} NR==2{print \"flag\", $c}'\nlsof -w +fG -a -p $$ -d 0 2>>err | awk 'NR==1{for(i=1;i<=NF;i++) if($i==\"FILE-FLAG\") c=i} NR==2{print \"hex\", $c}'\nrc=0\nlsof -w -S1 -a -p $$ -d 0 >/dev/null 2>>err || rc=$?\necho \"slow_s=$rc\"\nawk 'BEGIN{s=1} /WARNING: -S time \\(1\\) changed to 2/{s=0} END{exit s}' err && echo s_warn\nmkdir dd\nrc=0\nlsof -w -x +d dd >/dev/null 2>>err || rc=$?\necho \"x_s=$rc\"\nawk 'BEGIN{s=0} /illegal option/{s=1} END{exit s}' err && echo x_ok\nrc=0\nlsof -w -x >/dev/null 2>>err || rc=$?\necho \"xonly_s=$rc\"\nawk 'BEGIN{s=1} /-x must accompany \\+d or \\+D/{s=0} END{exit s}' err && echo xonly_msg\nrmdir dd\nrm -f err\n",
       "expected_status": 0,
       "stderr": "empty"
@@ -240,7 +255,9 @@
       "id": "substitution-holders-under-limit",
       "kind": "parity",
       "purpose": "The substitution is a second holder only when it has to run another command after lsof. Check the exact PID sets in both positions.",
-      "requires": ["lsof"],
+      "requires": [
+        "lsof"
+      ],
       "script": "ulimit -S -f 1024\nexec 6>held\nlast=$(printf '%s\\n' \"$BASHPID\"; lsof -w -t held)\nreadarray -t rows <<< \"$last\"\n[[ ${#rows[@]} == 2 && ${rows[0]} != \"$$\" && ${rows[1]} == \"$$\" ]]\necho final\nmiddle=$(printf '%s\\n' \"$BASHPID\"; lsof -w -t held; echo end)\nreadarray -t rows <<< \"$middle\"\n[[ ${#rows[@]} == 4 && ${rows[0]} != \"$$\" && ${rows[3]} == end ]]\n[[ ${rows[1]} == \"$$\" && ${rows[2]} == \"${rows[0]}\" || ${rows[2]} == \"$$\" && ${rows[1]} == \"${rows[0]}\" ]]\necho middle",
       "expected_status": 0,
       "stderr": "empty"
@@ -249,7 +266,9 @@
       "id": "substitution-private-descriptors",
       "kind": "parity",
       "purpose": "A final lsof closes descriptors above 2 even when opened inside the substitution or selected by PID. A shell that waits for lsof still holds its own files.",
-      "requires": ["lsof"],
+      "requires": [
+        "lsof"
+      ],
       "script": "rc=0\npids=$(exec 6>own; lsof -w -t own) || rc=$?\n[[ $rc == 1 && -z $pids ]]\nexec 7>held\nrc=0\npids=$(lsof -w -t -a -p \"$BASHPID\" held) || rc=$?\n[[ $rc == 1 && -z $pids ]]\nrows=$(echo \"$BASHPID\"; lsof -w -F pf held 6>held)\nreadarray -t f <<< \"$rows\"\n[[ ${#f[@]} == 5 && ${f[0]} != \"$$\" && ${f[2]} == f7 && ${f[4]} == f7 ]]\n[[ ${f[1]} == \"p$$\" && ${f[3]} == \"p${f[0]}\" || ${f[3]} == \"p$$\" && ${f[1]} == \"p${f[0]}\" ]]\necho holders-ok",
       "expected_status": 0,
       "stderr": "empty"
@@ -258,7 +277,10 @@
       "id": "limited-group-and-process-substitution",
       "kind": "parity",
       "purpose": "A final command can reuse the process of a parenthesized group. Count the exact holders of a file from that group and from a process substitution feeding cat.",
-      "requires": ["cat", "lsof"],
+      "requires": [
+        "cat",
+        "lsof"
+      ],
       "script": "ulimit -S -f 1024\nexec 7>held\n(lsof -w -t held) >one\n[[ $(<one) == \"$$\" ]]\n(printf '%s\\n' \"$BASHPID\"; cat <(lsof -w -t held)) >two\nreadarray -t p <two\n[[ ${#p[@]} == 3 && ${p[0]} != \"$$\" ]]\n[[ ${p[1]} == \"$$\" && ${p[2]} == \"${p[0]}\" || ${p[2]} == \"$$\" && ${p[1]} == \"${p[0]}\" ]]\n: >one; : >two\necho group-ok",
       "expected_status": 0,
       "stderr": "empty"
@@ -273,6 +295,16 @@
       "script": "( lsof -w -t out > out )\nmapfile -t rows < out\n[[ ${rows[0]} == +([0-9]) ]]\necho \"rows=${#rows[@]}\"\n: > out",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "fields-operand",
+      "kind": "contract",
+      "purpose": "The word after -F is its value unless it begins with - or +",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e; export LC_ALL=C\nlsof -F /etc/passwd 2>&1 | grep unknown; lsof -F , /nosuch 2>&1 | grep unknown\nlsof -F -p $$ | head -1 | tr -d 0-9\n",
+      "stdout": "lsof: unknown field: /\nlsof: unknown field: e\nlsof: unknown field: /\nlsof: unknown field: w\nlsof: unknown field: ,\np\n"
     }
   ]
 }

@@ -773,6 +773,16 @@
       "expected_status": 0,
       "stdout": "f 46 16 f4d0497cf9394caab34d1a3ab2bece70\nf 0 0 f4d0497cf9394caab34d1a3ab2bece70\nf 0 0 00000000000000000000000000000000\nf 3 16 764efa883dda1e11db47671c4a3bbd9e\nf 43 0 764efa883dda1e11db47671c4a3bbd9e\n(Skipping batched update for \"second\")\n",
       "stderr": "empty"
+    },
+    {
+      "id": "link-letters",
+      "kind": "contract",
+      "purpose": "A hard link in the place of a file shows what differed; links behind the first come before those ahead of it",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nfor w in a b c; do\n  rm -rf s d; mkdir s d; seq 5 > s/a; ln s/a s/b; ln s/a s/c; ln s/a s/d; seq 4 > d/$w\n  [ $w = b ] || cp d/$w d/d\n  find s d -exec touch -d 2024-01-01 {} +\n  echo \"== $w\"; rsync -aHi --no-t s/ d/; stat -c %h d/a\ndone\n",
+      "stdout": "== a\n>f.sT...... a\nhf+++++++++ b => a\nhf+++++++++ c => a\nhf.sT...... d => a\n4\n== b\n>f.sT...... b\nhf+++++++++ c => b\nhf+++++++++ d => b\nhf+++++++++ a => b\n4\n== c\n>f.sT...... c\nhf.sT...... d => c\nhf+++++++++ b => c\nhf+++++++++ a => c\n4\n"
     }
   ]
 }
