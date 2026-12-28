@@ -101,6 +101,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `ptybroker` gives a client the full three seconds to send the first
+  request and handles queued messages before closing idle connections.
 - `blockdev` recognizes a dash-prefixed device after `--` and reports the
   unsupported marker in the same order as Debian.
 - `sudo` rejects `-i` and `-E` together for root, including bundled and long

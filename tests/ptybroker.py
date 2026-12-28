@@ -431,6 +431,25 @@ def unsafe_paths_rejected(test):
     assert not (test.directory / "escape").exists()
 
 
+def delayed_request(test):
+    """A scheduled-out client still has its three second request deadline."""
+    test.create("delayed")
+    path = test.root / "delayed" / "control.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(3)
+        client.connect(str(path))
+        # A second status request establishes that the server is active
+        # while the first client waits between connect and send.
+        assert field(test.status("delayed"), "running") == 1
+        time.sleep(.75)
+        header = struct.Struct("=IIIIQ")
+        magic, status, reply = 0x42505431, 1, 32
+        client.sendall(header.pack(magic, status, 0, 0, 0))
+        packet = client.recv(4096)
+        assert len(packet) > header.size
+        assert header.unpack_from(packet) == (magic, reply + status, len(packet) - header.size, 0, 0)
+
+
 def malformed_clients_do_not_stall(test):
     test.create("packets")
     sockets = [path for path in (test.root / "packets").iterdir() if path.is_socket()]
@@ -685,7 +704,7 @@ def restrictive_umask(test):
 
 CASES = [persistent_sessions, binary_io_and_handles, bounded_send_fd, explicit_history_without_replay,
          client_limits, geometry_reaches_child, abrupt_client_loss, concurrent_start_collision,
-         unsafe_paths_rejected, malformed_clients_do_not_stall, output_pressure_is_bounded,
+         unsafe_paths_rejected, delayed_request, malformed_clients_do_not_stall, output_pressure_is_bounded,
          natural_exit_status, leader_exit_does_not_end_stream, termination_reaps_descendants, service_drops_inherited_fds,
          traps_interrupt_receive, closed_output_returns_error, unaccepted_start_is_cancelled,
          renamed_session_cannot_remove_replacement, restrictive_umask]

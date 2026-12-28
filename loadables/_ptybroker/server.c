@@ -337,7 +337,6 @@ int pb_serve(const struct pb_start_options *o,int ready_fd) {
         polls[1]=(struct pollfd){s.eof?-1:s.master,(short)(POLLIN|(s.input_size?POLLOUT:0)),0};
         for(int i=0;i<PB_CLIENTS;++i) {
             struct pb_peer *c=&s.peers[i];
-            if(c->fd>=0 && !c->role && !c->terminating && pb_now()-c->opened>500)peer_close(c);
             polls[i+2]=(struct pollfd){c->fd,(short)(POLLIN|(c->head?POLLOUT:0)),0};
         }
         int r=poll(polls,PB_CLIENTS+2,50);
@@ -346,7 +345,11 @@ int pb_serve(const struct pb_start_options *o,int ready_fd) {
         for(int i=0;i<PB_CLIENTS;++i) {
             struct pb_peer *c=&s.peers[i];short re=polls[i+2].revents;
             if(c->fd<0)continue;
+            /* A client may be descheduled between connect and send.
+               Give it the same deadline as request(), and check for a
+               queued packet before expiring an idle connection. */
             if(re&POLLIN)handle_request(&s,c);
+            else if(!c->role && !c->terminating && pb_now()-c->opened>=PB_TIMEOUT)peer_close(c);
             if(c->fd>=0 && (re&(POLLERR|POLLHUP|POLLNVAL)))peer_close(c);
             if(c->fd>=0 && c->head)flush_peer(c);
         }
