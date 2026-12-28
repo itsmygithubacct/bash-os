@@ -24,6 +24,7 @@
 #include "ext-open.h"
 #include "ext-replay.h"
 #include "ext-show.h"
+#include "ext-undo.h"
 #include "ext-walk.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
@@ -46,7 +47,7 @@ static struct
     const char *label, *directory, *options, *features, *extended, *quota, *uuid, *sparse, *journal_options, *mount_text;
     int journal, journal_size, fast_size, location_set, inode_size;
     uint64_t location, orphans;
-    const char *location_text, *journal_device;
+    const char *location_text, *journal_device, *undo;
     int clear_mmp, seen, stride_set, stripe_set, orphans_set;
     unsigned long stride, stripe;
 } tn;
@@ -1214,8 +1215,9 @@ tn_release (const unsigned char *before)
         xf_p16 (sb + SB_STATE, xf_g16 (sb + SB_STATE) & ~1u);
         if (xf_g32 (sb + SB_RO_COMPAT) & FR_CSUM)
             xf_p32 (sb + SB_CSUM, xf_super_csum (sb));
-        r = xf_pwrite (x->fd, sb, sizeof sb, 1024);
-        if (r)
+        /* With -z the final superblock is already in the held writes.
+           Mark only the device dirty and commit that superblock last. */
+        if (!tn.undo && (r = xf_pwrite (x->fd, sb, sizeof sb, 1024)))
             return r;
         if (tn_replayed)
         {
@@ -1244,6 +1246,21 @@ tn_release (const unsigned char *before)
     return r ? r : xh_release (x->fd);
 }
 
+static int
+tn_stage (uint64_t block)
+{
+    return block == 1024 / tn_fs.bs;
+}
+
+static void
+tn_save (void)
+{
+    int r = undo_save (tn_fs.fd, tn.undo, 0);
+
+    if (r)
+        tn_die (0, "%s while writing undo file %s", strerror (r), tn.undo);
+}
+
 static void
 tn_write (uint32_t old_seed, const unsigned char *before)
 {
@@ -1253,7 +1270,10 @@ tn_write (uint32_t old_seed, const unsigned char *before)
     int all = have != had || (have && x->seed != old_seed);
     unsigned long bare = 0;
 
-    r = tn_release (before);
+    /* -z needs the old contents of every block, including checksum
+       updates and backup superblocks. Keep the whole edit in memory. */
+    if (!tn.undo)
+        r = tn_release (before);
     if (r == 0 && all)
     {
         unsigned char sb[1024];
@@ -1341,7 +1361,7 @@ tn_options (bos_getopt *g)
     {
         const char *arg = g->optarg;
 
-        if (c != 'f' && c != 'l')
+        if (c != 'f' && c != 'l' && c != 'z')
             tn.seen = 1;
         switch (c)
         {
@@ -1448,7 +1468,7 @@ tn_options (bos_getopt *g)
             tn.inode_size = (int) n;
             break;
         }
-        case 'z': tn_die (0, "undo files are not made here");
+        case 'z': tn.undo = arg; break;
         default: tn_usage ();
         }
     }
@@ -1607,17 +1627,27 @@ tn_main (int argc, char **argv)
         fprintf (stderr, "Unable to resolve '%s'\n", g.operands[0]);
         tn_exit (1);
     }
+    tn_open (XF_JOURNAL_DEV | (tn.seen ? XF_WRITE : 0));
+    if (tn.undo)
+        tn.undo = undo_name (tn.undo, tn_program, tn_device);
     if (!tn.seen)
     {
-        tn_open (XF_JOURNAL_DEV);
+        if (tn.undo)
+        {
+            xh_begin (x->bs);
+            tn_save ();
+        }
         xs_super (x, stdout);
         tn_exit (0);
     }
-    tn_open (XF_WRITE | XF_JOURNAL_DEV);
     tn.clear_mmp = tn_has_extended ("clear_mmp");
     if (tn.clear_mmp && !tn.force)
         tn_stop ("Error in using clear_mmp. It must be used with -f\n");
     tn_use = xm_use (tn_device, where, sizeof where);
+    /* An active writer or the MMP handshake would change the preimage
+       before an undo file can be made. */
+    if (tn.undo && (tn_in_use () || (x->incompat & FI_MMP)))
+        tn_die (0, "an undo file requires an unmounted filesystem without MMP");
     if (tn.clear_mmp)
     {
         xh_begin (x->bs);
@@ -1736,7 +1766,15 @@ tn_main (int argc, char **argv)
     x->sb[SB_WTIME_HI] = (unsigned char) ((uint64_t) tn_w.now >> 32);
     if (xf_g64 (x->sb + SB_KBYTES))
         xf_p64 (x->sb + SB_KBYTES, xf_g64 (x->sb + SB_KBYTES) + tn_w.wrote / 1024);
-    if (xw_write_supers (&tn_w) == 0 && fsync (x->fd) < 0 && errno != EINVAL)
+    if (xw_write_supers (&tn_w) == 0 && !r && tn.undo)
+    {
+        tn_save ();
+        xh_stage = tn_stage;
+        r = xh_reserve (x->fd);
+        if (!r)
+            r = tn_release (before);
+    }
+    if (!tn_w.error && !r && fsync (x->fd) < 0 && errno != EINVAL)
         tn_w.error = errno;
     if (r || tn_w.error)
         tn_die (0, "%s while writing out and closing file system", strerror (r ? r : tn_w.error));
@@ -1776,6 +1814,8 @@ char *tune2fs_doc[] = {
     "  -Q [^]KIND,...    count what users (usrquota), groups (grpquota) or projects",
     "                    (prjquota) have",
     "  -E OPTION,...     more settings; a wrong word lists them",
+    "  -z FILE           save changed blocks in a new file for e2undo",
+    "                    (unmounted filesystems without MMP)",
     "  -f                go on where it would stop otherwise",
     "",
     "Changes that touch more than settings need a filesystem that is not mounted",

@@ -3,7 +3,7 @@
   "loadable": "tune2fs",
   "reference": "The same script runs with the tune2fs of the package e2fsprogs 1.47.2 of Debian 13.",
   "coverage": [
-    "Settings, features, quotas, checksums, journals, wrong use."
+    "Settings, features, quotas, checksums, journals, undo files, wrong use."
   ],
   "exclusions": [
     "The help is worded differently.",
@@ -137,6 +137,50 @@
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nino () { echo $(($(od -An -tu4 -j2056 -N4 f) * 1024 + ($1 - 1) * 256 + $2)); }\nput () { printf \"$2\" | dd of=f bs=1 seek=$1 conv=notrunc status=none; }\nmkdir t; for n in 1 2 3; do echo $n > t/$n; done; new -t ext4 -d t -O ea_inode,^metadata_csum -E root_owner=0:0 f 6M; for n in 13 14 15; do put $(ino $n 2) '\\350\\003'; put $(ino $n 24) '\\350\\003'; done; put $(ino 15 34) '\\040'\nfor n in 13 14; do put $(ino $n 160) '\\000\\000\\002\\352\\001\\001\\000\\000\\017\\000\\000\\000\\012\\000\\000\\000\\000\\000\\000\\000a'; done\ntune2fs -O quota f > .o 2>&1; b=$(od -An -tu4 -j$(ino 3 84) -N4 f); for n in 0 1; do echo $(od -An -v -tu8 -j$(((b + 3) * 1024 + 16 + n * 72)) -N56 f); done\nrm -rf t; rm -f f .o conf",
       "stdout": "0 0 0 2 0 0 13312\n1000 0 0 4 0 0 2048\n"
+    },
+    {
+      "id": "undo_replay",
+      "kind": "parity",
+      "purpose": "Undo a label and mount count on two block sizes. A dry run leaves the edits in place.",
+      "requires": [
+        "tune2fs",
+        "mke2fs",
+        "e2undo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nset -e\nfor bs in 1024 4096; do\n  new -t ext4 -b \"$bs\" f 8M\n  cp f before\n  tune2fs -z undo -L after -C 7 f\n  test -s undo\n  if cmp -s before f; then exit 1; fi\n  cp f after\n  e2undo -n undo f\n  cmp after f\n  e2undo undo f\n  cmp before f\n  echo \"restored $bs\"\n  rm -f before after f undo\ndone\nrm -f conf\n"
+    },
+    {
+      "id": "undo_many_blocks",
+      "kind": "contract",
+      "purpose": "Replay keys across more than one key block and refuse a second replay on the restored image.",
+      "requires": [
+        "tune2fs",
+        "mke2fs",
+        "e2undo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nset -e\nnew -t ext2 -b 1024 f 8M\ncp f before\ntune2fs -j -z undo f >log\ntest \"$(wc -c <undo)\" -gt 65536\ne2undo undo f\ncmp before f\nif e2undo undo f 2>err; then exit 1; fi\ncmp before f\necho restored\nrm -f log before f undo err conf\n",
+      "stdout": "restored\n"
+    },
+    {
+      "id": "undo_failures",
+      "kind": "contract",
+      "purpose": "A bad destination, an existing path or a late option error must leave the image intact.",
+      "requires": [
+        "tune2fs",
+        "mke2fs",
+        "e2undo"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nset -e\nnew -t ext4 f 8M\ncp f before\nprintf keep >saved\nln -s saved link\n: >empty\nfor u in saved empty link f missing/u; do\n  if tune2fs -z \"$u\" -L changed f >log 2>&1; then exit 1; fi\n  cmp before f\ndone\ntest \"$(cat saved)\" = keep\ntest ! -s empty\nif tune2fs -z undo -L changed -U bad f >log 2>&1; then exit 1; fi\ncmp before f\ntest ! -e undo\necho unchanged\nrm -f saved empty link log before f conf\n",
+      "stdout": "unchanged\n"
     }
   ]
 }

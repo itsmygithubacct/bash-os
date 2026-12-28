@@ -7,6 +7,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `tune2fs -z FILE` saves the original blocks in a new file for `e2undo`
+  before changing an unmounted filesystem without MMP.
 - `rfkill` lists radios and switches their software blocks, with the columns,
   JSON and messages of util-linux 2.41.
 - `nmcli`, an optional command, shows what NetworkManager does, changes it, and

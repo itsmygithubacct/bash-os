@@ -5,6 +5,29 @@
 #define BOS_EXT_UNDO_H
 #include "ext-fs.h"
 
+/* Called in the command process. With -z '' use the name of the
+   device in the undo directory. Never open an existing destination. */
+static XF_UNUSED const char *
+undo_name (const char *path, const char *program, const char *device)
+{
+    if (!*path)
+    {
+        const char *dir = getenv ("E2FSPROGS_UNDO_DIR"), *base = strrchr (device, '/');
+        char *name;
+
+        if (!dir || !*dir)
+            dir = "/var/lib/e2fsprogs";
+        if (asprintf (&name, "%s/%s-%s.e2undo", dir, program, base ? base + 1 : device) < 0)
+        {
+            fprintf (stderr, "%s: out of memory\n", program);
+            _exit (1);
+        }
+        path = name;
+    }
+    printf ("Overwriting existing filesystem; this can be undone using the command:\n    e2undo %s %s\n\n", path, device);
+    return path;
+}
+
 static int
 undo_save (int fd, const char *path, uint64_t base)
 {
@@ -52,7 +75,7 @@ undo_save (int fd, const char *path, uint64_t base)
 done:
     free (keys);
     free (data);
-    close (out);
+    if (close (out) && !err) err = errno;
     return err;
 }
 #endif
