@@ -27,6 +27,51 @@ exit 0
 exit 2
 === nmcli connection migrate --plugin
 exit 0
+=== nmcli -a connection migrate
+Connection(s) (name, UUID, or path): home path 2
+Connection 'home' (00000001-aaaa-4111-8111-111111111111) successfully migrated.
+Connection 'cable' (00000002-aaaa-4111-8111-111111111111) successfully migrated.
+exit 0
+  ~/Settings/1 Update2 {} 0 {"plugin"=s "keyfile"}
+  ~/Settings/2 Update2 {} 0 {"plugin"=s "keyfile"}
+=== nmcli -a connection migrate --plugin keyfile
+Connection(s) (name, UUID, or path): id cable
+Connection 'cable' (00000002-aaaa-4111-8111-111111111111) successfully migrated.
+exit 0
+  ~/Settings/2 Update2 {} 0 {"plugin"=s "keyfile"}
+=== nmcli -a connection up
+Connection (name, UUID, or path): absent
+exit 10
+=== nmcli -a connection down
+Connection(s) (name, UUID, path or apath): id absent
+exit 10
+=== nmcli -a connection delete
+Connection(s) (name, UUID, or path): absent missing
+exit 10
+=== nmcli -a device reapply
+Interface: eth0
+Connection successfully reapplied to device 'eth0'.
+exit 0
+  ~/Devices/1 Reapply {} 0 0
+=== nmcli -a device set
+Interface: eth0
+exit 2
+=== nmcli -a device modify
+Interface: eth0
+exit 1
+=== nmcli -a device delete
+Interface(s): absent missing
+exit 10
+=== nmcli -a device disconnect
+Interface(s): absent missing
+exit 10
+=== nmcli -a device connect
+Interface: not there
+exit 10
+=== nmcli -a connection delete
+Connection(s) (name, UUID, or path): exit 1
+=== nmcli -a device up
+Interface: exit 1
 === nmcli device checkpoint eth0 -- /bin/true
 Type "Yes" to commit the changes: Yes
 exit 0
@@ -513,6 +558,16 @@ exit 0
   ~ Enable true
 === nmcli networking maybe
 exit 2
+=== nmcli -a connection clone home
+New connection name: new profile
+home (00000001-aaaa-4111-8111-111111111111) cloned as new profile (UUID).
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "new profile", "interface-name"=s "eth1", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [{"address"=s "192.0.2.5", "prefix"=u 24}, {"address"=s "192.0.2.7", "prefix"=u 24}], "dns-data"=as ["192.0.2.1"], "gateway"=s "192.0.2.1", "method"=s "manual", "route-data"=aa{sv} [{"dest"=s "10.9.0.0", "metric"=u 50, "next-hop"=s "192.0.2.254", "prefix"=u 16}]}, "ipv6"={"address-data"=aa{sv} [], "method"=s "disabled", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli -a connection clone id cable
+New connection name: new profile
+cable (00000002-aaaa-4111-8111-111111111111) cloned as new profile (UUID).
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "new profile", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "may-fail"=b false, "method"=s "auto", "route-data"=aa{sv} [], "route-metric"=x 5}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
 === nmcli device checkpoint eth0 -- /bin/true
 Type "Yes" to commit the changes: no
 Type "Yes" to commit the changes: exit 1

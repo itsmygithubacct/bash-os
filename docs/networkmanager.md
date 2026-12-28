@@ -64,6 +64,12 @@ nmcli general hostname box               # also logging, reload
 seconds, `down`, `delete` and `disconnect` up to 10. The service gets the same
 calls with the same values as from nmcli 1.52.1.
 
+With `--ask`, `connection up`, `down`, `delete`, `migrate` and `clone` ask
+for a missing name. A clone also asks for its new name. The device commands
+`connect`, `disconnect`, `reapply`, `delete`, `modify` and `set` can ask for the
+interface. Give several names on the same line for commands that accept a
+list. No part of an answer runs as a shell command.
+
 `nmcli connection migrate [--plugin PLUGIN] [NAME ...]` asks the service to
 change where the named profiles are stored. The default is `keyfile`. With
 no names it selects all saved profiles. An unknown name stops the entire
@@ -154,7 +160,7 @@ protection, password, hidden setting, terminal and locale. They check the
 complete output against byte counts and SHA-256 hashes. With a real nmcli
 they also compare the bytes directly.
 
-`tests/nmcli/change.sh` gives 156 command lines that change something to a
+`tests/nmcli/change.sh` gives 171 command lines that change something to a
 service that does what it is told (`react.c`). It compares the output, the exit
 status and every call that the service got. `change.own` has what differs on
 purpose. `tests/run.sh` builds `out/bash-nmcli` for these tests. The two

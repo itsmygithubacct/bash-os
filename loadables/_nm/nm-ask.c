@@ -181,20 +181,54 @@ ni_line (struct ne *x, const char *prompt, const char *start, int open)
         if (tty && c == was.c_cc[VEOF]) { if (b.n) continue; break; }
         if (tty && (c == was.c_cc[VERASE] || c == '\b' || c == 127)) { ni_back (&b); continue; }
         if (tty && c == was.c_cc[VKILL]) { while (b.n) ni_back (&b); continue; }
-        if (x->checkpoint && !c) break;
+        if ((x->checkpoint || x->question) && !c) break;
         if (!c || b.n > 4096 || (tty && (unsigned char) c < ' ')) continue;
         nm_buf_add (&b, &c, 1);
         /* a sign of several bytes is shown when the last one is there */
         while (had && (b.s[had] & 0xc0) == 0x80) had--;
         if ((c & 0x80) == 0 || b.n - had == ((b.s[had] & 0xf8) == 0xf0 ? 4u : (b.s[had] & 0xf0) == 0xe0 ? 3u : 2u)) ni_show (b.s + had, b.n - had, open);
     }
-    if (fine || tty || !x->checkpoint) putchar ('\n');
+    if (fine || tty || (!x->checkpoint && !x->question)) putchar ('\n');
     fflush (stdout);
     if (tty) tcsetattr (0, TCSADRAIN, &was);
     if (fine) return b.s ? b.s : strdup ("");
     if (b.s) explicit_bzero (b.s, b.n);
     free (b.s);
     return NULL;
+}
+
+/* Keep answers for the duration of the command. Some requests name
+   several objects on one line. Never interpret the line as shell input. */
+int
+ni_words (struct nc *n, char ***word, const char *prompt, enum ni_input split)
+{
+    struct ne x;
+    char *line, *save, *token;
+    size_t count = 0;
+
+    if (!n->ask || **word) return 0;
+    ne_begin (&x, n);
+    x.question = 1;
+    line = ni_line (&x, prompt, NULL, 1);
+    ne_free (&x);
+    if (!line) return -1;
+    free (n->answer); free (n->words);
+    n->answer = line;
+    if (!(n->words = calloc (strlen (line) + 2, sizeof *n->words))) abort ();
+    if (split == NI_LINE) {
+        if (*line) n->words[0] = line;
+    } else {
+        for (token = strtok_r (line, " \t", &save); token; token = strtok_r (NULL, " \t", &save)) {
+            size_t len = strlen (token);
+            if (split == NI_NAMES && len > 1 && token[0] == '"' && token[len-1] == '"') {
+                token[len-1] = 0;
+                token++;
+            }
+            n->words[count++] = token;
+        }
+    }
+    *word = n->words;
+    return 0;
 }
 
 /* --- what is asked ------------------------------------------------------------------- */

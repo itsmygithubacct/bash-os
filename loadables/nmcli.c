@@ -386,6 +386,7 @@ nmcli_builtin (WORD_LIST *list)
         else rc = nc_open (&n.nc) ? NC_NOT_RUNNING : nc_not_yet ("nmcli", nc_objects[is]);
     } else rc = nc_command (&n.nc, nc_objects[is], word + 1);
 done:
+    free (n.nc.words); free (n.nc.answer);
     if (n.nc.k) nk_close (n.nc.k);
     free (all);
     return sh_chkwrite (rc);

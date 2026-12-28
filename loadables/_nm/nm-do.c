@@ -442,6 +442,7 @@ ne_up (struct nc *n, char **word)
     struct ne x;
     int rc;
 
+    if (ni_words (n, &word, "Connection (name, UUID, or path): ", NI_WORDS)) return NC_FAILED;
     if (*word && strcmp (*word, "ifname") && ne_next (&word, "id,uuid,path,filename", &kind, &name) < 0) return NC_USAGE;
     for (; *word; word += 2) {
         const char **to = !strcmp (*word, "ifname") ? &interface : !strcmp (*word, "ap") ? &bssid : !strcmp (*word, "passwd-file") ? &file : NULL;
@@ -498,6 +499,7 @@ ne_down (struct nc *n, char **word)
     const char *kind, *name;
     int rc = 0, more;
 
+    if (ni_words (n, &word, "Connection(s) (name, UUID, path or apath): ", NI_NAMES)) return NC_FAILED;
     if (!*word) { nc_error ("connection down: which connection is not given"); return NC_USAGE; }
     ne_begin (&x, n);
     while ((more = ne_next (&word, "id,uuid,path,filename,apath", &kind, &name)) > 0) {
@@ -540,6 +542,7 @@ ne_delete (struct nc *n, char **word)
     const char *kind, *name;
     int rc = 0, more;
 
+    if (ni_words (n, &word, "Connection(s) (name, UUID, or path): ", NI_NAMES)) return NC_FAILED;
     if (!*word) { nc_error ("connection delete: which connection is not given"); return NC_NOT_FOUND; }
     ne_begin (&x, n);
     while ((more = ne_next (&word, "id,uuid,path,filename", &kind, &name)) > 0) {
@@ -572,6 +575,7 @@ ne_migrate (struct nc *n, char **word)
         if (!word[1]) return 0;
         plugin = word[1]; word += 2;
     }
+    if (ni_words (n, &word, "Connection(s) (name, UUID, or path): ", NI_NAMES)) return NC_FAILED;
     ne_begin (&x, n);
     if (!*word) {
         struct nk_obj *settings = nk_find (n->k, NE_SETTINGS);
@@ -763,7 +767,18 @@ ne_clone (struct nc *n, char **word, int temporary)
     char *old = NULL, uuid[37];
     int rc;
 
+    if (ni_words (n, &word, "Connection (name, UUID, or path): ", NI_WORDS)) return NC_FAILED;
     if (!(o = ne_one (n, &word, &rc))) return rc;
+    if (n->ask && !*word) {
+        /* The service may remove the source while the user is typing. */
+        char *path = ne_dup (o->path), *uuid_before = ne_dup (ne_text (n, o, "uuid"));
+        int failed = ni_words (n, &word, "New connection name: ", NI_LINE);
+        o = nk_find (n->k, path);
+        if (!o || strcmp (ne_text (n, o, "uuid"), uuid_before)) failed = 1;
+        free (uuid_before); free (path);
+        if (failed) return NC_FAILED;
+        if (!*word) { nc_error ("the new connection needs a name"); return NC_NO_START; }
+    }
     if (!*word || word[1]) { if (*word) nc_error ("connection clone: '%s' is one word too many", word[1]); else nc_error ("the name of the new connection is not given"); return NC_USAGE; }
     if (!(c = nk_settings (n->k, o, 2))) { nc_error ("%s", n->k->error); return NC_FAILED; }
     if (asprintf (&old, "%s (%s)", ne_text (n, o, "id"), ne_text (n, o, "uuid")) < 0) abort ();
@@ -914,6 +929,7 @@ ne_device_connect (struct nc *n, char **word)
     struct ne x;
     int rc;
 
+    if (ni_words (n, &word, "Interface: ", NI_LINE)) return NC_FAILED;
     if (!*word) { nc_error ("device connect: which device is not given"); return NC_USAGE; }
     if (!(d = nl_device_named (n, *word))) { nc_error ("there is no device '%s'", *word); return NC_NOT_FOUND; }
     if (word[1]) { nc_error ("device connect: '%s' is one word too many", word[1]); return NC_USAGE; }
@@ -1049,6 +1065,7 @@ ne_device_disconnect (struct nc *n, char **word)
     struct ne x;
     int rc = 0;
 
+    if (ni_words (n, &word, "Interface(s): ", NI_WORDS)) return NC_FAILED;
     if (!*word) { nc_error ("device disconnect: which device is not given"); return NC_USAGE; }
     ne_begin (&x, n);
     ne_devices (&x, word, &rc);
@@ -1068,6 +1085,7 @@ ne_device_delete (struct nc *n, char **word)
     struct ne x;
     int rc = 0;
 
+    if (ni_words (n, &word, "Interface(s): ", NI_WORDS)) return NC_FAILED;
     if (!*word) { nc_error ("device delete: which device is not given"); return NC_USAGE; }
     ne_begin (&x, n);
     ne_devices (&x, word, &rc);
@@ -1099,6 +1117,7 @@ ne_device_reapply (struct nc *n, char **word)
 {
     struct nk_obj *d;
 
+    if (ni_words (n, &word, "Interface: ", NI_LINE)) return NC_FAILED;
     if (!*word) { nc_error ("device reapply: which device is not given"); return NC_USAGE; }
     if (!(d = nl_device_named (n, *word))) { nc_error ("there is no device '%s'", *word); return NC_NOT_FOUND; }
     if (word[1]) { nc_error ("device reapply: '%s' is one word too many", word[1]); return NC_USAGE; }
@@ -1113,6 +1132,7 @@ ne_device_modify (struct nc *n, char **word)
     uint64_t version = 0;
     int rc;
 
+    if (ni_words (n, &word, "Interface: ", NI_LINE)) return NC_FAILED;
     if (!*word) { nc_error ("device modify: which device is not given"); return NC_USAGE; }
     if (!(d = nl_device_named (n, *word))) { nc_error ("there is no device '%s'", *word); return NC_NOT_FOUND; }
     if (!(c = nk_applied (n->k, d, &version))) { nc_error ("%s: %s", *word, n->k->error); return NC_FAILED; }
@@ -1130,6 +1150,7 @@ ne_device_set (struct nc *n, char **word)
     struct nk_obj *d;
 
     if (*word && !strcmp (*word, "ifname")) word++;
+    if (ni_words (n, &word, "Interface: ", NI_LINE)) return NC_FAILED;
     if (!*word) { nc_error ("device set: which device is not given"); return NC_USAGE; }
     if (!(d = nl_device_named (n, *word))) { nc_error ("there is no device '%s'", *word); return NC_NOT_FOUND; }
     if (!*++word) { nc_error ("device set: neither autoconnect nor managed is given"); return NC_USAGE; }

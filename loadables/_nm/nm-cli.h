@@ -12,6 +12,7 @@ struct nc {
     struct nt_view view;
     const char *fields;                /* as given, or NULL */
     int offline, ask, secrets;
+    char *answer, **words;             /* last reply to a question about missing arguments */
     long wait;                         /* seconds, -1 when not given */
 };
 __attribute__ ((format (printf, 1, 2))) void nc_error (const char *format, ...);     /* in nmcli.c */
@@ -77,6 +78,7 @@ struct ne {
     unsigned state, reason;                                /* of the active connection, as it was told last */
     int told;                                              /* that was after the last look at it */
     struct nb_msg *ask[8]; int asks;                       /* the service wants a password */
+    int question;
     int cancelled, stopped;                                /* it does not any more; nobody will give one */
     struct ne_item *item; size_t items;                    /* what is to end, for down, delete and disconnect */
     int (*ends) (struct ne *, struct ne_item *);
@@ -98,6 +100,8 @@ int ne_put (struct nc *, const struct nk_obj *connection, const struct nm_conn *
 int ni_read (struct ne *, const char *file);               /* 0, or -1 after a message */
 void ni_answer (struct ne *, struct nb_msg *call);         /* the question of the service; CALL is freed */
 /* One line from standard input, shown as it is typed (OPEN) or as dots; START is there already. NULL: there is none. */
+enum ni_input { NI_LINE, NI_WORDS, NI_NAMES };
+int ni_words (struct nc *, char ***word, const char *prompt, enum ni_input);
 char *ni_line (struct ne *, const char *prompt, const char *start, int open);
 
 /* Of nm-look.c, for the others. */

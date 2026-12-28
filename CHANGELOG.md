@@ -22,7 +22,8 @@ All notable changes to bash-os are recorded here. Versions follow
   writes connection files with `--offline`. With colour on, `device wifi
   show-password` prints a QR code for joining the network. `connection migrate`
   moves profiles to a settings plugin. `device checkpoint` runs a command with
-  a rollback timer and asks whether to keep the changes. `monitor`, `agent`
+  a rollback timer and asks whether to keep the changes. `--ask` can
+  prompt for missing connection and interface names. `monitor`, `agent`
   and `connection edit` are not there yet. See
   [NetworkManager connections](docs/networkmanager.md).
 - `manpath` is a new command and prints where the manual pages are, with the

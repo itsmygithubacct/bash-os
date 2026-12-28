@@ -13,6 +13,21 @@ x connection migrate uuid "00000001$A"
 x connection migrate path
 x connection migrate --plugin
 
+# Missing names, including several selectors on one line.
+X 'home path 2' -a connection migrate
+X 'id cable' -a connection migrate --plugin keyfile
+X absent -a connection up
+X 'id absent' -a connection down
+X 'absent missing' -a connection delete
+X eth0 -a device reapply
+X eth0 -a device set
+X eth0 -a device modify
+X 'absent missing' -a device delete
+X 'absent missing' -a device disconnect
+X 'not there' -a device connect
+x -a connection delete
+x -a device up
+
 # A change is committed only after the exact confirmation.
 X Yes device checkpoint eth0 -- /bin/true
 X Yes device checkpoint --timeout 30 eth1 eth0 -- /bin/false
@@ -171,6 +186,9 @@ x networking off
 x networking off
 x networking on
 x networking maybe
+
+X 'new profile' -a connection clone home
+X 'new profile' -a connection clone id cable
 
 # EOF leaves the checkpoint for the service to roll back.
 X no device checkpoint eth0 -- /bin/true
