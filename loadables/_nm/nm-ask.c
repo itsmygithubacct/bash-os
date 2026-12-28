@@ -144,7 +144,9 @@ ni_back (struct nm_buf *b)
 static int
 ni_in_vain (const struct ne *x)
 {
-    return x->cancelled || !x->n->k->owner || x->state == 4;
+    return x->cancelled || !x->n->k->owner || x->state == 4 ||
+        (x->checkpoint && (strcmp (x->n->k->owner, x->checkpoint_owner) ||
+                           !nk_find (x->n->k, x->checkpoint)));
 }
 
 char *
@@ -179,13 +181,14 @@ ni_line (struct ne *x, const char *prompt, const char *start, int open)
         if (tty && c == was.c_cc[VEOF]) { if (b.n) continue; break; }
         if (tty && (c == was.c_cc[VERASE] || c == '\b' || c == 127)) { ni_back (&b); continue; }
         if (tty && c == was.c_cc[VKILL]) { while (b.n) ni_back (&b); continue; }
+        if (x->checkpoint && !c) break;
         if (!c || b.n > 4096 || (tty && (unsigned char) c < ' ')) continue;
         nm_buf_add (&b, &c, 1);
         /* a sign of several bytes is shown when the last one is there */
         while (had && (b.s[had] & 0xc0) == 0x80) had--;
         if ((c & 0x80) == 0 || b.n - had == ((b.s[had] & 0xf8) == 0xf0 ? 4u : (b.s[had] & 0xf0) == 0xe0 ? 3u : 2u)) ni_show (b.s + had, b.n - had, open);
     }
-    putchar ('\n');
+    if (fine || tty || !x->checkpoint) putchar ('\n');
     fflush (stdout);
     if (tty) tcsetattr (0, TCSADRAIN, &was);
     if (fine) return b.s ? b.s : strdup ("");

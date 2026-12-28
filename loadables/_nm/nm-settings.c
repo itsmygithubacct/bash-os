@@ -220,6 +220,7 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
         if (flags & ~127u) return ND_REFUSE ("Settings.InvalidArguments", "there are flags nobody knows");
         if (kept & (kept - 1) || (flags & 16 && !(flags & 14))) return ND_REFUSE ("Settings.InvalidArguments", "these flags do not go together");
         if ((a = nt_arguments (call, in, 1, plugin, &version))) return a;
+        if (*plugin && strcmp (plugin, "keyfile")) return ND_REFUSE ("Settings.Failed", "there is no such way to keep a connection");
         if (version && version != c->version) return ND_REFUSE ("Settings.VersionIdMismatch", "the connection has changed since");
         return nt_update (d, c, call, &at, flags, 1);
     }

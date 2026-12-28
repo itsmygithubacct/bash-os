@@ -1,3 +1,62 @@
+=== nmcli connection migrate id cable
+Connection 'cable' (00000002-aaaa-4111-8111-111111111111) successfully migrated.
+exit 0
+  ~/Settings/2 Update2 {} 0 {"plugin"=s "keyfile"}
+=== nmcli connection migrate --plugin keyfile home path 2 cable
+Connection 'home' (00000001-aaaa-4111-8111-111111111111) successfully migrated.
+Connection 'cable' (00000002-aaaa-4111-8111-111111111111) successfully migrated.
+exit 0
+  ~/Settings/1 Update2 {} 0 {"plugin"=s "keyfile"}
+  ~/Settings/2 Update2 {} 0 {"plugin"=s "keyfile"}
+=== nmcli con mig twin
+Connection 'twin' (00000008-aaaa-4111-8111-111111111111) successfully migrated.
+Connection 'twin' (00000009-aaaa-4111-8111-111111111111) successfully migrated.
+exit 0
+  ~/Settings/8 Update2 {} 0 {"plugin"=s "keyfile"}
+  ~/Settings/9 Update2 {} 0 {"plugin"=s "keyfile"}
+=== nmcli connection migrate --plugin unknown cable
+exit 1
+  ~/Settings/2 Update2 {} 0 {"plugin"=s "unknown"}
+=== nmcli connection migrate cable missing
+exit 10
+=== nmcli connection migrate uuid 00000001-aaaa-4111-8111-111111111111
+Connection 'home' (00000001-aaaa-4111-8111-111111111111) successfully migrated.
+exit 0
+  ~/Settings/1 Update2 {} 0 {"plugin"=s "keyfile"}
+=== nmcli connection migrate path
+exit 2
+=== nmcli connection migrate --plugin
+exit 0
+=== nmcli device checkpoint eth0 -- /bin/true
+Type "Yes" to commit the changes: Yes
+exit 0
+  ~ CheckpointCreate ["~/Devices/1"] 15 0
+  ~ CheckpointDestroy "~/Checkpoint/1"
+=== nmcli device checkpoint --timeout 30 eth1 eth0 -- /bin/false
+Type "Yes" to commit the changes: Yes
+exit 0
+  ~ CheckpointCreate ["~/Devices/2", "~/Devices/1"] 30 0
+  ~ CheckpointDestroy "~/Checkpoint/1"
+=== nmcli device checkpoint -t 20 eth0 -- /usr/bin/printf [%s] one two; $three
+[one two; $three]Type "Yes" to commit the changes: yes
+Type "Yes" to commit the changes: Yes
+exit 0
+  ~ CheckpointCreate ["~/Devices/1"] 20 0
+  ~ CheckpointDestroy "~/Checkpoint/1"
+=== nmcli device checkpoint -- /bin/true
+Type "Yes" to commit the changes: Yes
+exit 0
+  ~ CheckpointCreate ["~/Devices/1", "~/Devices/2", "~/Devices/3", "~/Devices/4", "~/Devices/5", "~/Devices/6", "~/Devices/7", "~/Devices/8"] 15 0
+  ~ CheckpointDestroy "~/Checkpoint/1"
+=== nmcli device checkpoint -t 99 eth0 -- /usr/bin/printf ignored
+exit 1
+  ~ CheckpointCreate ["~/Devices/1"] 99 0
+=== nmcli device checkpoint absent -- /usr/bin/printf ignored
+exit 2
+=== nmcli device checkpoint eth0
+exit 2
+=== nmcli device checkpoint --timeout invalid eth0 -- /bin/true
+exit 2
 === nmcli -w 0 connection up cable
 exit 0
   ~ ActivateConnection "~/Settings/2" "/" "/"
@@ -454,3 +513,7 @@ exit 0
   ~ Enable true
 === nmcli networking maybe
 exit 2
+=== nmcli device checkpoint eth0 -- /bin/true
+Type "Yes" to commit the changes: no
+Type "Yes" to commit the changes: exit 1
+  ~ CheckpointCreate ["~/Devices/1"] 15 0

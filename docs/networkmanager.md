@@ -64,9 +64,22 @@ nmcli general hostname box               # also logging, reload
 seconds, `down`, `delete` and `disconnect` up to 10. The service gets the same
 calls with the same values as from nmcli 1.52.1.
 
-These are not there yet: `monitor` and `agent`; `connection edit`, `import`,
-`export`, `monitor` and `migrate`; `device monitor` and `checkpoint`; and the
-questions of `--ask` for words that are missing in `connection add`. With
+`nmcli connection migrate [--plugin PLUGIN] [NAME ...]` asks the service to
+change where the named profiles are stored. The default is `keyfile`. With
+no names it selects all saved profiles. An unknown name stops the entire
+request before any change. The built-in service supports only `keyfile`.
+
+`nmcli device checkpoint [--timeout SECONDS] [DEVICE ...] -- COMMAND ...`
+asks the service for a checkpoint before starting the program. The default
+is all devices and 15 seconds. The command receives its arguments directly.
+After it ends, type exactly `Yes` to keep the changes, even if it returned
+an error. Leaving the question unanswered lets the service restore the
+previous settings when the timer expires. A timeout of zero disables that
+timer.
+
+Work still to come includes `monitor`, `agent`, `connection edit`, `import`,
+`export`, `connection monitor`, `device monitor` and the questions for
+missing arguments to `connection add`. With
 `--offline`, `--ask` is refused.
 
 | Exit status | Meaning |
@@ -141,7 +154,7 @@ protection, password, hidden setting, terminal and locale. They check the
 complete output against byte counts and SHA-256 hashes. With a real nmcli
 they also compare the bytes directly.
 
-`tests/nmcli/change.sh` gives 139 command lines that change something to a
+`tests/nmcli/change.sh` gives 156 command lines that change something to a
 service that does what it is told (`react.c`). It compares the output, the exit
 status and every call that the service got. `change.own` has what differs on
 purpose. `tests/run.sh` builds `out/bash-nmcli` for these tests. The two

@@ -333,8 +333,19 @@ react (struct no_tree *t, struct no_obj *o, const struct no_member *m, struct nb
         return a;
     }
     if (!strcmp (name, "Update2")) {
-        if (is (o, "refused") || !(c = nv_get (in, 1, &kind, err, sizeof err)) || nm_conn_check (c, err, sizeof err)) { nb_free (a); REFUSE; }
-        o->of = c;
+        struct nb_in peek = *in;
+        size_t end = nb_get_array (&peek, '{');
+        if (is (o, "refused")) { nb_free (a); REFUSE; }
+        if (peek.at == end && !peek.bad) {
+            uint32_t flags = nb_get_u32 (&peek);
+            end = nb_get_array (&peek, '{');
+            if (flags || peek.at >= end || strcmp (nb_get_text (&peek), "plugin") ||
+                strcmp (nb_get_sig (&peek), "s") || strcmp (nb_get_text (&peek), "keyfile") ||
+                peek.bad || peek.at != end) { nb_free (a); REFUSE; }
+        } else {
+            if (!(c = nv_get (in, 1, &kind, err, sizeof err)) || nm_conn_check (c, err, sizeof err)) { nb_free (a); REFUSE; }
+            o->of = c;
+        }
         no_send_all (t, no_signal (o, FACE ".Settings.Connection", "Updated", ""));
         nb_set (&a->sig, "a{sv}");
         nb_end (&a->body, nb_array (&a->body, '{'));
@@ -393,6 +404,34 @@ react (struct no_tree *t, struct no_obj *o, const struct no_member *m, struct nb
         return a;
     }
     if (!strcmp (name, "Reapply")) { if (!strcmp (no_get_text (o, "Interface"), "stuck")) { nb_free (a); REFUSE; } return a; }
+    /* Keep one checkpoint. Timeout 99 selects a refusal for the client test. */
+    if (!strcmp (name, "CheckpointCreate")) {
+        char *list[32];
+        size_t n = 0, end = nb_get_array (in, 'o');
+        while (!in->bad && in->at < end && n < 32) list[n++] = (char *) nb_get_text (in);
+        if (in->bad || in->at != end) { nb_free (a); REFUSE; }
+        unsigned seconds = nb_get_u32 (in), flags = nb_get_u32 (in);
+        if (in->bad || !n || seconds == 99 || flags || no_find (t, NM "/Checkpoint/1")) { nb_free (a); REFUSE; }
+        d = no_add (t, NM "/Checkpoint/1", ".Checkpoint", NULL);
+        no_paths (d, "Devices", list, n);
+        no_number (d, "Created", now ());
+        no_number (d, "RollbackTimeout", seconds);
+        no_announce (t);
+        no_paths (o, "Checkpoints", (char *[]) {d->path}, 1);
+        nb_set (&a->sig, "o");
+        nb_text (&a->body, d->path);
+        return a;
+    }
+    if (!strcmp (name, "CheckpointDestroy") || !strcmp (name, "CheckpointRollback")) {
+        if (!(d = no_find (t, nb_get_text (in))) || strcmp (d->path, NM "/Checkpoint/1")) { nb_free (a); REFUSE; }
+        no_remove (t, d);
+        no_paths (o, "Checkpoints", NULL, 0);
+        if (!strcmp (name, "CheckpointRollback")) {
+            nb_set (&a->sig, "a{su}");
+            nb_end (&a->body, nb_array (&a->body, '{'));
+        }
+        return a;
+    }
     if (!strcmp (name, "RequestScan")) { no_number (o, "LastScan", now ()); return a; }
     if (!strcmp (name, "Enable")) {
         unsigned on = nb_get_u32 (in);

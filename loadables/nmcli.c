@@ -6,6 +6,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +51,41 @@ nc_error (const char *format, ...)
     fflush (stdout);
     builtin_error ("%s", text ? text : "out of memory");
     free (text);
+}
+
+/* Run the exact argument vector following the checkpoint separator.
+   Block SIGCHLD until we have reaped this child. The shell owns any
+   other children and may have its own handler for that signal. */
+int
+nc_child (char **argv)
+{
+    posix_spawnattr_t attr;
+    sigset_t blocked, saved, defaults;
+    pid_t child;
+    int status, err;
+
+    maybe_make_export_env ();
+    fflush (stdout);
+    sigemptyset (&blocked);
+    sigaddset (&blocked, SIGCHLD);
+    if (sigprocmask (SIG_BLOCK, &blocked, &saved) < 0) return errno;
+    err = posix_spawnattr_init (&attr);
+    if (!err) {
+        sigemptyset (&defaults);
+        sigaddset (&defaults, SIGINT); sigaddset (&defaults, SIGQUIT);
+        err = posix_spawnattr_setsigmask (&attr, &saved);
+        if (!err) err = posix_spawnattr_setsigdefault (&attr, &defaults);
+        if (!err) err = posix_spawnattr_setflags (&attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+        if (!err) err = posix_spawnp (&child, *argv, NULL, &attr, argv, export_env);
+        posix_spawnattr_destroy (&attr);
+    }
+    if (!err) {
+        /* The user decides whether to commit even when the command failed. */
+        while (waitpid (child, &status, 0) < 0)
+            if (errno != EINTR) { err = errno; break; }
+    }
+    sigprocmask (SIG_SETMASK, &saved, NULL);
+    return err;
 }
 
 int nc_interrupted (void) { return interrupt_state != 0; }
@@ -246,6 +284,7 @@ nc_command (struct nc *n, const char *what, char **word)
     if (!strcmp (command, "reapply")) return ne_device_reapply (n, word);
     if (!strcmp (command, "modify")) return ne_device_modify (n, word);
     if (!strcmp (command, "set")) return ne_device_set (n, word);
+    if (!strcmp (command, "checkpoint")) return ne_checkpoint (n, word);
     if (strcmp (command, "wifi")) return nc_not_yet (what, command);
     which = *word ? nc_which (*word, nc_wifi) : 0;
     if (which < 0) { builtin_error ("device wifi: '%s' is no command", *word); return NC_USAGE; }
@@ -302,6 +341,7 @@ nc_connection_command (struct nc_state *n, char **word)
     if (!strcmp (name, "up")) return ne_up (&n->nc, word);
     if (!strcmp (name, "down")) return ne_down (&n->nc, word);
     if (!strcmp (name, "delete")) return ne_delete (&n->nc, word);
+    if (!strcmp (name, "migrate")) return ne_migrate (&n->nc, word);
     if (!strcmp (name, "add")) return ne_add (&n->nc, word);
     if (!strcmp (name, "modify")) return ne_modify (&n->nc, word, temporary);
     if (!strcmp (name, "clone")) { temporary = nc_temporary (&word); return ne_clone (&n->nc, word, temporary); }
@@ -368,11 +408,13 @@ char *nmcli_doc[] = {
     "    nmcli connection modify [--temporary] NAME [WORD VALUE |",
     "                            remove SETTING ...]",
     "    nmcli connection clone [--temporary] NAME NEW",
+    "    nmcli connection migrate [--plugin PLUGIN] [NAME ...]",
     "    nmcli connection delete NAME ... | reload | load FILE ...",
     "    nmcli device [status | show [NAME] | lldp [list [ifname NAME]]]",
     "    nmcli device connect | reapply NAME",
     "    nmcli device disconnect | delete NAME ...",
     "    nmcli device modify NAME [WORD VALUE | remove SETTING ...]",
+    "    nmcli device checkpoint [--timeout SECONDS] [NAME ...] -- COMMAND ...",
     "    nmcli device set NAME [autoconnect yes|no] [managed yes|no]",
     "    nmcli device wifi [list [ifname NAME] [bssid ADDRESS]",
     "                      [--rescan auto|yes|no] | show-password [ifname NAME]]",
@@ -407,8 +449,11 @@ char *nmcli_doc[] = {
     "-SETTING.PROPERTY takes from it. Settings, properties, types and commands can",
     "be shortened to a beginning.",
     "",
-    "monitor, agent and connection edit, import, export and migrate are not here",
-    "yet.",
+    "A checkpoint covers all devices by default. It lasts 15 seconds unless",
+    "you change the timeout. Type Yes to keep the changes after COMMAND.",
+    "Migration uses keyfile by default and selects all profiles without NAME.",
+    "",
+    "monitor, agent and connection edit, import and export are not here yet.",
     "",
     "Exit status: 0, 1 when something failed, 2 for a wrong command line, 3 when it",
     "took too long, 4 when a connection did not come up or standard input is no",

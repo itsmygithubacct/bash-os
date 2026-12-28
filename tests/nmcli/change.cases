@@ -3,6 +3,26 @@
 # what they print, their exit status and what the made-up service was told.
 A=-aaaa-4111-8111-111111111111
 
+# Connection storage. Missing selectors must prevent the whole request.
+x connection migrate id cable
+x connection migrate --plugin keyfile home path 2 cable
+x con mig twin
+x connection migrate --plugin unknown cable
+x connection migrate cable missing
+x connection migrate uuid "00000001$A"
+x connection migrate path
+x connection migrate --plugin
+
+# A change is committed only after the exact confirmation.
+X Yes device checkpoint eth0 -- /bin/true
+X Yes device checkpoint --timeout 30 eth1 eth0 -- /bin/false
+X $'yes\nYes' device checkpoint -t 20 eth0 -- /usr/bin/printf '[%s]' 'one two; $three'
+X Yes device checkpoint -- /bin/true
+X Yes device checkpoint -t 99 eth0 -- /usr/bin/printf ignored
+X Yes device checkpoint absent -- /usr/bin/printf ignored
+x device checkpoint eth0
+x device checkpoint --timeout invalid eth0 -- /bin/true
+
 # Bringing connections up and down
 x -w 0 connection up cable; settle
 x connection up cable
@@ -151,3 +171,6 @@ x networking off
 x networking off
 x networking on
 x networking maybe
+
+# EOF leaves the checkpoint for the service to roll back.
+X no device checkpoint eth0 -- /bin/true

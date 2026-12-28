@@ -558,6 +558,80 @@ ne_delete (struct nc *n, char **word)
     return ne_settle (&x, rc);
 }
 
+/* Update2 with no settings keeps the profile intact. Resolve every
+   selector before sending anything, including all profiles of one name. */
+int
+ne_migrate (struct nc *n, char **word)
+{
+    struct ne x;
+    const char *plugin = "keyfile", *kind, *name;
+    struct nm_buf missing = { 0 };
+    int rc = 0, more;
+
+    while (*word && !strncmp (*word, "--p", 3) && nc_is (*word, "--plugin")) {
+        if (!word[1]) return 0;
+        plugin = word[1]; word += 2;
+    }
+    ne_begin (&x, n);
+    if (!*word) {
+        struct nk_obj *settings = nk_find (n->k, NE_SETTINGS);
+        const char *path;
+        for (size_t i = 0; settings && (path = nk_item (settings, "Settings", "Connections", i)); i++) {
+            struct nk_obj *c = nk_find (n->k, path);
+            if (c && !c->gone) ne_item (&x, c->path, ne_text (n, c, "id"), ne_text (n, c, "uuid"));
+        }
+    } else {
+        size_t limit = n->k->n;
+        struct nk_obj **found = calloc (limit + 1, sizeof *found);
+        if (!found) abort ();
+        while ((more = ne_next (&word, "id,uuid,path,filename", &kind, &name)) > 0) {
+            size_t count = nl_find (n, kind, name, found, limit);
+            for (size_t i = 0; i < count; i++) {
+                struct nk_obj *c = found[i];
+                ne_item (&x, c->path, ne_text (n, c, "id"), ne_text (n, c, "uuid"));
+            }
+            if (!count) {
+                nc_error ("there is no connection '%s'", name);
+                if (missing.n) nm_buf_puts (&missing, ", ");
+                if (kind) nm_buf_printf (&missing, "%s ", kind);
+                nm_buf_printf (&missing, "'%s'", name);
+            }
+        }
+        free (found);
+        if (more < 0) rc = NC_USAGE;
+        else if (missing.n) { nc_error ("cannot migrate unknown connections: %s", missing.s); rc = NC_NOT_FOUND; }
+        free (missing.s);
+        if (rc) goto done;
+    }
+    int64_t until = ne_now () + (int64_t) (n->wait < 0 ? NE_SHORT : n->wait) * 1000;
+    for (size_t i = 0; i < x.items; i++) {
+        struct ne_item *c = x.item + i;
+        struct nb_out body = { 0 };
+        size_t mark;
+        int64_t left = until - ne_now ();
+        if (nc_interrupted ()) { rc = NC_FAILED; break; }
+        if (n->wait && left <= 0) { rc = NC_LATE; break; }
+        nb_end (&body, nb_array (&body, '{'));
+        nb_u32 (&body, 0);
+        mark = nb_array (&body, '{');
+        nb_text (&body, "plugin"); nb_sig (&body, "s"); nb_text (&body, plugin);
+        nb_end (&body, mark);
+        if (!n->wait) {
+            nk_send (n->k, c->path, "Settings.Connection.Update2", "a{sa{sv}}ua{sv}", &body);
+            rc = NC_LATE;
+        } else if (nk_do (n->k, c->path, "Settings.Connection.Update2", "a{sa{sv}}ua{sv}", &body, left > INT_MAX ? INT_MAX : (int) left)) {
+            nc_error ("connection migration failed: %s", n->k->error);
+            if (ne_now () >= until) { rc = NC_LATE; break; }
+            rc = NC_FAILED;
+        } else printf ("Connection '%s' (%s) successfully migrated.\n", c->id, c->uuid);
+    }
+    if (rc == NC_LATE) nc_error ("timeout expired (%ld seconds)", n->wait < 0 ? NE_SHORT : n->wait);
+    else if (rc) nc_error ("not all connections migrated");
+done:
+    ne_free (&x);
+    return rc;
+}
+
 /* --- saved connections -------------------------------------------------------------------- */
 
 /* The one connection of `modify` and `clone`, or NULL after a message and *RC. */
@@ -869,6 +943,93 @@ ne_devices (struct ne *x, char **word, int *rc)
         if (!d) { nc_error ("there is no device '%s'", *word); *rc = NC_NOT_FOUND; }
         else if (!ne_item (x, d->path, *word, NULL)) nc_error ("'%s' is there twice", *word);
     }
+}
+
+/* A checkpoint belongs to the service. It rolls back on its own timer
+   when the command or this client disappears. Never accept an empty path
+   or "/" here. Destroying "/" would remove every checkpoint. */
+int
+ne_checkpoint (struct nc *n, char **word)
+{
+    struct ne x;
+    struct nb_out body = { 0 };
+    struct nb_msg *reply;
+    const char *path;
+    char **sep;
+    uint32_t seconds = 15;
+    int rc = 0;
+
+    while (*word && (!strcmp (*word, "-t") || (!strncmp (*word, "--t", 3) && nc_is (*word, "--timeout")))) {
+        char *end;
+        if (!word[1]) { nc_error ("%s needs a value", *word); return NC_USAGE; }
+        errno = 0;
+        unsigned long v = strtoul (word[1], &end, 10);
+        if (errno || end == word[1] || *end || *word[1] == '-' || v > UINT32_MAX) {
+            nc_error ("'%s' is not a valid timeout", word[1]); return NC_USAGE;
+        }
+        seconds = v;
+        word += 2;
+    }
+    for (sep = word; *sep && strcmp (*sep, "--"); sep++) ;
+    if (!*sep || !sep[1]) { nc_error ("expected a command after '--'"); return NC_USAGE; }
+    ne_begin (&x, n);
+    char *owner = ne_dup (n->k->owner);
+    if (word == sep) {
+        struct nk_obj *manager = nk_find (n->k, NK_ROOT);
+        for (size_t i = 0; manager && (path = nk_item (manager, "", "Devices", i)); i++)
+            ne_item (&x, path, NULL, NULL);
+    } else {
+        char *end = *sep;
+        *sep = NULL;
+        ne_devices (&x, word, &rc);
+        *sep = end;
+        if (!x.items) { rc = NC_USAGE; goto done; }
+    }
+    size_t mark = nb_array (&body, 'o');
+    for (size_t i = 0; i < x.items; i++) nb_text (&body, x.item[i].path);
+    nb_end (&body, mark);
+    nb_u32 (&body, seconds); nb_u32 (&body, 0);
+    reply = nk_call (n->k, NK_ROOT, "CheckpointCreate", "aouu", &body, NE_PATIENCE);
+    if (!reply) { nc_error ("could not create a checkpoint: %s", n->k->error); rc = NC_FAILED; goto done; }
+    struct nb_in in = nb_read (reply);
+    path = nb_get_text (&in);
+    if (in.bad || !reply->sig || strcmp (reply->sig, "o") || strncmp (path, NK_ROOT "/Checkpoint/", sizeof NK_ROOT "/Checkpoint/" - 1)) {
+        nc_error ("the service did not give a checkpoint path");
+        rc = NC_FAILED;
+        goto free_reply;
+    }
+    nk_handle (n->k);
+    if (!n->k->owner || strcmp (n->k->owner, owner) || !nk_find (n->k, path)) {
+        nc_error ("the checkpoint is gone");
+        rc = NC_FAILED;
+        goto free_reply;
+    }
+    int err = nc_child (sep + 1);
+    if (err) { nc_error ("could not run '%s': %s", sep[1], strerror (err)); rc = NC_FAILED; goto free_reply; }
+    x.checkpoint = path;
+    x.checkpoint_owner = owner;
+    for (;;) {
+        nk_handle (n->k);
+        if (nc_interrupted () || !n->k->owner || strcmp (n->k->owner, owner) || !nk_find (n->k, path)) { rc = NC_FAILED; break; }
+        char *answer = ni_line (&x, "Type \"Yes\" to commit the changes: ", NULL, 1);
+        if (!answer) { rc = NC_FAILED; break; }
+        int yes = !strcmp (answer, "Yes");
+        free (answer);
+        if (!yes) continue;
+        fputs ("\b\b\b", stdout);
+        nb_text (&body, path);
+        if (nk_do (n->k, NK_ROOT, "CheckpointDestroy", "o", &body, NE_PATIENCE)) {
+            nc_error ("could not commit the changes: %s", n->k->error);
+            rc = NC_FAILED;
+        }
+        break;
+    }
+free_reply:
+    nb_free (reply);
+done:
+    free (owner);
+    ne_free (&x);
+    return rc;
 }
 
 static int

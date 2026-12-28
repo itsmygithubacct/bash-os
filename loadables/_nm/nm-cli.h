@@ -44,6 +44,9 @@ void nq_wifi (const char *security, const char *ssid, const char *password, int 
 int ne_up (struct nc *, char **word);
 int ne_down (struct nc *, char **word);
 int ne_delete (struct nc *, char **word);
+int ne_migrate (struct nc *, char **word);
+int ne_checkpoint (struct nc *, char **word);
+int nc_child (char **argv);                            /* run a command and return errno, or 0 */
 int ne_add (struct nc *, char **word);
 int ne_modify (struct nc *, char **word, int temporary);
 int ne_clone (struct nc *, char **word, int temporary);
@@ -77,6 +80,7 @@ struct ne {
     int cancelled, stopped;                                /* it does not any more; nobody will give one */
     struct ne_item *item; size_t items;                    /* what is to end, for down, delete and disconnect */
     int (*ends) (struct ne *, struct ne_item *);
+    const char *checkpoint, *checkpoint_owner;             /* valid while waiting for confirmation */
     const char *after;                                     /* one more line when it has worked */
 };
 void ne_begin (struct ne *, struct nc *);

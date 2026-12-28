@@ -88,6 +88,21 @@ b call $N "$(device du1)" $N.Device Disconnect >/dev/null; until_ 10 state du1
 is 'and gone when not needed any more' "$(ip link show dev du1 2>&1)" 'Device "du1" does not exist.'
 ip link del du0; sleep .5; until_ 100 state du0
 is 'one that somebody deleted is made again' "$(ip -o -4 addr show dev du0 | grep -o '10.1.0.2/24')" 10.1.0.2/24
+if [[ -x out/bash-nmcli ]]; then
+  client() { DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/bus timeout 12 out/bash-nmcli --noprofile --norc -c 'builtin nmcli "$@"' nmcli "$@"; }
+  client connection migrate --plugin keyfile dummy >/dev/null
+  is 'migrate a profile with the client' "$? $(state du0)" '0 100'
+  client connection migrate --plugin missing dummy >/dev/null 2>&1
+  is 'an unknown storage plugin leaves it in place' "$? $(state du0)" '1 100'
+  client device checkpoint du0 -- /bin/true <<< Yes >/dev/null
+  is 'commit a checkpoint' "$? $(get $P $N Checkpoints)" '0 0'
+  client device checkpoint -t 1 du0 -- /bin/sleep 2 <<< Yes >/dev/null 2>&1
+  is 'the command outlived its checkpoint' "$? $(get $P $N Checkpoints)" '1 0'
+  client device checkpoint -t 1 du0 -- /bin/true </dev/null >/dev/null
+  is 'EOF does not commit' "$?" 1
+  until_ 0 get "$P" "$N" Checkpoints
+  is 'the service removes it after the timeout' "$(get $P $N Checkpoints)" 0
+fi
 point() { b call $N $P $N "$@" | cut -d'"' -f2; }
 K=$(point CheckpointCreate aouu 0 0 2)
 b call $N $P $N CheckpointCreate aouu 0 0 0 | grep -q 'already' ; is 'a second checkpoint for the same devices' $? 0
