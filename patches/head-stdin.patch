@@ -1,15 +1,10 @@
 --- a/head.c
 +++ b/head.c
-@@ -34,133 +34,441 @@
- 
- #include <stdio.h>
+@@ -36,2 +36,3 @@
  #include <errno.h>
 +#include <stdint.h>
  #include "chartypes.h"
- 
- #include "../builtins.h"
- #include "../shell.h"
- #include "bashgetopt.h"
+@@ -42,108 +43,417 @@
  #include "common.h"
 +#include "gnu-longopt.h"
 +#include "sized-number.h"
@@ -507,7 +502,7 @@
 +  return result;
  }
  
- char *head_doc[] = {
+@@ -151,16 +461,14 @@
 -	"Display lines from beginning of file.",
 -	"",
 -	"Copy the first N lines from the input files to the standard output.",
