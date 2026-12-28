@@ -37,6 +37,17 @@ ie_mp (struct nlmsghdr *h)
     puts ("");
 }
 
+/* The IOAM6 family predates the multicast group in the Linux headers.
+   The running kernel decides whether the group is available. */
+#ifndef IOAM6_GENL_EV_GRP_NAME
+#define IOAM6_GENL_EV_GRP_NAME "ioam6_events"
+enum {
+    IOAM6_EVENT_ATTR_TRACE_NAMESPACE = 1, IOAM6_EVENT_ATTR_TRACE_NODELEN = 2,
+    IOAM6_EVENT_ATTR_TRACE_TYPE = 3, IOAM6_EVENT_ATTR_TRACE_DATA = 4,
+    IOAM6_EVENT_ATTR_MAX = IOAM6_EVENT_ATTR_TRACE_DATA
+};
+#endif
+
 static void
 ie_ioam (struct nlmsghdr *h)
 {
@@ -51,7 +62,7 @@ ie_ioam (struct nlmsghdr *h)
 static void
 ie_xfrm (struct nlmsghdr *h, int hide)
 {
-    ip_attrs t[XFRMA_MAX+1];
+    ip_attrs t[IZ_ATTR_MAX+1];
     void *data;
     int del = h->nlmsg_type == XFRM_MSG_DELSA || h->nlmsg_type == XFRM_MSG_DELPOLICY;
     int policy = h->nlmsg_type == XFRM_MSG_NEWPOLICY || h->nlmsg_type == XFRM_MSG_UPDPOLICY || h->nlmsg_type == XFRM_MSG_DELPOLICY;
@@ -62,13 +73,13 @@ ie_xfrm (struct nlmsghdr *h, int hide)
     }
     if (!policy && h->nlmsg_type != XFRM_MSG_NEWSA && h->nlmsg_type != XFRM_MSG_UPDSA && !del) return;
     if (del) {
-        if (!ip_message_attrs (h, policy ? sizeof (struct xfrm_userpolicy_id) : sizeof (struct xfrm_usersa_id), t, XFRMA_MAX)) return;
+        if (!ip_message_attrs (h, policy ? sizeof (struct xfrm_userpolicy_id) : sizeof (struct xfrm_usersa_id), t, IZ_ATTR_MAX)) return;
         ip_attrs obj = t[policy ? XFRMA_POLICY : XFRMA_SA];
         if (ip_size (obj) < len) return;
         data = ip_alloc (len);
         memcpy (data, RTA_DATA (obj), len);
     } else {
-        data = ip_message_attrs (h, len, t, XFRMA_MAX);
+        data = ip_message_attrs (h, len, t, IZ_ATTR_MAX);
         if (!data) return;
     }
     ip_time ();

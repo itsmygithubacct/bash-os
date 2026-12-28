@@ -101,8 +101,11 @@ it_seconds (const char *key, unsigned long long n, unsigned scale)
 static void
 it_tcp_entry (ip_attrs *t, int af, ip_attrs dst, ip_attrs src)
 {
-    ip_attrs m[TCP_METRICS_A_METRICS_MAX + 1];
-    ip_nested (m, TCP_METRICS_A_METRICS_MAX, t[TCP_METRICS_ATTR_VALS]);
+    /* Netlink numbers the seven metrics used below from one. Older headers
+       give only the zero-based TCP_METRIC indices. */
+    enum { last_metric = 7 };
+    ip_attrs m[last_metric + 1];
+    ip_nested (m, last_metric, t[TCP_METRICS_ATTR_VALS]);
     ip_open (NULL, '{');
     ip_put_in (ip_family_color (af), "dst", "%s", ip_address_of (af, dst));
     it_seconds ("age", ip_value (t[TCP_METRICS_ATTR_AGE]), 1000);

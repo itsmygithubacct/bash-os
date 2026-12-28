@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include <linux/xfrm.h>
 
+/* The netlink attribute XFRMA_SA_DIR is 33. When building with older
+   headers, leave room for it in dumps and notifications alike. */
+enum { IZ_SA_DIR = 33, IZ_ATTR_MAX = XFRMA_MAX < IZ_SA_DIR ? IZ_SA_DIR : XFRMA_MAX };
+
 static const char *const iz_encaps[] = {"espinudp-nonike", "espinudp", NULL};
 
 static const char iz_usage[] =
@@ -212,8 +216,8 @@ iz_interface (ip_attrs *t)
         printf ("\tif_id 0x%llx", ip_value (t[XFRMA_IF_ID]));
         ip_line ();
     }
-    if (t[XFRMA_SA_DIR]) {
-        printf ("\tdir %s", ip_value (t[XFRMA_SA_DIR]) == 1 ? "in" : "out");
+    if (t[IZ_SA_DIR]) {
+        printf ("\tdir %s", ip_value (t[IZ_SA_DIR]) == 1 ? "in" : "out");
         ip_line ();
     }
 }
@@ -448,7 +452,7 @@ iz_xfrm (void)
                 ip_add_u32 (&r, XFRMA_SET_MARK_MASK, mark.m);
             }
         } else if (ip_same (w, "dir") && !policy && !list)
-            ip_add_u8 (&r, XFRMA_SA_DIR, 1+iz_choice ((const char *const[]){"in","out",NULL}, "DIR value is invalid"));
+            ip_add_u8 (&r, IZ_SA_DIR, 1+iz_choice ((const char *const[]){"in","out",NULL}, "DIR value is invalid"));
         else if (ip_same (w, "dir") && policy) dir = iz_choice (iz_dirs, "DIR value is invalid");
         else if (ip_same (w, "index") && policy) pol.index = ip_u32 ("INDEX value is invalid", 0);
         else if (ip_same (w, "priority") && policy) pol.priority = ip_u32 ("PRIORITY value is invalid", 0), priority = 1;
@@ -601,8 +605,8 @@ iz_xfrm (void)
     int json = ip.json;
     ip.json = 0;
     for (struct ip_message *m = a.first; m; m = m->next) {
-        ip_attrs t[XFRMA_MAX+1];
-        void *data = ip_message_attrs (&m->h, len, t, XFRMA_MAX);
+        ip_attrs t[IZ_ATTR_MAX+1];
+        void *data = ip_message_attrs (&m->h, len, t, IZ_ATTR_MAX);
         if (!data) continue;
         struct xfrm_userpolicy_info *p = data;
         struct xfrm_usersa_info *s = data;
