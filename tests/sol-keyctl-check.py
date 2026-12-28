@@ -47,6 +47,9 @@ def real_check(binary, directory, preload=None, module=None):
     script = load + f'''
 PATH=
 [[ $(type -t keyctl) == builtin ]] || exit 91
+keyctl id @s >{d}/initial || exit 106
+read -r initial <{d}/initial || exit 106
+[[ $initial =~ ^[1-9][0-9]*$ ]] || exit 106
 keyctl new_session >{d}/ring 2>{d}/session-error
 s=$?
 if ((s)); then
@@ -54,7 +57,7 @@ if ((s)); then
     exit 77
 fi
 read -r ring <{d}/ring
-[[ $ring =~ ^[1-9][0-9]*$ ]] || exit 92
+[[ $ring =~ ^[1-9][0-9]*$ && $ring != "$initial" ]] || exit 92
 [[ $(keyctl id @s) == "$ring" ]] || exit 105
 # Only this newly created anonymous ring is ever cleaned up. No @s cleanup
 # runs on a failed join, and no parent shell runs a mutating command.
@@ -79,15 +82,23 @@ done
 keyctl search "$ring" user binary >{d}/cleared-output 2>{d}/cleared-error && exit 104
 printf 'KERNEL_PASS cycles=20\n'
 '''
-    r = invoke(binary, script, preload)
-    diagnostic = (directory / 'session-error').read_text()
-    if r.returncode == 77:
+    # A runner may inherit a session owned by a different uid. Linux will
+    # not replace that ring in the parent. Start the test shell in its own
+    # anonymous session, then require new_session to replace that one.
+    launch = load + 'PATH=\n[[ $(type -t keyctl) == builtin ]] || exit 91\n'
+    launch += shlex.join(['keyctl', 'session', '-', str(binary),
+                          '--noprofile', '--norc', '-c', script])
+    r = invoke(binary, launch, preload)
+    if r.returncode == 77 or r.stderr.startswith(b'keyctl_join_session_keyring:'):
+        diagnostic = ((directory / 'session-error').read_text() if r.returncode == 77
+                      else r.stderr.decode())
         if not any(os.strerror(e) in diagnostic for e in
                    (errno.EPERM, errno.EACCES, errno.ENOSYS)):
             raise AssertionError(('unexpected kernel block', diagnostic, r))
         return dict(status='blocked', exit_code=77, stdout=r.stdout.decode(),
-                    diagnostic=diagnostic, scope='anonymous join denied; no later kernel operations attempted')
-    assert r.returncode == 0 and r.stdout == b'KERNEL_PASS cycles=20\n' and not r.stderr, r
+                    diagnostic=diagnostic, scope='anonymous session setup denied; no payload operations attempted')
+    assert r.returncode == 0 and r.stdout == b'KERNEL_PASS cycles=20\n', r
+    assert r.stderr == b'Joined session keyring: ' + (directory / 'initial').read_bytes(), r
     for i in range(20):
         assert (directory / f'kernel-output-{i}').read_bytes() == (directory / 'payload').read_bytes()
     for name in ('revoked-output', 'missing-output', 'cleared-output'):
