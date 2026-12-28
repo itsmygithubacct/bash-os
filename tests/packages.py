@@ -33,12 +33,13 @@ arch = platform.machine()
 # A plain command, one defined in a sibling's source, one with helpers, one
 # that needs glibc's static atexit, one registered only through the builtin
 # table, one that needs libm, one that hung when its regexec lacked a symbol
-# version, a pair that require each other, and the replacement loadables.
+# version, a pair that require each other, the replacement loadables, and one
+# whose shared code (dpkg-db.h) is an object of its own in the shell.
 NAMES = ['seq', 'grep', 'col', 'cksum', 'crypto', 'head', 'mkdir', 'wc', 'awk', 'sudo', 'doas',
          'chmod', 'mktemp', 'bashclear', 'clear', 'base64', 'sha256sum', 'gzip', 'pax', 'tar',
          'asort', 'basename', 'dirname', 'fdflags', 'finfo', 'fltexpr', 'id', 'logname', 'mkfifo',
          'pathchk', 'printenv', 'realpath', 'setpgid', 'sleep', 'strftime', 'strptime', 'tee',
-         'tty', 'uname', 'unlink', 'whoami']
+         'tty', 'uname', 'unlink', 'whoami', 'dpkg-query']
 CASES = {
     'asort': 'v=(pear apple); asort v && printf "%s\\n" "${v[*]}"',
     'basename': 'basename /usr/bin/example.txt .txt',
@@ -71,6 +72,9 @@ CASES = {
             '  tar -xOf "$1/archive.tar" data || exit 1; '
             'done'),
 
+    'dpkg-query': ("printf '%s\\n' 'Package: a' 'Status: install ok installed' 'Version: 1:2-3' "
+                   "'Architecture: all' 'Maintainer: t' 'Description: d' >\"$1/status\"; "
+                   'dpkg-query --admindir="$1" -W -f "\\${Package} \\${Version} \\${db:Status-Abbrev}" a'),
     'bashclear': 'bashclear -T xterm',
     'clear': 'clear -x -T linux',
     'seq': 'seq -s, 5',

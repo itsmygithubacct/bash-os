@@ -1670,7 +1670,6 @@ dpkg_deb_builtin (WORD_LIST *list)
     struct sigaction now;
 
     memset (&dd, 0, sizeof dd);
-    dp_at_end = NULL;
     dd.pipe_ignored = !sigaction (SIGPIPE, NULL, &now) && now.sa_handler == SIG_IGN;
     return bos_run_apart (list, dd_main);
 }

@@ -418,8 +418,8 @@ ds_main (int argc, char **argv)
     ds_quiet = ds_update = NULL;
     memset (ds_force, 0, sizeof ds_force);
     ds_force[DS_SECURITY_MAC] = 1;
-    dp_hint = "Use --help for help about overriding file stat information.";
     dp_begin ("dpkg-statoverride", ds_pipe_ignored);
+    dp_hint = "Use --help for help about overriding file stat information.";
     dp_folders_begin ();
     if (force && *force)
         ds_set_force (savestring (force), 1, 0);

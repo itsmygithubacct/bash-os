@@ -214,8 +214,8 @@ dt_main (int argc, char **argv)
 {
     dt_package = dt_no_act = NULL;
     dt_await = 1;
-    dp_hint = "Type dpkg-trigger --help for help about this utility.";
     dp_begin ("dpkg-trigger", dt_pipe_ignored);
+    dp_hint = "Type dpkg-trigger --help for help about this utility.";
     dp_folders_begin ();
     int at = dp_options (argc, argv, dt_options);
     dp_folders_end ();

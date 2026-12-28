@@ -59,8 +59,8 @@ dr_main (int argc, char **argv)
     int at = 1, end = '\n';
 
     root = savestring (root ? root : "");
-    dp_hint = "Use --help for help about this utility.";
     dp_begin ("dpkg-realpath", dr_pipe_ignored);
+    dp_hint = "Use --help for help about this utility.";
     for (; at < argc && argv[at][0] == '-' && argv[at][1]; at++) {
         const char *word = argv[at], *name = word + 2, *value = strchr (word, '=');
         if (!strcmp (word, "--")) {

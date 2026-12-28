@@ -461,8 +461,8 @@ dv_main (int argc, char **argv)
     dv_to = dv_test = dv_quiet = NULL;
     dv_local = 0;
     dv_rename = -1;
-    dp_hint = "Use --help for help about diverting files.";
     dp_begin ("dpkg-divert", dv_pipe_ignored);
+    dp_hint = "Use --help for help about diverting files.";
     dp_folders_begin ();
     int at = dp_options (argc, argv, dv_options);
     dp_folders_end ();

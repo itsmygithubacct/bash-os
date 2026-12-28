@@ -1241,9 +1241,9 @@ du_read_configs (void)
 static void
 du_main (int argc, char **argv)
 {
+    dp_begin ("dpkg", du.pipe_ignored);
     dp_hint = "Use dpkg --help for help, --force-help for what can be forced, and\n"
         "dpkg-deb --help for the actions on package archives.";
-    dp_begin ("dpkg", du.pipe_ignored);
     dp_in_order = 1;
     umask (022);
     dp_folders_begin ();
@@ -1271,7 +1271,6 @@ dpkg_builtin (WORD_LIST *list)
 
     memset (&du, 0, sizeof du);
     dp_action = NULL;
-    dp_at_end = NULL;
     for (int i = 0; i < FO_COUNT; i++)
         dk_forces[i].on = dk_forces[i].usual;
     du.pipe_ignored = !sigaction (SIGPIPE, NULL, &now) && now.sa_handler == SIG_IGN;

@@ -351,6 +351,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - The regular expressions of `grep`, `sed` and `awk`, the dates of `date`,
   `find`, `touch` and others, and the replacements of `iconv` and `gettext` are
   compiled once. The shell is 315 KB smaller.
+- The 15 commands that use the package database share one copy of its code.
+  The full shell is 156 KiB smaller on x86-64. A custom build with just one
+  of these commands can grow by 40 KiB.
 - `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
 - `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
   and maximum of `vec`, and the searches of `pkg` are written once each.

@@ -28,6 +28,7 @@
 #include <linux/fs.h>
 #include "closed-stdout.h"
 #include "exported-env.h"
+#include "runtime.h"
 
 #if defined (__x86_64__) && !defined (__ILP32__)
 #  define DP_NATIVE "amd64"
@@ -51,13 +52,167 @@
 #  define DP_NATIVE "unknown"
 #endif
 
-static int dp_warnings;                 /* how many there were */
-static const char *dp_program = "dpkg", *dp_hint = "Use --help for help about querying packages.";
+/* What a program of dpkg keeps while it runs: dp_begin sets it back. */
+BOS_STATE const char *dp_program, *dp_hint;
+BOS_STATE int dp_warnings;              /* how many there were */
+BOS_STATE int dp_in_order;              /* standard output comes before the messages that follow it */
+BOS_STATE void (*dp_at_end) (void);     /* what is left to do before the program ends, or NULL */
+/* Who takes the text of an error instead, or NULL. It does not return when it
+   has a place to go on from. */
+BOS_STATE void (*dp_catch) (const char *text);
 
-/* What is left to do before the program ends, or NULL. */
-static void (*dp_at_end) (void);
+struct dp_version { unsigned long epoch; const char *version, *revision; };
 
-static void __attribute__ ((noreturn))
+enum { DP_UNKNOWN, DP_INSTALL, DP_HOLD, DP_DEINSTALL, DP_PURGE };
+enum { DP_NOT_INSTALLED, DP_CONFIG_FILES, DP_HALF_INSTALLED, DP_UNPACKED, DP_HALF_CONFIGURED,
+       DP_TRIGGERS_AWAITED, DP_TRIGGERS_PENDING, DP_INSTALLED };
+
+/* The known fields, in the order in which an entry is written. */
+enum dp_id { DF_PACKAGE, DF_ESSENTIAL, DF_PROTECTED, DF_STATUS, DF_PRIORITY, DF_SECTION, DF_SIZE_INSTALLED,
+    DF_ORIGIN, DF_MAINTAINER, DF_BUGS, DF_ARCH, DF_MULTI, DF_SOURCE, DF_VERSION, DF_CONFIG_VERSION, DF_REPLACES,
+    DF_PROVIDES, DF_DEPENDS, DF_PRE_DEPENDS, DF_RECOMMENDS, DF_SUGGESTS, DF_BREAKS, DF_CONFLICTS, DF_ENHANCES,
+    DF_CONFFILES, DF_FILENAME, DF_SIZE, DF_MD5SUM, DF_MSDOS, DF_DESCRIPTION, DF_PENDING, DF_AWAITED, DF_KNOWN,
+    DF_REVISION = DF_KNOWN };
+
+enum { DK_NAME, DK_YES, DK_STATUS, DK_PRIORITY, DK_TEXT, DK_ARCH, DK_MULTI, DK_VERSION, DK_CONFIG_VERSION,
+    DK_RELATIONS, DK_ALTERNATIVES, DK_CONFFILES, DK_ARCHIVE, DK_PENDING, DK_AWAITED, DK_REVISION };
+
+struct dp_known { const char *name; int kind; };
+
+struct dp_extra { const char *name, *value; struct dp_extra *next; };
+
+/* One entry of a database. */
+struct dp_pkg {
+    struct dp_set *set;
+    int want, eflag, state;
+    int updated;                        /* the entry comes from updates/ */
+    const char *value[DF_KNOWN];        /* as it is written, or NULL */
+    struct dp_extra *extra;
+    struct dp_version version;
+    char **files;                       /* of the package, once read */
+    size_t nfiles;
+    unsigned long long disk;            /* where the list of them is */
+    size_t order;                       /* the place in its set as read */
+    int entry;                          /* there was an entry, no reference */
+    struct dp_pkg *avail;               /* what is known as available */
+    void *own;                          /* for the program */
+};
+
+/* All packages of one name. Those without an entry are only referred to. */
+struct dp_set {
+    const char *name;
+    struct dp_pkg **pkgs;
+    size_t count, bin, order;
+    struct dp_set *next;
+};
+
+enum { DP_SETS = 65521 };               /* as many as dpkg has: the order shows */
+
+struct dp_db {
+    const char *dir;                    /* the directory of all databases */
+    int available;                      /* it is the one of what is available */
+    int single;                         /* the control file of one package */
+    int fd;                             /* it comes from there, if not 0 */
+    struct dp_set *bin[DP_SETS];
+    struct dp_set **sets;               /* by name, after dp_sort */
+    size_t nsets;
+};
+
+struct dp_buffer { char *text; size_t size, room; };
+
+struct dp_interest { const char *path, *pkg; };
+BOS_STATE struct dp_interest *dp_interests;
+BOS_STATE size_t dp_ninterests;
+
+struct dp_diversion { char *from, *to, *pkg; };     /* pkg ":": a local one */
+BOS_STATE struct dp_diversion *dp_diversions;
+BOS_STATE size_t dp_ndiversions;
+
+struct dp_format { char *text; int field, width; struct dp_format *next; };
+
+BOS_STATE const char *const dp_wants[5], *const dp_states[8], *const dp_priorities[6];
+BOS_STATE const struct dp_known dp_known[DF_KNOWN];
+
+/* messages, and the end of the program */
+BOS_SHARED void dp_end (int status) __attribute__ ((noreturn));
+BOS_SHARED void dp_say (const char *kind, const char *format, ...) __attribute__ ((format (printf, 2, 3)));
+BOS_SHARED void dp_tell (const char *format, ...) __attribute__ ((format (printf, 1, 2)));
+BOS_SHARED void dp_notice (const char *format, ...) __attribute__ ((format (printf, 1, 2)));
+BOS_SHARED void dp_warning (const char *format, ...) __attribute__ ((format (printf, 1, 2)));
+BOS_SHARED void dp_error (const char *format, ...) __attribute__ ((format (printf, 1, 2), noreturn));
+BOS_SHARED void dp_fatal (const char *format, ...) __attribute__ ((format (printf, 1, 2), noreturn));
+BOS_SHARED void dp_usage (const char *format, ...) __attribute__ ((format (printf, 1, 2), noreturn));
+BOS_SHARED void dp_exit (int status) __attribute__ ((noreturn));
+BOS_SHARED void dp_begin (const char *program, int pipe_ignored);
+
+/* texts and files */
+BOS_SHARED char *dp_text (const char *format, ...) __attribute__ ((format (printf, 1, 2)));
+BOS_SHARED char *dp_read_all (int fd, size_t *size);
+BOS_SHARED char *dp_read_file (const char *path, size_t *size);
+BOS_SHARED char *dp_next_line (char **text);
+BOS_SHARED const char *dp_folder (const char *path);
+BOS_SHARED void dp_add (struct dp_buffer *b, const char *s, size_t n);
+BOS_SHARED void dp_adds (struct dp_buffer *b, const char *s);
+BOS_SHARED char *dp_skip (char *s);
+BOS_SHARED char *dp_lower (char *s);
+
+/* names and versions */
+BOS_SHARED const char *dp_format_version (const char *s, long *major, long *minor);
+BOS_SHARED const char *dp_bad_name (const char *s);
+BOS_SHARED const char *dp_bad_arch (const char *s);
+BOS_SHARED const char *dp_spec_name (const char *spec);
+BOS_SHARED const char *dp_parse_version (char *s, struct dp_version *v, int *hard);
+BOS_SHARED char *dp_version_text (const struct dp_version *v);
+BOS_SHARED int dp_compare (const struct dp_version *a, const struct dp_version *b);
+
+/* the database */
+BOS_SHARED struct dp_db *dp_open (const char *dir, int available);
+BOS_SHARED int dp_load (struct dp_db *db, const char *path, int updated);
+BOS_SHARED void dp_join (struct dp_db *db, const struct dp_db *available);
+BOS_SHARED void dp_sort (struct dp_db *db);
+BOS_SHARED struct dp_pkg *dp_read_control (const char *path);
+BOS_SHARED struct dp_pkg *dp_read_control_from (const char *path, int fd);
+BOS_SHARED void dp_write (const struct dp_pkg *p, FILE *out);
+BOS_SHARED struct dp_set *dp_find_set (struct dp_db *db, const char *name, int make);
+BOS_SHARED struct dp_pkg *dp_add_pkg (struct dp_set *set, struct dp_pkg *p);
+BOS_SHARED struct dp_pkg *dp_look_up (struct dp_db *db, const char *spec, const char **why);
+BOS_SHARED struct dp_pkg *dp_find (struct dp_db *db, const char *spec, const char *option);
+BOS_SHARED int dp_cmp_names (const void *a, const void *b);
+
+/* a package */
+BOS_SHARED const char *dp_arch (const struct dp_pkg *p);
+BOS_SHARED int dp_foreign (const char *arch);
+BOS_SHARED int dp_same (const struct dp_pkg *p);
+BOS_SHARED const char *dp_name (const struct dp_pkg *p);
+BOS_SHARED const char *dp_info_path (const struct dp_db *db, const struct dp_pkg *p, const char *kind);
+BOS_SHARED const char *dp_path (const char *name);
+BOS_SHARED void dp_load_files (const struct dp_db *db, struct dp_pkg *p);
+BOS_SHARED struct dp_pkg **dp_load_all_files (const struct dp_db *db, size_t *count, int by_name);
+BOS_SHARED void dp_load_diversions (const struct dp_db *db);
+BOS_SHARED void dp_load_interests (struct dp_db *db);
+
+/* formats of --show */
+BOS_SHARED struct dp_format *dp_parse_format (const char *s, const char **why);
+BOS_SHARED void dp_show (const struct dp_db *db, struct dp_pkg *p, const struct dp_format *f, FILE *out);
+BOS_SHARED const char *dp_synopsis (const struct dp_pkg *p);
+BOS_SHARED const char *dp_abbreviation (const struct dp_pkg *p);
+
+/* For every path of a database: a call of its own would cost time. */
+static inline uint32_t
+dp_hash (const char *s)
+{
+    uint32_t h = 2166136261u;
+    while (*s)
+        h = (h ^ (uint32_t) (signed char) *s++) * 16777619u;
+    return h;
+}
+
+#ifdef BOS_BODIES
+#define DP_HINT "Use --help for help about querying packages."
+BOS_STATE const char *dp_program = "dpkg", *dp_hint = DP_HINT;
+static int dp_info_format;              /* of the info directory plus one, once known */
+
+BOS_SHARED void
 dp_end (int status)
 {
     if (dp_at_end)
@@ -85,8 +240,6 @@ dp_vsay_to (FILE *out, const char *kind, const char *format, va_list args)
     fprintf (out, "%s\n", text);
 }
 
-static int dp_in_order;                  /* standard output comes before the messages that follow it */
-
 static void
 dp_vsay (const char *kind, const char *format, va_list args)
 {
@@ -96,7 +249,7 @@ dp_vsay (const char *kind, const char *format, va_list args)
 }
 
 /* On standard output, as dpkg does with hints. */
-static void __attribute__ ((format (printf, 2, 3), unused))
+BOS_SHARED void
 dp_say (const char *kind, const char *format, ...)
 {
     va_list args;
@@ -106,7 +259,7 @@ dp_say (const char *kind, const char *format, ...)
 }
 
 /* The same without a KIND. */
-static void __attribute__ ((format (printf, 1, 2), unused))
+BOS_SHARED void
 dp_tell (const char *format, ...)
 {
     va_list args;
@@ -115,7 +268,7 @@ dp_tell (const char *format, ...)
     va_end (args);
 }
 
-static void __attribute__ ((format (printf, 1, 2), unused))
+BOS_SHARED void
 dp_notice (const char *format, ...)
 {
     va_list args;
@@ -124,7 +277,7 @@ dp_notice (const char *format, ...)
     va_end (args);
 }
 
-static void __attribute__ ((format (printf, 1, 2), unused))
+BOS_SHARED void
 dp_warning (const char *format, ...)
 {
     dp_warnings++;
@@ -134,12 +287,8 @@ dp_warning (const char *format, ...)
     va_end (args);
 }
 
-/* Who takes the text of an error instead, or NULL. It does not return when it
-   has a place to go on from. */
-static void (*dp_catch) (const char *text);
-
 /* End with an error. */
-static void __attribute__ ((format (printf, 1, 2), noreturn, unused))
+BOS_SHARED void
 dp_error (const char *format, ...)
 {
     va_list args;
@@ -159,7 +308,7 @@ dp_error (const char *format, ...)
 }
 
 /* The same for the files that no action can do without. */
-static void __attribute__ ((format (printf, 1, 2), noreturn, unused))
+BOS_SHARED void
 dp_fatal (const char *format, ...)
 {
     char *text;
@@ -174,7 +323,7 @@ dp_fatal (const char *format, ...)
 }
 
 /* The same for a wrong command line. */
-static void __attribute__ ((format (printf, 1, 2), noreturn, unused))
+BOS_SHARED void
 dp_usage (const char *format, ...)
 {
     va_list args;
@@ -186,7 +335,7 @@ dp_usage (const char *format, ...)
 }
 
 /* Write out what is left, then end. */
-static void __attribute__ ((noreturn, unused))
+BOS_SHARED void
 dp_exit (int status)
 {
     if (fflush (stdout) || ferror (stdout))
@@ -194,7 +343,7 @@ dp_exit (int status)
     dp_end (status);
 }
 
-static char * __attribute__ ((format (printf, 1, 2), unused))
+BOS_SHARED char *
 dp_text (const char *format, ...)
 {
     char *s;
@@ -206,15 +355,24 @@ dp_text (const char *format, ...)
     return s;
 }
 
-/* At the start of a program of dpkg in its own process: standard output goes
-   out in blocks when it is no terminal, and a closed pipe ends the program
-   unless SIGPIPE was ignored before. */
-static void __attribute__ ((unused))
+/* At the start of a program of dpkg in its own process, before it sets any of
+   the state above: the process can be the copy of another one, as that of
+   dpkg-deb is for dpkg. Standard output goes out in blocks when it is no
+   terminal, and a closed pipe ends the program unless SIGPIPE was ignored
+   before. */
+BOS_SHARED void
 dp_begin (const char *program, int pipe_ignored)
 {
     extern void bashos_stdout_begin (const char *) __attribute__ ((weak));
 
     dp_program = program;
+    dp_hint = DP_HINT;
+    dp_warnings = dp_in_order = dp_info_format = 0;
+    dp_at_end = NULL;
+    dp_catch = NULL;
+    dp_interests = NULL;
+    dp_diversions = NULL;
+    dp_ninterests = dp_ndiversions = 0;
     if (!pipe_ignored)
         signal (SIGPIPE, SIG_DFL);
     bos_hold_stdout ();
@@ -223,7 +381,7 @@ dp_begin (const char *program, int pipe_ignored)
 }
 
 /* All that comes from FD, with a NUL after it; NULL if it cannot be read. */
-static char *
+BOS_SHARED char *
 dp_read_all (int fd, size_t *size)
 {
     size_t n = 0, room = 65536;
@@ -247,7 +405,7 @@ dp_read_all (int fd, size_t *size)
 }
 
 /* The whole of file PATH with a NUL after it; NULL if it is not there. */
-static char *
+BOS_SHARED char *
 dp_read_file (const char *path, size_t *size)
 {
     int fd = open (path, O_RDONLY | O_CLOEXEC);
@@ -263,7 +421,7 @@ dp_read_file (const char *path, size_t *size)
 
 /* Cut the next line off *TEXT. NULL if it has no end, or if it is longer than
    dpkg allows. */
-static __attribute__ ((unused)) char *
+BOS_SHARED char *
 dp_next_line (char **text)
 {
     char *line = *text;
@@ -277,7 +435,7 @@ dp_next_line (char **text)
 }
 
 /* The folder PATH as it is named in messages: from the root, without links. */
-static __attribute__ ((unused)) const char *
+BOS_SHARED const char *
 dp_folder (const char *path)
 {
     char *full = realpath (path, NULL), *here;
@@ -291,7 +449,7 @@ dp_folder (const char *path)
 /* ---- the formats of packages ---- */
 
 /* A version MAJOR.MINOR at S, up to a newline; NULL, or what is wrong. */
-static __attribute__ ((unused)) const char *
+BOS_SHARED const char *
 dp_format_version (const char *s, long *major, long *minor)
 {
     char *end;
@@ -317,7 +475,7 @@ dp_format_version (const char *s, long *major, long *minor)
 /* ---- names ---- */
 
 /* What is wrong with the package name S, or NULL. */
-static const char *
+BOS_SHARED const char *
 dp_bad_name (const char *s)
 {
     static char text[96];
@@ -334,7 +492,7 @@ dp_bad_name (const char *s)
     return NULL;
 }
 
-static const char *
+BOS_SHARED const char *
 dp_bad_arch (const char *s)
 {
     static char text[96];
@@ -351,7 +509,7 @@ dp_bad_arch (const char *s)
     return NULL;
 }
 
-static char *
+BOS_SHARED char *
 dp_lower (char *s)
 {
     for (char *p = s; *p; p++)
@@ -362,11 +520,9 @@ dp_lower (char *s)
 
 /* ---- versions ---- */
 
-struct dp_version { unsigned long epoch; const char *version, *revision; };
-
 /* Take S apart, which is changed. NULL if it is right; else what is wrong,
    and *HARD is set if it cannot be used at all. */
-static const char *
+BOS_SHARED const char *
 dp_parse_version (char *s, struct dp_version *v, int *hard)
 {
     char *colon, *hyphen, *end;
@@ -421,7 +577,7 @@ dp_parse_version (char *s, struct dp_version *v, int *hard)
     return NULL;
 }
 
-static char *
+BOS_SHARED char *
 dp_version_text (const struct dp_version *v)
 {
     char epoch[32] = "";
@@ -468,7 +624,7 @@ dp_compare_part (const char *a, const char *b)
     return 0;
 }
 
-static int __attribute__ ((unused))
+BOS_SHARED int
 dp_compare (const struct dp_version *a, const struct dp_version *b)
 {
     int r = a->epoch != b->epoch ? a->epoch < b->epoch ? -1 : 1 : dp_compare_part (a->version, b->version);
@@ -477,27 +633,14 @@ dp_compare (const struct dp_version *a, const struct dp_version *b)
 
 /* ---- packages ---- */
 
-enum { DP_UNKNOWN, DP_INSTALL, DP_HOLD, DP_DEINSTALL, DP_PURGE };
-enum { DP_NOT_INSTALLED, DP_CONFIG_FILES, DP_HALF_INSTALLED, DP_UNPACKED, DP_HALF_CONFIGURED,
-       DP_TRIGGERS_AWAITED, DP_TRIGGERS_PENDING, DP_INSTALLED };
-
-static const char *const dp_wants[] = { "unknown", "install", "hold", "deinstall", "purge" };
+BOS_STATE const char *const dp_wants[5] = { "unknown", "install", "hold", "deinstall", "purge" };
 static const char *const dp_eflags[] = { "ok", "reinstreq" };
-static const char *const dp_states[] = { "not-installed", "config-files", "half-installed", "unpacked",
+BOS_STATE const char *const dp_states[8] = { "not-installed", "config-files", "half-installed", "unpacked",
     "half-configured", "triggers-awaited", "triggers-pending", "installed" };
-static const char *const dp_priorities[] = { "required", "important", "standard", "optional", "extra", "unknown" };
+BOS_STATE const char *const dp_priorities[6] = { "required", "important", "standard", "optional", "extra",
+    "unknown" };
 
-/* The known fields, in the order in which an entry is written. */
-enum dp_id { DF_PACKAGE, DF_ESSENTIAL, DF_PROTECTED, DF_STATUS, DF_PRIORITY, DF_SECTION, DF_SIZE_INSTALLED,
-    DF_ORIGIN, DF_MAINTAINER, DF_BUGS, DF_ARCH, DF_MULTI, DF_SOURCE, DF_VERSION, DF_CONFIG_VERSION, DF_REPLACES,
-    DF_PROVIDES, DF_DEPENDS, DF_PRE_DEPENDS, DF_RECOMMENDS, DF_SUGGESTS, DF_BREAKS, DF_CONFLICTS, DF_ENHANCES,
-    DF_CONFFILES, DF_FILENAME, DF_SIZE, DF_MD5SUM, DF_MSDOS, DF_DESCRIPTION, DF_PENDING, DF_AWAITED, DF_KNOWN,
-    DF_REVISION = DF_KNOWN };
-
-enum { DK_NAME, DK_YES, DK_STATUS, DK_PRIORITY, DK_TEXT, DK_ARCH, DK_MULTI, DK_VERSION, DK_CONFIG_VERSION,
-    DK_RELATIONS, DK_ALTERNATIVES, DK_CONFFILES, DK_ARCHIVE, DK_PENDING, DK_AWAITED, DK_REVISION };
-
-static const struct dp_known { const char *name; int kind; } dp_known[DF_KNOWN] = {
+BOS_STATE const struct dp_known dp_known[DF_KNOWN] = {
     { "Package", DK_NAME }, { "Essential", DK_YES }, { "Protected", DK_YES }, { "Status", DK_STATUS },
     { "Priority", DK_PRIORITY }, { "Section", DK_TEXT }, { "Installed-Size", DK_TEXT }, { "Origin", DK_TEXT },
     { "Maintainer", DK_TEXT }, { "Bugs", DK_TEXT }, { "Architecture", DK_ARCH }, { "Multi-Arch", DK_MULTI },
@@ -516,55 +659,7 @@ static const struct { const char *name; int id; } dp_old[] = {
     { "Revision", DF_REVISION }, { "Package-Revision", DF_REVISION }, { "Package_Revision", DF_REVISION }
 };
 
-struct dp_extra { const char *name, *value; struct dp_extra *next; };
-
-/* One entry of a database. */
-struct dp_pkg {
-    struct dp_set *set;
-    int want, eflag, state;
-    int updated;                        /* the entry comes from updates/ */
-    const char *value[DF_KNOWN];        /* as it is written, or NULL */
-    struct dp_extra *extra;
-    struct dp_version version;
-    char **files;                       /* of the package, once read */
-    size_t nfiles;
-    unsigned long long disk;            /* where the list of them is */
-    size_t order;                       /* the place in its set as read */
-    int entry;                          /* there was an entry, no reference */
-    struct dp_pkg *avail;               /* what is known as available */
-    void *own;                          /* for the program */
-};
-
-/* All packages of one name. Those without an entry are only referred to. */
-struct dp_set {
-    const char *name;
-    struct dp_pkg **pkgs;
-    size_t count, bin, order;
-    struct dp_set *next;
-};
-
-enum { DP_SETS = 65521 };               /* as many as dpkg has: the order shows */
-
-struct dp_db {
-    const char *dir;                    /* the directory of all databases */
-    int available;                      /* it is the one of what is available */
-    int single;                         /* the control file of one package */
-    int fd;                             /* it comes from there, if not 0 */
-    struct dp_set *bin[DP_SETS];
-    struct dp_set **sets;               /* by name, after dp_sort */
-    size_t nsets;
-};
-
-static uint32_t
-dp_hash (const char *s)
-{
-    uint32_t h = 2166136261u;
-    while (*s)
-        h = (h ^ (uint32_t) (signed char) *s++) * 16777619u;
-    return h;
-}
-
-static struct dp_set *
+BOS_SHARED struct dp_set *
 dp_find_set (struct dp_db *db, const char *name, int make)
 {
     size_t bin = dp_hash (name) % DP_SETS;
@@ -580,19 +675,19 @@ dp_find_set (struct dp_db *db, const char *name, int make)
     return *at = set;
 }
 
-static const char *
+BOS_SHARED const char *
 dp_arch (const struct dp_pkg *p)
 {
     return p->value[DF_ARCH] ? p->value[DF_ARCH] : "";
 }
 
-static int
+BOS_SHARED int
 dp_foreign (const char *arch)
 {
     return *arch && strcmp (arch, DP_NATIVE) && strcmp (arch, "all");
 }
 
-static int
+BOS_SHARED int
 dp_same (const struct dp_pkg *p)
 {
     return p->value[DF_MULTI] && !strcmp (p->value[DF_MULTI], "same");
@@ -600,7 +695,7 @@ dp_same (const struct dp_pkg *p)
 
 /* The name of P, with its architecture where that is needed to know which
    one it is. */
-static const char *
+BOS_SHARED const char *
 dp_name (const struct dp_pkg *p)
 {
     if (!dp_same (p) && !dp_foreign (dp_arch (p)))
@@ -609,7 +704,7 @@ dp_name (const struct dp_pkg *p)
 }
 
 /* Put P, or one without an entry, into SET. */
-static struct dp_pkg *
+BOS_SHARED struct dp_pkg *
 dp_add_pkg (struct dp_set *set, struct dp_pkg *p)
 {
     if (!p) {
@@ -633,7 +728,7 @@ dp_cmp_sets (const void *a, const void *b)
     return strcmp ((*(struct dp_set *const *) a)->name, (*(struct dp_set *const *) b)->name);
 }
 
-static void
+BOS_SHARED void
 dp_sort (struct dp_db *db)
 {
     size_t n = 0;
@@ -700,8 +795,6 @@ dp_doubt (const struct dp_parse *in, const char *format, ...)
     va_end (args);
 }
 
-struct dp_buffer { char *text; size_t size, room; };
-
 /* What is let pass in a database, but not in the control file of a package. */
 static void __attribute__ ((format (printf, 2, 3)))
 dp_lax (const struct dp_parse *in, const char *format, ...)
@@ -712,7 +805,7 @@ dp_lax (const struct dp_parse *in, const char *format, ...)
     va_end (args);
 }
 
-static void
+BOS_SHARED void
 dp_add (struct dp_buffer *b, const char *s, size_t n)
 {
     if (b->size + n + 1 > b->room)
@@ -721,13 +814,13 @@ dp_add (struct dp_buffer *b, const char *s, size_t n)
     b->text[b->size += n] = '\0';
 }
 
-static void
+BOS_SHARED void
 dp_adds (struct dp_buffer *b, const char *s)
 {
     dp_add (b, s, strlen (s));
 }
 
-static char *
+BOS_SHARED char *
 dp_skip (char *s)
 {
     while (isspace ((unsigned char) *s))
@@ -1088,7 +1181,7 @@ enum { DP_CTRL_Z = 26 };                /* ends a line or an entry for dpkg */
 
 /* Read all entries of the file PATH. 0 if there is no such file, else one
    more than there are entries. */
-static int
+BOS_SHARED int
 dp_load (struct dp_db *db, const char *path, int updated)
 {
     struct dp_parse in = { .db = db, .path = path };
@@ -1219,7 +1312,7 @@ dp_load (struct dp_db *db, const char *path, int updated)
 
 /* The entry in PATH, the control file of a package. With FD, it comes from
    there and PATH is what it is called. */
-static struct dp_pkg *
+BOS_SHARED struct dp_pkg *
 dp_read_control_from (const char *path, int fd)
 {
     struct dp_db *db = xmalloc (sizeof *db);
@@ -1234,20 +1327,20 @@ dp_read_control_from (const char *path, int fd)
     dp_error ("no package information in '%s'", path);
 }
 
-static __attribute__ ((unused)) struct dp_pkg *
+BOS_SHARED struct dp_pkg *
 dp_read_control (const char *path)
 {
     return dp_read_control_from (path, 0);
 }
 
-static int __attribute__ ((unused))
+BOS_SHARED int
 dp_cmp_names (const void *a, const void *b)
 {
     return strcmp (*(char *const *) a, *(char *const *) b);
 }
 
 /* Read the status or the available file of the databases in DIR. */
-static __attribute__ ((unused)) struct dp_db *
+BOS_SHARED struct dp_db *
 dp_open (const char *dir, int available)
 {
     struct dp_db *db = xmalloc (sizeof *db);
@@ -1284,7 +1377,7 @@ dp_open (const char *dir, int available)
 }
 
 /* Add to DB what AVAILABLE knows. */
-static void __attribute__ ((unused))
+BOS_SHARED void
 dp_join (struct dp_db *db, const struct dp_db *available)
 {
     for (size_t i = 0; i < available->nsets; i++) {
@@ -1316,7 +1409,7 @@ dp_join (struct dp_db *db, const struct dp_db *available)
 
 /* The package that SPEC, NAME or NAME:ARCH, means; NULL if there is none.
    *WHY is set if SPEC is wrong. */
-static __attribute__ ((unused)) struct dp_pkg *
+BOS_SHARED struct dp_pkg *
 dp_look_up (struct dp_db *db, const char *spec, const char **why)
 {
     char *name = savestring (spec), *arch = strchr (name, ':');
@@ -1351,7 +1444,7 @@ dp_look_up (struct dp_db *db, const char *spec, const char **why)
 }
 
 /* The same for an operand of the option OPTION. */
-static __attribute__ ((unused)) struct dp_pkg *
+BOS_SHARED struct dp_pkg *
 dp_find (struct dp_db *db, const char *spec, const char *option)
 {
     const char *why;
@@ -1364,13 +1457,8 @@ dp_find (struct dp_db *db, const char *spec, const char *option)
 
 /* ---- triggers that a file sets off ---- */
 
-struct dp_interest { const char *path, *pkg; };
-
-static struct dp_interest *dp_interests;
-static size_t dp_ninterests;
-
 /* The name that SPEC has in messages. */
-static __attribute__ ((unused)) const char *
+BOS_SHARED const char *
 dp_spec_name (const char *spec)
 {
     char *name = dp_lower (savestring (spec)), *colon = strchr (name, ':');
@@ -1381,7 +1469,7 @@ dp_spec_name (const char *spec)
 }
 
 /* Read which packages wait for changes of which paths. */
-static void __attribute__ ((unused))
+BOS_SHARED void
 dp_load_interests (struct dp_db *db)
 {
     const char *path = dp_text ("%s/triggers/File", db->dir), *why;
@@ -1428,14 +1516,14 @@ dp_load_interests (struct dp_db *db)
 
 /* ---- the values of a package ---- */
 
-static __attribute__ ((unused)) const char *
+static const char *
 dp_status_text (const struct dp_pkg *p)
 {
     return dp_text ("%s %s %s", dp_wants[p->want], dp_eflags[p->eflag], dp_states[p->state]);
 }
 
 /* Write the entry of P. */
-static void __attribute__ ((unused))
+BOS_SHARED void
 dp_write (const struct dp_pkg *p, FILE *out)
 {
     for (int i = 0; i < DF_KNOWN; i++) {
@@ -1453,11 +1541,10 @@ dp_write (const struct dp_pkg *p, FILE *out)
 /* ---- the files of packages ---- */
 
 /* The path of the file KIND of P in the info directory. */
-static __attribute__ ((unused)) const char *
+BOS_SHARED const char *
 dp_info_path (const struct dp_db *db, const struct dp_pkg *p, const char *kind)
 {
-    static int known = -1;
-    if (known < 0) {
+    if (!dp_info_format) {
         const char *path = dp_text ("%s/info/format", db->dir);
         char *format = dp_read_file (path, NULL), *end;
         if (!format && errno != ENOENT)
@@ -1467,16 +1554,16 @@ dp_info_path (const struct dp_db *db, const struct dp_pkg *p, const char *kind)
             dp_error ("corrupt info database format file '%s'", path);
         if (n < 0 || n > 1)
             dp_error ("info database format (%d) is bogus or too new; try getting a newer dpkg", n);
-        known = n;
+        dp_info_format = n + 1;
     }
-    int qualified = known && dp_same (p) && *dp_arch (p);
+    int qualified = dp_info_format > 1 && dp_same (p) && *dp_arch (p);
 
     return dp_text ("%s/info/%s%s%s%s%s", db->dir, p->set->name, qualified ? ":" : "", qualified ? dp_arch (p) : "",
                     *kind ? "." : "", kind);
 }
 
 /* NAME from a list of dpkg with just one slash before it. */
-static const char *
+BOS_SHARED const char *
 dp_path (const char *name)
 {
     const char *rest = name;
@@ -1487,7 +1574,7 @@ dp_path (const char *name)
 }
 
 /* Read the list of the files of P. */
-static void __attribute__ ((unused))
+BOS_SHARED void
 dp_load_files (const struct dp_db *db, struct dp_pkg *p)
 {
     const char *path = dp_info_path (db, p, "list");
@@ -1527,7 +1614,7 @@ dp_load_files (const struct dp_db *db, struct dp_pkg *p)
 }
 
 /* Where on its disk the file PATH begins, 0 if that is not known. */
-static unsigned long long __attribute__ ((unused))
+static unsigned long long
 dp_disk (const char *path)
 {
     union { struct fiemap map; char room[sizeof (struct fiemap) + sizeof (struct fiemap_extent)]; } u;
@@ -1560,7 +1647,7 @@ dp_cmp_disk (const void *a, const void *b)
 /* All packages with files, in the order in which dpkg reads their lists: as
    they are on the disk, or BY_NAME. It also decides which owner of a path is
    named first. */
-static __attribute__ ((unused)) struct dp_pkg **
+BOS_SHARED struct dp_pkg **
 dp_load_all_files (const struct dp_db *db, size_t *count, int by_name)
 {
     struct dp_pkg **all = NULL;
@@ -1583,12 +1670,7 @@ dp_load_all_files (const struct dp_db *db, size_t *count, int by_name)
     return all;
 }
 
-struct dp_diversion { char *from, *to, *pkg; };     /* pkg ":": a local one */
-
-static struct dp_diversion *dp_diversions;
-static size_t dp_ndiversions;
-
-static void __attribute__ ((unused))
+BOS_SHARED void
 dp_load_diversions (const struct dp_db *db)
 {
     const char *path = dp_text ("%s/diversions", db->dir);
@@ -1622,10 +1704,8 @@ dp_load_diversions (const struct dp_db *db)
 
 /* ---- formats of --show ---- */
 
-struct dp_format { char *text; int field, width; struct dp_format *next; };
-
 /* Take the format S apart; NULL and *WHY if it is wrong. */
-static __attribute__ ((unused)) struct dp_format *
+BOS_SHARED struct dp_format *
 dp_parse_format (const char *s, const char **why)
 {
     struct dp_format *first = NULL, **tail = &first;
@@ -1687,14 +1767,14 @@ dp_parse_format (const char *s, const char **why)
     return first;
 }
 
-static const char *
+BOS_SHARED const char *
 dp_synopsis (const struct dp_pkg *p)
 {
     const char *s = p->value[DF_DESCRIPTION];
     return s ? dp_text ("%.*s", (int) strcspn (s, "\n"), s) : "(no description available)";
 }
 
-static const char *
+BOS_SHARED const char *
 dp_abbreviation (const struct dp_pkg *p)
 {
     return dp_text ("%c%c%c", "uihrp"[p->want], "ncHUFWti"[p->state], " R"[p->eflag]);
@@ -1774,7 +1854,7 @@ dp_value (const struct dp_db *db, struct dp_pkg *p, const char *name)
     return NULL;
 }
 
-static void __attribute__ ((unused))
+BOS_SHARED void
 dp_show (const struct dp_db *db, struct dp_pkg *p, const struct dp_format *f, FILE *out)
 {
     for (; f; f = f->next) {
@@ -1786,4 +1866,5 @@ dp_show (const struct dp_db *db, struct dp_pkg *p, const struct dp_format *f, FI
     }
 }
 
+#endif
 #endif
