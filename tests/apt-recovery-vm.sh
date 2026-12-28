@@ -50,7 +50,14 @@ if [ -f "$work/pause" ]; then
     sleep 1
 fi
 END
-chmod 755 pkg/DEBIAN/postinst
+cat >pkg/DEBIAN/preinst <<END
+#!/bin/sh
+if [ -f "$work/pause-pre" ]; then
+    echo unpacking > "$work/marker"
+    sleep 2
+fi
+END
+chmod 755 pkg/DEBIAN/preinst pkg/DEBIAN/postinst
 build_package() {
     cat >pkg/DEBIAN/control <<END
 Package: fixture-recovery
@@ -96,20 +103,30 @@ def must(*args):
     if p.returncode:
         raise RuntimeError((args,p.returncode,p.stdout[-300:],p.stderr[-300:]))
     return p
+def needs_reinstall():
+    status=run('/usr/bin/dpkg-query','-W','-f=${Status}','fixture-recovery')
+    return status.returncode==0 and status.stdout=='install reinstreq half-installed'
 marker=pathlib.Path('marker')
-pause=pathlib.Path('pause')
-configured=interrupted=repaired=0
-for i in range(8):
+configured=interrupted=repaired=reinstalled=0
+for i in range(9):
+    # Keep the eight timed interruptions and also stop one installation
+    # while dpkg has recorded half-installed but has yet to unpack the files.
+    preinst=i==8
+    pause=pathlib.Path('pause-pre' if preinst else 'pause')
     pause.touch()
     marker.unlink(missing_ok=True)
     proc=subprocess.Popen(['/root/bash','-c','apt-get -qqy install fixture-recovery'],
                           start_new_session=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    if i%2:
+    if i%2 or preinst:
         end=time.monotonic()+15
-        while not marker.exists() and proc.poll() is None and time.monotonic()<end:
+        while proc.poll() is None and time.monotonic()<end:
+            if marker.exists() and marker.stat().st_size:
+                break
             time.sleep(.01)
         assert marker.exists()
-        configured+=1
+        assert marker.read_text().strip()==('unpacking' if preinst else 'configuring')
+        if not preinst:
+            configured+=1
         time.sleep(rng.uniform(.01,.45))
     else:
         time.sleep(rng.uniform(.005,.25))
@@ -120,6 +137,8 @@ for i in range(8):
     pause.unlink()
     time.sleep(.15)
     must('/usr/bin/dpkg','--audit')
+    if preinst:
+        assert needs_reinstall()
     p=run('/usr/bin/apt','-qqy','-f','install')
     if p.returncode:
         # Debian requires this extra recovery step for an interrupted
@@ -128,12 +147,18 @@ for i in range(8):
         must('/usr/bin/dpkg','--configure','-a')
         repaired+=1
         must('/usr/bin/apt','-qqy','-f','install')
+    # After a preinst interruption Debian's dependency repair can succeed
+    # while dpkg still requires the package contents to be reinstalled.
+    if needs_reinstall():
+        must('/usr/bin/apt-get','-qqy','--reinstall','install','fixture-recovery')
+        reinstalled+=1
     assert not must('/usr/bin/dpkg','--audit').stdout.strip()
     must('/usr/bin/apt-get','-qqy','install','fixture-recovery')
     assert pathlib.Path('/usr/share/fixture-recovery').read_text().strip()=='2'
     must('/usr/bin/apt-get','-qqy','purge','fixture-recovery')
-print('interruptions',interrupted,'during postinst',configured,'required dpkg --configure -a',repaired)
-assert interrupted==8
+print('interruptions',interrupted,'during postinst',configured,'required dpkg --configure -a',repaired,
+      'required reinstall',reinstalled)
+assert interrupted==9 and configured==4
 PY
 timeout 240 python3 interrupt.py
 /root/bash -c 'apt-get clean && apt-get autoclean'
