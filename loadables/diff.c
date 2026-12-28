@@ -2321,7 +2321,8 @@ bd_compare_paths (const char *p0, const char *p1, const bd_opts *o, int top, int
     }
     if (top && !o->paginate) return bd_compare_files (p0, p1, o, NULL, missing);
     /* GNU C-quotes the names on the "diff OPTIONS A B" line. */
-    char *q0 = bd_cquote (p0), *q1 = q0 ? bd_cquote (p1) : NULL;
+    char *q0 = bd_cquote (o->labels[0] ? o->labels[0] : p0);
+    char *q1 = q0 ? bd_cquote (o->labels[1] ? o->labels[1] : p1) : NULL;
     size_t len = strlen (o->switches) + (q1 ? strlen (q0) + strlen (q1) : 0) + 8;
     char *header = q1 ? malloc (len) : NULL;
     if (!header) { free (q0); free (q1); builtin_error ("out of memory"); return 2; }
@@ -2568,7 +2569,7 @@ bd_ifdef (bd_parse *ps, const char *name)
 
 /* The options without a letter. */
 enum {
-    BD_COLOR = BOS_OPT_FIRST, BD_FROM_FILE, BD_HORIZON, BD_FOLD_NAMES, BD_NO_EFFECT, BD_LEFT_COLUMN,
+    BD_COLOR = BOS_OPT_FIRST, BD_FROM_FILE, BD_HORIZON, BD_FOLD_NAMES, BD_NO_EFFECT, BD_HUNK_MERGE, BD_LEFT_COLUMN,
     BD_NO_DEREF, BD_NO_FOLD_NAMES, BD_NORMAL_STYLE, BD_PALETTE, BD_ASSIST, BD_STRIP_CR,
     BD_BLANK_EMPTY, BD_SUPPRESS_COMMON, BD_TABSIZE, BD_TO_FILE, BD_NO_DIRECTORY, BD_PRESUME_TTY,
     BD_OLD_LINE, BD_NEW_LINE, BD_UNCHANGED_LINE, BD_LINE,
@@ -2587,7 +2588,7 @@ static const struct bos_longopt bd_long[] = {
     { "ignore-file-name-case", BOS_NO_ARG, BD_FOLD_NAMES },
     { "ignore-matching-lines", BOS_REQ_ARG, 'I' }, { "ignore-space-change", BOS_NO_ARG, 'b' },
     { "ignore-tab-expansion", BOS_NO_ARG, 'E' }, { "ignore-trailing-space", BOS_NO_ARG, 'Z' },
-    { "inhibit-hunk-merge", BOS_NO_ARG, BD_NO_EFFECT }, { "initial-tab", BOS_NO_ARG, 'T' },
+    { "inhibit-hunk-merge", BOS_NO_ARG, BD_HUNK_MERGE }, { "initial-tab", BOS_NO_ARG, 'T' },
     { "label", BOS_REQ_ARG, 'L' }, { "left-column", BOS_NO_ARG, BD_LEFT_COLUMN },
     { "line-format", BOS_REQ_ARG, BD_LINE }, { "minimal", BOS_NO_ARG, 'd' },
     { "new-file", BOS_NO_ARG, 'N' }, { "new-group-format", BOS_REQ_ARG, BD_NEW_GROUP },
@@ -2707,7 +2708,7 @@ bd_option (bd_parse *ps, int c, const char *arg)
         o->horizon = errno == ERANGE || v > INT_MAX ? INT_MAX : v;
         break;
     }
-    case 'h': case 'H': case BD_NO_EFFECT: break;
+    case 'h': case 'H': case BD_NO_EFFECT: case BD_HUNK_MERGE: break;
     case BD_NORMAL_STYLE: return bd_style (ps, BD_NORMAL);
     case BD_ASSIST: o->assist = 1; return bd_style (ps, BD_SBS);
     case BD_NO_DIRECTORY: o->no_directory = 1; break;
