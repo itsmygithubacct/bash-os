@@ -96,10 +96,10 @@
     {
       "id": "pax-select-copy-cpio-round66",
       "kind": "contract",
-      "purpose": "Round 66 (x3-048..054, 059, 060, 110, 123, 128, 129): patterns, -c, -n, -s, -k, -u, stdin pathnames, copy-mode hard links, cpio-family formats, 10240-byte records.",
-      "script": "umask 022\nprintf abc > f; printf xyz > g; /usr/bin/mkdir d o c k; printf q > d/h; /usr/bin/ln f d/l\npax -wf b.tar f g d\npax -f b.tar d; pax -c -f b.tar d; pax -n -f b.tar '*'; pax -f b.tar zz 2>&1 || echo rc=$?\npax -s ',^f$,R,' -f b.tar | /usr/bin/head -1\nprintf 'f\\ng\\n' | pax -w | pax\nprintf old > k/f; /usr/bin/touch -t 203001010000 k/g; (cd k && pax -r -k -f ../b.tar f && { pax -r -u -f ../b.tar g 2>&1 || echo rc=$?; }); /usr/bin/cat k/f; echo\npax -rw f d c && [[ c/f -ef c/d/l ]] && echo linked\nfor x in cpio bcpio sv4cpio sv4crc; do pax -w -x $x -f a.$x f d; pax -f a.$x | /usr/bin/tr '\\n' ' '; echo; done\npax -w f | /usr/bin/wc -c\n",
+      "purpose": "Round 66 (x3-048..054, 059, 060, 110, 123, 128, 129): patterns, -c, -n, -s, -k, -u, stdin pathnames, copy-mode hard links, cpio-family formats, 10240-byte records. Keep operand order and sort the children of d, whose order depends on the filesystem.",
+      "script": "umask 022\nprintf abc > f; printf xyz > g; /usr/bin/mkdir d o c k; printf q > d/h; /usr/bin/ln f d/l\npax -wf b.tar f g d\nlist() {\n  pax -f \"$@\" | {\n    while IFS= read -r member; do\n      echo \"$member\"\n      [[ $member != d ]] || break\n    done\n    LC_ALL=C /usr/bin/sort\n  }\n}\nlist b.tar d; pax -c -f b.tar d; pax -n -f b.tar '*'; pax -f b.tar zz 2>&1 || echo rc=$?\npax -s ',^f$,R,' -f b.tar | /usr/bin/head -1\nprintf 'f\\ng\\n' | pax -w | pax\nprintf old > k/f; /usr/bin/touch -t 203001010000 k/g; (cd k && pax -r -k -f ../b.tar f && { pax -r -u -f ../b.tar g 2>&1 || echo rc=$?; }); /usr/bin/cat k/f; echo\npax -rw f d c && [[ c/f -ef c/d/l ]] && echo linked\nfor x in cpio bcpio sv4cpio sv4crc; do pax -w -x $x -f a.$x f d; list a.$x | /usr/bin/tr '\\n' ' '; echo; done\npax -w f | /usr/bin/wc -c\n",
       "expected_status": 0,
-      "stdout": "d\nd/l\nd/h\nf\ng\nf\npax: WARNING! These patterns were not matched:\nzz\nrc=1\nR\nf\ng\npax: WARNING! These patterns were not matched:\ng\nrc=1\nold\nlinked\nf d d/l d/h \nf d d/l d/h \nf d d/l d/h \nf d d/l d/h \n10240\n",
+      "stdout": "d\nd/h\nd/l\nf\ng\nf\npax: WARNING! These patterns were not matched:\nzz\nrc=1\nR\nf\ng\npax: WARNING! These patterns were not matched:\ng\nrc=1\nold\nlinked\nf d d/h d/l \nf d d/h d/l \nf d d/h d/l \nf d d/h d/l \n10240\n",
       "stderr": "empty"
     },
     {
