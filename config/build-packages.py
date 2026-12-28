@@ -14,8 +14,8 @@ to them, and binds its own symbols locally, so it also loads into a shell
 that already has a builtin of that name. A source without NAME_struct gets
 the entry build.sh's builtin table gives it.
 
-Sources are staged as build.sh stages them: this repository's loadables,
-bash's own example loadables with build.sh's fixups, and flattened helpers.
+The package uses the same command sources, adapter and flattened helpers
+from this repository as build.sh.
 They compile against the configured bash tree that ./build.sh leaves behind
 (--tree); the tree of any dynamic build for the target will do.
 
@@ -69,18 +69,6 @@ IN_LIBC = {'-lpthread', '-ldl', '-lrt', '-lutil'}
 GLIBC = ('libc.so.6', 'libm.so.6')
 LOAD_CHECK = ('PATH=; enable -f "$1" "$2" || exit 1; '
               '[[ $(type -at "$2") == *builtin* ]] || exit 1; help -s "$2" > /dev/null')
-# build.sh's fixups for bash's own example loadables, applied only when this
-# repository has no source of the same name.
-PATCHES = json.loads((ROOT/'config/stock-patches.json').read_text())
-REWRITES = {
-    'fltexpr': [(r'^static sh_float_t nanval, infval;$',
-                 'static sh_float_t nanval = NAN, infval = INFINITY;')],
-    'mkdir': [(re.escape('  int tail;\n'), '  int tail, created;\n'),
-              (re.escape('      if (mkdir (npath, 0) < 0)\n'),
-               '      created = 0;\n      if (mkdir (npath, 0) == 0)\n\tcreated = 1;\n      else\n'),
-              (re.escape('      if (chmod (npath, (tail == 0) ? parent_mode : nmode) != 0)\n'),
-               '      if (created && chmod (npath, (tail == 0) ? parent_mode : nmode) != 0)\n')],
-}
 
 
 class Failure(Exception):
@@ -274,8 +262,7 @@ def main():
     sources = {}
 
     def origin(command):
-        own = ROOT/'loadables'/f'{command}.c'
-        return own if own.is_file() else tree/'examples/loadables'/f'{command}.c'
+        return ROOT/'loadables'/f'{command}.c'
 
     def text(command):
         if command not in sources:
@@ -306,7 +293,7 @@ def main():
         if other or text(name) is not None:
             definers[name] = other or name
         else:
-            report[name] = ('failed', f'no source in loadables/ or {tree.name}/examples/loadables')
+            report[name] = ('failed', f'no source in loadables/{name}.c')
     closures = {name: list(dict.fromkeys(requires(name) + requires(definers[name])))
                 for name in definers}
     commands = sorted({command for closure in closures.values() for command in closure})
@@ -327,18 +314,19 @@ def main():
     work = Path(tempfile.mkdtemp(prefix='.packages.', dir=ROOT/'build'))
     try:
         stage = work/'stage'
-        for directory in (stage/'builtins', stage/'examples/loadables', work/'obj', work/'lib', work/'out'):
+        for directory in (stage/'builtins', work/'obj', work/'lib', work/'out'):
             directory.mkdir(parents=True)
         run([sys.executable, ROOT/'config/stage-helpers.py', '--stage', ROOT, stage, *commands])
         helper_names, _ = helpers_for(ROOT, commands)
 
+        shutil.copyfile(ROOT/'config/bash-loadables.h', stage/'builtins/loadables.h')
         staged = {}
         for command in commands:
             if text(command) is None:
                 staged[command] = f'no source for {command}'
                 continue
             target = stage/'builtins'/f'{command}.c'
-            # Match build.sh's include fixups before applying stock patches.
+            # Match the include fixups of build.sh.
             content = text(command)
             for header in ('builtins.h', 'shell.h', 'bashansi.h', 'arrayfunc.h', 'array.h'):
                 content = content.replace(f'#include "{header}"', f'#include "../{header}"')
@@ -346,26 +334,13 @@ def main():
             target.write_text(re.sub(rf'^static (int {re.escape(command)}_builtin|char \*{re.escape(command)}_doc)', r'\1',
                                      content, flags=re.M))
             staged[command] = None
-            if origin(command).parent == ROOT/'loadables':
-                continue
-            try:
-                if command in PATCHES:
-                    run(['patch', '--batch', '--fuzz=0', '-s', target, '-i', ROOT/'patches'/PATCHES[command]])
-                content = target.read_text()
-                for pattern, replacement in REWRITES.get(command, []):
-                    content, count = re.subn(pattern, lambda _: replacement, content, flags=re.M)
-                    if not count:
-                        raise Failure(f"build.sh's {command} fixup no longer matches")
-                target.write_text(content)
-            except Failure as failure:
-                staged[command] = str(failure)
 
         cflags = shlex.split(os.environ.get('CFLAGS', '-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2'))
         compile_flags = [
             '-c', '-fPIC', *cflags, f'-ffile-prefix-map={ROOT}=.', f'-ffile-prefix-map={work}=.',
             '-DHAVE_CONFIG_H', '-DSHELL', *shlex.split(os.environ.get('CPPFLAGS', '')),
             f'-I{stage}/builtins', f'-I{ROOT}/loadables/common', f'-I{tree}', f'-I{tree}/include',
-            f'-I{tree}/lib', f'-I{tree}/builtins', f'-I{tree}/examples/loadables',
+            f'-I{tree}/lib', f'-I{tree}/builtins',
             *[f'-I{prefix}/include' for prefix in prefixes]]
         units = {command: (stage/'builtins'/f'{command}.c', work/'obj'/f'{command}.o')
                  for command in commands if not staged[command]}

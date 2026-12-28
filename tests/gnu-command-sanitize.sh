@@ -9,12 +9,12 @@ tree="build/bash-$BASH_SRC_VERSION"
 cc=${CC:-cc}
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/helpers/builtins" "$scratch/helpers/examples/loadables"
+mkdir -p "$scratch/helpers/builtins"
 python3 config/stage-helpers.py --stage "$root" "$scratch/helpers" sha256sum
 helpers="$scratch/helpers/builtins"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
        -DHAVE_CONFIG_H -I"$tree" -I"$tree/include" -I"$tree/builtins"
-       -I"$tree/examples/loadables" -Iloadables/common -I"$helpers")
+       -Iloadables/common -I"$helpers")
 for name in base64 cat cp touch gzip sha256sum tar ps mv iconv; do
     sources=("loadables/$name.c")
     libraries=()

@@ -8,13 +8,13 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
 CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" vi
 HB="$d/helpers/builtins"
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -Wall -Wextra -Wno-unused-parameter \
   -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$HB" -Iloadables/common \
-  -I"$BT/builtins" -I"$BT/examples/loadables" \
+  -I"$BT/builtins" \
   loadables/vi.c "$HB"/_bl_key_*.c -lm -o "$d/vi.so"
 printf 'set -e\nenable -f %q vi\n' "$d/vi.so" > "$d/load.sh"
 export HELPER_LOAD_ENV="$d/load.sh" HELPER_ASAN_LIB=$("$CC" -print-file-name=libasan.so)

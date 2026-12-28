@@ -273,7 +273,7 @@ config/
   standalone-commands.list      utilities that follow external command lookup
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer
-patches/                        Bash changes and fixes to stock example loadables
+patches/                        Changes to the GNU Bash shell
 tests/
   run.sh                        full, pure, static, runtime and sanitizer checks
   loadable-parity/              per-command regressions and contract tests
@@ -366,8 +366,11 @@ It covers representative behavior, not every Bash or GNU option. Fixtures are
 confined to the result directories; after comparison, their `cases/*/tree`
 directories may be removed because `tree.json` retains the captured file results.
 
-Names in a list that have no `loadables/NAME.c` here are bash's own
-`examples/loadables/NAME.c`, taken from the pinned tarball at build time.
+Each catalog entry has a `loadables/NAME.c` here. The build uses the
+[project adapter](config/bash-loadables.h) for Bash's core interfaces and
+excludes the C sources and headers of the example loadables when unpacking
+Bash. A custom command needs a local source or an explicit `EXTRA_LOADABLES`
+directory.
 
 ## Licence
 

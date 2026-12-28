@@ -31,13 +31,36 @@ BUILD = ROOT / 'config/build-packages.py'
 SIGN = ROOT / 'config/sign-packages.py'
 arch = platform.machine()
 # A plain command, one defined in a sibling's source, one with helpers, one
-# that needs glibc's static atexit, bash's own examples with build.sh's
-# fixups, one registered only through build.sh's builtin table, one that
-# needs libm, one that hung when its regexec lacked a symbol version, and a
-# pair that require each other.
+# that needs glibc's static atexit, one registered only through the builtin
+# table, one that needs libm, one that hung when its regexec lacked a symbol
+# version, a pair that require each other, and the replacement loadables.
 NAMES = ['seq', 'grep', 'col', 'cksum', 'crypto', 'head', 'mkdir', 'wc', 'awk', 'sudo', 'doas',
-         'chmod', 'mktemp', 'bashclear', 'clear', 'base64', 'sha256sum', 'gzip', 'pax', 'tar']
+         'chmod', 'mktemp', 'bashclear', 'clear', 'base64', 'sha256sum', 'gzip', 'pax', 'tar',
+         'asort', 'basename', 'dirname', 'fdflags', 'finfo', 'fltexpr', 'id', 'logname', 'mkfifo',
+         'pathchk', 'printenv', 'realpath', 'setpgid', 'sleep', 'strftime', 'strptime', 'tee',
+         'tty', 'uname', 'unlink', 'whoami']
 CASES = {
+    'asort': 'v=(pear apple); asort v && printf "%s\\n" "${v[*]}"',
+    'basename': 'basename /usr/bin/example.txt .txt',
+    'dirname': 'dirname /usr/bin/example',
+    'fdflags': 'exec 9>"$1/file"; fdflags -s +append 9 && fdflags 9',
+    'finfo': 'printf content >"$1/file"; finfo -s "$1/file"',
+    'fltexpr': 'fltexpr -p "sqrt(9) + 0.25"',
+    'id': 'id -u',
+    'logname': 'logname || [[ $? == 1 ]]',
+    'mkfifo': 'mkfifo -m 600 "$1/fifo" && [[ -p $1/fifo ]]',
+    'pathchk': 'pathchk -p test/file',
+    'printenv': 'export VALUE=example; printenv -0 VALUE',
+    'realpath': 'realpath -m /a/../b',
+    'setpgid': 'setpgid 0 0',
+    'sleep': 'sleep 0s',
+    'strftime': 'TZ=UTC strftime "%Y-%m-%d" 0',
+    'strptime': 'TZ=UTC strptime -f "%Y-%m-%d" 2001-02-03',
+    'tee': 'printf hi | tee "$1/file" && [[ $(<"$1/file") == hi ]]',
+    'tty': 'tty -s </dev/null; [[ $? == 1 ]]',
+    'uname': 'uname -s',
+    'unlink': ': >"$1/file"; unlink "$1/file" && [[ ! -e $1/file ]]',
+    'whoami': 'whoami',
     'base64': 'printf "hello\\n" | base64',
     'sha256sum': 'printf abc | sha256sum',
     'gzip': 'printf payload | gzip -nc | gzip -dc',
@@ -123,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='packages-') as directory:
         shared.write_bytes(body)
         needed = re.findall(r'\(NEEDED\)\s+Shared library: \[([^\]]+)\]',
                             subprocess.run(['readelf', '-d', str(shared)], capture_output=True, text=True).stdout)
-        check('libc.so.6' in needed and ('libm.so.6' in needed) == (name == 'awk') and
+        check('libc.so.6' in needed and ('libm.so.6' in needed) == (name in ('awk', 'fltexpr')) and
               all(n in ('libc.so.6', 'libm.so.6') or n.startswith('ld-linux') for n in needed),
               name, needed)
         versions = subprocess.run(['readelf', '-V', str(shared)], capture_output=True, text=True).stdout

@@ -12,13 +12,13 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 [[ -d $BT ]] || { echo 'git-sanitize: build tree missing; run ./build.sh first'; exit 1; }
 target=$(realpath "${1:-out/bash}")
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" git >/dev/null
 HB="$d/helpers/builtins"
 
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -I"$HB" -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-  -I"$BT/examples/loadables" -Iloadables/common \
+  -Iloadables/common \
   loadables/git.c "$HB"/_git_*.c -lz -lm -o "$d/git.so"
 
 repo=$d/repo

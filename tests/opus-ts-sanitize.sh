@@ -10,13 +10,13 @@ CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 names=(ts hl nano)
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables" "$d/objects"
+mkdir -p "$d/helpers/builtins" "$d/objects"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" "${names[@]}"
 sources=("$d/helpers/builtins/"*.c)
 for name in "${names[@]}"; do sources+=("loadables/$name.c"); done
 flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -DHAVE_CONFIG_H
        -I"$BT" -I"$BT/include" -I"$d/helpers/builtins" -Iloadables/common
-       -I"$BT/builtins" -I"$BT/examples/loadables")
+       -I"$BT/builtins")
 for source in "${sources[@]}"; do
   "$CC" "${flags[@]}" -c "$source" -o "$d/objects/$(basename "${source%.c}").o"
 done

@@ -6,7 +6,7 @@
  * frame, garbage, and the library-absent path. See sol-zstd-host.c for injected failures.
  *
  *   cc -fsanitize=address,undefined -DHAVE_CONFIG_H -Ibuild/bash-5.3 \
- *      -Ibuild/bash-5.3/include -Ibuild/bash-5.3/builtins -Ibuild/bash-5.3/examples/loadables \
+ *      -Ibuild/bash-5.3/include -Ibuild/bash-5.3/builtins \
  *      loadables/zstd.c tests/zstd-host.c loadables/_lz4/{lz4,lz4hc,lz4frame,xxhash}.c -lzstd -lz -llzma -ldl -o /tmp/t && /tmp/t
  */
 #include <config.h>

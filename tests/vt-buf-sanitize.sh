@@ -8,12 +8,12 @@ CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 [[ -d $BT ]] || { echo 'vt-buf-sanitize: build tree missing; run ./build.sh first'; exit 1; }
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" vt >/dev/null
 HB="$d/helpers/builtins"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
        -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$HB" -Iloadables/common
-       -I"$BT/builtins" -I"$BT/examples/loadables")
+       -I"$BT/builtins")
 "$CC" "${flags[@]}" loadables/vt.c "$HB"/_libgrapheme_*.c -lm -o "$d/vt.so"
 "$CC" "${flags[@]}" loadables/buf.c -o "$d/buf.so"
 printf 'enable -f %q vt || exit\nenable -f %q buf || exit\n' "$d/vt.so" "$d/buf.so" > "$d/load.sh"

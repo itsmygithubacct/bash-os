@@ -10,13 +10,13 @@ names=(crypto claude ldap integrity dns login passwd auth su doas cksum obj inde
        nano ts hl sudo)
 # ptybroker is here because screen declares it as a required companion builtin in
 # config/helpers.json, and stage-helpers.py refuses a selection that omits it.
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" "${names[@]}"
 sources=("$d/helpers/builtins/"*.c)
 for name in "${names[@]}"; do sources+=("loadables/$name.c"); done
 flags=(-O1 -g -fPIC -fsanitize=address,undefined -DHAVE_CONFIG_H
        -I"$BT" -I"$BT/include" -I"$d/helpers/builtins" -Iloadables/common
-       -I"$BT/builtins" -I"$BT/examples/loadables")
+       -I"$BT/builtins")
 python3 - "$CC" "$d" "${flags[@]}" -- "${sources[@]}" <<'PY'
 import concurrent.futures, os, subprocess, sys
 from pathlib import Path

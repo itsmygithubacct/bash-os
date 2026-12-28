@@ -15,7 +15,7 @@ for name in coreutils tac; do
   fi
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
     -DHAVE_CONFIG_H "${fortify[@]}" -Iloadables/common -I"$BT" -I"$BT/include" \
-    -I"$BT/builtins" -I"$BT/examples/loadables" "loadables/$name.c" "${fixture[@]}" -lm -o "$d/$name.so"
+    -I"$BT/builtins" "loadables/$name.c" "${fixture[@]}" -lm -o "$d/$name.so"
   printf 'enable -f %q %q\n' "$d/$name.so" "$name" >> "$d/load.sh"
 done
 export COREUTILS_TEST_LOAD="$d/load.sh" COREUTILS_TEST_ASAN=$("$CC" -print-file-name=libasan.so)

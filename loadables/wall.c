@@ -1,12 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* wall.c — wall(1) + write(1) bundled (MISSING_LOADABLES T2 / ML-T2-14).
  *
- * Two builtins exported from this single translation unit, using the
- * project's standing "multi-builtin per source" idiom established in
- * MISSING_LOADABLES T2 / ML-T2-11 (column/col/colrm). A
- * companion stub write.c exists at the same directory so
- * patch-bash-loadables.sh's `cp examples/loadables/${name}.c` step has
- * a file at the expected path. All symbols live here.
+ * The catalog also lists write.c. Both commands are defined here.
  *
  * Subcommands / verbs:
  *

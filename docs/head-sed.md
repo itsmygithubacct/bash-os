@@ -102,13 +102,9 @@ The compatibility boundaries are:
 
 ## Building and validation
 
-The correction to stock `head` is
-[`patches/head-stdin.patch`](../patches/head-stdin.patch), applied by
-[`build.sh`](../build.sh) only when no source override supplies `head`.
-The patch is included in the build cache key, and patch failure stops the
-build. GNU Bash 5.3's source header and GPL-3.0-or-later licence remain intact;
-the patch is distributed on those terms. The [current catalog](loadables-status.md#full-catalog)
-therefore lists `head` as a stock Bash source.
+The [current `head` source](../loadables/head.c) is an MIT implementation.
+The build includes it in the cache key. Earlier timings and observations
+about the Bash example in this document are historical.
 
 ```bash
 JOBS=2 ./build.sh --profile core
@@ -125,7 +121,7 @@ failures, quit codes, write files and in-place backups. Explicitly incompatible
 reference cases above are selected by name in the test rather than silently
 normalized. BusyBox checks are skipped with a message if it is unavailable.
 
-The sanitizer runner compiles the patched stock `head` and local `sed` with
+The sanitizer runner compiles the local `head` and `sed` with
 ASan/UBSan, binds calls to those replacements, and loads them into the real
 shell for the same suite. It maps sed's legacy descriptor to the static
 command name for testing. Leak detection is disabled for the uninstrumented

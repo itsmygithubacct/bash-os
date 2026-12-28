@@ -9,5 +9,5 @@ mkdir -p "$output"
 "${CC:-cc}" -O1 -g -fPIC -shared -Wl,-Bsymbolic \
   -fsanitize=undefined -fno-sanitize-recover=all \
   -DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" \
-  -I"$bt/examples/loadables" "$bt/builtins/setpgid.c" \
+  "$bt/builtins/setpgid.c" \
   -o "$output/setpgid-ubsan.so"

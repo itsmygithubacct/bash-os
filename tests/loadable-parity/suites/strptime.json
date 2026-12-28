@@ -152,6 +152,15 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "1704239999\n"
+    },
+    {
+      "id": "standalone-clock",
+      "kind": "contract",
+      "purpose": "Both common clock forms and explicit time fields start with the local date. Allow midnight between calls.",
+      "script": "export TZ=UTC\nbefore=$((EPOCHSECONDS / 86400 * 86400))\na=$(strptime '12:34:56')\nb=$(strptime -f '%H:%M' '01:02')\nc=$(strptime '06:00:00+0530')\nafter=$((EPOCHSECONDS / 86400 * 86400))\n(( a == before + 45296 || a == after + 45296 )) || exit 1\n(( b == before + 3720 || b == after + 3720 )) || exit 1\n(( c == before + 1800 || c == after + 1800 )) || exit 1\nprintf 'today\\n'",
+      "expected_status": 0,
+      "stdout": "today\n",
+      "stderr": "empty"
     }
   ]
 }

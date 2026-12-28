@@ -6,11 +6,11 @@ bash-os is assembled from these sources:
 
 - **GNU Bash 5.3** (GPL-3.0-or-later) and official patches 001–020 are
   pinned by SHA-256 in [`config/versions.sh`](../config/versions.sh).
-  Bash's `examples/loadables/` supplies commands such as `head` and
-  `basename` when the repository has no `loadables/NAME.c`. The
-  [catalog](loadables-status.md#full-catalog) marks each such source with
-  an asterisk. The [stock patches](../config/stock-patches.json) apply
-  only to Bash's copies.
+  The shell provides the API used by our
+  [MIT adapter](../config/bash-loadables.h).
+  The build excludes source and header files from Bash's example loadables.
+  Every command in the [catalog](loadables-status.md#full-catalog) has a
+  source here. An explicit `EXTRA_LOADABLES` directory can supply overrides.
 - **An upstream bash-os loadables collection** (MIT, "bash_linux contributors").
   The busybox-replacement loadables — `ls cp mv find sed sort grep ip ps pax`
   and the rest — and the injection technique originate there. This repo carries
@@ -120,7 +120,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `_tree_sitter` | MIT with Unicode/ICU notices for bundled Unicode headers |
 | `_ts_bash`, `_ts_json`, `_ts_toml`, `_ts_markdown`, `_ts_markdown_inline` | MIT, per-grammar notices |
 | `tests/*.c`, `build.sh`, `config/` | MIT |
-| Stock Bash adaptations listed in `config/stock-patches.json` | GPL-3.0-or-later |
+| `config/bash-loadables.h` and the command replacements below | MIT |
 | `loadables/common/_bashos_auth_v2_uapi.h`, `_bashos_privcmd_v2_uapi.h`, `_bashos_audit_v2_uapi.h` | GPL-2.0-only WITH Linux-syscall-note, userspace mirrors of the kernel module's v2 ABI |
 | `kernel/bashos-auth/` module, authority sources, `Kconfig` and `Makefile`s, KUnit tests | GPL-2.0-only (`kernel/bashos-auth/COPYING`), original project code |
 | `kernel/bashos-auth/uapi/linux/bashos_*_v2.h`, `authority/v2/protocol.h`, `executor-protocol.h`, `test-uapi.h` | GPL-2.0-only WITH Linux-syscall-note |
@@ -220,44 +220,22 @@ project. bash-os is the board-agnostic layer it builds on.
 
 ## Local adaptations
 
-Fixes to stock loadables are selected by `config/stock-patches.json` and applied
-by both `build.sh` and `config/build-packages.py`, so the pinned originals stay
-as taken. The patches preserve their upstream GPL headers:
+The last 22 commands formerly built from Bash examples now have MIT
+implementations in `loadables/`. They use the catalog synopses, the command
+fixtures and the interfaces of this project. The command sources and the
+adapter are independent of the example sources and headers.
 
-- `head`: [a tracked patch](../patches/head-stdin.patch) gives redirected stdin
-  a private stream, restores unread seekable input, reads pipes in blocks and
-  propagates I/O errors. The upstream copyright and GPL header are preserved;
-  [behavior and validation](head-sed.md) document the remaining option limits.
-- `asort` returns failure for a missing, non-array or read-only operand
-  even if it can sort the other arrays.
-- `setpgid` checks the two numeric IDs in Bash's form and also supports
-  the util-linux form that starts a command in a new process group.
-- `printenv`: print every requested exported value, continue past missing
-  variables with status 1, and support `-0`/`--null`, successful help/version
-  requests, and GNU option ordering. Help and version identify this implementation.
-- `fltexpr`: initialise NaN/Inf at compile time (its runtime `_builtin_load`
-  hook never fires for a static builtin). Needs `libm`, linked via `LOCAL_LIBS`.
-  Its lexer also recognizes the logical `&&` and `||` operators already handled
-  by the expression parser.
-- `basename`, `dirname`, `pathchk`, `tee`, `tty`, `unlink`: operand and
-  option validation, empty-path behavior, pathname limits and error statuses.
-  `dirname` accepts multiple operands and NUL termination; `unlink` validates
-  its single operand before changing the filesystem.
-- `mkfifo`: GNU mode semantics and creation umasks.
-- `realpath`, `getconf`, `finfo`: missing final path components and lexical
-  normalization, configuration listings and undefined values, and sticky bits.
-- `id`, `logname`, `whoami`, `uname`: identity/group formatting, operand checks
-  and selected GNU option aliases, with synthetic account fixtures.
-- `sleep`, `strftime`, `strptime`: multiple intervals, negative epochs,
-  longest matching common date formats, reset state between parsing attempts,
-  and numeric timezone offsets. The C-library date parser's locale and ISO-week
-  limitations remain documented.
+- [`id`](../loadables/id.c) adapts account selection and record formatting from
+  the Rash OS `id` applet. [`tee`](../loadables/tee.c) adapts descriptor handling
+  and idle reader detection from the Rash OS `tee` applet. Both files carry
+  the original MIT notice.
+- `asort`, `basename`, `dirname`, `fdflags`, `finfo`, `fltexpr`, `head`, `logname`,
+  `mkfifo`, `pathchk`, `printenv`, `realpath`, `setpgid`, `sleep`, `strftime`,
+  `strptime`, `tty`, `uname`, `unlink` and `whoami` were written for bash-os.
 
-The [pure profile](../config/bash-loadables-pure.list) uses 17 Bash examples
-and 11 local MIT implementations. In addition to `stat`, `cut` and `seq`
-described above, [`cat`](../loadables/cat.c), [`ln`](../loadables/ln.c)
-and [`mktemp`](../loadables/mktemp.c) replace the corresponding Bash examples.
-The local `mktemp -u` generates a name without creating or removing a file.
+All 28 entries of the [pure profile](../config/bash-loadables-pure.list) now
+use local sources. The local `mktemp -u` generates a name without creating or
+removing a file.
 
 `chmod`, `mkdir`, `rm`, `rmdir` and `sync` are no longer patched: since guest
 pass 5 this repository carries MIT replacements (`loadables/NAME.c`), written
@@ -427,7 +405,7 @@ successful allocation returning null; both paths were reviewed.
 
 A further 22 MIT collection sources supply `totp scrub bignum tz locale scm
 notify cluster at batch crontab payload fsck mkfs lpr opt cal ncal man apropos
-whatis file`; `asort` comes from Bash's stock examples at build time.
+whatis file`.
 `fsck` was written anew later. `tests/misc-smoke.py` compares arbitrary-precision arithmetic with Python,
 checks option quoting against getopt, exercises descriptor passing and Unix
 notifications, and uses private temporary scheduling and filesystem fixtures.

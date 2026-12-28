@@ -64,7 +64,7 @@ headers and load it into the core binary:
 bt=build/bash-5.3
 gcc -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" \
-  -I"$bt/examples/loadables" loadables/expand.c -o out/expand-sanitize.so
+  loadables/expand.c -o out/expand-sanitize.so
 EXPAND_MODULE="$PWD/out/expand-sanitize.so" \
   EXPAND_PRELOAD="$(gcc -print-file-name=libasan.so)" \
   python3 tests/expand-parity.py out/bash-core

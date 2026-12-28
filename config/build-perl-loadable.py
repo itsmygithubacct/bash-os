@@ -56,7 +56,7 @@ def main():
                    '-O1' if args.sanitize else '-O2', '-g', '-DHAVE_CONFIG_H',
                    '-DBASHOS_PERL_MODULE',
                    '-I'+str(scratch), '-I'+str(bt), '-I'+str(bt/'include'),
-                   '-I'+str(bt/'builtins'), '-I'+str(bt/'examples/loadables'),
+                   '-I'+str(bt/'builtins'),
                    *shlex.split(flags['cppflags']),
                    str(ROOT/'loadables/bashperl.c'), str(ROOT/'loadables/_perl/engine.c'),
                    str(ROOT/'loadables/_perl/environment.c'),

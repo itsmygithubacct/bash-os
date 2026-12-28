@@ -14,9 +14,9 @@ chmod 755 "$d"
 build() {
   "$CC" -O1 -g -fno-var-tracking -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
     -DHAVE_CONFIG_H -Iloadables/common -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-    -I"$BT/examples/loadables" "$@"
+    "$@"
 }
-build "$BT"/examples/loadables/"$name".c "$BT"/builtins/_bashauth_{passwd_lookup,pwverify,cred_exec}.c \
+build loadables/"$name".c "$BT"/builtins/_bashauth_{passwd_lookup,pwverify,cred_exec}.c \
   "$BT"/builtins/_bashos_authcrypto_argon2id.c "$BT"/builtins/_monocypher_*.c -o "$d/$name.so"
 # The test runs its shells under other uids, which must be able to read this.
 cp "${1:-out/bash}" "$d/real"

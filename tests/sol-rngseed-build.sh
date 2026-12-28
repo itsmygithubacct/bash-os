@@ -4,7 +4,7 @@ set -euo pipefail
 out=${1:?output directory required}
 mkdir -p "$out"
 bt=build/bash-5.3
-inc=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables")
+inc=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins")
 wrap=()
 for call in open openat fopen getrandom ioctl read write fsync close fchmod renameat unlinkat flock fstat; do
   wrap+=("-Wl,--wrap=$call")

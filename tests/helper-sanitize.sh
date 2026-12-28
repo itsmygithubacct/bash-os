@@ -5,13 +5,13 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
 CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" \
   pcre netids pcap zlib zcat more less top slabtop ncdu tui vmstat vi dialog toml vt utf8 sqlite
 HB="$d/helpers/builtins"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
        -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$HB" -Iloadables/common
-       -I"$BT/builtins" -I"$BT/examples/loadables")
+       -I"$BT/builtins")
 printf 'set -e\n' > "$d/load.sh"
 for group in 'pcre netids' 'zlib zcat' 'more less top slabtop ncdu tui vmstat vi dialog' \
              'toml' 'vt utf8' 'sqlite'; do

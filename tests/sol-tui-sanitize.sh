@@ -7,11 +7,11 @@ evidence=${BASHOS_TASK_DIR:?}
 binary=$(realpath "${1:-out/bash-sol-tui}")
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 dir="$evidence/tui-sanitize"
-mkdir -p "$dir/builtins" "$dir/examples/loadables"
+mkdir -p "$dir/builtins"
 python3 config/stage-helpers.py --stage "$ROOT" "$dir" tui
 cc -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -I"$dir/builtins" -I"$BT" -I"$BT/include" \
-  -I"$BT/builtins" -I"$BT/examples/loadables" -Iloadables/common \
+  -I"$BT/builtins" -Iloadables/common \
   loadables/tui.c "$dir/builtins/_bl_screen_screen.c" "$dir/builtins/_bl_key_bl_key.c" \
   -o "$dir/tui.so"
 printf 'enable -f %q tui || exit 91\n' "$dir/tui.so" > "$dir/load.sh"

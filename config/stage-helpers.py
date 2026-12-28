@@ -39,7 +39,6 @@ for name in sorted(selected):
             return match[1]+'"'+headers.get(path, match[2])+'"'
         text = re.sub(r'(^\s*#\s*include\s*)"([^"\n]+)"', include, text, flags=re.M)
         target.write_text(text)
-        if source.suffix == '.h': shutil.copyfile(target,stage/'examples/loadables'/flat)
         if source.suffix == '.c': objects.append(name+'_'+source.stem+'.o')
 (stage/'builtins/.helper-objs').write_text(' '.join(objects)+' ')
 print(f'helpers: {", ".join(sorted(selected))}; {len(objects)} objects')

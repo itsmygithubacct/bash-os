@@ -6,11 +6,11 @@ cd "$ROOT"
 evidence=${BASHOS_TASK_DIR:?set BASHOS_TASK_DIR to an evidence directory}
 binary=$(realpath "${1:-out/bash-sol-more-after}")
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
-mkdir -p "$evidence/sanitize/builtins" "$evidence/sanitize/examples/loadables"
+mkdir -p "$evidence/sanitize/builtins"
 python3 config/stage-helpers.py --stage "$ROOT" "$evidence/sanitize" more
 cc -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -I"$evidence/sanitize/builtins" -I"$BT" -I"$BT/include" \
-  -I"$BT/builtins" -I"$BT/examples/loadables" -Iloadables/common \
+  -I"$BT/builtins" -Iloadables/common \
   loadables/more.c "$evidence/sanitize/builtins/_bl_key_bl_key.c" \
   -o "$evidence/sanitize/more.so"
 printf 'enable -f %q more\n' "$evidence/sanitize/more.so" > "$evidence/sanitize/load.sh"

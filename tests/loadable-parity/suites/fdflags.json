@@ -26,7 +26,7 @@
       "purpose": "Pin the public synopsis and documented display/set semantics, including +/- flag syntax and default descriptor listing.",
       "script": "help fdflags",
       "expected_status": 0,
-      "stdout": "fdflags: fdflags\n    Display and modify file descriptor flags.\n    \n    Display or, if the -s option is supplied, set flags for each file\n    descriptor supplied as an argument.  If the -v option is supplied,\n    the display is verbose, including each settable option name in the\n    form of a string such as that accepted by the -s option.\n    \n    The -s option accepts a string with a list of flag names, each preceded\n    by a `+' (set) or `-' (unset).  Those changes are applied to each file\n    descriptor supplied as an argument.\n    \n    If no file descriptor arguments are supplied, the displayed information\n    consists of the status of flags for each of the shell's open files.\n",
+      "stdout": "fdflags: fdflags\n    Display and modify file descriptor flags.\n    \n    fdflags [-v] [fd ...]\n    fdflags -s changes fd [fd ...]\n    \n    With no descriptors, list all open files in this shell. Each line\n    starts with the descriptor number and a colon. Normally only enabled\n    flags appear. With -v, each flag has a + or - showing its state.\n    \n    Use -s with comma-separated changes such as +append,-nonblock.\n    A plus enables a flag and a minus clears it. File status flags affect\n    duplicates of the same open file. The cloexec flag affects only the\n    selected descriptor and closes it when a new program is executed.\n    Unknown flags are diagnosed and skipped. Other changes still apply.\n",
       "stderr": "empty",
       "timeout": 5
     },
@@ -101,6 +101,24 @@
       "stdout": "9:\n",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "mix-known-and-unknown",
+      "kind": "contract",
+      "purpose": "Diagnose an unknown flag and still apply recognized changes on either side of it.",
+      "script": "exec 9>fixture\nfdflags -s +append,+nosuch,+nonblock 9\nfdflags 9\nexec 9>&-",
+      "expected_status": 0,
+      "stdout": "9:append,nonblock\n",
+      "stderr": "nonempty"
+    },
+    {
+      "id": "no-change-target",
+      "kind": "contract",
+      "purpose": "With no explicit descriptor a change has no targets and prints nothing.",
+      "script": "exec 9>fixture\nfdflags -s +append\nfdflags 9\nexec 9>&-",
+      "expected_status": 0,
+      "stdout": "9:\n",
+      "stderr": "empty"
     }
   ]
 }

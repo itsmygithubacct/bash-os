@@ -1,21 +1,20 @@
 # setpgid: owned-child behavior and API timing
 
-`setpgid pid pgrpid` wraps the stock Bash `examples/loadables/setpgid.c`
-system-call implementation. Exactly two operands are required. PID zero selects
+[`setpgid pid pgrpid`](../loadables/setpgid.c) calls `setpgid(2)`.
+The numeric form requires exactly two operands. PID zero selects
 the calling shell; PGID zero makes the target process its own group leader.
 Explicit IDs and zero defaults have the same kernel semantics. Success is silent.
 The target must be the caller or an unexecuted child in the same session.
 Session leaders cannot change groups. Existing same-session groups can be joined;
 a nonexistent group other than the target's PID is rejected by the kernel.
 
-The repository stock patch `patches/setpgid-ids.patch` rejects values that do not
-fit `pid_t` before calling the kernel, and rejects trailing operands. Previously,
-on Linux with 32-bit `pid_t`, `4294967296` narrowed to zero: an invalid PID could
-silently select the caller, and an invalid PGID could create a new group.
-Negative and nonnumeric IDs already failed. Intmax overflow already failed.
-The build registers this fix through `config/stock-patches.json`; the upstream
-example and generated build tree are not maintained as replacement sources.
-No common helper changes or companion loadables are needed.
+The builtin checks both IDs against the range of `pid_t` before calling the
+kernel. On systems with 32-bit `pid_t`, narrowing `4294967296` to zero could
+otherwise select the caller or start a new process group.
+
+The program form, `setpgid -- program [argument ...]`, runs a child in its
+own process group and waits for its status. The measurements below predate
+the MIT implementation.
 
 ## Focused checks
 

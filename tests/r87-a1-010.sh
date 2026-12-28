@@ -5,7 +5,7 @@
 # LOADER_BASH must be able to enable -f a new bashdate. A bash that already
 # defines bashdate_struct keeps that copy, so pass one that does not.
 # BASH_TREE is the build tree whose headers match that bash (config.h,
-# examples/loadables/loadables.h).
+# builtins/loadables.h).
 set -u
 loader=$(readlink -f "${1:?loader bash}")
 tree=$(readlink -f "${2:?bash header tree}")
@@ -19,7 +19,7 @@ if nm -D "$loader" 2>/dev/null | grep -q ' bashdate_struct$'; then
 fi
 if ! "$cc" -shared -fPIC -DHAVE_CONFIG_H -DSHELL -O2 \
     -I"$root/loadables/common" -I"$root/loadables" \
-    -I"$tree" -I"$tree/include" -I"$tree/lib" -I"$tree/builtins" -I"$tree/examples/loadables" \
+    -I"$tree" -I"$tree/include" -I"$tree/lib" -I"$tree/builtins" \
     -o "$d/bashdate.so" "$root/loadables/date.c"; then
   echo "compile failed" >&2
   exit 2

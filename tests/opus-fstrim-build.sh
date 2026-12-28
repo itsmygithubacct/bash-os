@@ -13,7 +13,7 @@ bt="build/bash-$BASH_SRC_VERSION"
 [[ -f $bt/config.h ]] || { echo 'Build the targeted shell first' >&2; exit 1; }
 d="$BASHOS_TASK_DIR/artifacts"
 mkdir -p "$d"
-flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
+flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins"
        -Wall -Wextra -Wno-unused-parameter -fPIC -shared -Wl,-Bsymbolic)
 "${CC:-cc}" -O2 -g "${flags[@]}" tests/opus-fstrim-shim.c -o "$d/fstrim.so"
 "${CC:-cc}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${flags[@]}" \

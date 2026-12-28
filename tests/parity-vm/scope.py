@@ -66,13 +66,10 @@ def generate(bash, interfaces=None):
         path, suite = suites.get(name, (None, {}))
         cases = suite.get("cases", [])
         source = REPO / "loadables" / (name + ".c")
-        upstream = bash / "examples/loadables" / (name + ".c")
-        if not source.is_file():
-            source = upstream
-        text = source.read_text(errors="replace") if source.is_file() else ""
+        text = source.read_text(errors="replace")
         declarations, extraction = parser_options(text)
         item = {"name": name, "profile": "optional" if name in optional else "full",
-                "synopsis": synopsis, "source_sha256": sha(source) if source.is_file() else None,
+                "synopsis": synopsis, "source_sha256": sha(source),
                 "reference_description": suite.get("reference"),
                 "fixture": str(path.relative_to(REPO)) if path else None,
                 "fixture_sha256": sha(path) if path else None,

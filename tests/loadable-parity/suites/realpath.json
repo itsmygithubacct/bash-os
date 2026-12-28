@@ -152,6 +152,18 @@
       "script": "printf x > regular; ln -s absent dangling; ln -s regular filelink\nfor p in absent missing/leaf dangling regular/child missing/../leaf regular/../leaf dangling/child filelink/child; do\n if realpath -s \"$p\" > result; then rc=0; else rc=$?; fi\n printf 'operand=%s status=%s\\n' \"$p\" \"$rc\"\n /usr/bin/python3 -c 'from pathlib import Path; import sys; sys.stdout.buffer.write(Path('\"'\"'result'\"'\"').read_bytes())'\ndone",
       "expected_status": 0,
       "stderr": "nonempty"
+    },
+    {
+      "id": "missing-prefix-directory-check",
+      "kind": "parity",
+      "purpose": "A final dot and a parent step require directories even after an earlier component was missing.",
+      "requires": [
+        "ln",
+        "realpath"
+      ],
+      "script": "ln -s absent dangling\nfor mode in -s -L -m; do\n  for path in missing/leaf missing/leaf/.. missing/a/../b missing/a/. dangling/child/.; do\n    if value=$(realpath \"$mode\" -q \"$path\"); then rc=0; else rc=$?; fi\n    printf '%s %s %s %s\\n' \"$mode\" \"$path\" \"$rc\" \"$value\"\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

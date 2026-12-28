@@ -6,7 +6,7 @@ destination=$1
 source_file=${2:-$PWD/loadables/buf.c}
 mkdir -p "$destination"
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
-flags=(-g -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" -Iloadables/common)
+flags=(-g -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -Iloadables/common)
 cc -O2 "${flags[@]}" "-DBUF_SOURCE=\"$source_file\"" tests/sol-buf-probe.c loadables/undo.c loadables/clip.c -o "$destination/probe.so"
 cc -O1 -fsanitize=address,undefined "${flags[@]}" "-DBUF_SOURCE=\"$source_file\"" tests/sol-buf-probe.c loadables/undo.c loadables/clip.c -o "$destination/sanitize.so"
 cc -print-file-name=libasan.so > "$destination/asan-runtime.txt"

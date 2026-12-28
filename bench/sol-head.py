@@ -50,7 +50,7 @@ def main():
         ('pipe-exclude-262144-lines', large, ['-n', '-262144'], large[:16*1024*1024], 1, True),
     ]
     if args.only_first: cases = cases[:1]
-    source_paths = ['patches/head-stdin.patch', 'bench/sol-head.py', 'tests/sol-head-options.py']
+    source_paths = ['loadables/head.c', 'config/bash-loadables.h', 'bench/sol-head.py', 'tests/sol-head-options.py']
     report = {
         'method': 'wall time of persistent-shell batch including startup, redirects, and output to a temporary file; every call checks status; every batch checks exact bytes',
         'runs': args.runs, 'warmups': 1,

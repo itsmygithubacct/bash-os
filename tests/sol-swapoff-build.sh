@@ -8,7 +8,7 @@ source config/versions.sh
 bt="build/bash-$BASH_SRC_VERSION"
 d="$BASHOS_TASK_DIR/artifacts"
 mkdir -p "$d"
-flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
+flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins"
        -fPIC -shared)
 "${CC:-cc}" -O2 -g -Wall -Wextra "${flags[@]}" -U_FORTIFY_SOURCE tests/sol-swapoff-shim.c -ldl -o "$d/swapoff-shim.so"
 "${CC:-cc}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer "${flags[@]}" -U_FORTIFY_SOURCE \

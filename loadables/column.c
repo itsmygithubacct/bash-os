@@ -5,11 +5,8 @@
  *
  * Three small text utilities, one .c, three exported builtins so each
  * registered name (column, col, colrm) dispatches to its
- * own argv handler via the builtin lookup table. Sibling .c files
- * (col.c, colrm.c) are empty stubs — they exist only so the
- * patch-bash-loadables.sh `cp examples/loadables/${name}.c` step has
- * a file at the expected path; the actual struct/_builtin/_doc
- * symbols are exported from this translation unit.
+ * own argv handler via the builtin lookup table. The companion files
+ * col.c and colrm.c keep a source entry for each name in the catalog.
  *
  *   column [-t] [-s SEPSTR] [-o OUTSTR] [FILE...]
  *      Aligned table mode. SEPSTR (default " \t") names the set of
@@ -2103,12 +2100,8 @@ colrm_builtin (WORD_LIST *list)
 
 /* ===================================================================
  * Bash builtin registration — three names, three structs, all from
- * this translation unit. The sibling stub files col.c and
- * colrm.c contain no code; they exist so patch-bash-loadables.sh's
- * `cp examples/loadables/${name}.c` step has a file at the expected
- * path. The struct + _builtin + _doc symbols below are picked up via
- * the extern declarations inject-loadables-to-builtins-c.sh appends
- * to builtins/builtext.h.
+ * this translation unit. The companion files col.c and colrm.c are
+ * intentionally empty to avoid duplicate definitions.
  * =================================================================== */
 
 char *column_doc[] = {

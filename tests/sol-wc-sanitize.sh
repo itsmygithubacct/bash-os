@@ -10,7 +10,7 @@ sed -e 's/^struct builtin bashwc_struct/struct builtin wc_struct/' \
     -e 's/^    "bashwc",$/    "wc",/' loadables/wc.c > "$d/wc.c"
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-  -I"$BT/examples/loadables" "$d/wc.c" -o "$d/wc.so"
+  "$d/wc.c" -o "$d/wc.so"
 printf '#!/bin/bash\nexport LD_PRELOAD=%q\nexport SOL_WC_MODULE=%q\nexec %q "$@"\n' \
   "$("$CC" -print-file-name=libasan.so)" "$d/wc.so" \
   "$(realpath "${1:-out/bash-sol-wc-after}")" > "$d/bash-os"

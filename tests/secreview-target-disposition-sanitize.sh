@@ -12,7 +12,7 @@ d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 asan=$("$CC" -print-file-name=libasan.so)
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
   -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -Iloadables/common
-  -I"$BT/builtins" -I"$BT/examples/loadables")
+  -I"$BT/builtins")
 
 "$CC" "${flags[@]}" loadables/pty.c -o "$d/pty.so"
 SECREVIEW_LOADABLE="$d/pty.so" SECREVIEW_BUILTIN=pty SECREVIEW_ASAN_LIB="$asan" \
@@ -22,7 +22,7 @@ SECREVIEW_LOADABLE="$d/pty.so" SECREVIEW_BUILTIN=pty SECREVIEW_ASAN_LIB="$asan" 
 SECREVIEW_LOADABLE="$d/sv.so" SECREVIEW_BUILTIN=sv SECREVIEW_ASAN_LIB="$asan" \
   python3 tests/secreview-shell-sigpipe.py "$target" sv-target
 
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" git >/dev/null
 HB="$d/helpers/builtins"
 "$CC" "${flags[@]}" -I"$HB" loadables/git.c "$HB"/_git_*.c -lz -lm -o "$d/git.so"

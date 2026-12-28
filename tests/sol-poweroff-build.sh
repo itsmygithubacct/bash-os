@@ -9,7 +9,7 @@ bt="build/bash-$BASH_SRC_VERSION"
 d="$BASHOS_TASK_DIR/artifacts"
 mkdir -p "$d"
 flags=(-DHAVE_CONFIG_H -fPIC -shared -Iloadables/common -I"$bt" -I"$bt/include"
-       -I"$bt/builtins" -I"$bt/examples/loadables")
+       -I"$bt/builtins")
 "${CC:-cc}" -O2 -g "${flags[@]}" tests/sol-halt-shim.c -o "$d/boundary.so"
 for name in poweroff halt reboot; do
   # Bind the builtin struct to this module's instrumented entry point, even

@@ -12,6 +12,6 @@ cc=${CC:-cc}
 "$cc" -O2 -g -Wall -Wextra -fPIC -shared tests/sol-bashlogger-syscalls.c -ldl -o "$output/syscalls.so"
 "$cc" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins" \
-  -I"$bt/examples/loadables" loadables/bashlogger.c -o "$output/bashlogger-sanitize.so"
+  loadables/bashlogger.c -o "$output/bashlogger-sanitize.so"
 "$cc" -print-file-name=libasan.so > "$output/libasan.path"
 "$cc" --version > "$output/compiler-version.txt"

@@ -71,7 +71,7 @@ def main():
             *([] if args.no_strip else ['-s']),
             '-DHAVE_CONFIG_H', '-DSHELL', '-DBASHOS_PYTHON_MODULE',
             '-I'+str(scratch), '-I'+str(bt), '-I'+str(bt/'include'), '-I'+str(bt/'lib'),
-            '-I'+str(bt/'builtins'), '-I'+str(bt/'examples/loadables'), '-I'+str(ROOT/'loadables/common'),
+            '-I'+str(bt/'builtins'), '-I'+str(ROOT/'loadables/common'),
             *shlex.split(flags['cppflags']),
             ROOT/'loadables/bashpython.c', ROOT/'loadables/_python/engine.c',
             ROOT/'loadables/_python/environment.c',

@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix='pkg-signify-') as directory:
         shared = stage / 'loadable' / 'pkgprobe.so'
         subprocess.run([os.environ.get('CC', 'cc'), '-O2', '-fPIC', '-shared', '-nostdlib',
                         '-DHAVE_CONFIG_H', f'-I{build_tree}', f'-I{build_tree}/include',
-                        f'-I{build_tree}/builtins', f'-I{build_tree}/examples/loadables',
+                        f'-I{build_tree}/builtins',
                         str(source), '-o', str(shared), *link], check=True)
         (stage / 'MANIFEST').write_text(
             f'type: loadable\nname: pkgprobe\nversion: 1.0\nbuiltin: pkgprobe\n'

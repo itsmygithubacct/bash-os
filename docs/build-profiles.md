@@ -142,8 +142,14 @@ and `config.status` refer to its final location, so it remains usable after
 staging is removed. Builds in one checkout serialize
 through a lock; use separate worktrees for concurrent builds.
 
-`EXTRA_LOADABLES="dir …"` adds your own C sources to the catalog. Use their names
-in an inclusion list or `--include`. See the [loadable tutorial](anatomy-of-a-loadable.md).
+The build reads `loadables/NAME.c` for each selected command. It uses
+`config/bash-loadables.h` to include Bash's core headers. Example command
+sources and headers are excluded when unpacking Bash.
+
+`EXTRA_LOADABLES="dir …"` adds your own C sources to the catalog. Use their
+names in an inclusion list or `--include`. For a name in more than one
+directory, the last explicit directory takes precedence. A missing source
+stops the build. See the [loadable tutorial](anatomy-of-a-loadable.md).
 
 `nmcli` is on the optional list because it is [not finished](networkmanager.md).
 

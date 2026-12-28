@@ -5,11 +5,11 @@ cd "$(dirname "$0")/.."
 : "${BASHOS_TASK_DIR:?set evidence directory}"
 binary=$(realpath "${1:-out/bash}")
 d="$BASHOS_TASK_DIR/sanitize"
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables" "$d/objects"
+mkdir -p "$d/helpers/builtins" "$d/objects"
 python3 config/stage-helpers.py --stage "$PWD" "$d/helpers" crypto
 bt=build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")
 flags=(-O1 -g -fPIC -fsanitize=address,undefined -DHAVE_CONFIG_H
-       -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
+       -I"$bt" -I"$bt/include" -I"$bt/builtins"
        -Iloadables/common -I"$d/helpers/builtins")
 for source in "$d/helpers/builtins/"*.c loadables/crypto.c; do
     "${CC:-cc}" "${flags[@]}" -c "$source" -o "$d/objects/$(basename "${source%.c}").o"

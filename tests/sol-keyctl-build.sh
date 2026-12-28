@@ -9,7 +9,7 @@ bt="build/bash-$BASH_SRC_VERSION"
 d="$BASHOS_TASK_DIR/artifacts"
 mkdir -p "$d"
 flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins"
-       -I"$bt/examples/loadables" -fPIC -shared -Wl,-Bsymbolic)
+       -fPIC -shared -Wl,-Bsymbolic)
 "${CC:-cc}" -O2 -g "${flags[@]}" tests/sol-keyctl-shim.c -o "$d/keyctl-shim.so"
 "${CC:-cc}" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
   "${flags[@]}" tests/sol-keyctl-shim.c -o "$d/keyctl-sanitize.so"

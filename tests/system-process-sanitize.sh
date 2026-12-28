@@ -9,7 +9,7 @@ d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 deps_prefix=$(CC="$CC" ./build-deps.sh --for-builtins blkid)
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic
   -fsanitize=address,undefined,float-cast-overflow -DHAVE_CONFIG_H
-  -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables"
+  -I"$BT" -I"$BT/include" -I"$BT/builtins"
   -Iloadables/common -I"$deps_prefix/include")
 : > "$d/load.sh"
 for name in flock setsid ionice taskset chrt prlimit nice nohup timeout renice uclampset dmesg blkid lsblk losetup signal sysctl; do

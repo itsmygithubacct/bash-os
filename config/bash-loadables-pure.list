@@ -1,6 +1,5 @@
-# bash-loadables-pure.list — the 28-command baseline. The build uses
-# loadables/NAME.c when present and GNU Bash's examples/loadables/NAME.c
-# otherwise. See docs/PROVENANCE.md for the local replacements.
+# bash-loadables-pure.list — the 28-command baseline. All command sources
+# live in loadables/NAME.c. See docs/PROVENANCE.md for their origins.
 #   ./build.sh --list config/bash-loadables-pure.list   ->  out/bash-pure
 # Same NAME[|short-doc] grammar as bash-loadables.list (config/loadables.py).
 

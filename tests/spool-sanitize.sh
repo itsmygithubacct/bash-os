@@ -5,7 +5,7 @@ CC=${CC:-cc}; BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 for name in at crontab; do
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
-    -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" \
+    -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" \
     "loadables/$name.c" -o "$d/$name.so"
   printf 'enable -f %q %q || exit\n' "$d/$name.so" "$name" >> "$d/load.sh"
 done

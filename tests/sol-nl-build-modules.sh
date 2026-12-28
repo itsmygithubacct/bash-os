@@ -23,7 +23,7 @@ for mode in native fallback; do
     fi
     "$CC" "$optimization" -g -fPIC -shared -Wl,-Bsymbolic "${sanitize[@]}" "${flags[@]}" \
       -DHAVE_CONFIG_H -Iloadables/common -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-      -I"$BT/examples/loadables" loadables/nl.c -o "$d/nl-$mode-$kind.so"
+      loadables/nl.c -o "$d/nl-$mode-$kind.so"
   done
 done
 # Optional original-source control: exercise its actual no-REG_STARTEND branch.
@@ -32,7 +32,7 @@ if [[ -f $baseline ]]; then
   printf '#include <regex.h>\n#undef REG_STARTEND\n' > "$d/no-startend.h"
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -include "$d/no-startend.h" \
     -DHAVE_CONFIG_H -Iloadables/common -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-    -I"$BT/examples/loadables" "$baseline" -o "$d/nl-original-fallback.so"
+    "$baseline" -o "$d/nl-original-fallback.so"
 fi
 "$CC" --version > "$d/compiler.txt"
 "$CC" -print-file-name=libasan.so > "$d/asan-path.txt"

@@ -22,7 +22,7 @@
  * Build (what run-all.sh does):
  *   cc -fsanitize=address,undefined -DHAVE_CONFIG_H -Iinclude -Iloadables/common \
  *      -Ibuild/bash-5.3 -Ibuild/bash-5.3/include -Ibuild/bash-5.3/builtins \
- *      -Ibuild/bash-5.3/examples/loadables loadables/rngseed.c tests/rngseed-host.c
+ *      loadables/rngseed.c tests/rngseed-host.c
  */
 #include <config.h>
 #include <stdio.h>

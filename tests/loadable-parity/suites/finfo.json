@@ -149,6 +149,33 @@
           "id": "migration-finfo-device-nodes-root"
         }
       ]
+    },
+    {
+      "id": "regular-summary",
+      "kind": "contract",
+      "purpose": "Check the summary fields that do not depend on the user, timestamps or file system.",
+      "script": "umask 022\nprintf 'sample' > item\nfinfo item > result\nwhile IFS= read -r line; do\n  case $line in\n    'Device (major/minor): '*|'Mode: '*|'Link count: '*|'Device type: '*|'File size: '*) printf '%s\\n' \"$line\" ;;\n  esac\ndone <result",
+      "expected_status": 0,
+      "stdout": "Device (major/minor): 0 (0/0)\nMode: (100644) S_IFREG u=rw,g=r,o=r\nLink count: 1\nDevice type: 0\nFile size: 6\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown-field",
+      "kind": "contract",
+      "purpose": "Reject an unknown selector and leave standard output empty.",
+      "script": "finfo -R file",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "nonempty"
+    },
+    {
+      "id": "nonlink-target",
+      "kind": "contract",
+      "purpose": "Reading a link target from a regular file should report an error on standard error.",
+      "script": ": > item\nfinfo -l item",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "nonempty"
     }
   ]
 }

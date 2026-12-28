@@ -10,7 +10,7 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic \
   -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=undefined -DHAVE_CONFIG_H \
-  -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" -Iloadables/common \
+  -I"$BT" -I"$BT/include" -I"$BT/builtins" -Iloadables/common \
   loadables/dmsetup.c -o "$d/dmsetup.so"
 "$CC" -std=gnu11 -O1 -U_FORTIFY_SOURCE -g -fPIC -shared -o "$d/dmsfix.so" tests/opus-dmsetup-fixture.c -ldl
 printf 'enable -f %q dmsetup || exit\n' "$d/dmsetup.so" > "$d/load.sh"

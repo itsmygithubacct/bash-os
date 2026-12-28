@@ -9,7 +9,7 @@ for name in cut grep sort seq; do
   # Bind the loaded implementation locally even when the executable exports
   # an older builtin with the same function name.
   "${CC:-cc}" -O2 -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H \
-    -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" \
+    -I"$BT" -I"$BT/include" -I"$BT/builtins" \
     "loadables/$name.c" -o "$d/$name.so" -lm
 done
 "$BX" -e -c '

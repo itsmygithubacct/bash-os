@@ -11,7 +11,7 @@ clip_source=${2:-$PWD/loadables/clip.c}
 buf_source=${3:-$PWD/loadables/buf.c}
 mkdir -p "$destination"
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
-flags=(-g -Wall -Wextra -Wno-unused-parameter -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" -Iloadables/common)
+flags=(-g -Wall -Wextra -Wno-unused-parameter -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -Iloadables/common)
 defs=("-DBUF_SOURCE=\"$buf_source\"" "-DCLIP_SOURCE=\"$clip_source\"")
 cc -O2 "${flags[@]}" "${defs[@]}" tests/sol-clip-probe.c -o "$destination/probe.so"
 cc -O1 -fsanitize=address,undefined "${flags[@]}" "${defs[@]}" tests/sol-clip-probe.c -o "$destination/sanitize.so"

@@ -16,7 +16,7 @@ for backend in system portable; do
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
     -fno-omit-frame-pointer -DHAVE_CONFIG_H "${flags[@]}" \
     -Iloadables/common -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-    -I"$BT/examples/loadables" "$d/sed.c" -o "$d/sed.so"
+    "$d/sed.c" -o "$d/sed.so"
   printf 'enable -f %q sed || exit\n' "$d/sed.so" > "$d/load.sh"
   printf '#!/bin/bash\nexport BASH_ENV=%q\nexport LD_PRELOAD=%q\nexec %q "$@"\n' \
     "$d/load.sh" "$("$CC" -print-file-name=libasan.so)" "$BX" > "$d/bash-os"

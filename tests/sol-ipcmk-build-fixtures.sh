@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 OUT=${1:?fixture output directory required}
 mkdir -p "$OUT"
-flags=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables")
+flags=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins")
 # Optional archived starting source permits a nonmutating behavior receipt.
 if [[ -f "${BASHOS_TASK_DIR:-}/ipcmk-start.c" ]]; then
     "${CC:-cc}" -O2 -fPIC -shared -Wl,-Bsymbolic "${flags[@]}" "$BASHOS_TASK_DIR/ipcmk-start.c" -o "$OUT/ipcmk-start.so"

@@ -9,7 +9,7 @@ cc -O2 -Wall -Wextra -Werror -fPIC -shared -U_FORTIFY_SOURCE tests/sol-netstat-s
 . config/versions.sh
 bt="build/bash-$BASH_SRC_VERSION"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H
-  -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
+  -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins"
   -U_FORTIFY_SOURCE)
 # Loading this into the same Bash runs the actual source with ASan/UBSan.
 cc "${flags[@]}" -fsanitize=address,undefined loadables/netstat.c -o "$dest/sanitize.so"

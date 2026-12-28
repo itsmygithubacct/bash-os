@@ -289,7 +289,7 @@ fraction, including dates before the epoch. Fractions are represented as integer
 nanoseconds. `cat --` ends option parsing; `cat` also supports the common GNU
 numbering, blank-line squeezing, and nonprinting-byte display options.
 
-The stock loadables also carry focused compatibility corrections:
+Other commands with focused compatibility corrections include the following.
 
 | Commands | Corrected behavior |
 |---|---|

@@ -214,14 +214,9 @@ fi
 mkdir -p "$OUTDIR" "$DL" build
 exec {BUILD_LOCK}> "$HERE/build/.lock"
 flock "$BUILD_LOCK"
-PATCHES_TEXT=$(python3 -c 'import json; print("\n".join(name + " " + patch for name, patch in json.load(open("config/stock-patches.json")).items()))')
-declare -A STOCK_PATCHES=()
-while read -r stock_name stock_patch; do
-  STOCK_PATCHES["$stock_name"]=$stock_patch
-done <<< "$PATCHES_TEXT"
 STAMP=$( { echo "$BASH_SRC_SHA256 ${BASH_PATCHES[*]} $BASH_PATCHLEVEL static=$STATIC strip=$STRIP cc=$CC target=$TARGET cflags=$CFLAGS cppflags=$CPPFLAGS ldflags=$LDFLAGS local_libs=$LOCAL_LIBS extra=${CONFIGURE_EXTRA:-}";
            printf '%s\n' "$SELECTION" "$GNU_REFERENCE"; "$CC" --version;
-           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/stock-patches.json config/standalone-commands.list config/gen-longopts.py config/longopt-expand.inc config/longopts-extra config/gen-help-longopts.py config/help-longopts build.sh patches/*.patch;
+           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/bash-loadables.h config/standalone-commands.list config/gen-longopts.py config/longopt-expand.inc config/longopts-extra config/gen-help-longopts.py config/help-longopts build.sh patches/*.patch;
            for _u in config/gnu-usage/*; do printf "%s\n" "$_u"; cat "$_u"; done;
            printf '%s\n' "$PERL_CONFIG";
            printf '%s\n' "$PYTHON_CONFIG";
@@ -264,7 +259,10 @@ done
 
 # --- 2. fresh tree in a staging dir, swapped in at the end (atomic) --------
 STAGE_PARENT=$(mktemp -d "$HERE/build/.stage.XXXXXX"); trap 'rm -rf "$STAGE_PARENT"' EXIT
-tar xzf "$TARBALL" -C "$STAGE_PARENT"
+# Keep configure's makefile templates. No command or header from the
+# examples is an input, even when a catalog entry lacks a local source.
+tar --exclude='*/examples/loadables/*.c' --exclude='*/examples/loadables/*.h' \
+    -xzf "$TARBALL" -C "$STAGE_PARENT"
 STAGE="$STAGE_PARENT/bash-$BASH_SRC_VERSION"; [[ -d "$STAGE" ]] || die "tarball did not unpack as expected"
 cd "$STAGE"
 for entry in "${BASH_PATCHES[@]}"; do
@@ -487,22 +485,18 @@ cat "$HERE/config/longopt-expand.inc" >> bashos-gnu-usage.h || die "long-option 
 
 # --- 3. stage the loadable sources + helper headers ------------------------
 say "staging loadables"
-cp "$HERE/loadables"/*.c examples/loadables/
+# The adapter and flattened headers live beside the builtins. Select command
+# sources directly from the repository or the explicit override directories.
+cp "$HERE/config/bash-loadables.h" builtins/loadables.h
 shopt -s nullglob
-for h in "$HERE"/loadables/common/*.h; do cp "$h" builtins/; cp "$h" examples/loadables/; done
+for h in "$HERE"/loadables/common/*.h; do cp "$h" builtins/; done
 python3 "$HERE/config/stage-helpers.py" --stage "$HERE" "$STAGE" "${NAMES[@]}" >>"$LOG" 2>&1 || die "helper staging failed (see $LOG)"
 for d in "${EXTRA_DIRS[@]}"; do
-  for f in "$d"/*.c; do cp "$f" examples/loadables/; done
-  for f in "$d"/*.h; do cp "$f" builtins/; cp "$f" examples/loadables/; done
+  for f in "$d"/*.h; do cp "$f" builtins/; done
 done
 shopt -u nullglob
-cp examples/loadables/*.h builtins/ 2>/dev/null || true
 
 # --- 4. the injected set: into builtins/ with include fixups + un-static ----
-# The per-name fixups below patch bash's OWN example loadables (mkdir,
-# fltexpr). A source this repo or EXTRA_LOADABLES supplies under the same
-# name replaces the stock file whole and must not be patched.
-is_stock() { [[ ! -f "$HERE/loadables/$1.c" ]] || return 1; local d; for d in "${EXTRA_DIRS[@]}"; do [[ -f "$d/$1.c" ]] && return 1; done; return 0; }
 say "injecting ${#NAMES[@]} loadables ($NAME, $TARGET)"
 staged_objects=()
 for n in "${NAMES[@]}"; do
@@ -510,7 +504,11 @@ for n in "${NAMES[@]}"; do
   stem=$n
   if [[ $n == getopt ]]; then stem=bos_getopt; fi
   staged_objects+=("$stem.o")
-  src="examples/loadables/$n.c"; [[ -f "$src" ]] || die "no source for '$n' ($src) — neither loadables/$n.c nor a stock example"
+  src="$HERE/loadables/$n.c"
+  for d in "${EXTRA_DIRS[@]}"; do
+    if [[ -f "$d/$n.c" ]]; then src="$d/$n.c"; fi
+  done
+  [[ -f "$src" ]] || die "no source for '$n' — provide loadables/$n.c or EXTRA_LOADABLES"
   sed -e 's|#include "builtins.h"|#include "../builtins.h"|' \
       -e 's|#include "shell.h"|#include "../shell.h"|' \
       -e 's|#include "bashansi.h"|#include "../bashansi.h"|' \
@@ -519,25 +517,6 @@ for n in "${NAMES[@]}"; do
       -e "s|^static \\(int ${n//[-.+]/_}_builtin\\)|\\1|" \
       -e "s|^static \\(char \\*${n//[-.+]/_}_doc\\)|\\1|" \
       "$src" > "builtins/$stem.c"
-  is_stock "$n" || continue
-  if [[ -n ${STOCK_PATCHES[$n]:-} ]]; then
-    patch --batch --fuzz=0 -s "builtins/$n.c" < "$HERE/patches/${STOCK_PATCHES[$n]}" >>"$LOG" 2>&1 || die "$n fixup did not apply (see $LOG)"
-  fi
-  case "$n" in
-    fltexpr)
-      sed -i 's|^static sh_float_t nanval, infval;$|static sh_float_t nanval = NAN, infval = INFINITY;|' builtins/fltexpr.c
-      grep -q 'nanval = NAN' builtins/fltexpr.c || die "fltexpr fixup did not match" ;;
-    mkdir)
-      python3 - <<'PYMK'
-from pathlib import Path
-p = Path("builtins/mkdir.c"); t = p.read_text()
-t = t.replace("  int tail;\n", "  int tail, created;\n")
-t = t.replace("      if (mkdir (npath, 0) < 0)\n", "      created = 0;\n      if (mkdir (npath, 0) == 0)\n\tcreated = 1;\n      else\n")
-t = t.replace("      if (chmod (npath, (tail == 0) ? parent_mode : nmode) != 0)\n", "      if (created && chmod (npath, (tail == 0) ? parent_mode : nmode) != 0)\n")
-p.write_text(t)
-PYMK
-      grep -q 'created && chmod' builtins/mkdir.c || die "mkdir fixup did not match" ;;
-  esac
 done
 
 # --- 5. OFILES in builtins/Makefile.in -------------------------------------

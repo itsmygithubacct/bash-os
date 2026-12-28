@@ -193,6 +193,24 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "x=5\n6\n"
+    },
+    {
+      "id": "lazy-subscript-and-update",
+      "kind": "contract",
+      "purpose": "Skip the unselected update. Use the original index for the postfix value, then check the array and the updated subscript.",
+      "script": "i=1\na=(2 4 6)\nfltexpr -p '1 ? a[i++] : ++i'\nprintf '%s %s\\n' \"$i\" \"${a[*]}\"",
+      "expected_status": 0,
+      "stdout": "4\n2 2 4 6\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-syntax-before-update",
+      "kind": "contract",
+      "purpose": "A syntax error must be noticed before an earlier assignment changes the shell.",
+      "script": "x=7\nif fltexpr -p 'x=2, (3+'; then exit 2; fi\nprintf '%s\\n' \"$x\"",
+      "expected_status": 0,
+      "stdout": "7\n",
+      "stderr": "nonempty"
     }
   ]
 }

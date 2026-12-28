@@ -19,10 +19,10 @@ FUZZ_CC=${FUZZ_CC:-clang}
 bt="build/bash-$BASH_SRC_VERSION"
 [[ -f "$bt/config.h" ]] || { echo "build bash first ($bt/config.h missing)" >&2; exit 1; }
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/helpers/builtins" "$stage/helpers/examples/loadables"
+mkdir -p "$stage/helpers/builtins"
 python3 config/stage-helpers.py --stage "$PWD" "$stage/helpers" index >/dev/null
 inc=(-I"$stage/helpers/builtins" -DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins"
-     -I"$bt/examples/loadables" -I"$stage/helpers/builtins" -Iloadables/common)
+     -I"$stage/helpers/builtins" -Iloadables/common)
 
 "$CC" -O2 -Wall -Wextra -Werror -fPIC -shared tests/sol-index-faults.c -ldl \
   -o "$dest/faults.so"

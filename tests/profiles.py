@@ -113,7 +113,7 @@ requires={n:e.get('requires',[]) for n,e in json.loads((ROOT/'config/helpers.jso
 sources,defined={},{}
 for name in plan('--profile','full')['names']:
     source=ROOT/'loadables'/f'{name}.c'
-    if not source.is_file(): continue
+    assert source.is_file(), f"missing command source: {source}"
     text=sources[name]=re.sub(r'/\*.*?\*/','',source.read_text(errors='replace'),flags=re.S)
     lines=text.split('\n')
     for before,line in zip(lines,lines[1:]):

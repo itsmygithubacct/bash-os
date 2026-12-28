@@ -88,6 +88,7 @@ if ./build.sh >"$scratch/build.log" 2>&1; then
 else
   cat "$scratch/build.log"; echo 'FAIL default build'; exit 1
 fi
+check 'build uses the project loadable adapter and command sources' python3 tests/build-sources.py "$BT"
 check 'release version in build manifests' python3 tests/build-version.py out/bash
 check 'host-smoke (default list)' bash tests/host-smoke.sh out/bash config/bash-loadables.list
 check 'file default magic database' bash tests/file-default-magic.sh out/bash
@@ -586,7 +587,7 @@ elif command -v busybox >/dev/null; then
 else
   echo 'SKIP bench (no busybox)'
 fi
-INC=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables")
+INC=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins")
 if [[ -f "$BT/config.h" ]] && command -v "$CC" >/dev/null; then
   check 'build P-256 arithmetic fixture' "$CC" -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 tests/p256-m-check.c -o "$scratch/p256-m-check"
   check 'P-256 arithmetic and ECDH' "$scratch/p256-m-check"
@@ -722,7 +723,7 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
   check 'renice private boundary build' bash tests/sol-renice-build.sh "$scratch/renice-contracts"
   check 'renice owned-child contracts' python3 tests/sol-renice-check.py out/bash "$scratch/renice-contracts/fixture.so"
   check 'renice owned-child sanitizer contracts' env ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 SOL_RENICE_MODULE="$scratch/renice-contracts/renice-sanitized.so" SOL_RENICE_ASAN_RUNTIME="$(cat "$scratch/renice-contracts/asan-runtime")" python3 tests/sol-renice-check.py out/bash "$scratch/renice-contracts/fixture.so"
-  check 'zstd fault harness build' "$CC" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" tests/sol-zstd-host.c loadables/_lz4/*.c -lzstd -lz -llzma -ldl -o "$scratch/zstd-contracts"
+  check 'zstd fault harness build' "$CC" -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" tests/sol-zstd-host.c loadables/_lz4/*.c -lzstd -lz -llzma -ldl -o "$scratch/zstd-contracts"
   check 'zstd streaming faults under ASan+UBSan' env ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$scratch/zstd-contracts"
   check 'doas private fixture build' python3 tests/sol-doas-build.py "$scratch/doas-native"
   check 'doas delegation and owned-child wait' python3 tests/sol-doas-check.py --fixture "$scratch/doas-native/fixture" --shell out/bash

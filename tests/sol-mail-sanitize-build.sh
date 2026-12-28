@@ -6,10 +6,10 @@ cd "$(dirname "$0")/.."
 source config/versions.sh
 bt="$PWD/build/bash-$BASH_SRC_VERSION"
 d="$BASHOS_TASK_DIR/sanitize"
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables" "$d/objects"
+mkdir -p "$d/helpers/builtins" "$d/objects"
 python3 config/stage-helpers.py --stage "$PWD" "$d/helpers" mail
 flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -DHAVE_CONFIG_H
-       -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables"
+       -I"$bt" -I"$bt/include" -I"$bt/builtins"
        -I"$d/helpers/builtins" -Iloadables/common)
 for src in "$d/helpers/builtins/"*.c loadables/mail.c; do
     "${CC:-cc}" "${flags[@]}" -c "$src" -o "$d/objects/$(basename "${src%.c}").o"

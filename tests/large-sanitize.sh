@@ -9,7 +9,7 @@ names=(awk jq bc vec coreutils fdisk dhcpd curl bsdgames)
 printf 'set -e\n' > "$d/load.sh"
 # curl hashes with a helper library; a build with a small profile may have
 # been the last in the build folder, so the sources come from here.
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables"
+mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" curl > /dev/null
 deps_prefix=$(CC="$CC" ./build-deps.sh --for-builtins jq blkid)
 for name in "${names[@]}"; do
@@ -21,7 +21,7 @@ for name in "${names[@]}"; do
   fi
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
     -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/lib" -Iloadables/common \
-    -I"$BT/builtins" -I"$BT/examples/loadables" -I"$d/helpers/builtins" -I"$deps_prefix/include" "loadables/$name.c" "${libraries[@]}" -lm -o "$d/$name.so"
+    -I"$BT/builtins" -I"$d/helpers/builtins" -I"$deps_prefix/include" "loadables/$name.c" "${libraries[@]}" -lm -o "$d/$name.so"
   printf 'enable -f %q %q\n' "$d/$name.so" "$name" >> "$d/load.sh"
 done
 LARGE_LOAD_ENV="$d/load.sh" LARGE_ASAN_LIB=$("$CC" -print-file-name=libasan.so) \

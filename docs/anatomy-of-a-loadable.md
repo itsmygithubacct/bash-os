@@ -65,7 +65,7 @@ headers, then compile against them and load the result into a running shell:
 
 ```sh
 BT=build/bash-5.3
-cc -fPIC -shared -DHAVE_CONFIG_H -I$BT -I$BT/include -I$BT/builtins -I$BT/examples/loadables \
+cc -fPIC -shared -DHAVE_CONFIG_H -I$BT -I$BT/include -I$BT/builtins \
    docs/tutorial/greet.c -o greet.so
 out/bash -c 'enable -f ./greet.so greet; greet -u you; type -t greet'
 ```

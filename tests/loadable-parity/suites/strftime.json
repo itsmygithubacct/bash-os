@@ -169,6 +169,15 @@
       "requires": [
         "date"
       ]
+    },
+    {
+      "id": "unknown-field-width",
+      "kind": "contract",
+      "purpose": "A conversion the C library does not implement keeps its spelling and minimum field width.",
+      "script": "strftime '%3N|%6Q|%^Q' 0",
+      "expected_status": 0,
+      "stdout": "%3N|   %6Q|%^Q\n",
+      "stderr": "empty"
     }
   ]
 }

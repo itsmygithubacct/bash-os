@@ -330,6 +330,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed
 
+- Every loadable now has a project source. The last 22 commands that used
+  Bash examples and the header that connects commands to the shell have
+  MIT implementations. The build and package tools use no example sources
+  or headers. See [provenance](docs/PROVENANCE.md#local-adaptations).
 - Reading standard input, the text of UUIDs and file modes, numbers in either
   byte order and the names of signals are each written once in
   `loadables/common`, and no longer in up to 24 commands.

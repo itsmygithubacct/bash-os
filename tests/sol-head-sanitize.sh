@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compile only under the campaign build gate. Test the production stock patch
+# Compile only under the campaign build gate. Test the production head source
 # as a module in the real shell, with the complete head option/state suite.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,11 +10,9 @@ CC=${CC:-cc}
 BT="$HERE/build/bash-$BASH_SRC_VERSION"
 d="$BASHOS_TASK_DIR/sanitize"
 mkdir -p "$d"
-tar -xOf "dl/bash-$BASH_SRC_VERSION.tar.gz" "bash-$BASH_SRC_VERSION/examples/loadables/head.c" > "$d/head.c"
-patch --batch -s "$d/head.c" < patches/head-stdin.patch
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
-  -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-  -I"$BT/examples/loadables" "$d/head.c" -o "$d/head.so"
+  -DHAVE_CONFIG_H -Iloadables/common -I"$BT" -I"$BT/include" -I"$BT/builtins" \
+  loadables/head.c -o "$d/head.so"
 printf '#!/bin/bash\nexport LD_PRELOAD=%q\nexport SOL_HEAD_MODULE=%q\nexec %q "$@"\n' \
   "$("$CC" -print-file-name=libasan.so)" "$d/head.so" "$(realpath "${1:-out/bash-sol-head}")" > "$d/bash-os"
 chmod +x "$d/bash-os"

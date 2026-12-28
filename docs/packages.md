@@ -58,9 +58,8 @@ objects.
 ./build-packages.sh --out out/examples dir factor sensible-pager
 ```
 
-`build-packages.sh` stages sources as `build.sh` does: this repository's
-loadables, Bash's example loadables with the fixups `build.sh` applies, and
-the flattened helpers. It compiles them against the Bash tree the last build
+`build-packages.sh` uses this repository's command sources, adapter and
+flattened helpers. It compiles them against the Bash tree the last build
 left behind (`--tree`), which must come from a dynamic build for the same
 target. `./build.sh --profile shell` restores that tree when it is missing or
 a different build has replaced it.

@@ -4,7 +4,7 @@ set -euo pipefail
 output=${1:?output directory required}
 mkdir -p "$output"
 bt=build/bash-5.3
-flags=(-DHAVE_CONFIG_H -fPIC -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables")
+flags=(-DHAVE_CONFIG_H -fPIC -I"$bt" -I"$bt/include" -I"$bt/builtins")
 cc -O2 -shared -Wl,-Bsymbolic "${flags[@]}" tests/sol-ping-fixture.c -lm -o "$output/fixture.so"
 cc -O1 -g -shared -Wl,-Bsymbolic -fsanitize=address,undefined "${flags[@]}" tests/sol-ping-fixture.c -lm -o "$output/fixture-sanitize.so"
 cc -print-file-name=libasan.so > "$output/asan-runtime.txt"

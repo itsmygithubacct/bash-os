@@ -44,7 +44,7 @@ for entry in entries:
         problems.append(f'missing upstream copyright: {path}')
     vendored.add(key)
 count=0
-for file in [*Path('loadables').rglob('*'), *Path('tests').glob('*.c')]:
+for file in [Path('config/bash-loadables.h'), *Path('loadables').rglob('*'), *Path('tests').glob('*.c')]:
     if not file.is_file() or file.suffix not in ['.c','.h','.data']: continue
     count+=1
     if file.as_posix() in vendored: continue

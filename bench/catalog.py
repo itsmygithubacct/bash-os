@@ -182,8 +182,8 @@ def generate():
     for name, info in review['optional_integrations'].items():
         assert (ROOT/f'loadables/{name}.c').is_file()
         assert all((ROOT/path).is_file() for path in info['evidence'])
-    assert local <= catalog.keys() | optional.keys(), 'Source missing from catalogs'
-    local &= catalog.keys()
+    expected = catalog.keys() | optional.keys()
+    assert local == expected, f'Check loadable sources and catalogs: {sorted(expected ^ local)}'
     inventory = data['tool_inventory']
     applets = set(inventory['busybox_applets'])
     helpers = json.loads((ROOT/'config/helpers.json').read_text())['commands']
@@ -259,8 +259,8 @@ def generate():
         if name in review.get('assignments', {}):
             action += f" Assigned to {review['assignments'][name]}."
         members = [p for p in PROFILE_CODES if name in profiles[p]]
-        source = f'loadables/{name}.c' if name in local else f'Bash examples/loadables/{name}.c'
-        name_text = link(source, f'`{name}`') if name in local else f'`{name}`*'
+        source = f'loadables/{name}.c'
+        name_text = link(source, f'`{name}`')
         bench_text = 'N/M'
         if name == 'gpu':
             bench_text = '[Transport data](#graphics-metrics); no applet ratio'
@@ -316,7 +316,7 @@ def generate():
     selftimed = sum(1 for k in kinds.values() if k == 'self-timed')
     summary = (f"Inventory and coverage references reviewed **{inventory_review['date']}** at "
                f"`{inventory_review['source_commit']}`.\n\n"
-               f"Full catalog: **{len(catalog)} loadables** ({len(local)} local sources, {len(catalog)-len(local)} stock Bash sources), "
+               f"Full catalog: **{len(catalog)} loadables** with local sources, "
                f"plus **{len(optional)} [optional integrations](#optional-integrations)** selected explicitly. "
                f"The CSV contains the {len(catalog)} full-catalog entries.\n\n"
                f"Historical command benchmark, **{data['date'][:10]}**: **{len(data['cases'])} cases covering {measured} loadables**; "

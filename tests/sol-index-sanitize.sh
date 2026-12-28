@@ -19,12 +19,12 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 [[ -d $BT ]] || { echo 'sol-index-sanitize: build tree missing; run ./build.sh first'; exit 1; }
 target=$(realpath "${1:-out/bash}")
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables" "$d/objects" "$d/maps"
+mkdir -p "$d/helpers/builtins" "$d/objects" "$d/maps"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" index git obj >/dev/null
 flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined
        -fno-sanitize-recover=all -DHAVE_CONFIG_H
        -I"$d/helpers/builtins" -I"$BT" -I"$BT/include" -I"$BT/builtins"
-       -I"$BT/examples/loadables" -Iloadables/common)
+       -Iloadables/common)
 "$CC" -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Iloadables/_sha1dc \
   tests/sha1-any-address.c loadables/_sha1dc/sha1.c loadables/_sha1dc/ubc_check.c -o "$d/sha1-any-address"
 "$d/sha1-any-address"

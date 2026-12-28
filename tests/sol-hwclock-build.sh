@@ -9,7 +9,7 @@ bt="build/bash-$BASH_SRC_VERSION"
 d="$BASHOS_TASK_DIR/artifacts"
 mkdir -p "$d"
 set -x
-flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables")
+flags=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins")
 "${CC:-cc}" -O2 -g "${flags[@]}" -fPIC -shared -Wl,-Bsymbolic tests/sol-hwclock-shim.c -lm -o "$d/hwclock.so"
 "${CC:-cc}" -O1 -g "${flags[@]}" -DHWCLOCK_STANDALONE -fsanitize=address,undefined,float-cast-overflow \
     -fno-omit-frame-pointer -no-pie tests/sol-hwclock-shim.c -lm -o "$d/hwclock-sanitize"

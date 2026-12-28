@@ -8,7 +8,7 @@ binary=$(realpath "$2")
 mkdir -p "$dest"
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 inc=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins"
-     -I"$BT/examples/loadables" -Iloadables/common)
+     -Iloadables/common)
 for mode in native sanitize; do
   flags=(-O2)
   if [[ $mode == sanitize ]]; then flags=(-O1 -g -fsanitize=address,undefined); fi

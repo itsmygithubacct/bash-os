@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 bin=$(realpath "${1:-out/bash}")
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 bt="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
-cc -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined -DHAVE_CONFIG_H -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables" loadables/join.c -o "$d/join.so"
+cc -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined -DHAVE_CONFIG_H -Iloadables/common -I"$bt" -I"$bt/include" -I"$bt/builtins" loadables/join.c -o "$d/join.so"
 printf 'enable -f %q join || exit
 ' "$d/join.so" > "$d/load.sh"
 printf '#!/bin/bash

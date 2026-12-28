@@ -7,7 +7,7 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
        -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -Iloadables/common
-       -I"$BT/builtins" -I"$BT/examples/loadables")
+       -I"$BT/builtins")
 printf 'set -e\n' > "$d/load.sh"
 for group in 'buf undo clip' 'fifo escdelay kgetch wgetch wget_wch mouse' \
              'termpixel termpixel_pong' 'pty expect watch script' 'wall'; do

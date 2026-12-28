@@ -9,7 +9,7 @@ mode=$1
 headers=$(cd "$2" && pwd)
 root=$(cd "$(dirname "$0")/../.." && pwd)
 src="$root/tests/qualification-limits"
-[[ -f "$headers/config.h" && -f "$headers/examples/loadables/loadables.h" ]] || exit 125
+[[ -f "$headers/config.h" && -f "$headers/builtins/loadables.h" ]] || exit 125
 [[ ! -e $3 ]] || { echo 'output directory must be new' >&2; exit 125; }
 case "$mode" in native|i686) ;; *) exit 2 ;; esac
 # Header provenance is checked as data, without running the configured shell.
@@ -29,7 +29,7 @@ flags=(-D_GNU_SOURCE -DHAVE_CONFIG_H -O2 -Wall -Wextra -Wno-unused-parameter
        -ffunction-sections -fdata-sections "-ffile-prefix-map=$root=."
        "-ffile-prefix-map=$headers=bash-headers" "-ffile-prefix-map=$out=qualification-output"
        -I"$headers" -I"$headers/include" -I"$headers/builtins"
-       -I"$headers/examples/loadables" -I"$root/loadables/common")
+       -I"$root/loadables/common")
 if [[ $mode == native ]]; then
   # The source build flattens these two vendored headers for builtin includes.
   cp "$root/loadables/_libgrapheme/grapheme.h" "$out/_libgrapheme_grapheme.h"

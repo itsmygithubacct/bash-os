@@ -6,10 +6,10 @@ HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
 CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
-mkdir -p "$d/helpers/builtins" "$d/helpers/examples/loadables" "$d/objects"
+mkdir -p "$d/helpers/builtins" "$d/objects"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" crypto acme
 flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -DHAVE_CONFIG_H
-       -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables"
+       -I"$BT" -I"$BT/include" -I"$BT/builtins"
        -Iloadables/common -I"$d/helpers/builtins")
 i=0
 for source in "$d/helpers/builtins/"*.c loadables/crypto.c loadables/acme.c; do

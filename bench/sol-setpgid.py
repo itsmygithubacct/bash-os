@@ -100,9 +100,7 @@ def main():
     assert len(affinity) == 1, 'run under bench gate with fixed CPU affinity'
     binary = Path(args.binary).resolve()
     sources = ['bench/sol-setpgid.py', 'tests/sol-setpgid-check.py',
-               'config/stock-patches.json', 'config/versions.sh', 'build.sh']
-    if (ROOT/'patches/setpgid-ids.patch').exists():
-        sources.append('patches/setpgid-ids.patch')
+               'loadables/setpgid.c', 'config/bash-loadables.h', 'config/versions.sh', 'build.sh']
     fixtures = {name: digest(ROOT/name) for name in sources}
     fixture_id = hashlib.sha256(json.dumps(dict(hashes=fixtures, operations=args.operations,
         children=args.children, reset='new blocked owned child per sample; alternate own group and inherited group'),

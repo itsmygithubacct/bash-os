@@ -7,7 +7,7 @@ CC=${CC:-cc}
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
-  -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables")
+  -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins")
 : > "$d/load.sh"
 for name in comm cmp cp mv split diff dd; do
   shim=()

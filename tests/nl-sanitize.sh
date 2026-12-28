@@ -6,7 +6,6 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -Iloadables/common -I"$BT" -I"$BT/include" -I"$BT/builtins" \
-  -I"$BT/examples/loadables" \
   loadables/nl.c -o "$d/nl.so"
 # Keep instrumentation confined to the Bash subprocess; host GNU tools stay ordinary.
 printf '#!/bin/bash\nexport LD_PRELOAD=%q\nexport NL_MODULE=%q\nexec %q "$@"\n' \

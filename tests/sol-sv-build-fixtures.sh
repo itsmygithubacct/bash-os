@@ -9,7 +9,7 @@ bt="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 cc -O2 -fPIC -shared tests/sol-sv-write-shim.c -o "$dest/write-shim.so"
 cc -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -Iloadables/common \
-  -I"$bt/builtins" -I"$bt/examples/loadables" loadables/sv.c -o "$dest/sv-asan.so"
+  -I"$bt/builtins" loadables/sv.c -o "$dest/sv-asan.so"
 printf 'enable -f %q sv\n' "$dest/sv-asan.so" > "$dest/asan-env.sh"
 cc -print-file-name=libasan.so > "$dest/asan-library.txt"
 
@@ -21,6 +21,6 @@ if [[ -n ${2:-} ]]; then
     cc -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
       -DHAVE_CONFIG_H -DSV_SOURCE="\"$source_file\"" \
       -I"$bt" -I"$bt/include" -Iloadables/common -I"$bt/builtins" \
-      -I"$bt/examples/loadables" tests/sol-sv-framing.c -o "$dest/framing-$version"
+      tests/sol-sv-framing.c -o "$dest/framing-$version"
   done
 fi

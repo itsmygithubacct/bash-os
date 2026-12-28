@@ -12,6 +12,6 @@ cc=${CC:-cc}
 "$cc" -O2 -Wall -Wextra tests/fixtures/deny-wrapper-syscall.c -o "$output/deny-syscall"
 "$cc" -O1 -g -Wall -Wextra -fPIC -shared -Wl,-Bsymbolic \
   -fsanitize=address,undefined -DHAVE_CONFIG_H \
-  -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables" \
+  -I"$bt" -I"$bt/include" -I"$bt/builtins" \
   -Iloadables/common loadables/renice.c -o "$output/renice-sanitized.so"
 "$cc" -print-file-name=libasan.so > "$output/asan-runtime"

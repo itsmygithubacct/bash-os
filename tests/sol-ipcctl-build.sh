@@ -7,7 +7,7 @@ mkdir -p "$output"
 source config/versions.sh
 bt="build/bash-$BASH_SRC_VERSION"
 [[ -f $bt/config.h ]] || { echo 'Build the targeted shell first' >&2; exit 1; }
-includes=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins" -I"$bt/examples/loadables")
+includes=(-DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/builtins")
 common=(-std=gnu11 -g -O2 -fPIC -shared -Wl,-Bsymbolic -Wall -Wextra)
 cc "${common[@]}" "${includes[@]}" tests/sol-ipcctl-shim.c -o "$output/ipcctl-shim.so"
 cc "${common[@]}" "${includes[@]}" -fsanitize=address,undefined -fno-omit-frame-pointer \

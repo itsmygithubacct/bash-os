@@ -8,7 +8,7 @@ source config/versions.sh
 bt="build/bash-$BASH_SRC_VERSION"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -DHAVE_CONFIG_H
        -I"$bt" -I"$bt/include" -Iloadables/common
-       -I"$bt/builtins" -I"$bt/examples/loadables")
+       -I"$bt/builtins")
 "${CC:-cc}" "${flags[@]}" -fsanitize=address,undefined loadables/fifo.c -o "$artifacts/fifo-sanitize.so"
 "${CC:-cc}" -print-file-name=libasan.so > "$artifacts/asan-library.txt"
 if [[ -f $artifacts/fifo-baseline.c ]]; then

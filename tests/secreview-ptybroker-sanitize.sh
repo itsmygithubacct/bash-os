@@ -9,7 +9,7 @@ BT="build/bash-$BASH_SRC_VERSION"
 [[ -d $BT ]] || { echo 'secreview-ptybroker-sanitize: build tree missing'; exit 1; }
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
-  -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" -I"$BT/examples/loadables" \
+  -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins" \
   loadables/ptybroker.c loadables/_ptybroker/client.c loadables/_ptybroker/server.c \
   -ldl -o "$d/ptybroker.so"
 SECREVIEW_LOADABLE="$d/ptybroker.so" SECREVIEW_BUILTIN=ptybroker \

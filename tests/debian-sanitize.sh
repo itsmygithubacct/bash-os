@@ -7,7 +7,7 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 compile_flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
   -DHAVE_CONFIG_H -Iloadables/common -I"$BT" -I"$BT/include"
-  -I"$BT/builtins" -I"$BT/examples/loadables")
+  -I"$BT/builtins")
 printf 'set -e\n' > "$d/load.sh"
 for name in cp mv tr date touch coreutils; do
   shim=()

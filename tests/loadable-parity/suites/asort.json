@@ -146,6 +146,15 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "10 2 1\n1 10 2\n"
+    },
+    {
+      "id": "readonly-destination",
+      "kind": "contract",
+      "purpose": "A rejected readonly destination leaves both arrays intact and the next sort can use another destination.",
+      "script": "v=([2]=pear [7]=apple)\nreadonly -a frozen=(berry)\nif asort -i frozen v; then exit 2; fi\nasort -i keys v\nprintf '%s %s %s\\n' \"${frozen[*]}\" \"${v[*]}\" \"${keys[*]}\"",
+      "expected_status": 0,
+      "stdout": "berry pear apple 7 2\n",
+      "stderr": "nonempty"
     }
   ]
 }

@@ -4,7 +4,7 @@
 # stays a time unit. Drives the shared date parser directly.
 #
 # Usage: tests/r91-a3-002.sh BASH_TREE
-# BASH_TREE contains config.h, examples/loadables/loadables.h and
+# BASH_TREE contains config.h, builtins/loadables.h and
 # lib/sh/mktime.c. CC selects the compiler. The image is musl, so a musl
 # cross compiler should be static.
 set -u
@@ -16,7 +16,7 @@ case " $(${cc} -dumpmachine 2>/dev/null) " in
   *musl*) static=(-static) ;;
   *) static=() ;;
 esac
-for need in "$tree/config.h" "$tree/examples/loadables/loadables.h" "$tree/lib/sh/mktime.c" "$src"; do
+for need in "$tree/config.h" "$tree/builtins/loadables.h" "$tree/lib/sh/mktime.c" "$src"; do
   if [[ ! -f $need ]]; then
     echo "missing $need" >&2
     exit 2
@@ -26,7 +26,7 @@ d=$(mktemp -d /tmp/r91-a3-002.XXXXXX) || exit 1
 trap 'rm -rf "$d"' EXIT
 if ! "$cc" -O2 -Wall -Wno-comment -DHAVE_CONFIG_H -DSHELL \
     -I"$root/loadables/common" -I"$root/loadables" \
-    -I"$tree" -I"$tree/include" -I"$tree/lib" -I"$tree/builtins" -I"$tree/examples/loadables" \
+    -I"$tree" -I"$tree/include" -I"$tree/lib" -I"$tree/builtins" \
     "${static[@]}" -o "$d/gap" "$src" "$tree/lib/sh/mktime.c"; then
   echo "compile failed" >&2
   exit 2
