@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "octal-escape.h"
 
 struct mt_row {
     char *line;                 /* owns the text of the other members */
@@ -33,19 +34,10 @@ mt_free (struct mt_table *t)
     memset (t, 0, sizeof *t);
 }
 
-/* Put \NNN back to the byte it stands for. */
 static void
 mt_unescape (char *s)
 {
-    char *to = s;
-    while (*s)
-        if (s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7'
-            && s[3] >= '0' && s[3] <= '7') {
-            *to++ = (char) ((s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0'));
-            s += 4;
-        } else
-            *to++ = *s++;
-    *to = '\0';
+    octal_unescape (s, s, SIZE_MAX, '3');
 }
 
 static char *

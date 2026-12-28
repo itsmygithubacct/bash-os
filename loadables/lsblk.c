@@ -37,6 +37,7 @@
 #include "file-mode-string.h"
 #include "gnu-longopt.h"
 #include "human-size.h"
+#include "octal-escape.h"
 #include "run-apart.h"
 #include "shim-prog-name.h"
 #include "table-filter.h"
@@ -366,25 +367,6 @@ blb_probe_part_gpt (blb_dev *d)
     bos_guid_text (d->partuuid, e + 16);
     if (entsz > 56)
         blb_copy_utf16le_ascii (d->partlabel, sizeof d->partlabel, e + 56, entsz - 56);
-}
-
-static void
-blb_unescape_mount (const char *in, char *out, size_t outsz)
-{
-    size_t oi = 0;
-    for (size_t i = 0; in[i] && oi + 1 < outsz; i++) {
-        if (in[i] == '\\'
-            && in[i + 1] >= '0' && in[i + 1] <= '7'
-            && in[i + 2] >= '0' && in[i + 2] <= '7'
-            && in[i + 3] >= '0' && in[i + 3] <= '7') {
-            int v = (in[i + 1] - '0') * 64 + (in[i + 2] - '0') * 8 + (in[i + 3] - '0');
-            out[oi++] = (char) v;
-            i += 3;
-        } else {
-            out[oi++] = in[i];
-        }
-    }
-    out[oi] = '\0';
 }
 
 /* "lsblk: ..." on stderr. */
@@ -905,9 +887,9 @@ lb_read_mounts (void)
         }
         if (place ? n < 2 : n < 7 || !dash || dash + 2 >= n)
             continue;
-        blb_unescape_mount (field[place ? 1 : 4], dir, sizeof dir);
-        blb_unescape_mount (field[place ? 0 : dash + 2], source, sizeof source);
-        blb_unescape_mount (place ? "/" : field[3], root, sizeof root);
+        octal_unescape (field[place ? 1 : 4], dir, sizeof dir, '7');
+        octal_unescape (field[place ? 0 : dash + 2], source, sizeof source, '7');
+        octal_unescape (place ? "/" : field[3], root, sizeof root, '7');
         int known = !place && sscanf (field[2], "%u:%u", &maj, &min) == 2;
         for (size_t i = 0; i < lb.n; i++) {
             node *v = lb.all[i];
@@ -921,7 +903,7 @@ lb_read_mounts (void)
     if ((f = fopen (blb_place (3, "BASHLSBLK_PROC_SWAPS", "/proc/swaps"), "r"))) {
         for (int first = 1; getline (&line, &room, f) > 0; first = 0) {
             line[strcspn (line, " \t\n")] = 0;
-            blb_unescape_mount (line, source, sizeof source);
+            octal_unescape (line, source, sizeof source, '7');
             for (size_t i = 0; i < lb.n && !first; i++)
                 if (!lb.all[i]->nmounts && lb_is_source (lb.all[i], source))
                     lb_mounted (lb.all[i], NULL, "[SWAP]");

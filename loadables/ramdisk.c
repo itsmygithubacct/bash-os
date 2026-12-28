@@ -54,6 +54,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "octal-escape.h"
 
 #define RD_PROG     "ramdisk"
 #define RD_VERSION  "ramdisk (bash-os) 0.1.5"
@@ -111,22 +112,6 @@ typedef struct {
     rd_mount *v;
     size_t n, cap;
 } rd_table;
-
-/* mountinfo encodes space, tab, newline and backslash as \NNN octal. */
-static void
-rd_unescape (char *s)
-{
-    char *r = s, *w = s;
-    while (*r) {
-        if (r[0] == '\\' && r[1] >= '0' && r[1] <= '7' && r[2] >= '0' && r[2] <= '7'
-            && r[3] >= '0' && r[3] <= '7') {
-            *w++ = (char) ((r[1] - '0') * 64 + (r[2] - '0') * 8 + (r[3] - '0'));
-            r += 4;
-        } else
-            *w++ = *r++;
-    }
-    *w = '\0';
-}
 
 static void
 rd_table_free (rd_table *t)
@@ -190,8 +175,8 @@ rd_table_load (rd_table *t)
             t->v = v;
             t->cap = cap;
         }
-        rd_unescape (field[4]);
-        rd_unescape (src);
+        octal_unescape (field[4], field[4], SIZE_MAX, '7');
+        octal_unescape (src, src, SIZE_MAX, '7');
         rd_mount *m = &t->v[t->n];
         m->mnt = strdup (field[4]);
         m->type = strdup (type);

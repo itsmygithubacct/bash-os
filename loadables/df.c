@@ -46,6 +46,7 @@
 #include "bos-gnu-help.h"
 #include "block-size.h"
 #include "digit-group.h"
+#include "octal-escape.h"
 
 
 /* Runtime diagnostics use GNU df's "df: MESSAGE" form; usage errors keep the
@@ -121,17 +122,7 @@ bdf_print_help (void)
 static void
 bdf_unescape (char *s)
 {
-    char *r = s, *w = s;
-    while (*r) {
-        if (*r == '\\' && r[1] >= '0' && r[1] <= '7'
-            && r[2] >= '0' && r[2] <= '7' && r[3] >= '0' && r[3] <= '7') {
-            *w++ = (char) (((r[1] - '0') << 6) | ((r[2] - '0') << 3) | (r[3] - '0'));
-            r += 4;
-        } else {
-            *w++ = *r++;
-        }
-    }
-    *w = '\0';
+    octal_unescape (s, s, SIZE_MAX, '7');
 }
 
 static int

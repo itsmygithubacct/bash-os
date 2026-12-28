@@ -26,6 +26,7 @@
 #include "gnu-longopt.h"
 #include "human-size.h"
 #include "list-options.h"
+#include "octal-escape.h"
 #include "shim-prog-name.h"
 #include "util-size.h"
 
@@ -152,21 +153,6 @@ zc_find (void)
     return n;
 }
 
-/* Undo the escapes of /proc/mounts. */
-static char *
-zc_unescape (const char *s)
-{
-    char *out = xmalloc (strlen (s) + 1), *q = out;
-    while (*s)
-        if (s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7' && s[3] >= '0' && s[3] <= '7') {
-            *q++ = (char) ((s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0'));
-            s += 4;
-        } else
-            *q++ = *s++;
-    *q = '\0';
-    return out;
-}
-
 /* Where the device NUMBER is mounted, or "[SWAP]"; NULL when it is not. */
 static char *
 zc_mounted (int number)
@@ -188,8 +174,10 @@ zc_mounted (int number)
             char *save = NULL, *word = strtok_r (line, " ", &save);
             for (int i = 0; word && i < 2; i++)
                 word = strtok_r (NULL, " ", &save);
-            if (word && !strcmp (word, dev) && strtok_r (NULL, " ", &save) && (word = strtok_r (NULL, " ", &save)))
-                found = zc_unescape (word);
+            if (word && !strcmp (word, dev) && strtok_r (NULL, " ", &save) && (word = strtok_r (NULL, " ", &save))) {
+                octal_unescape (word, word, SIZE_MAX, '3');
+                found = savestring (word);
+            }
         }
         fclose (fp);
     }

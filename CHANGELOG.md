@@ -344,6 +344,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Changed
 
+- Mount and swap table readers share one decoder for octal escapes. Each
+  command still accepts the same range of digits in hand-written tables.
 - Every loadable now has a project source. The last 22 commands that used
   Bash examples and the header that connects commands to the shell have
   MIT implementations. The build and package tools use no example sources
