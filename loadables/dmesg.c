@@ -75,6 +75,7 @@
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "timestamp.h"
+#include "pid-width.h"
 #include "shim-prog-name.h"
 
 /* Linux ABI: priority byte = (facility << 3) | level. */
@@ -114,7 +115,7 @@ typedef struct {
     /* what the last record printed left behind */
     long long last_us;
     struct tm last_tm;
-    int have_tm, json_records;
+    int have_tm, json_records, caller_width;
 } bd_view;
 
 typedef struct {
@@ -370,7 +371,11 @@ bd_put_message (bd_view *v, const bd_record *r, const char *text, size_t len)
         indent += printf ("%-6s:%-6s: ", bd_facility_names[BD_FACILITY (r->pri)],
                           bd_level_names[BD_LEVEL (r->pri)]);
     if (!v->notime) indent += bd_put_times (v, r);
-    if (r->caller_len) indent += printf ("[%8.*s] ", r->caller_len, r->caller);
+    if (r->caller_len) {
+        /* The caller prefix has one extra cell for the T or C. */
+        if (!v->caller_width) v->caller_width = bos_pid_width () + 1;
+        indent += printf ("[%*.*s] ", v->caller_width, r->caller_len, r->caller);
+    }
     if (v->color) {
         /* "usb 1-1: " and the like, when something follows it */
         const char *end = text, *stop = text + len;

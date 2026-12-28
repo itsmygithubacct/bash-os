@@ -101,6 +101,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `ps` sizes process, group, session and thread numbers to the kernel's PID
+  limit. With a limit of 32768, each number gets five columns. `dmesg` uses
+  the same limit to line up caller IDs and the lines of a message.
 - The gettext commands wrap messages by display width, including wide characters.
   `msgmerge` keeps the order of standard header fields and converts translations
   when a new template uses UTF-8. `msginit` respects `LC_MESSAGES` and can fill

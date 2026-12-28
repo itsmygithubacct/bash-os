@@ -85,6 +85,15 @@
       "stderr": "exact"
     },
     {
+      "id": "caller-pid-width",
+      "kind": "contract",
+      "purpose": "Keep caller labels and continuation lines aligned when the kernel PID limit changes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "export BASHOS_PROC_ROOT=procfix\nmkdir -p procfix/sys/kernel\nprintf '3,2,1500000,-,caller=T1;first\\\\x0asecond\\n' > k\nfor limit in 32768 4194304; do\n  printf '%s\\n' \"$limit\" >procfix/sys/kernel/pid_max\n  dmesg -K k\ndone\n",
+      "stdout": "[    1.500000] [    T1] first\n                        second\n[    1.500000] [      T1] first\n                          second\n"
+    },
+    {
       "id": "r134-left-kmsg-file",
       "kind": "parity",
       "purpose": "A record in /dev/kmsg's format, with several lines and a caller",

@@ -620,12 +620,17 @@
     },
     {
       "id": "class-columns",
-      "kind": "contract",
-      "purpose": "r134-a6-037: -c shows the scheduling class and priority in the standard formats.",
+      "kind": "parity",
+      "purpose": "r134-a6-037: Compare scheduling class and priority in the standard formats at the running kernel’s PID width.",
       "script": "for a in -c -cf -cl -cj -cF -clf -cfj -cL -cT -cfL -clL -cP -cM -clj -cly \"-c -o pid\" -lj; do echo \"$a: $(ps $a | sed -n 1p)\"; done\nps -c -p $$ -o cls= -o pri=; ps -cp $$ | sed -n 2p | tr -s ' ' | sed \"s#^ *[0-9]* ##\" | cut -c1-7\nps -y 2>&1 | sed -n 1p || :\n",
       "expected_status": 0,
-      "stdout": "-c:     PID CLS PRI TTY          TIME CMD\n-cf: UID          PID    PPID CLS PRI STIME TTY          TIME CMD\n-cl: F S   UID     PID    PPID CLS PRI ADDR SZ WCHAN  TTY          TIME CMD\n-cj:     PID    PGID     SID CLS PRI TTY          TIME CMD\n-cF: UID          PID    PPID CLS PRI    SZ   RSS PSR STIME TTY          TIME CMD\n-clf: F S UID          PID    PPID CLS PRI ADDR SZ WCHAN  STIME TTY          TIME CMD\n-cfj: UID          PID    PPID    PGID     SID CLS PRI STIME TTY          TIME CMD\n-cL:     PID     LWP CLS PRI TTY          TIME CMD\n-cT:     PID    SPID CLS PRI TTY          TIME CMD\n-cfL: UID          PID    PPID     LWP NLWP CLS PRI STIME TTY          TIME CMD\n-clL: F S   UID     PID    PPID     LWP CLS PRI ADDR SZ WCHAN  TTY          TIME CMD\n-cP:     PID PSR CLS PRI TTY          TIME CMD\n-cM: LABEL                               PID CLS PRI TTY          TIME CMD\n-clj: F S   UID     PID    PPID    PGID     SID CLS PRI ADDR SZ WCHAN  TTY          TIME CMD\n-cly: S   UID     PID    PPID CLS PRI   RSS    SZ WCHAN  TTY          TIME CMD\n-c -o pid:     PID\n-lj: F S   UID     PID    PPID    PGID     SID  C PRI  NI ADDR SZ WCHAN  TTY          TIME CMD\n TS  19\nTS 19 ?\nerror: modifier -y without format -l makes no sense\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "requires": [
+        "ps",
+        "sed",
+        "tr",
+        "cut"
+      ]
     },
     {
       "id": "r134-leftover-messages",
@@ -702,6 +707,15 @@
       "expected_status": 0,
       "stdout": "q/-q,--quick-pid cannot be used together with sort options.\nrc 1\nq/-q/--quick-pid cannot be used together with negation switches.\nrc 1\nq/-q/--quick-pid can only be used once.\nrc 1\nq/-q/--quick-pid cannot be combined with other selection options.\nrc 1\nq/-q/--quick-pid cannot be used together with forest type listings.\nrc 1\nerror: multiple sort options\n\nUsage:\n ps [options]\n\n Try 'ps --help <simple|list|output|threads|misc|all>'\n  or 'ps --help <s|l|o|t|m|a>'\n for additional help text.\n\nFor more details see ps(1).\nrc 1\n",
       "stderr": "empty"
+    },
+    {
+      "id": "pid-max-width",
+      "kind": "contract",
+      "purpose": "Size PID, group and thread columns from each proc tree and preserve explicit widths and long headings.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "export BASHOS_PROC_ROOT=procfix\nmkdir -p procfix/sys/kernel\nfor limit in 9999 32768 100000 4194304 bad; do\n  printf '%s\\n' \"$limit\" >procfix/sys/kernel/pid_max\n  ps -p 999999 -o pid,ppid,pgid,sid,tpgid,tid,tgid || [[ $? == 1 ]]\n  ps -p 999999 -o pid:3,ppid:9,pid=MYLONGPID || [[ $? == 1 ]]\ndone\n",
+      "stdout": " PID PPID PGID  SID TPGID  TID TGID\nPID      PPID MYLONGPID\n  PID  PPID  PGID   SID TPGID   TID  TGID\nPID      PPID MYLONGPID\n   PID   PPID   PGID    SID  TPGID    TID   TGID\nPID      PPID MYLONGPID\n    PID    PPID    PGID     SID   TPGID     TID    TGID\nPID      PPID MYLONGPID\n    PID    PPID    PGID     SID   TPGID     TID    TGID\nPID      PPID MYLONGPID\n"
     },
     {
       "id": "version_alone",

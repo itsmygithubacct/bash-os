@@ -34,6 +34,7 @@
 
 #include "loadables.h"
 #include "env.h"
+#include "pid-width.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -1193,6 +1194,11 @@ bps_key_find (const char *name, int internal)
     return NULL;
 }
 
+/* procps sizes process, session and thread IDs by the number of digits
+   in pid_max, even when no process matches. Read it once per invocation.
+   A new invocation can see a different limit. */
+static int bps_pid_width;
+
 static int
 bps_col_set (bps_colspec *c, const bps_key *k, const char *header)
 {
@@ -1200,7 +1206,16 @@ bps_col_set (bps_colspec *c, const bps_key *k, const char *header)
     snprintf (c->header, sizeof c->header, "%s", header ? header : k->header);
     int hl = (int) strlen (c->header);
     /* Default headings can overflow the nominal field. */
-    c->width = header && hl > k->width ? hl : k->width;
+    int width = k->width;
+    switch (k->col) {
+    case K_PID: case K_PPID: case K_PGRP: case K_SID: case K_TPGID: case K_LWP:
+        if (!bps_pid_width) bps_pid_width = bos_pid_width ();
+        /* For a four-digit limit, e.g., TPGID still takes five cells. */
+        width = bps_pid_width < hl ? hl : bps_pid_width;
+        break;
+    default: break;
+    }
+    c->width = header && hl > width ? hl : width;
     return 0;
 }
 
@@ -3043,6 +3058,7 @@ ps_builtin (WORD_LIST *list)
     if (list && list->word && strcmp (list->word->word, "--help") == 0
         && bos_gnu_help ("ps"))
         return EXECUTION_SUCCESS;
+    bps_pid_width = 0;
     /* SysV (mixed with BSD) first, then the BSD retry, both quiet; when
        both fail, the first pass runs again to report its error. */
     for (int pass = 0; pass < 3; pass++) {
