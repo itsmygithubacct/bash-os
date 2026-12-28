@@ -14,7 +14,17 @@ import tarfile
 import tempfile
 import urllib.request
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from loadables import helpers_for, private_dependencies  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def builtin_dependencies(names):
+    if not names:
+        return []
+    _, libraries = helpers_for(ROOT, names, include_required=True)
+    return private_dependencies(libraries)
 
 
 def cache_valid(prefix, previous, identity, libraries):
@@ -49,7 +59,10 @@ def main():
     if not cc:
         parser.error('CC is not an executable compiler')
     target = subprocess.check_output([cc, '-dumpmachine'], text=True).strip()
-    needed = sorted({'jq', 'blkid', 'file'}.intersection(args.for_builtins or []).union(args.library))
+    try:
+        needed = sorted(set(builtin_dependencies(args.for_builtins)).union(args.library))
+    except ValueError as error:
+        parser.error(str(error))
     if args.for_builtins is not None and not needed:
         return
     default_prefix = (ROOT/'out/builtin-deps'/target/'-'.join(needed)

@@ -56,7 +56,7 @@ import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from loadables import helpers_for, parse_list  # noqa: E402
+from loadables import helpers_for, parse_list, private_dependencies, required_commands  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LOADABLES_DIR = '/usr/lib/bash-os/loadables'
@@ -270,14 +270,6 @@ def main():
             sources[command] = path.read_text(errors='replace') if path.is_file() else None
         return sources[command]
 
-    def requires(command, found=None):
-        found = [] if found is None else found
-        if command not in found:
-            found.append(command)
-            for dependency in manifest['commands'].get(command, {}).get('requires', []):
-                requires(dependency, found)
-        return found
-
     # Some builtins are defined in a sibling's source (col in column.c), and
     # some through a macro in a shared header (reboot), which only nm confirms.
     definers, report = {}, {}
@@ -294,17 +286,16 @@ def main():
             definers[name] = other or name
         else:
             report[name] = ('failed', f'no source in loadables/{name}.c')
-    closures = {name: list(dict.fromkeys(requires(name) + requires(definers[name])))
-                for name in definers}
+    closures = {name: required_commands(manifest, [name, definer]) for name, definer in definers.items()}
     commands = sorted({command for closure in closures.values() for command in closure})
-    private = [name for name in ('jq', 'blkid', 'file') if name in commands]
+    helper_names, libraries = helpers_for(ROOT, commands)
+    private = private_dependencies(libraries)
     prefixes = [deps] if deps else []
     needed = {'jq': ('jq', 'onig'), 'blkid': ('blkid',), 'file': ('magic', 'z', 'lzma', 'bz2')}
     missing = [name for name in private if not deps or
                any(not (deps/'lib'/f'lib{lib}.a').is_file() for lib in needed[name])]
     # Debian's libbz2.a is not position-independent, so packages use the pinned one.
-    bzip2 = any('-lbz2' in manifest['commands'].get(command, {}).get('libs', []) for command in commands)
-    if bzip2 and not (deps and (deps/'lib/libbz2.a').is_file()):
+    if '-lbz2' in libraries and not (deps and (deps/'lib/libbz2.a').is_file()):
         missing.append('--library=bzip2')
     if missing:
         prefix = subprocess.check_output([sys.executable, ROOT/'config/build-deps.py',
@@ -317,7 +308,6 @@ def main():
         for directory in (stage/'builtins', work/'obj', work/'lib', work/'out'):
             directory.mkdir(parents=True)
         run([sys.executable, ROOT/'config/stage-helpers.py', '--stage', ROOT, stage, *commands])
-        helper_names, _ = helpers_for(ROOT, commands)
 
         shutil.copyfile(ROOT/'config/bash-loadables.h', stage/'builtins/loadables.h')
         staged = {}

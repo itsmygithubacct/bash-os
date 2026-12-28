@@ -10,6 +10,20 @@ spec = importlib.util.spec_from_file_location('build_deps', ROOT / 'config/build
 deps = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deps)
 
+# The library is needed even in selections without the builtin of the same
+# name. Preparing dependencies does not add commands to a shell selection.
+for name in ('lsblk', 'wipefs', 'mke2fs', 'e2fsck', 'resize2fs', 'fsck', 'dumpe2fs', 'mkfs.ext4'):
+    assert deps.builtin_dependencies([name]) == ['blkid'], name
+assert deps.builtin_dependencies(['jq', 'lsblk', 'file', 'blkid']) == ['blkid', 'file', 'jq']
+assert deps.builtin_dependencies(['df']) == []
+assert deps.builtin_dependencies([]) == []
+try:
+    deps.helpers_for(ROOT, ['mkfs.ext4'])
+except ValueError as error:
+    assert 'mke2fs' in str(error)
+else:
+    raise AssertionError('incomplete shell selection accepted')
+
 with tempfile.TemporaryDirectory(prefix='deps-cache-test-') as directory:
     root = Path(directory)
     files = {'lib/libsample.a': b'archive', 'include/sample.h': b'header'}

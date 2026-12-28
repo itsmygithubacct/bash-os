@@ -115,6 +115,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Standalone shells and packages for commands such as `lsblk`, `wipefs` and
+  `mke2fs` now build the private `libblkid` archive even when the `blkid`
+  command is absent from the selection.
 - `debugfs` reads unwritten extents as zeros, marks them in `bmap`,
   `stat` and `dump_extents`, and reports the request name in `htree`
   and `rdump` errors.

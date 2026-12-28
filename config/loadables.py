@@ -28,10 +28,32 @@ def parse_list(path):
     return entries
 
 
-def helpers_for(root, names):
+def required_commands(manifest, names):
+    """Keep each named command and its prerequisites in link order."""
+    found = {}
+
+    def visit(name):
+        if name not in found:
+            found[name] = None
+            for dependency in manifest['commands'].get(name, {}).get('requires', []):
+                visit(dependency)
+
+    for name in names:
+        visit(name)
+    return list(found)
+
+
+def private_dependencies(libraries):
+    """Map link flags to the source packages built into a private prefix."""
+    sources = {'-ljq': 'jq', '-lonig': 'jq', '-lblkid': 'blkid', '-lmagic': 'file'}
+    return sorted({sources[flag] for flag in libraries if flag in sources})
+
+
+def helpers_for(root, names, *, include_required=False):
     manifest = json.loads((root/'config/helpers.json').read_text())
     selected, libraries = set(), []
-    names = list(names)
+    names = required_commands(manifest, names) if include_required else list(names)
+    available = set(names)
 
     def require(name):
         if name in selected:
@@ -46,7 +68,7 @@ def helpers_for(root, names):
     require('_jsmn')
     for name in names:
         entry = manifest['commands'].get(name, {})
-        missing = set(entry.get('requires', [])) - set(names)
+        missing = set(entry.get('requires', [])) - available
         if missing:
             raise ValueError(f'{name} requires builtin(s) in the selected list: '
                              + ', '.join(sorted(missing)))
