@@ -20,6 +20,15 @@
 #define EQ(a,b) (strcmp((a),(b)) == 0)
 #define MSG(x) ETHTOOL_MSG_##x
 
+/* Linux 6.8 headers lack these ethtool netlink IDs. Use the wire
+   values so the running kernel decides which requests it supports. */
+enum {
+    ETHNL_MSG_MODULE_FW_FLASH_ACT = 44, ETHNL_MSG_PHY_GET = 45,
+    ETHNL_HEADER_PHY_INDEX = 4, ETHNL_TSINFO_HWTSTAMP_PROVIDER = 7,
+    ETHNL_MODULE_FW_FLASH_FILE_NAME = 2, ETHNL_MODULE_FW_FLASH_PASSWORD = 3,
+    ETHNL_PHY_INDEX = 2, ETHNL_PHY_DRVNAME = 3, ETHNL_PHY_NAME = 4
+};
+
 /* All state is private to bos_run_apart's child. */
 static const char *dev, *option;
 static int fd, json, legacy, statistics, phy_given;
@@ -330,7 +339,7 @@ static void prepare(int cmd)
     start(family, cmd);
     struct nlattr *h = nest(cmd==MSG(STATS_GET) ? ETHTOOL_A_STATS_HEADER : 1);
     add(ETHTOOL_A_HEADER_DEV_NAME, dev, strlen(dev)+1);
-    if (phy_given) add(ETHTOOL_A_HEADER_PHY_INDEX, &phy, sizeof(phy));
+    if (phy_given) add(ETHNL_HEADER_PHY_INDEX, &phy, sizeof(phy));
     if (statistics && cmd!=MSG(FEATURES_SET)) {
         uint32_t flags = ETHTOOL_FLAG_STATS;
         add(ETHTOOL_A_HEADER_FLAGS, &flags, sizeof(flags));
@@ -1269,7 +1278,7 @@ static int run(const char *cmd,char **args)
             if (err) return nl_error(err,1);
         } else if (*args && EQ(cmd,"-T")) {
             prepare(MSG(TSINFO_GET));
-            struct nlattr *provider=nest(ETHTOOL_A_TSINFO_STATS+1);
+            struct nlattr *provider=nest(ETHNL_TSINFO_HWTSTAMP_PROVIDER);
             for (; *args; args+=2) {
                 if (EQ(*args,"index")) put_number(1,parameter(args,NULL),0);
                 else if (EQ(*args,"qualifier")) {
@@ -1994,14 +2003,14 @@ static int flash(const char *cmd,char **args)
         return 0;
     }
     if (!*args) invalid("parameters missing");
-    prepare(MSG(MODULE_FW_FLASH_ACT));
+    prepare(ETHNL_MSG_MODULE_FW_FLASH_ACT);
     int file=0;
     for (; *args; args+=2) {
         if (!args[1]) invalid("no value for parameter '%s'",*args);
         if (EQ(*args,"file")) {
             if (file++) invalid("duplicate parameter 'file'");
-            add(ETHTOOL_A_MODULE_FW_FLASH_FILE_NAME,args[1],strlen(args[1])+1);
-        } else if (EQ(*args,"pass")) put_number(ETHTOOL_A_MODULE_FW_FLASH_PASSWORD,parameter(args,NULL),0);
+            add(ETHNL_MODULE_FW_FLASH_FILE_NAME,args[1],strlen(args[1])+1);
+        } else if (EQ(*args,"pass")) put_number(ETHNL_MODULE_FW_FLASH_PASSWORD,parameter(args,NULL),0);
         else invalid("unknown parameter '%s'",*args);
     }
     if (!file) invalid("parameters missing");
@@ -2011,7 +2020,7 @@ static int flash(const char *cmd,char **args)
 
 static int show_phys(void)
 {
-    prepare(MSG(PHY_GET));
+    prepare(ETHNL_MSG_PHY_GET);
     tx.h.nlmsg_flags|=NLM_F_DUMP;
     struct sockaddr_nl kernel={.nl_family=AF_NETLINK};
     if (sendto(nl,&tx,tx.h.nlmsg_len,0,(void *)&kernel,sizeof(kernel))<0)
@@ -2028,11 +2037,11 @@ static int show_phys(void)
             }
             if (h->nlmsg_type!=family || h->nlmsg_len<NLMSG_LENGTH(GENL_HDRLEN)) continue;
             parse_attrs((unsigned char *)NLMSG_DATA(h)+GENL_HDRLEN,h->nlmsg_len-NLMSG_LENGTH(GENL_HDRLEN));
-            if (!attrs[ETHTOOL_A_PHY_INDEX]) continue;
+            if (!attrs[ETHNL_PHY_INDEX]) continue;
             if (!printed++) printf("PHYs for %s:\n",dev);
-            printf("PHY index: %u\n",val(ETHTOOL_A_PHY_INDEX));
-            for (int i=ETHTOOL_A_PHY_DRVNAME; i<=ETHTOOL_A_PHY_NAME; i++)
-                if (attrs[i]) printf("\t%s: %.*s\n",i==ETHTOOL_A_PHY_NAME ? "Name" : "Driver",
+            printf("PHY index: %u\n",val(ETHNL_PHY_INDEX));
+            for (int i=ETHNL_PHY_DRVNAME; i<=ETHNL_PHY_NAME; i++)
+                if (attrs[i]) printf("\t%s: %.*s\n",i==ETHNL_PHY_NAME ? "Name" : "Driver",
                                      (int)(attrs[i]->nla_len-NLA_HDRLEN),(char *)payload(attrs[i]));
         }
     }
