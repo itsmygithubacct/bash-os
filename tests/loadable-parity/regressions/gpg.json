@@ -60,7 +60,7 @@
         "mkdir",
         "cat"
       ],
-      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nset +e\nfor a in '--verify missing' '--verify' '--dearmor' '--import' '-d' '--export' '--list-packets'; do\n  printf abc | gpg --batch --no-default-keyring --keyring /dev/null $a 2>&1\n  echo $?\ndone\n",
+      "script": "export LC_ALL=C TZ=UTC GNUPGHOME=./keys\numask 077\nmkdir keys\nprintf abc > input\nset +e\nfor a in '--verify missing' '--verify' '--dearmor' '--import' '-d' '--export' '--list-packets'; do\n  gpg --batch --no-default-keyring --keyring /dev/null $a < input 2>&1\n  echo $?\ndone\n",
       "expected_status": 0,
       "stdout": "gpg: can't open 'missing': No such file or directory\ngpg: verify signatures failed: No such file or directory\n2\ngpg: no valid OpenPGP data found.\ngpg: the signature could not be verified.\nPlease remember that the signature file (.sig or .asc)\nshould be the first file given on the command line.\n2\ngpg: no valid OpenPGP data found.\n2\ngpg: no valid OpenPGP data found.\ngpg: Total number processed: 0\n2\ngpg: no valid OpenPGP data found.\ngpg: decrypt_message failed: Unknown system error\n2\ngpg: WARNING: nothing exported\n0\ngpg: no valid OpenPGP data found.\ngpg: processing message failed: Unknown system error\n2\n",
       "stderr": "empty"
