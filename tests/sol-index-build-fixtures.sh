@@ -32,7 +32,8 @@ inc=(-I"$stage/helpers/builtins" -DHAVE_CONFIG_H -I"$bt" -I"$bt/include" -I"$bt/
   loadables/_sha1dc/sha1.c loadables/_sha1dc/ubc_check.c -o "$dest/sha1-check"
 
 "$FUZZ_CC" -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
-  -fno-omit-frame-pointer "${inc[@]}" tests/sol-index-fuzz.c -o "$dest/fuzz"
+  -fno-omit-frame-pointer "${inc[@]}" tests/sol-index-fuzz.c \
+  loadables/_git/lock.c loadables/_git/index.c -o "$dest/fuzz"
 
 "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \
   -fno-omit-frame-pointer "${inc[@]}" loadables/index.c \

@@ -21,8 +21,8 @@
 #define _GNU_SOURCE 1
 #include <stdarg.h>
 #include <sys/mman.h>
-#include "../loadables/_git/lock.c"
-#include "../loadables/_git/index.c"
+/* Link the shared reader and lock helpers separately, as in the shell.
+   The reader and the command have private functions with the same names. */
 #include "../loadables/index.c"
 
 void builtin_error (const char *format, ...) { (void) format; }
