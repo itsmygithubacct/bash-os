@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "kernel-root.h"
+#include "octal-escape.h"
 
 struct sa_area {
     char *path, *type;                  /* "partition" or "file" */
@@ -32,20 +33,16 @@ struct sa_entries { struct sa_entry *v; size_t n; };
 static char *
 sa_word (char **line)
 {
-    char *s = *line + strspn (*line, " \t\n"), *end = s + strcspn (s, " \t\n"), *word, *to;
+    char *s = *line + strspn (*line, " \t\n"), *word;
+    size_t n = strcspn (s, " \t\n");
 
-    *line = end;
-    if (s == end)
+    *line = s + n;
+    if (!n)
         return NULL;
-    word = to = xmalloc ((size_t) (end - s) + 1);
-    while (s < end)
-        if (end - s >= 4 && s[0] == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7'
-            && s[3] >= '0' && s[3] <= '7') {
-            *to++ = (char) ((s[1] - '0') * 64 + (s[2] - '0') * 8 + (s[3] - '0'));
-            s += 4;
-        } else
-            *to++ = *s++;
-    *to = '\0';
+    word = xmalloc (n + 1);
+    memcpy (word, s, n);
+    word[n] = '\0';
+    octal_unescape (word, word, SIZE_MAX, '3');
     return word;
 }
 

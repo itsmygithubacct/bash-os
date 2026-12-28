@@ -72,6 +72,7 @@
 #define KERNEL_ROOT_SYSFS FSTRIM_SYSFS_ROOT
 #define KERNEL_ROOT_DEVDISK FSTRIM_DEVDISK_ROOT
 #include "kernel-root.h"
+#include "octal-escape.h"
 
 #define BF_AUTOFS_MAGIC 0x0187
 
@@ -505,21 +506,10 @@ bf_table_free (bf_table *t)
 static char *
 bf_dup_unmangled (const char *s, size_t n)
 {
-    char *d = malloc (n + 1), *w = d;
-    const char *r = s, *e = s + n;
+    char *d = strndup (s, n);
 
-    if (!d)
-        return NULL;
-    while (r < e) {
-        if (r[0] == '\\' && e - r >= 4
-            && r[1] >= '0' && r[1] <= '3' && r[2] >= '0' && r[2] <= '7'
-            && r[3] >= '0' && r[3] <= '7') {
-            *w++ = (char) (((r[1] - '0') << 6) | ((r[2] - '0') << 3) | (r[3] - '0'));
-            r += 4;
-        } else
-            *w++ = *r++;
-    }
-    *w = '\0';
+    if (d)
+        octal_unescape (d, d, SIZE_MAX, '3');
     return d;
 }
 

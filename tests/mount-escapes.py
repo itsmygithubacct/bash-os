@@ -6,8 +6,9 @@
    of the characters that matter, all numbers, and longer ones at random. The
    blocks have the exact size, and ASan and UBSan watch where the compiler has them.
 2. lsblk with tables of its own: what the kernel never writes, and its limit.
-3. In a private user and mount namespace the kernel writes the escapes itself:
-   mount, df, ramdisk and umount on names with a blank, tab, new line and backslash.
+3. In a private user and mount namespace the kernel writes the escapes itself.
+   Test mount, df, ramdisk, mountpoint and umount on names with a blank, tab,
+   new line and backslash. Use synthetic tables for swapon.
 
 Usage: mount-escapes.py BASH"""
 import itertools
@@ -164,6 +165,63 @@ class Mounts(unittest.TestCase):
                     self.assertEqual(self.mounted(path)[0][-2], rb"so\040urce")
                     self.ok('umount "$1"', path)
                     self.assertEqual(self.mounted(path), [])
+
+
+@unittest.skipUnless(os.environ.get(INNER), "no private user and mount namespace")
+class Tools(unittest.TestCase):
+    @staticmethod
+    def run_tool(script, *args):
+        p = shell(script, *args)
+        return p.returncode, p.stdout, p.stderr
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="mount-escapes-", ignore_cleanup_errors=True)
+        self.addCleanup(directory.cleanup)
+        self.root = os.fsencode(os.path.realpath(directory.name))
+
+    def write(self, name, text):
+        path = os.path.join(self.root, name)
+        Path(os.fsdecode(path)).write_bytes(text)
+        return path
+
+    def test_mountpoint(self):
+        source = self.root + b"/source"
+        os.mkdir(source)
+        for name in (b"a b", b"a\tb", b"a\nb", b"a\\b", b"a\\040b", b"a\\400b", b"a#b", b"\xc3\xa4 \xc3\xb6"):
+            with self.subTest(name=name):
+                path = self.root + b"/" + name
+                os.makedirs(path, exist_ok=True)
+                self.assertEqual(self.run_tool('mountpoint "$1"', path), (32, path + b" is not a mountpoint\n", b""))
+                self.assertEqual(self.run_tool('mount --bind "$1" "$2"', source, path), (0, b"", b""))
+                self.assertEqual(self.run_tool('mountpoint "$1"', path), (0, path + b" is a mountpoint\n", b""))
+                if name == b"a\\040b":          # not the one that its name looks like
+                    other = self.root + b"/a b"
+                    self.assertEqual(self.run_tool('mountpoint "$1"', other), (32, other + b" is not a mountpoint\n", b""))
+                self.assertEqual(self.run_tool('umount "$1"', path), (0, b"", b""))
+
+    def test_active_areas(self):
+        rows = ((rb"/none/a\040b", b"/none/a b"), (rb"/none/c\134d\011e", b"/none/c\\d\te"), (rb"/none/\303\244", b"/none/\xc3\xa4"),
+                (rb"/none/x\04", rb"/none/x\04"), (rb"/none/y\800", rb"/none/y\800"), (rb"/none/z\040(deleted)", b"/none/z"))
+        table = self.write(b"swaps", b"Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n"
+                           + b"".join(b"%-40sfile\t\t1024\t\t0\t\t-2\n" % field for field, _ in rows))
+        self.assertEqual(self.run_tool('mount --bind "$1" /proc/swaps', table), (0, b"", b""))
+        try:
+            status, out, errors = self.run_tool("swapon --show=NAME --raw --noheadings")
+        finally:
+            self.assertEqual(self.run_tool("umount /proc/swaps"), (0, b"", b""))
+        self.assertEqual((status, errors), (0, b""))
+        names = [re.sub(rb"\\x([0-9a-f]{2})", lambda m: bytes([int(m[1], 16)]), line) for line in out.splitlines()]
+        self.assertEqual(names, [name for _, name in rows])
+
+    def test_fstab(self):
+        # Only refer to nonexistent files under this private test directory.
+        table = self.write(b"fstab", b"".join(self.root + b"%s none %s %s 0 0\n" % row for row in (
+            (rb"/none/s\040p", b"swap", b"sw"), (rb"/none/t\011b\134", b"swap", b"pri=3"), (rb"/none/cut\04", rb"s\167ap", b"sw"),
+            (b"/none/left-out", b"swap", rb"no\141uto"), (b"/none/other", rb"s\040ap", b"sw"))))
+        status, out, errors = self.run_tool('swapon -a -T "$1"', table)
+        self.assertEqual((status, out), (255, b""))
+        self.assertEqual(re.findall(rb"cannot open (.*): No such file or directory\n", errors),
+                         [self.root + s for s in (b"/none/s p", b"/none/t\tb\\", rb"/none/cut\04")])
 
 
 if __name__ == "__main__":

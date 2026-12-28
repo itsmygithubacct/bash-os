@@ -13,6 +13,7 @@
 #include <string.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "octal-escape.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -46,21 +47,6 @@ mp_real (const char *path, int keep)
     return out;
 }
 
-/* Undo the \ooo of the mount table. */
-static void
-mp_plain (char *s)
-{
-    char *to = s;
-    while (*s)
-        if (*s == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7'
-            && s[3] >= '0' && s[3] <= '7') {
-            *to++ = (char) ((s[1] - '0') << 6 | (s[2] - '0') << 3 | (s[3] - '0'));
-            s += 4;
-        } else
-            *to++ = *s++;
-    *to = 0;
-}
-
 /* Is REAL in the table of mounts? -1 when there is none to read. */
 static int
 mp_mounted (const char *real)
@@ -77,7 +63,7 @@ mp_mounted (const char *real)
             word = strsep (&p, " ");
         if (!word || !p)
             continue;
-        mp_plain (word);
+        octal_unescape (word, word, SIZE_MAX, '3');
         found = !strcmp (word, real);
     }
     free (line);
