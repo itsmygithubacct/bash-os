@@ -2004,16 +2004,18 @@ static int flash(const char *cmd,char **args)
     }
     if (!*args) invalid("parameters missing");
     prepare(ETHNL_MSG_MODULE_FW_FLASH_ACT);
-    int file=0;
+    int file=0, password=0;
     for (; *args; args+=2) {
-        if (!args[1]) invalid("no value for parameter '%s'",*args);
         if (EQ(*args,"file")) {
             if (file++) invalid("duplicate parameter 'file'");
+            if (!args[1]) invalid("no value for parameter 'file'");
             add(ETHNL_MODULE_FW_FLASH_FILE_NAME,args[1],strlen(args[1])+1);
-        } else if (EQ(*args,"pass")) put_number(ETHNL_MODULE_FW_FLASH_PASSWORD,parameter(args,NULL),0);
-        else invalid("unknown parameter '%s'",*args);
+        } else if (EQ(*args,"pass")) {
+            if (password++) invalid("duplicate parameter 'pass'");
+            put_number(ETHNL_MODULE_FW_FLASH_PASSWORD,parameter(args,NULL),0);
+        } else invalid("unknown parameter '%s'",*args);
     }
-    if (!file) invalid("parameters missing");
+    /* A password alone is a nonempty request. The kernel checks the file. */
     int err=exchange(1);
     return err ? nl_error(err,1) : 0;
 }

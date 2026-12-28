@@ -115,6 +115,13 @@ check -Q enp0s2 -C rx-usecs 0
 check --phy 1 --show-pse lo
 check --phy 1 --get-plca-cfg lo
 check --flash-module-firmware lo file missing
+check --flash-module-firmware lo pass 1
+check --flash-module-firmware missing0 pass 0
+check --flash-module-firmware lo pass 1 pass 2
+check --flash-module-firmware lo pass 1 pass
+check --flash-module-firmware lo file missing file
+check --flash-module-firmware lo pass 1 file
+check --flash-module-firmware lo pass 1 other
 check -f lo missing
 check --disable-netlink -A enp0s6 rx on tx on
 check --disable-netlink -G enp0s6 rx 256
