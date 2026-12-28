@@ -1,0 +1,106 @@
+
+-c yes
+general
+g
+-t general
+-f all general
+-c yes -f all general
+-m multiline -p general
+-p general status
+-f state,STATE,running general
+-f all,STATE general
+-f nope general
+-f , general
+general hostname
+general permissions
+-t -c yes general permissions
+general logging
+networking
+-p networking
+networking connectivity
+networking connectivity check
+-c yes networking connectivity
+networking nope
+radio
+-p radio all
+radio wifi
+-c yes radio wwan
+radio wifi maybe
+connection
+c s
+-c yes -f all connection
+-t -f all connection
+-t -e no -f NAME,TYPE connection
+-g NAME,DEVICE,STATE connection
+-p connection show
+connection show --active
+-f NAME,UUID connection show --order name
+-f NAME,UUID connection show --order -type:-path
+-t -f NAME,UUID connection show --order type
+-f NAME,UUID connection show --order -active:name
+connection show --order nope
+connection show --order
+-f nope connection
+connection show office
+connection show uuid 00000007-aaaa-4111-8111-111111111111
+connection show path 1
+-t connection show same
+-p connection show café
+-s -f 802-11-wireless-security connection show café
+-m tabular connection show office
+-m tabular -f ipv4,ipv6.method,GENERAL.STATE connection show office tagged
+-t -m tabular -f profile connection show bond0
+-f all connection show tunnel
+-s -f wireguard connection show tunnel
+-g connection.id,GENERAL.STATE,IP4.ADDRESS connection show office bridge
+-f active connection show office
+-f GENERAL,DHCP4 connection show apath 1
+-t -f IP4,IP6 connection show office
+-f active,GENERAL.NAME connection show office
+-f ipv4.nope connection show office
+connection show office nope tagged
+connection show nope
+connection show id
+connection show filename /etc/NetworkManager/system-connections/c7.nmconnection
+connection show --active bridge outside
+device
+-c yes device
+-t -f all device
+-f DEVICE,IP4-CONNECTIVITY,ip6-connectivity device status
+-p device
+device status x
+device show
+-t device show eth0
+-p device show wlan1
+-m tabular device show eth0
+-m tabular -f GENERAL.DEVICE,IP4,CONNECTIONS device show
+-f CAPABILITIES,INTERFACE-FLAGS,WIRED-PROPERTIES,WIFI-PROPERTIES,BOND,BRIDGE,VLAN,DHCP4,CONNECTIONS device show
+-f AP device show wlan0
+-m tabular -f AP device show
+-g IP4.ADDRESS,IP4.ROUTE device show eth0
+-t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.DRIVER,GENERAL.HWADDR,GENERAL.STATE device show
+-f IP4.ADDRESS[1] device show eth0
+device show later
+device show nope
+device show eth0 x
+device lldp
+-t -f all device lldp list ifname eth0
+-m tabular device lldp
+device wifi list --rescan no
+-c yes device wifi list --rescan no
+-t -f all device wifi list --rescan no
+-e no -g SSID,SSID-HEX,BSSID device wifi list --rescan no ifname wlan0
+-p device wifi list --rescan no
+-m multiline -f SSID,SECURITY,BARS,IN-USE device wifi list ifname wlan0 --rescan no
+device wifi list bssid 02:00:00:00:01:03 --rescan no
+device wifi list bssid 02:00:00:00:01:99 --rescan no
+device wifi list ifname eth0
+device wifi list --rescan maybe
+device wifi show-password
+device wifi show-password ifname wlan1
+nope
+device nope
+connection nope
+general nope
+-w x general
+-t -p general

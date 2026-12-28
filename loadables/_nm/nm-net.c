@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <linux/fib_rules.h>
 #include <linux/genetlink.h>
+#include <linux/if_bridge.h>
 #include <linux/if_link.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -91,6 +92,7 @@ nn_on_link (struct nn *t, const struct nlmsghdr *h)
         return;
     }
     nn_attrs (a, IFLA_MAX, IFLA_RTA (m), IFLA_PAYLOAD (h));
+    if (a[IFLA_WIRELESS]) return;                  /* only an event of a radio, the rest is not in it */
     nn_string (a[IFLA_IFNAME], l.name, sizeof l.name);
     l.mtu = nn_u32 (a[IFLA_MTU], 0);
     l.controller = nn_u32 (a[IFLA_MASTER], 0);
@@ -531,4 +533,138 @@ nn_ask (const char *family, int cmd, int version, int attr, uint32_t value, int 
         q.h.nlmsg_len += NLA_HDRLEN;
     }
     return nn_request (NETLINK_GENERIC, &q.h, on, data);
+}
+
+/* --- making links -------------------------------------------------------- */
+
+void
+nn_add (struct nn_info *i, int type, const void *d, size_t n)
+{
+    struct rtattr a = { RTA_LENGTH (n), type };
+    if (i->n + RTA_SPACE (n) > sizeof i->d) { i->full = 1; return; }
+    memset (i->d + i->n, 0, RTA_SPACE (n));
+    memcpy (i->d + i->n, &a, sizeof a);
+    if (n) memcpy (i->d + i->n + RTA_LENGTH (0), d, n);
+    i->n += RTA_SPACE (n);
+}
+
+void nn_add8 (struct nn_info *i, int type, uint8_t v) { nn_add (i, type, &v, 1); }
+void nn_add16 (struct nn_info *i, int type, uint16_t v) { nn_add (i, type, &v, 2); }
+void nn_add32 (struct nn_info *i, int type, uint32_t v) { nn_add (i, type, &v, 4); }
+size_t nn_into (struct nn_info *i, int type) { size_t at = i->n; nn_add (i, type | NLA_F_NESTED, NULL, 0); return at; }
+
+void
+nn_out_of (struct nn_info *i, size_t at)
+{
+    uint16_t n = i->n - at;
+    if (!i->full) memcpy (i->d + at, &n, 2);
+}
+
+/* A request with HEAD and all that is in I. */
+static int
+nn_send (int protocol, int type, int flags, const void *head, size_t size, const struct nn_info *i)
+{
+    static _Alignas (struct nlmsghdr) unsigned char q[sizeof i->d + 256];
+    size_t at = NLMSG_SPACE (size);
+    if (i->full) { errno = E2BIG; return -1; }
+    memset (q, 0, at);
+    *(struct nlmsghdr *) (void *) q = (struct nlmsghdr) { at + i->n, type, flags, 0, 0 };
+    memcpy (q + NLMSG_HDRLEN, head, size);
+    memcpy (q + at, i->d, i->n);
+    return nn_request (protocol, (void *) q, NULL, NULL);
+}
+
+int
+nn_make (int index, const char *name, const char *kind, int parent, const struct nn_info *info)
+{
+    struct nn_info *i = calloc (1, sizeof *i);
+    struct ifinfomsg m = { .ifi_index = index };
+    size_t at, in;
+    int rc, e;
+    if (!i) return -1;
+    if (name) nn_add (i, IFLA_IFNAME, name, strlen (name) + 1);
+    if (parent) nn_add32 (i, IFLA_LINK, parent);
+    at = nn_into (i, IFLA_LINKINFO);
+    nn_add (i, IFLA_INFO_KIND, kind, strlen (kind));
+    if (info && info->n) {
+        in = nn_into (i, IFLA_INFO_DATA);
+        if (info->full || i->n + info->n > sizeof i->d) i->full = 1;
+        else { memcpy (i->d + i->n, info->d, info->n); i->n += info->n; }
+        nn_out_of (i, in);
+    }
+    nn_out_of (i, at);
+    rc = nn_send (NETLINK_ROUTE, RTM_NEWLINK, index ? 0 : NLM_F_CREATE | NLM_F_EXCL, &m, sizeof m, i);
+    e = errno; free (i); errno = e;
+    return rc;
+}
+
+int
+nn_set_controller (int index, int controller)
+{
+    struct nn_out q;
+    struct ifinfomsg *m = nn_begin (&q, RTM_NEWLINK, 0, sizeof *m);
+    m->ifi_index = index;
+    nn_attr32 (&q, IFLA_MASTER, controller);
+    return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
+}
+
+int
+nn_set_port (int index, const char *kind, const struct nn_info *info)
+{
+    struct nn_info *i = calloc (1, sizeof *i);
+    struct ifinfomsg m = { .ifi_index = index };
+    size_t at, in;
+    int rc, e;
+    if (!i) return -1;
+    at = nn_into (i, IFLA_LINKINFO);
+    nn_add (i, IFLA_INFO_SLAVE_KIND, kind, strlen (kind));
+    in = nn_into (i, IFLA_INFO_SLAVE_DATA);
+    if (info->full || i->n + info->n > sizeof i->d) i->full = 1;
+    else { memcpy (i->d + i->n, info->d, info->n); i->n += info->n; }
+    nn_out_of (i, in);
+    nn_out_of (i, at);
+    rc = nn_send (NETLINK_ROUTE, RTM_NEWLINK, 0, &m, sizeof m, i);
+    e = errno; free (i); errno = e;
+    return rc;
+}
+
+/* FLAGS: of linux/if_bridge.h. OWN: of the bridge itself, not of a port. */
+int
+nn_bridge_vlan (int index, int own, int add, int first, int last, int flags)
+{
+    struct nn_out q;
+    struct ifinfomsg *m = nn_begin (&q, add ? RTM_SETLINK : RTM_DELLINK, 0, sizeof *m);
+    struct { struct rtattr r; struct bridge_vlan_info v; } in[2];
+    unsigned char spec[64];
+    size_t n = 0;
+    uint16_t to = own ? BRIDGE_FLAGS_SELF : BRIDGE_FLAGS_MASTER;
+    struct rtattr f = { RTA_LENGTH (2), IFLA_BRIDGE_FLAGS };
+    m->ifi_family = AF_BRIDGE;
+    m->ifi_index = index;
+    memset (spec, 0, sizeof spec);
+    if (own) { memcpy (spec, &f, sizeof f); memcpy (spec + RTA_LENGTH (0), &to, 2); n = RTA_SPACE (2); }
+    for (int i = 0; i < 1 + (last > first); i++) {
+        in[i].r = (struct rtattr) { RTA_LENGTH (sizeof in[i].v), IFLA_BRIDGE_VLAN_INFO };
+        in[i].v = (struct bridge_vlan_info) { flags | (last > first ? i ? BRIDGE_VLAN_INFO_RANGE_END : BRIDGE_VLAN_INFO_RANGE_BEGIN : 0), i ? last : first };
+        memcpy (spec + n, &in[i], sizeof in[i]);
+        n += sizeof in[i];
+    }
+    nn_attr (&q, IFLA_AF_SPEC | NLA_F_NESTED, spec, n);
+    return nn_request (NETLINK_ROUTE, NN_HEAD (&q), NULL, NULL);
+}
+
+int
+nn_tell (const char *family, int cmd, int version, const struct nn_info *info)
+{
+    struct { struct nlmsghdr h; struct genlmsghdr g; struct nlattr a; char d[32]; } q = { { 0, GENL_ID_CTRL, 0, 0, 0 }, { CTRL_CMD_GETFAMILY, 1, 0 }, { 0, CTRL_ATTR_FAMILY_NAME }, { 0 } };
+    struct genlmsghdr g = { cmd, version, 0 };
+    struct nn_family f = { 0 };
+    int size = strlen (family) + 1;
+    if (size > (int) sizeof q.d) { errno = EINVAL; return -1; }
+    memcpy (q.d, family, size);
+    q.a.nla_len = NLA_HDRLEN + size;
+    q.h.nlmsg_len = NLMSG_LENGTH (GENL_HDRLEN) + NLA_ALIGN (q.a.nla_len);
+    if (nn_request (NETLINK_GENERIC, &q.h, nn_on_family, &f)) return -1;
+    if (!f.id) { errno = ENOENT; return -1; }
+    return nn_send (NETLINK_GENERIC, f.id, 0, &g, sizeof g, info);
 }

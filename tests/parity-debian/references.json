@@ -3631,7 +3631,7 @@
       "packages": [
         "network-manager"
       ],
-      "notes": "Only --offline, compared by tests/nmcli/offline.sh."
+      "notes": "Compared by tests/nmcli/offline.sh, look.sh and change.sh."
     },
     {
       "loadables": [

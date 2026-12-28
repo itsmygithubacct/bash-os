@@ -305,7 +305,7 @@ na_conf (struct nd_dev *v, const struct nn_link *l)
         if (!method || !strcmp (method, "disabled") || !strcmp (method, "ignore")) continue;
         if (metric < 0) metric = v->metric;
         if (!metric && six) metric = 1024;
-        if (table <= 0) table = RT_TABLE_MAIN;
+        if (table <= 0) table = v->table ? v->table : RT_TABLE_MAIN;
         metrics[six] = metric; tables[six] = table;
         for (size_t i = 0; (x = nm_value_get (c, s, "addresses")) && i < x->n; i++) {
             char text[64], *slash;
@@ -437,23 +437,33 @@ na_mac (struct nd_dev *v, const struct nn_link *l, const char *text, unsigned ch
 static void
 na_set_mac (const struct nn_link *l, const unsigned char mac[6])
 {
-    if (!nn_set_mac (l->index, mac) || errno != EBUSY) return;
-    nn_set_up (l->index, 0);                       /* not every driver does it while the link is up */
-    nn_set_mac (l->index, mac);
+    if (!nn_set_mac (l->index, mac)) return;
+    if (errno == EBUSY) {
+        nn_set_up (l->index, 0);                   /* not every driver does it while the link is up */
+        if (!nn_set_mac (l->index, mac)) return;
+    }
+    fprintf (stderr, "NetworkManager: %s: its address cannot be changed: %s\n", l->name, strerror (errno));
 }
 
 void
 na_link (struct nd *d, struct nd_dev *v, const struct nn_link *l)
 {
     const char *six = nm_text (v->applied, "ipv6", "method");
-    int64_t mtu = nm_setting_get (v->applied, "802-3-ethernet") ? nm_number (v->applied, "802-3-ethernet", "mtu") : 0, privacy = nm_number (v->applied, "ipv6", "ip6-privacy");
+    int64_t mtu = nk_mtu (v->applied), privacy = nm_number (v->applied, "ipv6", "ip6-privacy");
+    const char *own = v->type == ND_BRIDGE ? nm_text (v->applied, "bridge", "mac-address") : NULL;
     unsigned char mac[6];
     int ignored = six && !strcmp (six, "ignore");
 
-    if (nm_setting_get (v->applied, "802-3-ethernet") && na_mac (v, l, nm_text (v->applied, "802-3-ethernet", "cloned-mac-address"), mac) && memcmp (mac, l->mac, 6)) {
+    if (v->type == ND_WIFI) {                      /* as it is looking for networks it has another one each time */
+        const char *want = nm_text (v->applied, "802-11-wireless", "cloned-mac-address");
+        if (!want || !*want || !na_mac (v, l, want, mac)) memcpy (mac, l->permanent_len == 6 ? l->permanent : l->mac, 6);
+        if (memcmp (mac, l->mac, 6)) { nn_set_up (l->index, 0); na_set_mac (l, mac); }
+    }
+    else if (nm_setting_get (v->applied, "802-3-ethernet") && na_mac (v, l, nm_text (v->applied, "802-3-ethernet", "cloned-mac-address"), mac) && memcmp (mac, l->mac, 6)) {
         if (!v->mac_set) { memcpy (v->mac, l->mac, 6); v->mac_set = 1; }
         na_set_mac (l, mac);
     }
+    else if (own && nm_parse_mac (own, mac, 6) == 6 && memcmp (mac, l->mac, 6)) na_set_mac (l, mac);
     if (mtu > 0 && mtu != l->mtu) { if (!v->mtu) v->mtu = l->mtu; if (nn_set_mtu (l->index, mtu)) na_failed ("the MTU", v); }
     na_six_number (l->name, "accept_ra", 0);
     na_six_number (l->name, "addr_gen_mode", !ignored);

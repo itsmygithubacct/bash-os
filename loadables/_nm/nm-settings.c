@@ -130,6 +130,7 @@ nt_add (struct nd *d, const char *name, struct nb_msg *call, struct nb_in *in)
         nm_conn_free (c);
         return a;
     }
+    ng_keep (d, call, n, n->obj->path);
     a = nb_answer (call);
     nb_set (&a->sig, second ? "oa{sv}" : "o");
     nb_text (&a->body, n->obj->path);
@@ -158,6 +159,7 @@ nt_update (struct nd *d, struct nd_conn *c, struct nb_msg *call, struct nb_in *i
     }
     if (new) nm_conn_free (old);
     nd_conn_changed (d, c);
+    ng_keep (d, call, c, c->obj->path);
     if (flags & 16) {                              /* it goes when it is not in use */
         int used = 0;
         for (size_t i = 0; i < d->devs; i++) used |= d->dev[i]->conn == c;
@@ -167,6 +169,22 @@ nt_update (struct nd *d, struct nd_conn *c, struct nb_msg *call, struct nb_in *i
     a = nb_answer (call);
     if (result) { nb_set (&a->sig, "a{sv}"); nb_end (&a->body, nb_array (&a->body, '{')); }
     return a;
+}
+
+/* Whether the file has secrets of this setting: those that nobody is asked for. */
+static int
+nt_filed (const struct nm_conn *c, const char *setting)
+{
+    const struct nm_setting *s = nm_setting_get (c, setting);
+    char flags[64];
+    if (!strcmp (setting, "wireguard") || !strcmp (setting, "vpn")) return ns_secret (c, setting);
+    for (size_t i = 0; i < s->n; i++) {
+        const char *name = s->value[i].prop->name;
+        if (!(s->value[i].prop->flags & NM_SECRET) || !s->value[i].n) continue;
+        snprintf (flags, sizeof flags, "%s-flags", strncmp (name, "wep-key", 7) ? name : "wep-key");
+        if (!(nm_number (c, setting, flags) & 3)) return 1;
+    }
+    return 0;
 }
 
 struct nb_msg *
@@ -180,6 +198,14 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
         a = nb_answer (call);
         nb_set (&a->sig, "a{sa{sv}}");
         if (c->stamp) { char text[24]; snprintf (text, sizeof text, "%llu", (unsigned long long) c->stamp); nm_put (c->c, "connection", "timestamp", text); }
+        else if (c->flags == (ND_UNSAVED | ND_MADE)) nm_value_clear (nm_setting_get (c->c, "connection"), nm_prop_named (nm_section_named ("connection"), "timestamp"));      /* that one was only made then */
+        if (c->met && nm_setting_get (c->c, "802-11-wireless")) {
+            const struct nm_prop *p = nm_prop_named (nm_section_named ("802-11-wireless"), "seen-bssids");
+            struct nm_value *x;
+            nm_value_clear (nm_setting_get (c->c, "802-11-wireless"), p);
+            x = nm_value_make (nm_setting_get (c->c, "802-11-wireless"), p);
+            for (const char *s = c->met; strlen (s) >= 18; s += 18) { char mac[18]; snprintf (mac, sizeof mac, "%s", s); nm_value_push (x, mac, NULL); }
+        }
         nv_put (c->c, NULL, &a->body);
         return a;
     }
@@ -203,7 +229,8 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
     if (!strcmp (name, "GetSecrets")) {
         const char *setting = nb_get_text (in);
         if (!nm_setting_get (c->c, setting)) return ND_REFUSE ("Settings.Connection.SettingNotFound", "the connection has no such setting");
-        if (!ns_secret (c->c, setting)) return ND_REFUSE ("AgentManager.NoSecrets", "nobody has the secrets of this setting");
+        if (!nt_filed (c->c, setting) && !ng_get (d, call, c, setting)) return NULL;
+        if (!nt_filed (c->c, setting)) return ND_REFUSE ("AgentManager.NoSecrets", "nobody has the secrets of this setting");
         a = nb_answer (call);
         nb_set (&a->sig, "a{sa{sv}}");
         nv_put (c->c, setting, &a->body);
@@ -212,10 +239,13 @@ nd_on_connection (struct nd *d, struct nd_conn *c, const char *name, struct nb_m
     if (!strcmp (name, "Save") || !strcmp (name, "ClearSecrets")) {
         if (*name == 'S' ? ns_store (d, c, NS_DISK) : nd_conn_forget (d, c)) return ND_REFUSE ("Settings.Failed", strerror (errno));
         nd_conn_changed (d, c);
+        if (*name == 'S') ng_keep (d, call, c, c->obj->path); else ng_drop (d, call, c, c->obj->path);
         return nb_answer (call);
     }
     if (!strcmp (name, "Delete")) {
+        ng_drop (d, call, c, ND_PATH "/Settings");
         for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->conn == c) return nd_deactivate (d, d->dev[i], call, 38, 1);
+        nd_no_default (d, c);
         if (nd_conn_delete (d, c)) return ND_REFUSE ("Settings.Failed", strerror (errno));
         return nb_answer (call);
     }

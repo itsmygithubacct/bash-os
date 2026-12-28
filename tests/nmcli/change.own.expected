@@ -1,0 +1,10 @@
+=== nmcli device wifi connect Tower password grey heron
+[2KDevice 'wlan0' successfully activated with '00000011-aaaa-4111-8111-111111111111'.
+exit 0
+  ~/Settings/11 Update2 {"802-11-wireless"={"mac-address-denylist"=as [], "security"=s "802-11-wireless-security", "ssid"=ay [54, 6f, 77, 65, 72]}, "802-11-wireless-security"={"key-mgmt"=s "wpa-psk", "psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "Tower", "permissions"=as [], "type"=s "802-11-wireless", "uuid"=s "00000011-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 32 {}
+  ~ ActivateConnection "~/Settings/11" "~/Devices/3" "~/AccessPoint/2"
+=== nmcli device wifi connect Harbour password open sesame
+[2KDevice 'wlan0' successfully activated with '00000010-aaaa-4111-8111-111111111111'.
+exit 0
+  ~/Settings/10 Update2 {"802-11-wireless"={"mac-address-denylist"=as [], "security"=s "802-11-wireless-security", "ssid"=ay [48, 61, 72, 62, 6f, 75, 72]}, "802-11-wireless-security"={"key-mgmt"=s "wpa-psk", "psk"=s "open sesame"}, "connection"={"autoconnect-ports"=i -1, "id"=s "asks wifi", "interface-name"=s "wlan0", "permissions"=as [], "type"=s "802-11-wireless", "uuid"=s "00000010-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 32 {}
+  ~ ActivateConnection "~/Settings/10" "~/Devices/3" "~/AccessPoint/1"

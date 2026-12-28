@@ -75,10 +75,29 @@ int nm_conn_check (struct nm_conn *c, char *err, size_t errsize);
 int nm_prop_change (struct nm_conn *c, const struct nm_section *section, const struct nm_prop *p, char op, const char *value, struct nm_buf *say, char *err, size_t errsize);
 int nm_yes_no (const char *text, int *value);
 /* The words after `connection modify` and `connection add`, up to a NULL. -1 and
-   a message when they cannot be right. nm_line_add begins with an empty C. */
-int nm_line_modify (struct nm_conn *c, char **word, struct nm_buf *say, char *err, size_t errsize);
-int nm_line_add (struct nm_conn *c, char **word, struct nm_buf *say, char *err, size_t errsize);
+   a message when they cannot be right. nm_line_add begins with an empty C.
+   KNOWN is what there is to know from a service, or NULL. */
+struct nm_known {
+    /* The profile that NAME means, by its interface, id or uuid (HOW), or by any of them (NULL), among those of
+       TYPE or of all (NULL): 1 when that is its interface, 2 when it is another name of it, 0 for none. */
+    int (*controller) (void *data, const char *how, const char *name, const char *type, char uuid[37], char is[32]);
+    int (*taken) (void *data, const char *name, int interface);      /* a profile has this id, or is for this interface */
+    int (*vpn) (void *data, const char *name, char uuid[37]);         /* the profile with this id or uuid: 1 a VPN, 2 another one, 0 there is none */
+    void *data;
+    int save;                                                        /* what `save` says, or 1 */
+};
+int nm_line_modify (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize);
+int nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize);
 void nm_new_uuid (char out[37]);
+
+/* For people to read (NICE) or short, as `connection show` has it: the sections in
+   that order, whether a property is left out, its value, an SSID from hex. */
+const struct nm_section *nm_show_section (size_t i);
+void nm_show_open (struct nm_conn *c);       /* before the others: takes the text of a team apart */
+int nm_show_unset (const struct nm_conn *c, const struct nm_section *s, const struct nm_prop *p);
+void nm_show (const struct nm_conn *c, const struct nm_section *s, const struct nm_prop *p, int nice, int secrets, struct nm_buf *o);
+void nm_show_ssid (const char *hex, struct nm_buf *o);
+size_t *nm_show_names (const struct nm_value *);        /* where its names are in the order of the alphabet; to be freed */
 
 /* Text helpers. */
 void nm_buf_add (struct nm_buf *b, const char *s, size_t n);

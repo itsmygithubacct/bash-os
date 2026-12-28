@@ -119,12 +119,19 @@ if real=$(PATH=$PATH:/usr/sbin type -P rfkill) && command -v "${CC:-cc}" >/dev/n
 fi
 if [[ -x out/bash-nmcli ]]; then
   check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
+  if type -P dbus-daemon "${CC:-cc}" >/dev/null; then
+    check 'nmcli shows a made-up service as recorded from NetworkManager' bash tests/nmcli/look.sh out/bash-nmcli
+    check 'nmcli changes a made-up service as recorded from NetworkManager' bash tests/nmcli/change.sh out/bash-nmcli
+  fi
 fi
 if command -v "${CC:-cc}" >/dev/null; then
   check 'DHCP and router packets, whole and damaged' bash tests/nmcli/lease.sh
 fi
 if type -P dbus-daemon busctl gdbus dbus-send "${CC:-cc}" >/dev/null; then
   check 'D-Bus connections, with a private bus' bash tests/nmcli/bus.sh
+fi
+if type -P dbus-daemon busctl ip unshare "${CC:-cc}" >/dev/null && unshare -Urnm mount -t sysfs sys /sys 2>/dev/null; then
+  check 'links that connections ask for, in a private network' bash tests/nmcli/links.sh
 fi
 check 'Debian reference mapping covers every catalog loadable' python3 tests/parity-debian/inventory.py --check
 check 'bashgettext and $"..." read a script catalog (r97-a5-004)' bash tests/gettext-catalog.sh out/bash

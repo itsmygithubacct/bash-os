@@ -1,0 +1,891 @@
+# A small made-up network, written by hand and by script. See world.c.
++ /org/freedesktop/NetworkManager
+Version=1.52.1
+NetworkingEnabled=1
+WirelessHardwareEnabled=1
+WwanHardwareEnabled=1
+Startup=0
+PrimaryConnection=/org/freedesktop/NetworkManager/ActiveConnection/1
+ActivatingConnection=/
+ActiveConnections=/org/freedesktop/NetworkManager/ActiveConnection/1,/org/freedesktop/NetworkManager/ActiveConnection/2,/org/freedesktop/NetworkManager/ActiveConnection/3,/org/freedesktop/NetworkManager/ActiveConnection/4,/org/freedesktop/NetworkManager/ActiveConnection/5,/org/freedesktop/NetworkManager/ActiveConnection/6,/org/freedesktop/NetworkManager/ActiveConnection/7,/org/freedesktop/NetworkManager/ActiveConnection/8,/org/freedesktop/NetworkManager/ActiveConnection/9,/org/freedesktop/NetworkManager/ActiveConnection/10
+State=70
+Connectivity=3
+RadioFlags=1
+WirelessEnabled=1
+WwanEnabled=0
+Metered=4
+Devices=/org/freedesktop/NetworkManager/Devices/1,/org/freedesktop/NetworkManager/Devices/2,/org/freedesktop/NetworkManager/Devices/3,/org/freedesktop/NetworkManager/Devices/4,/org/freedesktop/NetworkManager/Devices/5,/org/freedesktop/NetworkManager/Devices/6,/org/freedesktop/NetworkManager/Devices/7,/org/freedesktop/NetworkManager/Devices/8,/org/freedesktop/NetworkManager/Devices/9,/org/freedesktop/NetworkManager/Devices/10,/org/freedesktop/NetworkManager/Devices/11,/org/freedesktop/NetworkManager/Devices/12,/org/freedesktop/NetworkManager/Devices/13,/org/freedesktop/NetworkManager/Devices/14,/org/freedesktop/NetworkManager/Devices/15
+AllDevices=/org/freedesktop/NetworkManager/Devices/1,/org/freedesktop/NetworkManager/Devices/2,/org/freedesktop/NetworkManager/Devices/3,/org/freedesktop/NetworkManager/Devices/4,/org/freedesktop/NetworkManager/Devices/5,/org/freedesktop/NetworkManager/Devices/6,/org/freedesktop/NetworkManager/Devices/7,/org/freedesktop/NetworkManager/Devices/8,/org/freedesktop/NetworkManager/Devices/9,/org/freedesktop/NetworkManager/Devices/10,/org/freedesktop/NetworkManager/Devices/11,/org/freedesktop/NetworkManager/Devices/12,/org/freedesktop/NetworkManager/Devices/13,/org/freedesktop/NetworkManager/Devices/14,/org/freedesktop/NetworkManager/Devices/15,/org/freedesktop/NetworkManager/Devices/16
++ /org/freedesktop/NetworkManager/Settings .Settings
+Connections=/org/freedesktop/NetworkManager/Settings/1,/org/freedesktop/NetworkManager/Settings/2,/org/freedesktop/NetworkManager/Settings/3,/org/freedesktop/NetworkManager/Settings/4,/org/freedesktop/NetworkManager/Settings/5,/org/freedesktop/NetworkManager/Settings/6,/org/freedesktop/NetworkManager/Settings/7,/org/freedesktop/NetworkManager/Settings/8,/org/freedesktop/NetworkManager/Settings/9,/org/freedesktop/NetworkManager/Settings/10,/org/freedesktop/NetworkManager/Settings/11,/org/freedesktop/NetworkManager/Settings/12
+Hostname=box
+CanModify=1
++ /org/freedesktop/NetworkManager/DnsManager .DnsManager
+Mode=default
+RcManager=file
+Configuration=nameservers=a:192.0.2.1 192.0.2.2;domains=a:a.example b.example;interface=eth0;priority=i:100;vpn=b:0|nameservers=a:2001:db8::53;priority=i:100;vpn=b:0|domains=a:only.example;interface=du0;priority=i:1;vpn=b:0
+
++ /org/freedesktop/NetworkManager/Settings/1 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c1.nmconnection
+VersionId=1
+	[connection]
+	id=office
+	uuid=00000007-aaaa-4111-8111-111111111111
+	type=ethernet
+	[ethernet]
+	mtu=1400
+	[ipv4]
+	method=auto
+	dns=192.0.2.1;192.0.2.2;
+	dns-search=a.example;b.example;
+	route1=10.9.0.0/16,192.0.2.254,50
+	[ipv6]
+	method=auto
+
++ /org/freedesktop/NetworkManager/Settings/2 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c2.nmconnection
+VersionId=1
+	[connection]
+	id=same
+	uuid=00000003-aaaa-4111-8111-111111111111
+	type=dummy
+	interface-name=du0
+	zone=home
+	autoconnect-priority=5
+
++ /org/freedesktop/NetworkManager/Settings/3 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c3.nmconnection
+VersionId=1
+	[connection]
+	id=same
+	uuid=00000009-aaaa-4111-8111-111111111111
+	type=dummy
+	interface-name=du0
+	autoconnect=false
+
++ /org/freedesktop/NetworkManager/Settings/4 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c4.nmconnection
+VersionId=1
+	[connection]
+	id=café
+	uuid=00000001-aaaa-4111-8111-111111111111
+	type=wifi
+	[wifi]
+	ssid=café
+	mode=infrastructure
+	[wifi-security]
+	key-mgmt=wpa-psk
+	psk=correct horse
+
++ /org/freedesktop/NetworkManager/Settings/5 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c5.nmconnection
+VersionId=1
+	[connection]
+	id=b:0 \\ x
+	uuid=00000008-aaaa-4111-8111-111111111111
+	type=bond
+	interface-name=bond0
+	[bond]
+	mode=active-backup
+	miimon=100
+	fail_over_mac=1
+
++ /org/freedesktop/NetworkManager/Settings/6 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c6.nmconnection
+VersionId=1
+	[connection]
+	id=port
+	uuid=00000002-aaaa-4111-8111-111111111111
+	type=dummy
+	interface-name=du1
+	controller=bond0
+	port-type=bond
+
++ /org/freedesktop/NetworkManager/Settings/7 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c7.nmconnection
+VersionId=1
+	[connection]
+	id=tagged
+	uuid=00000006-aaaa-4111-8111-111111111111
+	type=vlan
+	interface-name=eth0.7
+	[vlan]
+	id=7
+	parent=eth0
+	flags=1
+	[ipv4]
+	method=manual
+	address1=10.7.0.2/24,10.7.0.1
+
++ /org/freedesktop/NetworkManager/Settings/8 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c8.nmconnection
+VersionId=1
+	[connection]
+	id=tunnel
+	uuid=00000005-aaaa-4111-8111-111111111111
+	type=wireguard
+	interface-name=wg0
+	[wireguard]
+	private-key=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+	listen-port=51820
+
++ /org/freedesktop/NetworkManager/Settings/9 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c9.nmconnection
+VersionId=1
+	[connection]
+	id=outside
+	uuid=00000004-aaaa-4111-8111-111111111111
+	type=dummy
+	interface-name=du2
+	timestamp=1700000000
+
++ /org/freedesktop/NetworkManager/Settings/10 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c10.nmconnection
+VersionId=1
+	[connection]
+	id=starts
+	uuid=00000010-aaaa-4111-8111-111111111111
+	type=dummy
+	interface-name=du3
+
++ /org/freedesktop/NetworkManager/Settings/11 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c11.nmconnection
+VersionId=1
+	[connection]
+	id=stops
+	uuid=00000011-aaaa-4111-8111-111111111111
+	type=dummy
+	interface-name=du4
+
++ /org/freedesktop/NetworkManager/Settings/12 .Settings.Connection
+Flags=0
+Filename=/etc/NetworkManager/system-connections/c12.nmconnection
+VersionId=1
+	[connection]
+	id=bridge
+	uuid=00000012-aaaa-4111-8111-111111111111
+	type=bridge
+	interface-name=br0
+	[bridge]
+	stp=false
+	priority=100
+
++ /org/freedesktop/NetworkManager/IP4Config/1 .IP4Config
+AddressData=address=192.0.2.10;prefix=u:24|address=192.0.2.11;prefix=u:32;label=eth0:x
+Gateway=192.0.2.254
+RouteData=dest=192.0.2.0;prefix=u:24;metric=u:100|dest=0.0.0.0;prefix=u:0;next-hop=192.0.2.254;metric=u:100|dest=10.9.0.0;prefix=u:16;next-hop=192.0.2.254;metric=u:50;table=u:77;src=192.0.2.10;mtu=u:1300
+NameserverData=address=192.0.2.1|address=192.0.2.2
+Domains=a.example
+Searches=b.example,c.example
+WinsServerData=192.0.2.9
++ /org/freedesktop/NetworkManager/IP4Config/2 .IP4Config
+AddressData=address=10.7.0.2;prefix=u:24
+Gateway=10.7.0.1
++ /org/freedesktop/NetworkManager/IP6Config/1 .IP6Config
+AddressData=address=2001:db8::10;prefix=u:64|address=fe80::1;prefix=u:64
+Gateway=2001:db8::1
+RouteData=dest=2001:db8::;prefix=u:64;metric=u:100|dest=::;prefix=u:0;next-hop=2001:db8::1;metric=u:100
+Nameservers=20010db8000000000000000000000053
++ /org/freedesktop/NetworkManager/DHCP4Config/1 .DHCP4Config
+Options=ip_address=192.0.2.10;routers=192.0.2.254;domain_name_servers=192.0.2.1 192.0.2.2;expiry=1700003600
++ /org/freedesktop/NetworkManager/ActiveConnection/1 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/1
+SpecificObject=/
+Id=office
+Uuid=00000007-aaaa-4111-8111-111111111111
+Type=802-3-ethernet
+State=2
+StateFlags=0
+Ip4Config=/org/freedesktop/NetworkManager/IP4Config/1
+Ip6Config=/org/freedesktop/NetworkManager/IP6Config/1
+Dhcp4Config=/org/freedesktop/NetworkManager/DHCP4Config/1
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/1
+Default=1
+Default6=1
++ /org/freedesktop/NetworkManager/ActiveConnection/2 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/2
+SpecificObject=/
+Id=same
+Uuid=00000003-aaaa-4111-8111-111111111111
+Type=dummy
+State=2
+StateFlags=0
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/3
++ /org/freedesktop/NetworkManager/ActiveConnection/3 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/4
+SpecificObject=/org/freedesktop/NetworkManager/AccessPoint/3
+Id=café
+Uuid=00000001-aaaa-4111-8111-111111111111
+Type=802-11-wireless
+State=2
+StateFlags=0
+Ip4Config=/org/freedesktop/NetworkManager/IP4Config/2
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/2
++ /org/freedesktop/NetworkManager/ActiveConnection/4 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/5
+SpecificObject=/
+Id=b:0 \ x
+Uuid=00000008-aaaa-4111-8111-111111111111
+Type=bond
+State=1
+StateFlags=0
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/4
++ /org/freedesktop/NetworkManager/ActiveConnection/5 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/6
+SpecificObject=/
+Id=port
+Uuid=00000002-aaaa-4111-8111-111111111111
+Type=dummy
+State=2
+StateFlags=0
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/org/freedesktop/NetworkManager/Devices/4
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/5
++ /org/freedesktop/NetworkManager/ActiveConnection/6 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/7
+SpecificObject=/
+Id=tagged
+Uuid=00000006-aaaa-4111-8111-111111111111
+Type=vlan
+State=2
+StateFlags=0
+Ip4Config=/org/freedesktop/NetworkManager/IP4Config/2
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/6
++ /org/freedesktop/NetworkManager/ActiveConnection/7 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/9
+SpecificObject=/
+Id=outside
+Uuid=00000004-aaaa-4111-8111-111111111111
+Type=dummy
+State=2
+StateFlags=128
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/7
++ /org/freedesktop/NetworkManager/ActiveConnection/8 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/10
+SpecificObject=/
+Id=starts
+Uuid=00000010-aaaa-4111-8111-111111111111
+Type=dummy
+State=1
+StateFlags=0
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/8
++ /org/freedesktop/NetworkManager/ActiveConnection/9 .Connection.Active
+Connection=/org/freedesktop/NetworkManager/Settings/11
+SpecificObject=/
+Id=stops
+Uuid=00000011-aaaa-4111-8111-111111111111
+Type=dummy
+State=3
+StateFlags=0
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/9
++ /org/freedesktop/NetworkManager/ActiveConnection/10 .Connection.Active
+Connection=/
+SpecificObject=/
+Id=gone
+Uuid=00000099-aaaa-4111-8111-111111111111
+Type=dummy
+State=2
+StateFlags=0
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+Controller=/
+Master=/
+Devices=/org/freedesktop/NetworkManager/Devices/10
++ /org/freedesktop/NetworkManager/Devices/1 .Device|.Device.Wired|.Device.Statistics
+Interface=eth0
+IpInterface=eth0
+State=100
+DeviceType=1
+HwAddress=02:00:00:00:00:01
+Mtu=1500
+Driver=e1000
+DriverVersion=
+Capabilities=3
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d1
+Ip4Config=/org/freedesktop/NetworkManager/IP4Config/1
+Ip6Config=/org/freedesktop/NetworkManager/IP6Config/1
+Dhcp4Config=/org/freedesktop/NetworkManager/DHCP4Config/1
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/1
+InterfaceFlags=65539
+FirmwareVersion=1.2
+Speed=1000
+Carrier=1
+Path=pci-0000:00:03.0
+Ip4Connectivity=4
+Ip6Connectivity=3
+Metered=4
+AvailableConnections=/org/freedesktop/NetworkManager/Settings/1
+LldpNeighbors=chassis-id-type=u:4;chassis-id=00:11;port-id-type=u:5;port-id=p9;system-name=sw;system-description=a switch;system-capabilities=u:20;port-description=nine;destination=nearest-bridge|port-id=p2;system-capabilities=u:0
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/2 .Device|.Device.Wireless|.Device.Statistics
+Interface=wlan0
+IpInterface=wlan0
+State=100
+DeviceType=2
+HwAddress=02:00:00:00:00:02
+Mtu=1500
+Driver=mt76
+DriverVersion=1
+Capabilities=1
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d2
+Ip4Config=/org/freedesktop/NetworkManager/IP4Config/2
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/3
+InterfaceFlags=65539
+Bitrate=540000
+WirelessCapabilities=1919
+ActiveAccessPoint=/org/freedesktop/NetworkManager/AccessPoint/3
+AccessPoints=/org/freedesktop/NetworkManager/AccessPoint/1,/org/freedesktop/NetworkManager/AccessPoint/2,/org/freedesktop/NetworkManager/AccessPoint/3,/org/freedesktop/NetworkManager/AccessPoint/4,/org/freedesktop/NetworkManager/AccessPoint/5,/org/freedesktop/NetworkManager/AccessPoint/6,/org/freedesktop/NetworkManager/AccessPoint/7,/org/freedesktop/NetworkManager/AccessPoint/8,/org/freedesktop/NetworkManager/AccessPoint/9,/org/freedesktop/NetworkManager/AccessPoint/10,/org/freedesktop/NetworkManager/AccessPoint/11,/org/freedesktop/NetworkManager/AccessPoint/12,/org/freedesktop/NetworkManager/AccessPoint/13,/org/freedesktop/NetworkManager/AccessPoint/14
+AvailableConnections=/org/freedesktop/NetworkManager/Settings/4
+LastScan=1
+Mode=2
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/3 .Device|.Device.Dummy|.Device.Statistics
+Interface=du0
+IpInterface=du0
+State=100
+DeviceType=22
+HwAddress=02:00:00:00:00:03
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d3
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/2
+InterfaceFlags=65539
+AvailableConnections=/org/freedesktop/NetworkManager/Settings/3,/org/freedesktop/NetworkManager/Settings/2
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/4 .Device|.Device.Bond|.Device.Statistics
+Interface=bond0
+IpInterface=bond0
+State=70
+DeviceType=10
+HwAddress=02:00:00:00:00:04
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d4
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/4
+InterfaceFlags=65539
+Ports=/org/freedesktop/NetworkManager/Devices/5
+Slaves=/org/freedesktop/NetworkManager/Devices/5
+StateReason=70,0
++ /org/freedesktop/NetworkManager/Devices/5 .Device|.Device.Dummy|.Device.Statistics
+Interface=du1
+IpInterface=du1
+State=100
+DeviceType=22
+HwAddress=02:00:00:00:00:05
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d5
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/5
+InterfaceFlags=65539
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/6 .Device|.Device.Vlan|.Device.Statistics
+Interface=eth0.7
+IpInterface=eth0.7
+State=100
+DeviceType=11
+HwAddress=02:00:00:00:00:06
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d6
+Ip4Config=/org/freedesktop/NetworkManager/IP4Config/2
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/6
+InterfaceFlags=65539
+Parent=/org/freedesktop/NetworkManager/Devices/1
+VlanId=7
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/7 .Device|.Device.Dummy|.Device.Statistics
+Interface=du2
+IpInterface=du2
+State=100
+DeviceType=22
+HwAddress=02:00:00:00:00:07
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d7
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/7
+InterfaceFlags=65539
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/8 .Device|.Device.Dummy|.Device.Statistics
+Interface=du3
+IpInterface=
+State=50
+DeviceType=22
+HwAddress=02:00:00:00:00:08
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d8
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/8
+InterfaceFlags=65539
+StateReason=50,0
++ /org/freedesktop/NetworkManager/Devices/9 .Device|.Device.Dummy|.Device.Statistics
+Interface=du4
+IpInterface=du4
+State=110
+DeviceType=22
+HwAddress=02:00:00:00:00:09
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d9
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/9
+InterfaceFlags=65539
+StateReason=110,0
++ /org/freedesktop/NetworkManager/Devices/10 .Device|.Device.Dummy|.Device.Statistics
+Interface=du5
+IpInterface=du5
+State=100
+DeviceType=22
+HwAddress=02:00:00:00:00:0A
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d10
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/org/freedesktop/NetworkManager/ActiveConnection/10
+InterfaceFlags=65539
+StateReason=100,0
++ /org/freedesktop/NetworkManager/Devices/11 .Device|.Device.Bridge|.Device.Statistics
+Interface=br0
+IpInterface=
+State=30
+DeviceType=13
+HwAddress=02:00:00:00:00:0B
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d11
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/
+InterfaceFlags=65539
+AvailableConnections=/org/freedesktop/NetworkManager/Settings/12
+StateReason=30,0
++ /org/freedesktop/NetworkManager/Devices/12 .Device|.Device.Loopback|.Device.Statistics
+Interface=lo
+IpInterface=
+State=10
+DeviceType=32
+HwAddress=00:00:00:00:00:00
+Mtu=65536
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=0
+Autoconnect=0
+Real=1
+Udi=/sys/devices/virtual/net/d12
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/
+InterfaceFlags=65539
+StateReason=10,0
++ /org/freedesktop/NetworkManager/Devices/13 .Device|.Device.Veth|.Device.Wired|.Device.Statistics
+Interface=ve0
+IpInterface=
+State=20
+DeviceType=20
+HwAddress=02:00:00:00:00:0D
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d13
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/
+InterfaceFlags=65539
+FirmwareMissing=1
+NmPluginMissing=1
+PhysicalPortId=0a
+StateReason=20,0
++ /org/freedesktop/NetworkManager/Devices/14 .Device|.Device.Wireless|.Device.Statistics
+Interface=wlan1
+IpInterface=
+State=30
+DeviceType=2
+HwAddress=
+Mtu=1500
+Driver=
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d14
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/
+InterfaceFlags=65539
+WirelessCapabilities=0
+LastScan=1
+StateReason=30,0
++ /org/freedesktop/NetworkManager/Devices/15 .Device|.Device.Generic|.Device.Statistics
+Interface=gre0
+IpInterface=gre0
+State=120
+DeviceType=14
+HwAddress=02:00:00:00:00:0F
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=1
+Udi=/sys/devices/virtual/net/d15
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/
+InterfaceFlags=65539
+TypeDescription=gretap
+StateReason=120,0
++ /org/freedesktop/NetworkManager/Devices/16 .Device|.Device.Dummy|.Device.Statistics
+Interface=later
+IpInterface=
+State=10
+DeviceType=22
+HwAddress=02:00:00:00:00:10
+Mtu=1500
+Driver=dummy
+DriverVersion=1
+Capabilities=5
+Managed=1
+Autoconnect=1
+Real=0
+Udi=/sys/devices/virtual/net/d16
+Ip4Config=/
+Ip6Config=/
+Dhcp4Config=/
+Dhcp6Config=/
+ActiveConnection=/
+InterfaceFlags=65539
+StateReason=10,0
++ /org/freedesktop/NetworkManager/AccessPoint/1 .AccessPoint
+Flags=0
+WpaFlags=0
+RsnFlags=0
+Ssid=6e31
+Frequency=2412
+HwAddress=02:00:00:00:01:01
+Mode=2
+MaxBitrate=54000
+Bandwidth=40
+Strength=100
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/2 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=392
+Ssid=6e32
+Frequency=2412
+HwAddress=02:00:00:00:01:02
+Mode=2
+MaxBitrate=54000
+Bandwidth=60
+Strength=81
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/3 .AccessPoint
+Flags=1
+WpaFlags=324
+RsnFlags=392
+Ssid=636166c3a9
+Frequency=5180
+HwAddress=02:00:00:00:01:03
+Mode=2
+MaxBitrate=540000
+Bandwidth=20
+Strength=80
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/4 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=648
+Ssid=
+Frequency=2412
+HwAddress=02:00:00:00:01:04
+Mode=2
+MaxBitrate=54000
+Bandwidth=40
+Strength=56
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/5 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=1032
+Ssid=68696464656e
+Frequency=2412
+HwAddress=02:00:00:00:01:05
+Mode=2
+MaxBitrate=54000
+Bandwidth=60
+Strength=55
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/6 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=1416
+Ssid=411b5b33316d
+Frequency=2412
+HwAddress=02:00:00:00:01:06
+Mode=2
+MaxBitrate=54000
+Bandwidth=20
+Strength=55
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/7 .AccessPoint
+Flags=0
+WpaFlags=0
+RsnFlags=2048
+Ssid=6e37
+Frequency=2437
+HwAddress=02:00:00:00:01:07
+Mode=2
+MaxBitrate=54000
+Bandwidth=40
+Strength=55
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/8 .AccessPoint
+Flags=0
+WpaFlags=0
+RsnFlags=4096
+Ssid=6e38
+Frequency=2412
+HwAddress=02:00:00:00:01:08
+Mode=1
+MaxBitrate=130000
+Bandwidth=60
+Strength=55
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/9 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=8192
+Ssid=6e39
+Frequency=2484
+HwAddress=02:00:00:00:01:09
+Mode=2
+MaxBitrate=54000
+Bandwidth=20
+Strength=31
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/10 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=0
+Ssid=6e3130
+Frequency=5955
+HwAddress=02:00:00:00:01:0A
+Mode=2
+MaxBitrate=54000
+Bandwidth=40
+Strength=30
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/11 .AccessPoint
+Flags=1
+WpaFlags=0
+RsnFlags=0
+Ssid=6e3131
+Frequency=4920
+HwAddress=02:00:00:00:01:0B
+Mode=2
+MaxBitrate=1000
+Bandwidth=60
+Strength=5
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/12 .AccessPoint
+Flags=0
+WpaFlags=0
+RsnFlags=0
+Ssid=e4b8ade69687
+Frequency=2472
+HwAddress=02:00:00:00:01:0C
+Mode=2
+MaxBitrate=11000
+Bandwidth=20
+Strength=6
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/13 .AccessPoint
+Flags=0
+WpaFlags=0
+RsnFlags=0
+Ssid=623a635c64
+Frequency=58320
+HwAddress=02:00:00:00:01:0D
+Mode=2
+MaxBitrate=0
+Bandwidth=40
+Strength=0
+LastSeen=5
++ /org/freedesktop/NetworkManager/AccessPoint/14 .AccessPoint
+Flags=0
+WpaFlags=0
+RsnFlags=0
+Ssid=e9ff
+Frequency=2412
+HwAddress=02:00:00:00:01:0E
+Mode=2
+MaxBitrate=54000
+Bandwidth=60
+Strength=44
+LastSeen=5
+
+perm org.freedesktop.NetworkManager.network-control yes
+perm org.freedesktop.NetworkManager.reload auth
+perm org.freedesktop.NetworkManager.settings.modify.system no
+perm org.freedesktop.NetworkManager.wifi.scan maybe
+perm org.freedesktop.NetworkManager.new.one yes

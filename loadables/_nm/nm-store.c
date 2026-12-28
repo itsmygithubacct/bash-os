@@ -222,8 +222,10 @@ ns_put (const char *path, const char *text, size_t n)
 
 /* Secrets that a user keeps, or that are asked for each time, are not for us to keep. */
 static void
-ns_forget (struct nm_conn *c, int all)
+ns_forget (struct nd_conn *whose, int all)
 {
+    struct nm_conn *c = whose->c;
+    if (all && whose->held) { nm_conn_free (whose->held); whose->held = NULL; }
     for (size_t i = 0; i < c->n; i++) {
         struct nm_setting *s = &c->setting[i];
         for (size_t k = s->n; k-- > 0; ) {
@@ -242,7 +244,14 @@ ns_forget (struct nm_conn *c, int all)
             if (!(p->flags & NM_SECRET) && !vpn) continue;
             snprintf (flags, sizeof flags, "%.80s-flags", !strncmp (p->name, "wep-key", 7) && strlen (p->name) == 8 ? "wep-key" : p->name);
             f = all ? "1" : nm_text (c, s->section->name, flags);
-            if (f && strcmp (f, "0")) nm_value_clear (s, p);
+            if (!f || !strcmp (f, "0")) continue;
+            if (!all && !vpn && s->value[k].n) {
+                struct nm_setting *to;
+                if (!whose->held) whose->held = nm_conn_new ();
+                if (!(to = nm_setting_get (whose->held, s->section->name))) to = nm_setting_add (whose->held, s->section);
+                nm_value_set (to, p, s->value[k].item[0]);
+            }
+            nm_value_clear (s, p);
         }
     }
     for (size_t i = 0; i < c->npeers; i++)
@@ -258,7 +267,7 @@ ns_write (const struct nd_conn *c, const char *path)
     int bad;
     nm_buf_add (&b, text, n);
     if (c->flags & ND_MADE || (c->under && ns_dir (path) == NS_RUN)) nm_buf_puts (&b, "\n[.nmmeta]\n");
-    if (c->flags & ND_MADE) nm_buf_puts (&b, "nm-generated=true\nvolatile=true\nexternal=true\n");
+    if (c->flags & ND_MADE) nm_buf_puts (&b, c->flags & ND_OTHERS ? "nm-generated=true\nvolatile=true\nexternal=true\n" : "nm-generated=true\n");
     if (c->under && ns_dir (path) == NS_RUN) nm_buf_printf (&b, "shadowed-storage=%s\n%s", c->under, c->owned ? "shadowed-owned=true\n" : "");
     bad = ns_put (path, b.s, b.n);
     explicit_bzero (text, n); explicit_bzero (b.s, b.n);
@@ -321,7 +330,7 @@ ns_store (struct nd *d, struct nd_conn *c, int how)
     unsigned flags = c->flags;
     char *old = c->file, *under = c->under, *to = NULL, *gone = NULL;
 
-    ns_forget (c->c, 0);
+    ns_forget (c, 0);
     if (how == NS_KEEP) how = flags & ND_UNSAVED && !made ? NS_MEMORY : NS_DISK;
     for (int i = NS_ETC; i <= NS_RUN; i++) { char up[PATH_MAX]; snprintf (up, sizeof up, "%.*s", (int) (strrchr (ns_dirs[i], '/') - ns_dirs[i]), ns_dirs[i]); mkdir (up, 0755); mkdir (ns_dirs[i], i == NS_ETC ? 0700 : 0755); }
     if (how == NS_DISK) {
@@ -425,6 +434,10 @@ void
 nd_conn_changed (struct nd *d, struct nd_conn *c)
 {
     for (size_t i = 0; i < d->devs; i++) if (d->dev[i]->conn == c && d->dev[i]->active) no_text (d->dev[i]->active, "Id", nm_text (c->c, "connection", "id"));
+    for (size_t i = 0; i < d->devs; i++) {                 /* a planned device looks at its connections again */
+        const char *name = nm_text (c->c, "connection", "interface-name");
+        if (d->dev[i]->index < 0 && name && !strcmp (name, d->dev[i]->plan)) d->dev[i]->was = 1;
+    }
     ns_signal (d, c, "Updated");
 }
 
@@ -433,6 +446,7 @@ static void
 ns_drop (struct nd *d, struct nd_conn *c)
 {
     size_t i = 0;
+    if (c->held) { nm_conn_free (c->held); c->held = NULL; }
     for (size_t k = 0; k < d->devs; k++) if (d->dev[k]->conn == c && d->dev[k]->ours) { d->dev[k]->conn = NULL; nd_release (d, d->dev[k], 30, 38, ND_ORDERLY); }
     while (d->conn[i] != c) i++;
     memmove (d->conn + i, d->conn + i + 1, (--d->conns - i) * sizeof *d->conn);
@@ -447,7 +461,7 @@ ns_drop (struct nd *d, struct nd_conn *c)
     }
     no_remove (&d->tree, c->obj);
     nm_conn_free (c->c);
-    free (c->file); free (c->under); free (c);
+    free (c->file); free (c->under); free (c->met); free (c);
 }
 
 /* Deletes C with its files. Where one of its UUID remains, a mark is left. */
@@ -478,7 +492,7 @@ nd_conn_delete (struct nd *d, struct nd_conn *c)
         bad |= symlink ("/dev/null", path);
     }
     free (under);
-    ns_drop (d, c);
+    { int stamp = c->stamp != 0; ns_drop (d, c); if (stamp) nd_stamps (d, 1); }
     return bad;
 }
 
@@ -498,7 +512,7 @@ ns_take (struct nd *d, struct ns_file *f)
         return;
     }
     {
-        nm_conn_free (c->c); free (c->file); free (c->under);
+        nm_conn_free (c->c); free (c->file); free (c->under); free (c->met);
         c->c = f->c; c->file = f->path; c->under = f->under; c->owned = f->owned;
         c->flags = f->dir == NS_RUN ? ND_UNSAVED : 0;
         f->c = NULL; f->path = f->under = NULL;
@@ -600,7 +614,7 @@ ns_secret (const struct nm_conn *c, const char *setting)
 int
 nd_conn_forget (struct nd *d, struct nd_conn *c)
 {
-    ns_forget (c->c, 1);
+    ns_forget (c, 1);
     return ns_store (d, c, NS_KEEP);
 }
 

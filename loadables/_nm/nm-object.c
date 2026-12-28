@@ -138,6 +138,14 @@ no_get_number (struct no_obj *o, const char *property)
     return type == 't' || type == 'x' ? nb_get_u64 (&i) : type == 'q' ? nb_get_u16 (&i) : type == 'y' ? nb_get_u8 (&i) : nb_get_u32 (&i);
 }
 
+const char *
+no_get_text (struct no_obj *o, const char *property)
+{
+    struct no_value *v;
+    no_property (o, property, &v);
+    return v->n > 4 ? (const char *) v->d + 4 : "";
+}
+
 void
 no_paths (struct no_obj *o, const char *property, char *const *path, size_t n)
 {

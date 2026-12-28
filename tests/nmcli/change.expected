@@ -1,0 +1,456 @@
+=== nmcli -w 0 connection up cable
+exit 0
+  ~ ActivateConnection "~/Settings/2" "/" "/"
+=== nmcli connection up cable
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/22)
+exit 0
+  ~ ActivateConnection "~/Settings/2" "/" "/"
+=== nmcli connection up id cable ifname eth0
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/23)
+exit 0
+  ~ ActivateConnection "~/Settings/2" "~/Devices/1" "/"
+=== nmcli connection up uuid 00000008-aaaa-4111-8111-111111111111
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/24)
+exit 0
+  ~ ActivateConnection "~/Settings/8" "/" "/"
+=== nmcli connection up path 8
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/25)
+exit 0
+  ~ ActivateConnection "~/Settings/8" "/" "/"
+=== nmcli -t connection up twin
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/26)
+exit 0
+  ~ ActivateConnection "~/Settings/8" "/" "/"
+=== nmcli connection up ifname eth0
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/27)
+exit 0
+  ~ ActivateConnection "/" "~/Devices/1" "/"
+=== nmcli connection up bridge
+Connection successfully activated (controller waiting for ports) (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/28)
+exit 0
+  ~ ActivateConnection "~/Settings/7" "/" "/"
+=== nmcli connection up cable ifname eth1
+exit 4
+=== nmcli connection up cable ifname nix
+exit 4
+=== nmcli connection up nix
+exit 10
+=== nmcli connection up
+exit 10
+=== nmcli connection up cable foo
+exit 2
+=== nmcli connection up fails cable
+exit 4
+  ~ ActivateConnection "~/Settings/3" "/" "/"
+=== nmcli connection up refused cable
+exit 4
+  ~ ActivateConnection "~/Settings/5" "/" "/"
+=== nmcli -w 1 connection up slow cable
+exit 3
+  ~ ActivateConnection "~/Settings/4" "/" "/"
+=== nmcli connection down slow cable nix
+Connection 'slow cable' successfully deactivated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/30)
+exit 10
+  ~ DeactivateConnection "~/ActiveConnection/30"
+=== nmcli connection down cable
+exit 10
+=== nmcli connection up cable ap x
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/31)
+exit 0
+  ~ ActivateConnection "~/Settings/2" "~/Devices/1" "/"
+=== nmcli connection down id cable uuid 00000008-aaaa-4111-8111-111111111111
+Connection 'cable' successfully deactivated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/31)
+Connection 'twin' successfully deactivated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/26)
+exit 0
+  ~ DeactivateConnection "~/ActiveConnection/31"
+  ~ DeactivateConnection "~/ActiveConnection/26"
+=== nmcli connection up bridge
+Connection successfully activated (controller waiting for ports) (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/32)
+exit 0
+  ~ ActivateConnection "~/Settings/7" "/" "/"
+=== nmcli connection down bridge bridge
+Connection 'bridge' successfully deactivated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/32)
+exit 0
+  ~ DeactivateConnection "~/ActiveConnection/32"
+=== nmcli connection down
+exit 2
+=== nmcli c d nix
+exit 10
+=== nmcli connection up asks cable
+Secrets are required to access the wired network 'asks cable'
+exit 4
+  ~ ActivateConnection "~/Settings/6" "/" "/"
+  agent org.freedesktop.NetworkManager.SecretAgent.AgentCanceled
+=== nmcli --ask connection up asks cable
+Secrets are required to access the wired network 'asks cable'
+Username (802-1x.identity): ann
+Secrets are required to access the wired network 'asks cable'
+Password (802-1x.password): •••••••••••
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/34)
+exit 0
+  ~ ActivateConnection "~/Settings/6" "/" "/"
+  agent {"802-1x"={"identity"=s "ann", "password"=s "open sesame"}}
+=== nmcli --ask connection up asks cable
+Secrets are required to access the wired network 'asks cable'
+Username (802-1x.identity): ann
+Secrets are required to access the wired network 'asks cable'
+Password (802-1x.password): •••••
+exit 4
+  ~ ActivateConnection "~/Settings/6" "/" "/"
+  agent {"802-1x"={"identity"=s "ann", "password"=s "wrong"}}
+=== nmcli --ask connection up asks wifi
+Passwords or encryption keys are required to access the wireless network 'Harbour'.
+Password (802-11-wireless-security.psk): •••••••••••
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/36)
+exit 0
+  ~ ActivateConnection "~/Settings/10" "/" "/"
+  agent {"802-11-wireless-security"={"psk"=s "open sesame"}}
+=== nmcli connection up asks wifi passwd-file D/pass
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/37)
+exit 0
+  ~ ActivateConnection "~/Settings/10" "/" "/"
+  agent {"802-11-wireless-security"={"psk"=s "open sesame"}}
+=== nmcli connection up asks wifi passwd-file D/pass
+exit 4
+  ~ ActivateConnection "~/Settings/10" "/" "/"
+  agent {"802-11-wireless-security"={"psk"=s "wrong"}}
+=== nmcli connection up asks cable passwd-file D/pass
+Connection successfully activated (D-Bus active path: /org/freedesktop/NetworkManager/ActiveConnection/39)
+exit 0
+  ~ ActivateConnection "~/Settings/6" "/" "/"
+  agent {"802-1x"={"identity"=s "ann", "password"=s "open sesame"}}
+=== nmcli connection up asks cable passwd-file D/pass
+exit 2
+=== nmcli connection up asks cable passwd-file D/none
+exit 2
+=== nmcli connection add type ethernet ifname eth2 con-name lab ip4 192.0.2.9/24 gw4 192.0.2.1
+Connection 'lab' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "lab", "interface-name"=s "eth2", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [{"address"=s "192.0.2.9", "prefix"=u 24}], "gateway"=s "192.0.2.1", "method"=s "manual", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type ethernet ifname eth2
+Connection 'ethernet-eth2' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "ethernet-eth2", "interface-name"=s "eth2", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type ethernet ifname eth2
+Connection 'ethernet-eth2-1' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "ethernet-eth2-1", "interface-name"=s "eth2", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type ethernet ifname * con-name lab autoconnect no
+Connection 'lab' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect"=b false, "autoconnect-ports"=i -1, "id"=s "lab", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type bridge
+Connection 'bridge-nm-bridge' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "bridge"={"interface-name"=s "nm-bridge", "vlans"=aa{sv} []}, "connection"={"autoconnect-ports"=i -1, "id"=s "bridge-nm-bridge", "interface-name"=s "nm-bridge", "permissions"=as [], "type"=s "bridge", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type bridge
+Connection 'bridge-nm-bridge1' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "bridge"={"interface-name"=s "nm-bridge1", "vlans"=aa{sv} []}, "connection"={"autoconnect-ports"=i -1, "id"=s "bridge-nm-bridge1", "interface-name"=s "nm-bridge1", "permissions"=as [], "type"=s "bridge", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type vlan dev eth0 id 7
+Connection 'vlan' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "vlan", "permissions"=as [], "type"=s "vlan", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}, "vlan"={"egress-priority-map"=as [], "flags"=u 1, "id"=u 7, "ingress-priority-map"=as [], "parent"=s "eth0"}}
+=== nmcli connection add type vlan ifname v7 dev eth0
+exit 2
+=== nmcli connection add type bridge-port ifname eth2 master bridge
+exit 2
+=== nmcli connection add type ethernet ifname eth2 con-name port controller br0
+Connection 'port' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "bridge-port"={"vlans"=aa{sv} []}, "connection"={"autoconnect-ports"=i -1, "controller"=s "br0", "id"=s "port", "interface-name"=s "eth2", "master"=s "br0", "permissions"=as [], "port-type"=s "bridge", "slave-type"=s "bridge", "type"=s "802-3-ethernet", "uuid"=s "UUID"}}
+=== nmcli connection add type ethernet ifname eth2 con-name port port-type bridge controller nix
+Warning: controller='nix' doesn't refer to any existing profile.
+Connection 'port' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "bridge-port"={"vlans"=aa{sv} []}, "connection"={"autoconnect-ports"=i -1, "controller"=s "nix", "id"=s "port", "interface-name"=s "eth2", "master"=s "nix", "permissions"=as [], "port-type"=s "bridge", "slave-type"=s "bridge", "type"=s "802-3-ethernet", "uuid"=s "UUID"}}
+=== nmcli connection add type wifi ifname wlan0 con-name w ssid Open sea -- wifi-sec.key-mgmt sae wifi-sec.psk grey heron
+Connection 'w' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-11-wireless"={"mac-address-denylist"=as [], "mode"=s "infrastructure", "security"=s "802-11-wireless-security", "ssid"=ay [4f, 70, 65, 6e, 20, 73, 65, 61]}, "802-11-wireless-security"={"key-mgmt"=s "sae", "psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "w", "interface-name"=s "wlan0", "permissions"=as [], "type"=s "802-11-wireless", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type dummy ifname du1 ipv4.method manual con-name bare
+Connection 'bare' (00000111-aaaa-4111-8111-111111111111) successfully added.
+exit 0
+  ~/Settings AddConnection {"connection"={"autoconnect-ports"=i -1, "id"=s "bare", "interface-name"=s "du1", "permissions"=as [], "type"=s "dummy"}, "dummy"={}, "ipv4"={"address-data"=aa{sv} [], "method"=s "manual", "route-data"=aa{sv} []}}
+=== nmcli connection add type dummy
+Connection 'dummy' (00000112-aaaa-4111-8111-111111111111) successfully added.
+exit 0
+  ~/Settings AddConnection {"connection"={"autoconnect-ports"=i -1, "id"=s "dummy", "permissions"=as [], "type"=s "dummy"}, "dummy"={}}
+=== nmcli connection add type nix
+exit 2
+=== nmcli connection add ifname eth0
+exit 2
+=== nmcli connection add type ethernet con-name refused one ifname eth0
+exit 4
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "refused one", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type ethernet con-name vpns ifname eth0 connection.secondaries tunnel
+Connection 'vpns' (UUID) successfully added.
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "vpns", "interface-name"=s "eth0", "permissions"=as [], "secondaries"=as ["00000012-aaaa-4111-8111-111111111111"], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection add type ethernet con-name vpns ifname eth0 connection.secondaries cable
+exit 2
+=== nmcli connection modify home +ipv4.addresses 192.0.2.7/24 -ipv4.dns 192.0.2.2 ipv6.method disabled
+exit 0
+  ~/Settings/1 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "home", "interface-name"=s "eth1", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000001-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [{"address"=s "192.0.2.5", "prefix"=u 24}, {"address"=s "192.0.2.7", "prefix"=u 24}], "dns-data"=as ["192.0.2.1"], "gateway"=s "192.0.2.1", "method"=s "manual", "route-data"=aa{sv} [{"dest"=s "10.9.0.0", "metric"=u 50, "next-hop"=s "192.0.2.254", "prefix"=u 16}]}, "ipv6"={"address-data"=aa{sv} [], "method"=s "disabled", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli connection modify id cable connection.zone lab ipv4.dns-search a.example,b.example
+exit 0
+  ~/Settings/2 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "cable", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000002-aaaa-4111-8111-111111111111", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli connection modify --temporary 00000002-aaaa-4111-8111-111111111111 ipv4.route-metric 5
+exit 0
+  ~/Settings/2 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "cable", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000002-aaaa-4111-8111-111111111111", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "method"=s "auto", "route-data"=aa{sv} [], "route-metric"=x 5}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 2 {}
+=== nmcli connection modify cable remove 802-3-ethernet
+exit 2
+=== nmcli connection modify Tower wifi-sec.psk grey heron
+exit 0
+  ~/Settings/11 Update2 {"802-11-wireless"={"mac-address-denylist"=as [], "security"=s "802-11-wireless-security", "ssid"=ay [54, 6f, 77, 65, 72]}, "802-11-wireless-security"={"key-mgmt"=s "wpa-psk", "psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "Tower", "permissions"=as [], "type"=s "802-11-wireless", "uuid"=s "00000011-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli connection modify tunnel +vpn.data port=5 vpn.secrets password=pearl
+exit 0
+  ~/Settings/12 Update2 {"connection"={"autoconnect-ports"=i -1, "id"=s "tunnel", "permissions"=as [], "type"=s "vpn", "uuid"=s "00000012-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}, "vpn"={"data"=a{ss} {"gateway"="gw.example", "port"="5"}, "secrets"=a{ss} {"password"="pearl"}, "service-type"=s "org.example.tunnel"}} 1 {}
+=== nmcli connection modify cable connection.id line
+exit 0
+  ~/Settings/2 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "line", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000002-aaaa-4111-8111-111111111111", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "method"=s "auto", "route-data"=aa{sv} [], "route-metric"=x 5}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli connection modify line connection.id cable
+exit 0
+  ~/Settings/2 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "cable", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000002-aaaa-4111-8111-111111111111", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "method"=s "auto", "route-data"=aa{sv} [], "route-metric"=x 5}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli connection modify cable connection.type bond
+exit 2
+=== nmcli connection modify cable ipv4.nix x
+exit 2
+=== nmcli connection modify cable ipv4.method
+exit 2
+=== nmcli connection modify cable
+exit 2
+=== nmcli connection modify nix ipv4.method auto
+exit 10
+=== nmcli connection modify refused cable ipv4.method auto
+exit 1
+  ~/Settings/5 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "refused cable", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000005-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli -p connection modify cable ipv4.may-fail no
+Connection 'cable' (00000002-aaaa-4111-8111-111111111111) successfully modified.
+exit 0
+  ~/Settings/2 Update2 {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "cable", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000002-aaaa-4111-8111-111111111111", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "may-fail"=b false, "method"=s "auto", "route-data"=aa{sv} [], "route-metric"=x 5}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 {}
+=== nmcli connection clone home home 2
+home (00000001-aaaa-4111-8111-111111111111) cloned as home 2 (UUID).
+exit 0
+  ~/Settings AddConnection {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "home 2", "interface-name"=s "eth1", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [{"address"=s "192.0.2.5", "prefix"=u 24}, {"address"=s "192.0.2.7", "prefix"=u 24}], "dns-data"=as ["192.0.2.1"], "gateway"=s "192.0.2.1", "method"=s "manual", "route-data"=aa{sv} [{"dest"=s "10.9.0.0", "metric"=u 50, "next-hop"=s "192.0.2.254", "prefix"=u 16}]}, "ipv6"={"address-data"=aa{sv} [], "method"=s "disabled", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection clone Tower Tower2
+Tower (00000011-aaaa-4111-8111-111111111111) cloned as Tower2 (UUID).
+exit 0
+  ~/Settings AddConnection {"802-11-wireless"={"mac-address-denylist"=as [], "security"=s "802-11-wireless-security", "ssid"=ay [54, 6f, 77, 65, 72]}, "802-11-wireless-security"={"key-mgmt"=s "wpa-psk", "psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "Tower2", "permissions"=as [], "type"=s "802-11-wireless", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection clone wg wg2
+wg (00000015-aaaa-4111-8111-111111111111) cloned as wg2 (UUID).
+exit 0
+  ~/Settings AddConnection {"connection"={"autoconnect-ports"=i -1, "id"=s "wg2", "interface-name"=s "wg0", "permissions"=as [], "type"=s "wireguard", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "disabled", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "disabled", "route-data"=aa{sv} []}, "proxy"={}, "wireguard"={"listen-port"=u 51820, "private-key"=s "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEA="}}
+=== nmcli connection clone tunnel tunnel2
+tunnel (00000012-aaaa-4111-8111-111111111111) cloned as tunnel2 (UUID).
+exit 0
+  ~/Settings AddConnection {"connection"={"autoconnect-ports"=i -1, "id"=s "tunnel2", "permissions"=as [], "type"=s "vpn", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}, "vpn"={"data"=a{ss} {"gateway"="gw.example", "port"="5"}, "secrets"=a{ss} {"password"="pearl"}, "service-type"=s "org.example.tunnel"}}
+=== nmcli connection clone --temporary uuid 00000014-aaaa-4111-8111-111111111111 spare2
+exit 4
+  ~/Settings AddConnectionUnsaved {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "spare2", "permissions"=as [], "timestamp"=t 1700000000, "type"=s "802-3-ethernet", "uuid"=s "UUID"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}}
+=== nmcli connection clone home
+exit 2
+=== nmcli connection clone nix a
+exit 10
+=== nmcli connection delete lab
+Connection 'lab' (UUID) successfully deleted.
+Connection 'lab' (UUID) successfully deleted.
+exit 0
+  ~/Settings/101 Delete
+  ~/Settings/104 Delete
+=== nmcli connection delete Tower2 nix wg2
+Connection 'Tower2' (UUID) successfully deleted.
+Connection 'wg2' (UUID) successfully deleted.
+exit 10
+  ~/Settings/115 Delete
+  ~/Settings/116 Delete
+=== nmcli connection delete refused cable
+exit 7
+  ~/Settings/5 Delete
+=== nmcli connection delete uuid 00000014-aaaa-4111-8111-111111111111
+Connection 'spare' (00000014-aaaa-4111-8111-111111111111) successfully deleted.
+exit 0
+  ~/Settings/14 Delete
+=== nmcli connection delete
+exit 10
+=== nmcli connection reload
+exit 0
+  ~/Settings ReloadConnections
+=== nmcli connection load /etc/NetworkManager/system-connections/a.nmconnection /bad
+exit 0
+  ~/Settings LoadConnections ["/etc/NetworkManager/system-connections/a.nmconnection", "/bad"]
+=== nmcli connection load
+exit 2
+=== nmcli device connect eth0
+[2KDevice 'eth0' successfully activated with '00000002-aaaa-4111-8111-111111111111'.
+exit 0
+  ~ ActivateConnection "/" "~/Devices/1" "/"
+=== nmcli device connect du0
+[2KDevice 'du0' successfully activated with '00000008-aaaa-4111-8111-111111111111'.
+exit 0
+  ~ ActivateConnection "/" "~/Devices/5" "/"
+=== nmcli device connect eth2
+[2KDevice 'eth2' successfully activated with 'UUID'.
+exit 0
+  ~ ActivateConnection "/" "~/Devices/8" "/"
+=== nmcli device connect nix
+exit 10
+=== nmcli device connect
+exit 2
+=== nmcli -w 0 device connect eth2
+exit 0
+  ~ ActivateConnection "/" "~/Devices/8" "/"
+=== nmcli device disconnect eth2
+Device 'eth2' successfully disconnected.
+exit 0
+  ~/Devices/8 Disconnect
+=== nmcli device disconnect eth2
+exit 6
+  ~/Devices/8 Disconnect
+=== nmcli device disconnect du0 nix
+Device 'du0' successfully disconnected.
+exit 10
+  ~/Devices/5 Disconnect
+=== nmcli device disconnect stuck
+exit 6
+  ~/Devices/6 Disconnect
+=== nmcli device delete br0
+Device 'br0' successfully removed.
+exit 0
+  ~/Devices/4 Delete
+=== nmcli device delete br0
+exit 10
+=== nmcli device reapply eth1
+Connection successfully reapplied to device 'eth1'.
+exit 0
+  ~/Devices/2 Reapply {} 0 0
+=== nmcli device reapply stuck
+exit 6
+  ~/Devices/6 Reapply {} 0 0
+=== nmcli device modify eth1 ipv4.route-metric 7 +ipv4.dns 9.9.9.9
+Connection successfully reapplied to device 'eth1'.
+exit 0
+  ~/Devices/2 Reapply {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "home", "interface-name"=s "eth1", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000001-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [{"address"=s "192.0.2.5", "prefix"=u 24}, {"address"=s "192.0.2.7", "prefix"=u 24}], "dns-data"=as ["192.0.2.1", "9.9.9.9"], "gateway"=s "192.0.2.1", "method"=s "manual", "route-data"=aa{sv} [{"dest"=s "10.9.0.0", "metric"=u 50, "next-hop"=s "192.0.2.254", "prefix"=u 16}], "route-metric"=x 7}, "ipv6"={"address-data"=aa{sv} [], "method"=s "disabled", "route-data"=aa{sv} []}, "proxy"={}} 1 0
+=== nmcli device modify eth1 ipv4.nix 7
+exit 2
+=== nmcli device modify eth0 ipv4.route-metric 7
+Connection successfully reapplied to device 'eth0'.
+exit 0
+  ~/Devices/1 Reapply {"802-3-ethernet"={"auto-negotiate"=b false, "mac-address-denylist"=as [], "s390-options"=a{ss} {}}, "connection"={"autoconnect-ports"=i -1, "id"=s "cable", "interface-name"=s "eth0", "permissions"=as [], "type"=s "802-3-ethernet", "uuid"=s "00000002-aaaa-4111-8111-111111111111", "zone"=s "lab"}, "ipv4"={"address-data"=aa{sv} [], "dns-search"=as ["a.example", "b.example"], "may-fail"=b false, "method"=s "auto", "route-data"=aa{sv} [], "route-metric"=x 7}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 1 0
+=== nmcli device set eth0 autoconnect no
+exit 0
+  ~/Devices/1 Set "org.freedesktop.NetworkManager.Device" "Autoconnect" b false
+=== nmcli device set ifname eth0 managed no autoconnect yes
+exit 0
+  ~/Devices/1 Set "org.freedesktop.NetworkManager.Device" "Managed" b false
+  ~/Devices/1 Set "org.freedesktop.NetworkManager.Device" "Autoconnect" b true
+=== nmcli device set eth0
+exit 2
+=== nmcli device set eth0 managed maybe
+exit 2
+=== nmcli device wifi connect Harbour password grey heron name harbour
+[2KDevice 'wlan0' successfully activated with '00000118-aaaa-4111-8111-111111111111'.
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless-security"={"psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "harbour", "permissions"=as []}} "~/Devices/3" "~/AccessPoint/1"
+=== nmcli device wifi connect Open sea name shore
+[2KDevice 'wlan0' successfully activated with '00000119-aaaa-4111-8111-111111111111'.
+exit 0
+  ~ AddAndActivateConnection {"connection"={"autoconnect-ports"=i -1, "id"=s "shore", "permissions"=as []}} "~/Devices/3" "~/AccessPoint/3"
+=== nmcli device wifi connect Tower
+[2KDevice 'wlan0' successfully activated with '00000011-aaaa-4111-8111-111111111111'.
+exit 0
+  ~/Settings/11 Update2 {"802-11-wireless"={"mac-address-denylist"=as [], "security"=s "802-11-wireless-security", "ssid"=ay [54, 6f, 77, 65, 72]}, "802-11-wireless-security"={"key-mgmt"=s "wpa-psk"}, "connection"={"autoconnect-ports"=i -1, "id"=s "Tower", "permissions"=as [], "type"=s "802-11-wireless", "uuid"=s "00000011-aaaa-4111-8111-111111111111"}, "ipv4"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "auto", "route-data"=aa{sv} []}, "proxy"={}} 32 {}
+  ~ ActivateConnection "~/Settings/11" "~/Devices/3" "~/AccessPoint/2"
+=== nmcli device wifi connect 02:00:00:00:01:01 password grey heron ifname wlan0 private yes name mine
+[2KDevice 'wlan0' successfully activated with '00000120-aaaa-4111-8111-111111111111'.
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless-security"={"psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "mine", "permissions"=as ["user:ME:"]}} "~/Devices/3" "~/AccessPoint/1"
+=== nmcli device wifi connect Harbour password short name harbour2
+[2KDevice 'wlan0' successfully activated with '00000121-aaaa-4111-8111-111111111111'.
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless-security"={"psk"=s "short"}, "connection"={"autoconnect-ports"=i -1, "id"=s "harbour2", "permissions"=as []}} "~/Devices/3" "~/AccessPoint/1"
+=== nmcli device wifi connect Nowhere
+exit 10
+=== nmcli device wifi connect Hidden password grey heron hidden yes
+exit 10
+  ~/Devices/3 RequestScan {"ssids"=aay [[48, 69, 64, 64, 65, 6e]]}
+=== nmcli device wifi connect Harbour ifname eth0
+exit 1
+=== nmcli device wifi connect
+exit 2
+=== nmcli -w 0 d w c Harbour name harbour3 password grey heron bssid 02:00:00:00:01:01
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless"={"mac-address-denylist"=as [], "security"=s "802-11-wireless-security"}, "802-11-wireless-security"={"psk"=s "grey heron"}, "connection"={"autoconnect-ports"=i -1, "id"=s "harbour3", "permissions"=as []}} "~/Devices/3" "~/AccessPoint/1"
+=== nmcli device wifi hotspot ssid Cave password grey heron
+[2KDevice 'wlan0' successfully activated with '00000123-aaaa-4111-8111-111111111111'.
+Hint: "nmcli dev wifi show-password" shows the Wi-Fi name and password.
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless"={"mac-address-denylist"=as [], "mode"=s "ap", "security"=s "802-11-wireless-security", "ssid"=ay [43, 61, 76, 65]}, "802-11-wireless-security"={"group"=as ["ccmp"], "key-mgmt"=s "wpa-psk", "pairwise"=as ["ccmp"], "proto"=as ["rsn"], "psk"=s "grey heron"}, "connection"={"autoconnect"=b false, "autoconnect-ports"=i -1, "id"=s "Hotspot", "permissions"=as []}, "ipv4"={"address-data"=aa{sv} [], "method"=s "shared", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "ignore", "route-data"=aa{sv} []}, "proxy"={}} "~/Devices/3" "/"
+=== nmcli device wifi hotspot ssid Cave band bg channel 6 con-name cave
+[2KDevice 'wlan0' successfully activated with '00000124-aaaa-4111-8111-111111111111'.
+Hint: "nmcli dev wifi show-password" shows the Wi-Fi name and password.
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless"={"band"=s "bg", "channel"=u 6, "mac-address-denylist"=as [], "mode"=s "ap", "security"=s "802-11-wireless-security", "ssid"=ay [43, 61, 76, 65]}, "802-11-wireless-security"={"group"=as ["ccmp"], "key-mgmt"=s "wpa-psk", "pairwise"=as ["ccmp"], "proto"=as ["rsn"], "psk"=s "MADE UP"}, "connection"={"autoconnect"=b false, "autoconnect-ports"=i -1, "id"=s "cave", "permissions"=as []}, "ipv4"={"address-data"=aa{sv} [], "method"=s "shared", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "ignore", "route-data"=aa{sv} []}, "proxy"={}} "~/Devices/3" "/"
+=== nmcli device wifi hotspot ssid Cave2 band a con-name cave
+[2KDevice 'wlan0' successfully activated with '00000125-aaaa-4111-8111-111111111111'.
+Hint: "nmcli dev wifi show-password" shows the Wi-Fi name and password.
+exit 0
+  ~ AddAndActivateConnection {"802-11-wireless"={"band"=s "a", "mac-address-denylist"=as [], "mode"=s "ap", "security"=s "802-11-wireless-security", "ssid"=ay [43, 61, 76, 65, 32]}, "802-11-wireless-security"={"group"=as ["ccmp"], "key-mgmt"=s "wpa-psk", "pairwise"=as ["ccmp"], "proto"=as ["rsn"], "psk"=s "MADE UP"}, "connection"={"autoconnect"=b false, "autoconnect-ports"=i -1, "id"=s "cave", "permissions"=as []}, "ipv4"={"address-data"=aa{sv} [], "method"=s "shared", "route-data"=aa{sv} []}, "ipv6"={"address-data"=aa{sv} [], "method"=s "ignore", "route-data"=aa{sv} []}, "proxy"={}} "~/Devices/3" "/"
+=== nmcli device wifi hotspot band a channel 6
+exit 2
+=== nmcli device wifi hotspot ssid Cave password short
+exit 1
+=== nmcli device wifi rescan
+exit 0
+  ~/Devices/3 RequestScan {}
+=== nmcli device wifi rescan ifname wlan0 ssid A ssid B C
+exit 0
+  ~/Devices/3 RequestScan {"ssids"=aay [[41], [42, 20, 43]]}
+=== nmcli device wifi rescan ifname eth0
+exit 1
+=== nmcli general hostname box2
+exit 0
+  ~/Settings SaveHostname "box2"
+=== nmcli general hostname box2 more
+Warning: ignoring extra garbage after 'box2' hostname
+exit 0
+  ~/Settings SaveHostname "box2"
+=== nmcli general hostname
+box2
+exit 0
+=== nmcli general logging level DEBUG domains WIFI,CORE
+exit 0
+  ~ SetLogging "DEBUG" "WIFI,CORE"
+=== nmcli general logging level
+exit 2
+=== nmcli general reload
+exit 0
+  ~ Reload 0
+=== nmcli general reload conf,dns-rc
+exit 0
+  ~ Reload 3
+=== nmcli general reload 4
+exit 0
+  ~ Reload 4
+=== nmcli general reload nix
+exit 2
+=== nmcli radio wifi off
+exit 0
+  ~ Set "org.freedesktop.NetworkManager" "WirelessEnabled" b false
+=== nmcli radio all on
+exit 0
+  ~ Set "org.freedesktop.NetworkManager" "WirelessEnabled" b true
+  ~ Set "org.freedesktop.NetworkManager" "WwanEnabled" b true
+=== nmcli radio wwan maybe
+exit 2
+=== nmcli networking off
+exit 0
+  ~ Enable false
+=== nmcli networking off
+exit 0
+  ~ Enable false
+=== nmcli networking on
+exit 0
+  ~ Enable true
+=== nmcli networking maybe
+exit 2

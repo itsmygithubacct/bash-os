@@ -17,8 +17,9 @@ enum { ND_ETHERNET = 1, ND_WIFI = 2, ND_BOND = 10, ND_VLAN = 11, ND_BRIDGE = 13,
 
 /* What Flags of a connection says: not saved, made by us, goes when it ends, somebody else's. */
 enum { ND_UNSAVED = 1, ND_MADE = 2, ND_GOES = 4, ND_OTHERS = 8 };
-/* A connection that is known, and its object below Settings. UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
-struct nd_conn { struct nm_conn *c; struct no_obj *obj; char *file, *under; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked, tries; int64_t again; };
+/* A connection that is known, and its object below Settings. MET: the access points it has been connected with, "XX:..,YY:..,". UNDER: the file that FILE, below /run, stands before; OWNED: it goes with it. */
+/* HELD: secrets that are not for us to keep, to pass on to an agent; nothing is connected with them. */
+struct nd_conn { struct nm_conn *c, *held; struct no_obj *obj; char *file, *under, *met; int owned, seen; unsigned flags; uint64_t version, stamp; int blocked, tries; int64_t again; };
 struct nd_conf;
 struct nu_live;
 /* MANAGED: what a user said, -1 nothing. KEPT: it was looked after and stays so. OURS: we have connected it, with CONF and as APPLIED says.
@@ -26,26 +27,43 @@ struct nu_live;
    LIVE: what is asked of others and tried out for it. UNPLUGGED: since when the cable has been out.
    NOTED: what its file below /run says. RESUMED: it was connected before this service began, and what it has stays until there is something new.
    PLUGGED: there was a cable since it is connected. TAKEN: somebody else has set it up and it was connected before this service began;
-   2 once the link is up. */
+   2 once the link is up. INDEX below 0: there is no link yet, only a connection for one with the name PLAN. MADE: the link is ours
+   and goes when it is not used. WAS: there was one before.
+   TABLE: where its routes go when the connection does not say. SINCE: when it began to wait for a port. SLEPT: networking was off. DEFAULTED: it was looked whether it gets a connection by itself. */
 struct nd_dev { int index, type, seen, managed, kept, controller; struct no_obj *obj, *ip[2], *active; struct nd_conn *conn;
     int ours, blocked, mac_set, mtu; uint32_t metric; unsigned char mac[6]; struct nd_conf *conf; struct nm_conn *applied; uint64_t applied_version; struct no_obj *next; struct nd_conn *next_conn; unsigned next_flags;
-    struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken; };
+    struct nu_live *live; struct no_obj *dhcp[2]; int64_t unplugged; char *noted; int resumed, plugged, taken, made, was; char plan[16]; uint32_t table; int64_t since; int slept, defaulted;
+    void *wifi; struct ng_ask *ask; char *asker; uid_t asker_uid; };          /* ASKER: who wanted the connection */
 struct nd_job;
+struct nd_point;
+struct ng_agent;
+struct ng_ask;
+struct ng_wish;
 struct nd {
     struct no_tree tree;
     struct nn net;
     struct no_obj *manager, *settings, *dns, *agents;
     struct nd_dev **dev; size_t devs;
     struct nd_conn **conn; size_t conns;
-    int leaving, next_dev, next_ip, next_conn, next_active, next_dhcp[2], stop, asleep, sleeping, disabled, deleting, radio, etc;
+    int leaving, next_dev, next_ip, next_conn, next_active, next_dhcp[2], next_plan, next_virtual, stop, asleep, sleeping, disabled, deleting, radio, etc;
     char *level, *domains;                         /* of the log */
+    struct nd_point **point; size_t points; int next_point;
     struct nd_job *job; int jobs;                  /* calls that wait for an answer of PolicyKit */
     char *resolv;                                  /* what we have written there */
+    struct ng_agent **agent; size_t agent_count; struct ng_wish *wish;          /* WISH: who waits for secrets */
+    int more, next_ap, busy;                       /* BUSY: it is still starting */
+                               /* MORE: one descriptor for all that nm-wifi.c listens to */
+    const char *object;                            /* the network a call is about */
     const char *granted;                           /* the answer came: what may be done; "" nothing, "!" nobody could say */
 };
 
 struct nd_dev *nd_find (struct nd *, int index);
+void nd_list (struct nd *);
 void nd_whole (struct nd *);                       /* the lists of what there is */
+int nd_leave (struct nd *, struct nd_dev *, unsigned reason, int down);
+struct nm_conn *nd_copy (const struct nm_conn *);          /* without its timestamp */
+int nd_begin (struct nd *, struct nd_dev *, struct nd_conn *, const char **why);          /* connects; 0, or WHY not */
+int nd_restarts (const struct nd *, const struct nd_conn *);          /* the controller of the connection does */
 struct nb_msg *nd_deactivate (struct nd *, struct nd_dev *, struct nb_msg *call, unsigned reason, int down);
 struct nb_msg *nd_path_answer (struct nb_msg *call, struct no_obj *);
 struct nb_msg *nd_copy_answer (struct nb_msg *call, struct no_obj *, const char *property);
@@ -118,14 +136,77 @@ int64_t nd_now (void);                             /* ms */
 /* nm-notes.c: files below /run/NetworkManager, for others and for the next time the service starts */
 void nz_note (struct nd *);
 void nz_forget (const struct nd *, struct nd_dev *);
-struct nd_conn *nz_before (struct nd *, const struct nd_dev *, int *was);          /* WAS: it had one, known or not */
+struct nd_conn *nz_before (struct nd *, const struct nd_dev *, int *was, int *made);          /* WAS: it had one, known or not; MADE: the link was ours */
 void nz_begin (void);
 void nz_end (void);
+
+/* nm-point.c: checkpoints */
+struct nb_msg *np_on (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
+void np_gone (struct nd *, const char *path);
+int64_t np_wait (const struct nd *);               /* when the next one is due; 0: never */
+void np_tick (struct nd *);
+void np_end (struct nd *);
+
+/* nm-default.c: connections that nobody has written, and the configuration */
+char *nd_config (const char *section, const char *key);
+int nd_listed (struct nd_dev *, const struct nn_link *, const char *list);
+void nd_default (struct nd *, struct nd_dev *, const struct nn_link *);
+void nd_defaults (struct nd *);
+void nd_no_default (struct nd *, const struct nd_conn *);
+void nd_machine_hash (const char *what, unsigned char out[32]);
+
+/* nm-make.c: links that connections ask for */
+int nk_type (const char *type, const char **driver);                   /* ND_*, -1: not a kind that can be made */
+int nk_makes (int dev);
+int nk_parent (struct nd *, const struct nm_conn *, struct nd_dev **other);          /* its index, 0: none; -1: not there, OTHER would be it */
+int nk_make (const struct nm_conn *, const char *name, int parent);
+int nk_options (const struct nm_conn *, const struct nn_link *, int type);          /* before it goes up */
+void nk_vlans (const struct nm_conn *, const char *section, int index, int own);
+int64_t nk_mtu (const struct nm_conn *);
+void nd_plans (struct nd *);                       /* a device for each connection that has none to be */
+int nd_make (struct nd *, struct nd_dev *, struct nd_conn *, const char **why);          /* the link of a planned one */
+void nd_unmake (struct nd *, struct nd_dev *);
+int nd_wanted (const struct nd *, const char *name, int type);
+void nd_ports_leave (struct nd *, int controller);
+struct nn_link *nd_link (struct nd *, const struct nd_dev *);          /* for a planned one what it will be */
 
 /* nm-shared.c */
 int nh_start (const struct nm_conn *, const char *link, const unsigned char own[4], int prefix, int *child, int *pid);
 void nh_stop (const char *link, int pid);
 void nh_six (void);
+const char *nh_program (const char *name, char path[64]);          /* where it is, NULL */
+int nh_spawn (const char *path, char *const *arg, int in);
+void nh_end (int pid);
+
+/* nm-wifi.c */
+int nw_start (struct nd *, struct nd_dev *, const char *link);
+void nw_stop (struct nd *, struct nd_dev *);
+void nw_off (struct nd *, struct nd_dev *);         /* the radio is switched off; nw_stop when it is on again */
+void nw_login (struct nd *, struct nd_dev *);      /* goes on with nd_linked */
+void nw_leave (struct nd *, struct nd_dev *);
+void nw_secrets (struct nd *, struct nd_dev *, int found);
+int nw_there (const struct nd_dev *, const struct nm_conn *, int itself);
+void nw_complete (struct nm_conn *, const struct nd_dev *, const char *object);
+void nw_poll (struct nd *);
+void nw_tick (struct nd *);
+int64_t nw_wait (const struct nd *);
+int nw_busy (const struct nd *);                   /* is a radio still looking for the first time? */
+struct no_obj *nw_peer (const struct nd_dev *);    /* its device for Wi-Fi Direct, NULL */
+void nw_met (struct nd *, struct nd_conn *, const char *mac);          /* MAC NULL: reads all of them */
+struct nb_msg *nw_scan (struct nd *, struct nd_dev *, struct nb_msg *call, struct nb_in *);
+
+/* nm-agent.c */
+int ng_ask (struct nd *, struct nd_dev *, const char *setting, unsigned flags);          /* FLAGS: 1 somebody may be asked, 2 the old ones were wrong, 4 a user wanted this */
+void ng_cancel (struct nd *, struct nd_dev *);
+void ng_keep (struct nd *, const struct nb_msg *call, const struct nd_conn *, const char *path);          /* an agent is to keep the secrets that are its own */
+void ng_drop (struct nd *, const struct nb_msg *call, const struct nd_conn *, const char *path);          /* or to forget them */
+int ng_get (struct nd *, const struct nb_msg *call, struct nd_conn *, const char *setting);          /* 0: CALL is answered later */
+int ng_message (struct nd *, struct nb_msg *);
+void ng_tick (struct nd *);
+int64_t ng_wait (const struct nd *);
+void ng_forget (struct nd *, const char *who);
+void ng_free (struct nd *);
+struct nb_msg *ng_on (struct nd *, const char *name, struct nb_msg *call, struct nb_in *);
 
 /* nm-dns.c */
 void nd_dns (struct nd *);
@@ -139,6 +220,7 @@ void nd_complete (const struct nd *, struct nm_conn *, const struct nd_dev *);  
 void nd_available (struct nd *);
 void nd_steps (struct nd *);                       /* connects what is to be connected, and goes on where something has arrived */
 void nd_primary (struct nd *);
+void nd_linked (struct nd *, struct nd_dev *);     /* the link is ready, now the addresses */
 void nd_stamps (struct nd *, int write);
 
 /* nm-settings.c */

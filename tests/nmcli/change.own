@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# What bash-os does otherwise than nmcli 1.52 on purpose; change.sh compares it
+# with change.own.expected.
+
+# nmcli sends a known network with a new password without the kind of
+# protection, which the service refuses.
+x device wifi connect Tower password 'grey heron'
+x device wifi connect Harbour password 'open sesame'

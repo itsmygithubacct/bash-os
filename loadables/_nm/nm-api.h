@@ -25,6 +25,11 @@ static const struct no_member na_connection_active[] = {
     { 'P', "Controller", "o", "r" },
     { 'P', "Master", "o", "rd" },
     { 0, NULL, NULL, NULL } };
+static const struct no_member na_checkpoint[] = {
+    { 'P', "Devices", "ao", "r" },
+    { 'P', "Created", "x", "r" },
+    { 'P', "RollbackTimeout", "u", "r" },
+    { 0, NULL, NULL, NULL } };
 static const struct no_member na_dhcp4config[] = {
     { 'P', "Options", "a{sv}", "r" },
     { 0, NULL, NULL, NULL } };
@@ -304,7 +309,13 @@ static const struct no_member na_manager[] = {
     { 'P', "ConnectivityCheckUri", "s", "r" },
     { 'P', "GlobalDnsConfiguration", "a{sv}", "rw" },
     { 0, NULL, NULL, NULL } };
+static const struct no_member na_accesspoint[] = {
+    { 'P', "Flags", "u", "r" }, { 'P', "WpaFlags", "u", "r" }, { 'P', "RsnFlags", "u", "r" }, { 'P', "Ssid", "ay", "r" }, { 'P', "Frequency", "u", "r" }, { 'P', "HwAddress", "s", "r" },
+    { 'P', "Mode", "u", "r" }, { 'P', "MaxBitrate", "u", "r" }, { 'P', "Bandwidth", "u", "r" }, { 'P', "Strength", "y", "r" }, { 'P', "LastSeen", "i", "r" },
+    { 0, NULL, NULL, NULL } };
 const struct no_api no_apis[] = {
+    { "org.freedesktop.NetworkManager.AccessPoint", na_accesspoint },
+    { "org.freedesktop.NetworkManager.Checkpoint", na_checkpoint },
     { "org.freedesktop.NetworkManager.AgentManager", na_agentmanager },
     { "org.freedesktop.NetworkManager.Connection.Active", na_connection_active },
     { "org.freedesktop.NetworkManager.DHCP4Config", na_dhcp4config },

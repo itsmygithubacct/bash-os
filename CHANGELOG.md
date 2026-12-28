@@ -9,8 +9,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - `rfkill` lists radios and switches their software blocks, with the columns,
   JSON and messages of util-linux 2.41.
-- `nmcli`, an optional command, writes NetworkManager connection files with
-  `--offline`. See [NetworkManager connection files](docs/networkmanager.md).
+- `nmcli`, an optional command, shows what NetworkManager does, changes it, and
+  writes connection files with `--offline`. `monitor`, `agent` and `connection
+  edit` are not there yet. See
+  [NetworkManager connections](docs/networkmanager.md).
 - `manpath` is a new command and prints where the manual pages are, with the
   options of man-db's. `man`, `whatis` and `apropos` use the same path: they
   read all of `/etc/manpath.config`, honour `$MANPATH` with an empty entry,

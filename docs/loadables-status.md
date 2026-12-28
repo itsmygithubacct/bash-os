@@ -175,7 +175,7 @@ the broad command snapshot. See [Perl](perl.md), [Python](python.md) and
 | --- | --- | --- | --- |
 | [`bashperl`](../loadables/bashperl.c) | `--include bashperl` | Embedded Perl; requires an explicit Perl runtime build and package data. | [bashperl.py](../tests/bashperl.py), [interpreter-cache.py](../tests/interpreter-cache.py), [bashperl-sanitize.sh](../tests/bashperl-sanitize.sh) |
 | [`bashpython`](../loadables/bashpython.c) | `--include bashpython` | CPython invocation in a child of the shell; requires an explicit interpreter build and standard-library package data. | [bashpython.py](../tests/bashpython.py), [bashpython-package.py](../tests/bashpython-package.py), [interpreter-cache.py](../tests/interpreter-cache.py) |
-| [`nmcli`](../loadables/nmcli.c) | `--include nmcli` | NetworkManager connection files with --offline; the commands that need the service are not there yet. | [nmcli/offline.sh](../tests/nmcli/offline.sh) |
+| [`nmcli`](../loadables/nmcli.c) | `--include nmcli` | Shows and changes what NetworkManager does, and connection files with --offline; monitor, agent, connection edit, import, export and migrate are not there yet. | [nmcli/offline.sh](../tests/nmcli/offline.sh), [nmcli/look.sh](../tests/nmcli/look.sh), [nmcli/change.sh](../tests/nmcli/change.sh) |
 <!-- END OPTIONAL -->
 
 `uv` is compiled into the full profile. The upstream executable stays a

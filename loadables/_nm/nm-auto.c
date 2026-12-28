@@ -254,6 +254,8 @@ nu_machine (const char *what, unsigned char out[32])
     nu_hash (what, id, 32, out);
 }
 
+void nd_machine_hash (const char *what, unsigned char out[32]) { nu_machine (what, out); }
+
 static void
 nu_who (struct nd_dev *v)
 {
@@ -986,7 +988,7 @@ nu_tick (struct nd *d, struct nd_dev *v)
         struct nu_probe *p = &u->probe[i];
         struct nn_link *l;
         if (now < p->next || p->state < 0 || !(l = nn_find (&d->net, v->index))) continue;
-        if (!l->carrier && (p->state || now < p->began + 2000)) { p->next = now + 100; continue; }
+        if (!l->carrier && (p->state || now < p->began + (v->type == ND_BRIDGE || v->type == ND_BOND ? 0 : 2000))) { p->next = now + 100; continue; }
         if (!p->state && (p->sent == 3 || !l->carrier)) {      /* without a cable there is nobody to have it */
             p->state = 1; p->sent = 0; u->dirty = 1;
             if (u->four == N4S_CHECK && !memcmp (p->a, u->lease.a, 4)) nu_bound (d, v);
@@ -1102,9 +1104,13 @@ nu_wait (struct nd *d)
     for (size_t i = 0; i < d->devs; i++) {
         struct nd_dev *v = d->dev[i];
         if (v->live) { int64_t x = v->live->dirty ? now : nu_next (v); if (x < t) t = x; }
+        if (v->since && v->since + 2000 > now && v->since + 2000 < t) t = v->since + 2000;
         if (v->unplugged && v->unplugged + ND_PATIENCE < t) t = v->unplugged + ND_PATIENCE;
     }
     for (size_t i = 0; i < d->conns; i++) if (d->conn[i]->again && d->conn[i]->again < t) t = d->conn[i]->again;
+    if (np_wait (d) && np_wait (d) < t) t = np_wait (d);
+    if (nw_wait (d) && nw_wait (d) < t) t = nw_wait (d);
+    if (ng_wait (d) && ng_wait (d) < t) t = ng_wait (d);
     return t == NU_NEVER ? -1 : t <= now ? 0 : t - now > 3600000 ? 3600000 : t - now;
 }
 
