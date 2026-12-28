@@ -145,15 +145,22 @@ class SplitSafety(unittest.TestCase):
                 self.assertTrue(result.stderr)
                 self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_count_limits_fail_without_output(self):
-        # These implementation limits are not GNU parity assertions: GNU
-        # accepts larger line counts and suffix lengths than this builtin.
-        for args in (("-l", "999999999999999999999999"), ("-a", "4294967298")):
-            with self.subTest(args=args):
-                result = self.shell('split "$@"', *args, data=b"leave intact\n")
-                self.assertEqual(result.returncode, 1)
-                self.assertTrue(result.stderr)
-                self.assertEqual(list(self.root.iterdir()), [])
+    def test_large_line_counts_keep_the_entire_input(self):
+        data = b"one\ntwo\nlast"
+        for count in ("2147483648", "9223372036854775808", "18446744073709551616",
+                      "999999999999999999999999"):
+            with self.subTest(count=count):
+                result = self.shell('split -l "$1"', count, data=data)
+                self.assertEqual((result.returncode, result.stderr), (0, b""))
+                self.assertEqual(list(self.root.iterdir()), [self.root / "xaa"])
+                self.assertEqual((self.root / "xaa").read_bytes(), data)
+                (self.root / "xaa").unlink()
+
+    def test_unrepresentable_suffix_length_fails_without_output(self):
+        result = self.shell('split -a 4294967298', data=b"leave intact\n")
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr)
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_byte_units_and_overflow_match_gnu(self):
         sizes = ["b", "1b", "K", "KB", "KiB", "+1KB", " 1KB", "01K",

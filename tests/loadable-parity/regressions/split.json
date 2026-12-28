@@ -125,6 +125,17 @@
       "stderr": "empty"
     },
     {
+      "id": "large_line_counts",
+      "kind": "parity",
+      "purpose": "Large line counts preserve every byte, including an unterminated last line. A bad unit still fails.",
+      "script": "printf 'a\\nb\\nc' > input\nsplit -l 2147483648 input wide_\nsplit --lines=999999999999999999999999 input huge_\nsplit -999999999999999999999999 input digits_\nfor opt in -l -b -C; do\n  for n in 9223372036854775807x 9223372036854775808x 999999999999999999999999x; do\n    split \"$opt\" \"$n\" input invalid_ 2>&1 || echo \"rc=$?\"\n  done\ndone\n",
+      "requires": [
+        "split"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "large_byte_sizes",
       "kind": "parity",
       "purpose": "Byte sizes beyond the integer limit remain valid and preserve the entire input.",

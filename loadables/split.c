@@ -62,20 +62,19 @@ split_bad_value (const char *what, const char *value)
     free (q);
 }
 
-static long long
-bs_parse_count (const char *s)
-{
-    uintmax_t n;
-    int r = bos_sized_number (s, 10, "", &n);
-    return (r && r != BOS_SIZED_LARGE) || !n ? -1 : n > LLONG_MAX ? LLONG_MAX : (long long) n;
-}
-
-/* A size too large to count is one unbounded chunk, as in GNU split. */
+/* For lines and bytes, an oversized count still denotes one chunk.
+   An invalid suffix after an overflowing decimal also reports the range. */
 static int
-bs_parse_size (const char *s, uintmax_t *size)
+bs_parse_size (const char *s, const char *units, const char *what, uintmax_t *size)
 {
-    int r = bos_sized_number (s, 10, "bkmKMGTPEZYRQ", size);
-    return (r && r != BOS_SIZED_LARGE) || !*size ? -1 : 0;
+    int r = bos_sized_number (s, 10, units, size);
+    if ((r == 0 || r == BOS_SIZED_LARGE) && *size)
+        return 0;
+    if (r == BOS_SIZED_SUFFIX && *size > INTMAX_MAX)
+        builtin_error ("invalid %s: %s: %s", what, bos_q (s), strerror (ERANGE));
+    else
+        split_bad_value (what, s);
+    return -1;
 }
 
 /* --additional-suffix for the current invocation ("" when unset). */
@@ -629,7 +628,7 @@ bs_split (bos_getopt *g)
 {
     int c;
     const char *digits_word = NULL; /* the word of the obsolete -N */
-    long line_chunk = 1000;     /* -l N default */
+    uintmax_t line_chunk = 1000;     /* -l N default */
     uintmax_t byte_chunk = 0;   /* -b SIZE; 0 = use lines */
     int suflen = 2;             /* -a */
     int suffix_given = 0;       /* -a with a nonzero length */
@@ -668,23 +667,21 @@ bs_split (bos_getopt *g)
             /* The digits of a word make one number; a later word's replaces it. */
             if (digits_word != g->word) line_chunk = 0;
             digits_word = g->word;
-            line_chunk = line_chunk > (LONG_MAX - 9) / 10 ? LONG_MAX : line_chunk * 10 + (c - '0');
+            line_chunk = line_chunk > (UINTMAX_MAX - (c - '0')) / 10
+                         ? UINTMAX_MAX : line_chunk * 10 + (c - '0');
             break;
-        case 'l': {
-            long long value = bs_parse_count (v);
-            if (value <= 0 || value > LONG_MAX) {
-                split_bad_value ("number of lines", v);
+        case 'l':
+            if (bs_parse_size (v, "", "number of lines", &line_chunk) < 0)
                 return EXECUTION_FAILURE;
-            }
-            line_chunk = (long) value;
             break;
-        }
         case 'b':
-            if (bs_parse_size (v, &byte_chunk) < 0) { split_bad_value ("number of bytes", v); return EXECUTION_FAILURE; }
+            if (bs_parse_size (v, "bkmKMGTPEZYRQ", "number of bytes", &byte_chunk) < 0)
+                return EXECUTION_FAILURE;
             break;
         case 'C':
             /* GNU split 9.7 words a bad -C SIZE this way. */
-            if (bs_parse_size (v, &line_bytes) < 0) { split_bad_value ("number of lines", v); return EXECUTION_FAILURE; }
+            if (bs_parse_size (v, "bkmKMGTPEZYRQ", "number of lines", &line_bytes) < 0)
+                return EXECUTION_FAILURE;
             break;
         case 'n': {
             int bad = bs_parse_chunks (v, &chunk_mode, &chunk_k, &chunk_n);
@@ -963,7 +960,7 @@ bs_split (bos_getopt *g)
         char *line = NULL;
         size_t cap = 0;
         ssize_t n;
-        long lines_in_chunk = 0;
+        uintmax_t lines_in_chunk = 0;
         FILE *fout = NULL;
         while ((n = getdelim (&line, &cap, bs_sep, fin)) != -1) {
             if (lines_in_chunk == 0) {

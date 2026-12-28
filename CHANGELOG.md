@@ -101,6 +101,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Large line counts work with `split` on 32-bit systems. An invalid unit after
+  an overflowing number also reports the range error.
 - Selecting `localedef` on its own brings in the digest helper needed
   to build a locale archive.
 - `tr` reports why the last write failed when the output device is full.
