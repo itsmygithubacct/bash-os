@@ -47,6 +47,7 @@ for profile in ('core', 'device'):
     assert set(plan('--profile', profile, '--exclude', ','.join(greps))['libraries']) == libraries
 assert set(plan('--include', 'jq')['libraries']) == {'-ljq', '-lonig', '-lm'}
 assert plan('--include', 'blkid')['libraries'] == ['-lblkid']
+assert '_mbedtls' in plan('--include', 'localedef')['helpers']
 assert plan('--include', 'grep')['libraries'] == ['-lpcre2-8']
 assert set(plan('--include', 'pax')['libraries']) == archive_libs
 assert set(plan('--include', 'tar,pax')['libraries']) == archive_libs
