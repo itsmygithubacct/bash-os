@@ -80,6 +80,15 @@ int nm_line_modify (struct nm_conn *c, char **word, struct nm_buf *say, char *er
 int nm_line_add (struct nm_conn *c, char **word, struct nm_buf *say, char *err, size_t errsize);
 void nm_new_uuid (char out[37]);
 
+/* For people to read (NICE) or short, as `connection show` has it: the sections in
+   that order, whether a property is left out, its value, an SSID from hex. */
+const struct nm_section *nm_show_section (size_t i);
+void nm_show_open (struct nm_conn *c);       /* before the others: takes the text of a team apart */
+int nm_show_unset (const struct nm_conn *c, const struct nm_section *s, const struct nm_prop *p);
+void nm_show (const struct nm_conn *c, const struct nm_section *s, const struct nm_prop *p, int nice, int secrets, struct nm_buf *o);
+void nm_show_ssid (const char *hex, struct nm_buf *o);
+size_t *nm_show_names (const struct nm_value *);        /* where its names are in the order of the alphabet; to be freed */
+
 /* Text helpers. */
 void nm_buf_add (struct nm_buf *b, const char *s, size_t n);
 void nm_buf_puts (struct nm_buf *b, const char *s);

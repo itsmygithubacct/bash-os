@@ -1,0 +1,3211 @@
+=== nmcli 
+eth0: connected to office
+	"eth0"
+	ethernet (e1000), 02:00:00:00:00:01, hw, mtu 1500
+	ip4 default, ip6 default
+	inet4 192.0.2.10/24
+	inet4 192.0.2.11/32
+	route4 192.0.2.0/24 metric 100
+	route4 default via 192.0.2.254 metric 100
+	route4 10.9.0.0/16 via 192.0.2.254 metric 50
+	inet6 2001:db8::10/64
+	inet6 fe80::1/64
+	route6 2001:db8::/64 metric 100
+	route6 default via 2001:db8::1 metric 100
+
+eth0.7: connected to tagged
+	"eth0.7"
+	vlan (dummy), 02:00:00:00:00:06, sw, mtu 1500
+	inet4 10.7.0.2/24
+
+wlan0: connected to café
+	"wlan0"
+	wifi (mt76), 02:00:00:00:00:02, hw, mtu 1500
+	inet4 10.7.0.2/24
+
+du0: connected to same
+	"du0"
+	dummy, 02:00:00:00:00:03, sw, mtu 1500
+
+du1: connected to port
+	"du1"
+	dummy, 02:00:00:00:00:05, sw, mtu 1500
+	controller bond0
+
+du5: connected to gone
+	"du5"
+	dummy, 02:00:00:00:00:0A, sw, mtu 1500
+
+bond0: connecting (getting IP configuration) to b:0 \ x
+	"bond0"
+	bond (dummy), 02:00:00:00:00:04, sw, mtu 1500
+
+du3: connecting (configuring) to starts
+	"du3"
+	dummy, 02:00:00:00:00:08, sw, mtu 1500
+
+du4: deactivating to stops
+	"du4"
+	dummy, 02:00:00:00:00:09, sw, mtu 1500
+
+du2: connected (externally) to outside
+	"du2"
+	dummy, 02:00:00:00:00:07, sw, mtu 1500
+
+gre0: connection failed
+	"gre0"
+	gretap (dummy), 02:00:00:00:00:0F, sw, mtu 1500
+
+br0: disconnected
+	"br0"
+	1 connection available
+	bridge (dummy), 02:00:00:00:00:0B, sw, mtu 1500
+
+wlan1: disconnected
+	"wlan1"
+	wifi, sw, mtu 1500
+
+ve0: unavailable
+	"ve0"
+	ethernet (dummy), 02:00:00:00:00:0D, fw missing, plugin missing, sw, port 0a, mtu 1500
+
+lo: unmanaged
+	"lo"
+	loopback (dummy), 00:00:00:00:00:00, autoconnect, sw, mtu 65536
+
+DNS configuration:
+	servers: 192.0.2.1 192.0.2.2
+	domains: a.example b.example
+	interface: eth0
+
+	servers: 2001:db8::53
+
+exit 0
+=== nmcli -c yes
+[32meth0: connected to office[0m
+	"eth0"
+	ethernet (e1000), 02:00:00:00:00:01, hw, mtu 1500
+	ip4 default, ip6 default
+	inet4 192.0.2.10/24
+	inet4 192.0.2.11/32
+	route4 192.0.2.0/24 metric 100
+	route4 default via 192.0.2.254 metric 100
+	route4 10.9.0.0/16 via 192.0.2.254 metric 50
+	inet6 2001:db8::10/64
+	inet6 fe80::1/64
+	route6 2001:db8::/64 metric 100
+	route6 default via 2001:db8::1 metric 100
+
+[32meth0.7: connected to tagged[0m
+	"eth0.7"
+	vlan (dummy), 02:00:00:00:00:06, sw, mtu 1500
+	inet4 10.7.0.2/24
+
+[32mwlan0: connected to café[0m
+	"wlan0"
+	wifi (mt76), 02:00:00:00:00:02, hw, mtu 1500
+	inet4 10.7.0.2/24
+
+[32mdu0: connected to same[0m
+	"du0"
+	dummy, 02:00:00:00:00:03, sw, mtu 1500
+
+[32mdu1: connected to port[0m
+	"du1"
+	dummy, 02:00:00:00:00:05, sw, mtu 1500
+	controller bond0
+
+[32mdu5: connected to gone[0m
+	"du5"
+	dummy, 02:00:00:00:00:0A, sw, mtu 1500
+
+[33mbond0: connecting (getting IP configuration) to b:0 \ x[0m
+	"bond0"
+	bond (dummy), 02:00:00:00:00:04, sw, mtu 1500
+
+[33mdu3: connecting (configuring) to starts[0m
+	"du3"
+	dummy, 02:00:00:00:00:08, sw, mtu 1500
+
+du4: deactivating to stops
+	"du4"
+	dummy, 02:00:00:00:00:09, sw, mtu 1500
+
+[32;2mdu2: connected (externally) to outside[0m
+	"du2"
+	dummy, 02:00:00:00:00:07, sw, mtu 1500
+
+gre0: connection failed
+	"gre0"
+	gretap (dummy), 02:00:00:00:00:0F, sw, mtu 1500
+
+[31mbr0: disconnected[0m
+	"br0"
+	1 connection available
+	bridge (dummy), 02:00:00:00:00:0B, sw, mtu 1500
+
+[31mwlan1: disconnected[0m
+	"wlan1"
+	wifi, sw, mtu 1500
+
+[2mve0: unavailable[0m
+	"ve0"
+	ethernet (dummy), 02:00:00:00:00:0D, [31mfw missing[0m, [31mplugin missing[0m, sw, port 0a, mtu 1500
+
+[2mlo: unmanaged[0m
+	"lo"
+	loopback (dummy), 00:00:00:00:00:00, autoconnect, sw, mtu 65536
+
+DNS configuration:
+	servers: 192.0.2.1 192.0.2.2
+	domains: a.example b.example
+	interface: eth0
+
+	servers: 2001:db8::53
+
+exit 0
+=== nmcli general
+STATE      CONNECTIVITY  WIFI-HW  WIFI     WWAN-HW  WWAN      METERED      $
+connected  limited       enabled  enabled  missing  disabled  no (guessed) $
+exit 0
+=== nmcli g
+STATE      CONNECTIVITY  WIFI-HW  WIFI     WWAN-HW  WWAN      METERED      $
+connected  limited       enabled  enabled  missing  disabled  no (guessed) $
+exit 0
+=== nmcli -t general
+connected:limited:enabled:enabled:missing:disabled:no (guessed)
+exit 0
+=== nmcli -f all general
+RUNNING  VERSION  STATE      STARTUP  CONNECTIVITY  NETWORKING  WIFI-HW  WIFI     WWAN-HW  WWAN      METERED      $
+running  1.52.1   connected  started  limited       enabled     enabled  enabled  missing  disabled  no (guessed) $
+exit 0
+=== nmcli -c yes -f all general
+RUNNING  VERSION  STATE      STARTUP  CONNECTIVITY  NETWORKING  WIFI-HW  WIFI     WWAN-HW  WWAN      METERED      $
+running  1.52.1   [32mconnected[0m  [32mstarted[0m  [33mlimited[0m       [32menabled[0m     [32menabled[0m  [32menabled[0m  missing  [31mdisabled[0m  no (guessed) $
+exit 0
+=== nmcli -m multiline -p general
+===============================================================================
+                             NetworkManager status
+===============================================================================
+STATE:                                  connected
+CONNECTIVITY:                           limited
+WIFI-HW:                                enabled
+WIFI:                                   enabled
+WWAN-HW:                                missing
+WWAN:                                   disabled
+METERED:                                no (guessed)
+-------------------------------------------------------------------------------
+exit 0
+=== nmcli -p general status
+=========================
+  NetworkManager status
+=========================
+STATE      CONNECTIVITY  WIFI-HW  WIFI     WWAN-HW  WWAN      METERED      $
+-----------------------------------------------------------------------------------------------------
+connected  limited       enabled  enabled  missing  disabled  no (guessed) $
+exit 0
+=== nmcli -f state,STATE,running general
+STATE      STATE      RUNNING $
+connected  connected  running $
+exit 0
+=== nmcli -f all,STATE general
+exit 2
+=== nmcli -f nope general
+exit 2
+=== nmcli -f , general
+exit 2
+=== nmcli general hostname
+box
+exit 0
+=== nmcli general permissions
+PERMISSION                                                        VALUE   $
+org.freedesktop.NetworkManager.checkpoint-rollback                unknown $
+org.freedesktop.NetworkManager.enable-disable-connectivity-check  unknown $
+org.freedesktop.NetworkManager.enable-disable-network             unknown $
+org.freedesktop.NetworkManager.enable-disable-statistics          unknown $
+org.freedesktop.NetworkManager.enable-disable-wifi                unknown $
+org.freedesktop.NetworkManager.enable-disable-wimax               unknown $
+org.freedesktop.NetworkManager.enable-disable-wwan                unknown $
+org.freedesktop.NetworkManager.network-control                    yes     $
+org.freedesktop.NetworkManager.reload                             auth    $
+org.freedesktop.NetworkManager.settings.modify.global-dns         unknown $
+org.freedesktop.NetworkManager.settings.modify.hostname           unknown $
+org.freedesktop.NetworkManager.settings.modify.own                unknown $
+org.freedesktop.NetworkManager.settings.modify.system             no      $
+org.freedesktop.NetworkManager.sleep-wake                         unknown $
+org.freedesktop.NetworkManager.wifi.scan                          unknown $
+org.freedesktop.NetworkManager.wifi.share.open                    unknown $
+org.freedesktop.NetworkManager.wifi.share.protected               unknown $
+exit 0
+=== nmcli -t -c yes general permissions
+org.freedesktop.NetworkManager.checkpoint-rollback:unknown
+org.freedesktop.NetworkManager.enable-disable-connectivity-check:unknown
+org.freedesktop.NetworkManager.enable-disable-network:unknown
+org.freedesktop.NetworkManager.enable-disable-statistics:unknown
+org.freedesktop.NetworkManager.enable-disable-wifi:unknown
+org.freedesktop.NetworkManager.enable-disable-wimax:unknown
+org.freedesktop.NetworkManager.enable-disable-wwan:unknown
+org.freedesktop.NetworkManager.network-control:[32myes[0m
+org.freedesktop.NetworkManager.reload:[33mauth[0m
+org.freedesktop.NetworkManager.settings.modify.global-dns:unknown
+org.freedesktop.NetworkManager.settings.modify.hostname:unknown
+org.freedesktop.NetworkManager.settings.modify.own:unknown
+org.freedesktop.NetworkManager.settings.modify.system:[31mno[0m
+org.freedesktop.NetworkManager.sleep-wake:unknown
+org.freedesktop.NetworkManager.wifi.scan:unknown
+org.freedesktop.NetworkManager.wifi.share.open:unknown
+org.freedesktop.NetworkManager.wifi.share.protected:unknown
+exit 0
+=== nmcli general logging
+LEVEL  DOMAINS             $
+INFO   PLATFORM,WIFI:DEBUG $
+exit 0
+=== nmcli networking
+enabled
+exit 0
+=== nmcli -p networking
+==============
+  Networking
+==============
+NETWORKING $
+--------------------------
+enabled    $
+exit 0
+=== nmcli networking connectivity
+limited
+exit 0
+=== nmcli networking connectivity check
+limited
+exit 0
+=== nmcli -c yes networking connectivity
+[33mlimited[0m
+exit 0
+=== nmcli networking nope
+exit 2
+=== nmcli radio
+WIFI-HW  WIFI     WWAN-HW  WWAN     $
+enabled  enabled  missing  disabled $
+exit 0
+=== nmcli -p radio all
+==================
+  Radio switches
+==================
+WIFI-HW  WIFI     WWAN-HW  WWAN     $
+-------------------------------------------------------
+enabled  enabled  missing  disabled $
+exit 0
+=== nmcli radio wifi
+enabled
+exit 0
+=== nmcli -c yes radio wwan
+[31mdisabled[0m
+exit 0
+=== nmcli radio wifi maybe
+exit 2
+=== nmcli connection
+NAME     UUID                                  TYPE       DEVICE $
+gone     00000099-aaaa-4111-8111-111111111111  dummy      du5    $
+office   00000007-aaaa-4111-8111-111111111111  ethernet   eth0   $
+café     00000001-aaaa-4111-8111-111111111111  wifi       wlan0  $
+tagged   00000006-aaaa-4111-8111-111111111111  vlan       eth0.7 $
+port     00000002-aaaa-4111-8111-111111111111  dummy      du1    $
+same     00000003-aaaa-4111-8111-111111111111  dummy      du0    $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111  bond       bond0  $
+starts   00000010-aaaa-4111-8111-111111111111  dummy      du3    $
+stops    00000011-aaaa-4111-8111-111111111111  dummy      du4    $
+outside  00000004-aaaa-4111-8111-111111111111  dummy      du2    $
+bridge   00000012-aaaa-4111-8111-111111111111  bridge     --     $
+same     00000009-aaaa-4111-8111-111111111111  dummy      --     $
+tunnel   00000005-aaaa-4111-8111-111111111111  wireguard  --     $
+exit 0
+=== nmcli c s
+NAME     UUID                                  TYPE       DEVICE $
+gone     00000099-aaaa-4111-8111-111111111111  dummy      du5    $
+office   00000007-aaaa-4111-8111-111111111111  ethernet   eth0   $
+café     00000001-aaaa-4111-8111-111111111111  wifi       wlan0  $
+tagged   00000006-aaaa-4111-8111-111111111111  vlan       eth0.7 $
+port     00000002-aaaa-4111-8111-111111111111  dummy      du1    $
+same     00000003-aaaa-4111-8111-111111111111  dummy      du0    $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111  bond       bond0  $
+starts   00000010-aaaa-4111-8111-111111111111  dummy      du3    $
+stops    00000011-aaaa-4111-8111-111111111111  dummy      du4    $
+outside  00000004-aaaa-4111-8111-111111111111  dummy      du2    $
+bridge   00000012-aaaa-4111-8111-111111111111  bridge     --     $
+same     00000009-aaaa-4111-8111-111111111111  dummy      --     $
+tunnel   00000005-aaaa-4111-8111-111111111111  wireguard  --     $
+exit 0
+=== nmcli -c yes -f all connection
+NAME     UUID                                  TYPE       TIMESTAMP   TIMESTAMP-REAL            AUTOCONNECT  AUTOCONNECT-PRIORITY  READONLY  DBUS-PATH                                    ACTIVE  DEVICE  STATE         ACTIVE-PATH                                          SLAVE  FILENAME                                                $
+[32mgone[0m     [32m00000099-aaaa-4111-8111-111111111111[0m  [32mdummy[0m      [32m--[0m          [32m--[0m                        [32m--[0m           [32m--[0m                    [32m--[0m        [32m--[0m                                           [32myes[0m     [32mdu5[0m     [32mactivated[0m     [32m/org/freedesktop/NetworkManager/ActiveConnection/10[0m  [32m--[0m     [32m--[0m                                                      $
+[32moffice[0m   [32m00000007-aaaa-4111-8111-111111111111[0m  [32methernet[0m   [32m0[0m           [32mnever[0m                     [32myes[0m          [32m0[0m                     [32mno[0m        [32m/org/freedesktop/NetworkManager/Settings/1[0m   [32myes[0m     [32meth0[0m    [32mactivated[0m     [32m/org/freedesktop/NetworkManager/ActiveConnection/1[0m   [32m--[0m     [32m/etc/NetworkManager/system-connections/c1.nmconnection[0m  $
+[32mcafé[0m     [32m00000001-aaaa-4111-8111-111111111111[0m  [32mwifi[0m       [32m0[0m           [32mnever[0m                     [32myes[0m          [32m0[0m                     [32mno[0m        [32m/org/freedesktop/NetworkManager/Settings/4[0m   [32myes[0m     [32mwlan0[0m   [32mactivated[0m     [32m/org/freedesktop/NetworkManager/ActiveConnection/3[0m   [32m--[0m     [32m/etc/NetworkManager/system-connections/c4.nmconnection[0m  $
+[32mtagged[0m   [32m00000006-aaaa-4111-8111-111111111111[0m  [32mvlan[0m       [32m0[0m           [32mnever[0m                     [32myes[0m          [32m0[0m                     [32mno[0m        [32m/org/freedesktop/NetworkManager/Settings/7[0m   [32myes[0m     [32meth0.7[0m  [32mactivated[0m     [32m/org/freedesktop/NetworkManager/ActiveConnection/6[0m   [32m--[0m     [32m/etc/NetworkManager/system-connections/c7.nmconnection[0m  $
+[32mport[0m     [32m00000002-aaaa-4111-8111-111111111111[0m  [32mdummy[0m      [32m0[0m           [32mnever[0m                     [32myes[0m          [32m0[0m                     [32mno[0m        [32m/org/freedesktop/NetworkManager/Settings/6[0m   [32myes[0m     [32mdu1[0m     [32mactivated[0m     [32m/org/freedesktop/NetworkManager/ActiveConnection/5[0m   [32mbond[0m   [32m/etc/NetworkManager/system-connections/c6.nmconnection[0m  $
+[32msame[0m     [32m00000003-aaaa-4111-8111-111111111111[0m  [32mdummy[0m      [32m0[0m           [32mnever[0m                     [32myes[0m          [32m5[0m                     [32mno[0m        [32m/org/freedesktop/NetworkManager/Settings/2[0m   [32myes[0m     [32mdu0[0m     [32mactivated[0m     [32m/org/freedesktop/NetworkManager/ActiveConnection/2[0m   [32m--[0m     [32m/etc/NetworkManager/system-connections/c2.nmconnection[0m  $
+[33mb:0 \ x[0m  [33m00000008-aaaa-4111-8111-111111111111[0m  [33mbond[0m       [33m0[0m           [33mnever[0m                     [33myes[0m          [33m0[0m                     [33mno[0m        [33m/org/freedesktop/NetworkManager/Settings/5[0m   [33myes[0m     [33mbond0[0m   [33mactivating[0m    [33m/org/freedesktop/NetworkManager/ActiveConnection/4[0m   [33m--[0m     [33m/etc/NetworkManager/system-connections/c5.nmconnection[0m  $
+[33mstarts[0m   [33m00000010-aaaa-4111-8111-111111111111[0m  [33mdummy[0m      [33m0[0m           [33mnever[0m                     [33myes[0m          [33m0[0m                     [33mno[0m        [33m/org/freedesktop/NetworkManager/Settings/10[0m  [33myes[0m     [33mdu3[0m     [33mactivating[0m    [33m/org/freedesktop/NetworkManager/ActiveConnection/8[0m   [33m--[0m     [33m/etc/NetworkManager/system-connections/c10.nmconnection[0m $
+[31mstops[0m    [31m00000011-aaaa-4111-8111-111111111111[0m  [31mdummy[0m      [31m0[0m           [31mnever[0m                     [31myes[0m          [31m0[0m                     [31mno[0m        [31m/org/freedesktop/NetworkManager/Settings/11[0m  [31myes[0m     [31mdu4[0m     [31mdeactivating[0m  [31m/org/freedesktop/NetworkManager/ActiveConnection/9[0m   [31m--[0m     [31m/etc/NetworkManager/system-connections/c11.nmconnection[0m $
+[32;2moutside[0m  [32;2m00000004-aaaa-4111-8111-111111111111[0m  [32;2mdummy[0m      [32;2m1700000000[0m  [32;2mTue Nov 14 22:13:20 2023[0m  [32;2myes[0m          [32;2m0[0m                     [32;2mno[0m        [32;2m/org/freedesktop/NetworkManager/Settings/9[0m   [32;2myes[0m     [32;2mdu2[0m     [32;2mactivated[0m     [32;2m/org/freedesktop/NetworkManager/ActiveConnection/7[0m   [32;2m--[0m     [32;2m/etc/NetworkManager/system-connections/c9.nmconnection[0m  $
+bridge   00000012-aaaa-4111-8111-111111111111  bridge     0           never                     yes          0                     no        /org/freedesktop/NetworkManager/Settings/12  no      --      --            --                                                   --     /etc/NetworkManager/system-connections/c12.nmconnection $
+same     00000009-aaaa-4111-8111-111111111111  dummy      0           never                     no           0                     no        /org/freedesktop/NetworkManager/Settings/3   no      --      --            --                                                   --     /etc/NetworkManager/system-connections/c3.nmconnection  $
+tunnel   00000005-aaaa-4111-8111-111111111111  wireguard  0           never                     yes          0                     no        /org/freedesktop/NetworkManager/Settings/8   no      --      --            --                                                   --     /etc/NetworkManager/system-connections/c8.nmconnection  $
+exit 0
+=== nmcli -t -f all connection
+gone:00000099-aaaa-4111-8111-111111111111:dummy:::::::yes:du5:activated:/org/freedesktop/NetworkManager/ActiveConnection/10::
+office:00000007-aaaa-4111-8111-111111111111:802-3-ethernet:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/1:yes:eth0:activated:/org/freedesktop/NetworkManager/ActiveConnection/1::/etc/NetworkManager/system-connections/c1.nmconnection
+café:00000001-aaaa-4111-8111-111111111111:802-11-wireless:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/4:yes:wlan0:activated:/org/freedesktop/NetworkManager/ActiveConnection/3::/etc/NetworkManager/system-connections/c4.nmconnection
+tagged:00000006-aaaa-4111-8111-111111111111:vlan:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/7:yes:eth0.7:activated:/org/freedesktop/NetworkManager/ActiveConnection/6::/etc/NetworkManager/system-connections/c7.nmconnection
+port:00000002-aaaa-4111-8111-111111111111:dummy:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/6:yes:du1:activated:/org/freedesktop/NetworkManager/ActiveConnection/5:bond:/etc/NetworkManager/system-connections/c6.nmconnection
+same:00000003-aaaa-4111-8111-111111111111:dummy:0:never:yes:5:no:/org/freedesktop/NetworkManager/Settings/2:yes:du0:activated:/org/freedesktop/NetworkManager/ActiveConnection/2::/etc/NetworkManager/system-connections/c2.nmconnection
+b\:0 \\ x:00000008-aaaa-4111-8111-111111111111:bond:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/5:yes:bond0:activating:/org/freedesktop/NetworkManager/ActiveConnection/4::/etc/NetworkManager/system-connections/c5.nmconnection
+starts:00000010-aaaa-4111-8111-111111111111:dummy:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/10:yes:du3:activating:/org/freedesktop/NetworkManager/ActiveConnection/8::/etc/NetworkManager/system-connections/c10.nmconnection
+stops:00000011-aaaa-4111-8111-111111111111:dummy:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/11:yes:du4:deactivating:/org/freedesktop/NetworkManager/ActiveConnection/9::/etc/NetworkManager/system-connections/c11.nmconnection
+outside:00000004-aaaa-4111-8111-111111111111:dummy:1700000000:Tue Nov 14 22\:13\:20 2023:yes:0:no:/org/freedesktop/NetworkManager/Settings/9:yes:du2:activated:/org/freedesktop/NetworkManager/ActiveConnection/7::/etc/NetworkManager/system-connections/c9.nmconnection
+bridge:00000012-aaaa-4111-8111-111111111111:bridge:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/12:no:::::/etc/NetworkManager/system-connections/c12.nmconnection
+same:00000009-aaaa-4111-8111-111111111111:dummy:0:never:no:0:no:/org/freedesktop/NetworkManager/Settings/3:no:::::/etc/NetworkManager/system-connections/c3.nmconnection
+tunnel:00000005-aaaa-4111-8111-111111111111:wireguard:0:never:yes:0:no:/org/freedesktop/NetworkManager/Settings/8:no:::::/etc/NetworkManager/system-connections/c8.nmconnection
+exit 0
+=== nmcli -t -e no -f NAME,TYPE connection
+office:802-3-ethernet
+café:802-11-wireless
+tagged:vlan
+port:dummy
+same:dummy
+b:0 \ x:bond
+starts:dummy
+stops:dummy
+outside:dummy
+bridge:bridge
+same:dummy
+tunnel:wireguard
+exit 0
+=== nmcli -g NAME,DEVICE,STATE connection
+gone:du5:activated
+office:eth0:activated
+café:wlan0:activated
+tagged:eth0.7:activated
+port:du1:activated
+same:du0:activated
+b\:0 \\ x:bond0:activating
+starts:du3:activating
+stops:du4:deactivating
+outside:du2:activated
+bridge::
+same::
+tunnel::
+exit 0
+=== nmcli -p connection show
+======================================
+  NetworkManager connection profiles
+======================================
+NAME     UUID                                  TYPE       DEVICE $
+--------------------------------------------------------------------------------------------------------
+gone     00000099-aaaa-4111-8111-111111111111  dummy      du5    $
+office   00000007-aaaa-4111-8111-111111111111  ethernet   eth0   $
+café     00000001-aaaa-4111-8111-111111111111  wifi       wlan0  $
+tagged   00000006-aaaa-4111-8111-111111111111  vlan       eth0.7 $
+port     00000002-aaaa-4111-8111-111111111111  dummy      du1    $
+same     00000003-aaaa-4111-8111-111111111111  dummy      du0    $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111  bond       bond0  $
+starts   00000010-aaaa-4111-8111-111111111111  dummy      du3    $
+stops    00000011-aaaa-4111-8111-111111111111  dummy      du4    $
+outside  00000004-aaaa-4111-8111-111111111111  dummy      du2    $
+bridge   00000012-aaaa-4111-8111-111111111111  bridge     --     $
+same     00000009-aaaa-4111-8111-111111111111  dummy      --     $
+tunnel   00000005-aaaa-4111-8111-111111111111  wireguard  --     $
+exit 0
+=== nmcli connection show --active
+NAME     UUID                                  TYPE      DEVICE $
+gone     00000099-aaaa-4111-8111-111111111111  dummy     du5    $
+office   00000007-aaaa-4111-8111-111111111111  ethernet  eth0   $
+café     00000001-aaaa-4111-8111-111111111111  wifi      wlan0  $
+tagged   00000006-aaaa-4111-8111-111111111111  vlan      eth0.7 $
+port     00000002-aaaa-4111-8111-111111111111  dummy     du1    $
+same     00000003-aaaa-4111-8111-111111111111  dummy     du0    $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111  bond      bond0  $
+starts   00000010-aaaa-4111-8111-111111111111  dummy     du3    $
+stops    00000011-aaaa-4111-8111-111111111111  dummy     du4    $
+outside  00000004-aaaa-4111-8111-111111111111  dummy     du2    $
+exit 0
+=== nmcli -f NAME,UUID connection show --order name
+NAME     UUID                                 $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111 $
+bridge   00000012-aaaa-4111-8111-111111111111 $
+café     00000001-aaaa-4111-8111-111111111111 $
+office   00000007-aaaa-4111-8111-111111111111 $
+outside  00000004-aaaa-4111-8111-111111111111 $
+port     00000002-aaaa-4111-8111-111111111111 $
+same     00000003-aaaa-4111-8111-111111111111 $
+same     00000009-aaaa-4111-8111-111111111111 $
+starts   00000010-aaaa-4111-8111-111111111111 $
+stops    00000011-aaaa-4111-8111-111111111111 $
+tagged   00000006-aaaa-4111-8111-111111111111 $
+tunnel   00000005-aaaa-4111-8111-111111111111 $
+exit 0
+=== nmcli -f NAME,UUID connection show --order -type:-path
+NAME     UUID                                 $
+tunnel   00000005-aaaa-4111-8111-111111111111 $
+café     00000001-aaaa-4111-8111-111111111111 $
+tagged   00000006-aaaa-4111-8111-111111111111 $
+office   00000007-aaaa-4111-8111-111111111111 $
+stops    00000011-aaaa-4111-8111-111111111111 $
+starts   00000010-aaaa-4111-8111-111111111111 $
+outside  00000004-aaaa-4111-8111-111111111111 $
+port     00000002-aaaa-4111-8111-111111111111 $
+same     00000009-aaaa-4111-8111-111111111111 $
+same     00000003-aaaa-4111-8111-111111111111 $
+bridge   00000012-aaaa-4111-8111-111111111111 $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111 $
+exit 0
+=== nmcli -t -f NAME,UUID connection show --order type
+café:00000001-aaaa-4111-8111-111111111111
+office:00000007-aaaa-4111-8111-111111111111
+b\:0 \\ x:00000008-aaaa-4111-8111-111111111111
+bridge:00000012-aaaa-4111-8111-111111111111
+port:00000002-aaaa-4111-8111-111111111111
+same:00000003-aaaa-4111-8111-111111111111
+outside:00000004-aaaa-4111-8111-111111111111
+same:00000009-aaaa-4111-8111-111111111111
+starts:00000010-aaaa-4111-8111-111111111111
+stops:00000011-aaaa-4111-8111-111111111111
+tagged:00000006-aaaa-4111-8111-111111111111
+tunnel:00000005-aaaa-4111-8111-111111111111
+exit 0
+=== nmcli -f NAME,UUID connection show --order -active:name
+NAME     UUID                                 $
+bridge   00000012-aaaa-4111-8111-111111111111 $
+same     00000009-aaaa-4111-8111-111111111111 $
+tunnel   00000005-aaaa-4111-8111-111111111111 $
+outside  00000004-aaaa-4111-8111-111111111111 $
+stops    00000011-aaaa-4111-8111-111111111111 $
+b:0 \ x  00000008-aaaa-4111-8111-111111111111 $
+starts   00000010-aaaa-4111-8111-111111111111 $
+port     00000002-aaaa-4111-8111-111111111111 $
+same     00000003-aaaa-4111-8111-111111111111 $
+café     00000001-aaaa-4111-8111-111111111111 $
+tagged   00000006-aaaa-4111-8111-111111111111 $
+office   00000007-aaaa-4111-8111-111111111111 $
+exit 0
+=== nmcli connection show --order nope
+exit 2
+=== nmcli connection show --order
+exit 2
+=== nmcli -f nope connection
+exit 2
+=== nmcli connection show office
+connection.id:                          office
+connection.uuid:                        00000007-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        802-3-ethernet
+connection.interface-name:              --
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+802-3-ethernet.port:                    --
+802-3-ethernet.speed:                   0
+802-3-ethernet.duplex:                  --
+802-3-ethernet.auto-negotiate:          no
+802-3-ethernet.mac-address:             --
+802-3-ethernet.cloned-mac-address:      --
+802-3-ethernet.generate-mac-address-mask:--
+802-3-ethernet.mac-address-denylist:    --
+802-3-ethernet.mtu:                     1400
+802-3-ethernet.s390-subchannels:        --
+802-3-ethernet.s390-nettype:            --
+802-3-ethernet.s390-options:            --
+802-3-ethernet.wake-on-lan:             default
+802-3-ethernet.wake-on-lan-password:    --
+802-3-ethernet.accept-all-mac-addresses:-1 (default)
+ipv4.method:                            auto
+ipv4.dns:                               192.0.2.1,192.0.2.2
+ipv4.dns-search:                        a.example,b.example
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            { ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 50 }
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            auto
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default-or-eui64
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+GENERAL.NAME:                           office
+GENERAL.UUID:                           00000007-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0
+GENERAL.IP-IFACE:                       eth0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        yes
+GENERAL.DEFAULT6:                       yes
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/1
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/1
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+IP4.ADDRESS[1]:                         192.0.2.10/24
+IP4.ADDRESS[2]:                         192.0.2.11/32
+IP4.GATEWAY:                            192.0.2.254
+IP4.ROUTE[1]:                           dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:                           dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:                           dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:                             192.0.2.1
+IP4.DNS[2]:                             192.0.2.2
+IP4.DOMAIN[1]:                          a.example
+IP4.SEARCHES[1]:                        b.example
+IP4.SEARCHES[2]:                        c.example
+IP4.WINS[1]:                            192.0.2.9
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+IP6.ADDRESS[1]:                         2001:db8::10/64
+IP6.ADDRESS[2]:                         fe80::1/64
+IP6.GATEWAY:                            2001:db8::1
+IP6.ROUTE[1]:                           dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:                           dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:                             2001:db8::53
+exit 0
+=== nmcli connection show uuid 00000007-aaaa-4111-8111-111111111111
+connection.id:                          office
+connection.uuid:                        00000007-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        802-3-ethernet
+connection.interface-name:              --
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+802-3-ethernet.port:                    --
+802-3-ethernet.speed:                   0
+802-3-ethernet.duplex:                  --
+802-3-ethernet.auto-negotiate:          no
+802-3-ethernet.mac-address:             --
+802-3-ethernet.cloned-mac-address:      --
+802-3-ethernet.generate-mac-address-mask:--
+802-3-ethernet.mac-address-denylist:    --
+802-3-ethernet.mtu:                     1400
+802-3-ethernet.s390-subchannels:        --
+802-3-ethernet.s390-nettype:            --
+802-3-ethernet.s390-options:            --
+802-3-ethernet.wake-on-lan:             default
+802-3-ethernet.wake-on-lan-password:    --
+802-3-ethernet.accept-all-mac-addresses:-1 (default)
+ipv4.method:                            auto
+ipv4.dns:                               192.0.2.1,192.0.2.2
+ipv4.dns-search:                        a.example,b.example
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            { ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 50 }
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            auto
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default-or-eui64
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+GENERAL.NAME:                           office
+GENERAL.UUID:                           00000007-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0
+GENERAL.IP-IFACE:                       eth0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        yes
+GENERAL.DEFAULT6:                       yes
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/1
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/1
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+IP4.ADDRESS[1]:                         192.0.2.10/24
+IP4.ADDRESS[2]:                         192.0.2.11/32
+IP4.GATEWAY:                            192.0.2.254
+IP4.ROUTE[1]:                           dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:                           dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:                           dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:                             192.0.2.1
+IP4.DNS[2]:                             192.0.2.2
+IP4.DOMAIN[1]:                          a.example
+IP4.SEARCHES[1]:                        b.example
+IP4.SEARCHES[2]:                        c.example
+IP4.WINS[1]:                            192.0.2.9
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+IP6.ADDRESS[1]:                         2001:db8::10/64
+IP6.ADDRESS[2]:                         fe80::1/64
+IP6.GATEWAY:                            2001:db8::1
+IP6.ROUTE[1]:                           dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:                           dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:                             2001:db8::53
+exit 0
+=== nmcli connection show path 1
+connection.id:                          office
+connection.uuid:                        00000007-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        802-3-ethernet
+connection.interface-name:              --
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+802-3-ethernet.port:                    --
+802-3-ethernet.speed:                   0
+802-3-ethernet.duplex:                  --
+802-3-ethernet.auto-negotiate:          no
+802-3-ethernet.mac-address:             --
+802-3-ethernet.cloned-mac-address:      --
+802-3-ethernet.generate-mac-address-mask:--
+802-3-ethernet.mac-address-denylist:    --
+802-3-ethernet.mtu:                     1400
+802-3-ethernet.s390-subchannels:        --
+802-3-ethernet.s390-nettype:            --
+802-3-ethernet.s390-options:            --
+802-3-ethernet.wake-on-lan:             default
+802-3-ethernet.wake-on-lan-password:    --
+802-3-ethernet.accept-all-mac-addresses:-1 (default)
+ipv4.method:                            auto
+ipv4.dns:                               192.0.2.1,192.0.2.2
+ipv4.dns-search:                        a.example,b.example
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            { ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 50 }
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            auto
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default-or-eui64
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+GENERAL.NAME:                           office
+GENERAL.UUID:                           00000007-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0
+GENERAL.IP-IFACE:                       eth0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        yes
+GENERAL.DEFAULT6:                       yes
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/1
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/1
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+IP4.ADDRESS[1]:                         192.0.2.10/24
+IP4.ADDRESS[2]:                         192.0.2.11/32
+IP4.GATEWAY:                            192.0.2.254
+IP4.ROUTE[1]:                           dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:                           dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:                           dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:                             192.0.2.1
+IP4.DNS[2]:                             192.0.2.2
+IP4.DOMAIN[1]:                          a.example
+IP4.SEARCHES[1]:                        b.example
+IP4.SEARCHES[2]:                        c.example
+IP4.WINS[1]:                            192.0.2.9
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+IP6.ADDRESS[1]:                         2001:db8::10/64
+IP6.ADDRESS[2]:                         fe80::1/64
+IP6.GATEWAY:                            2001:db8::1
+IP6.ROUTE[1]:                           dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:                           dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:                             2001:db8::53
+exit 0
+=== nmcli -t connection show same
+connection.id:same
+connection.uuid:00000003-aaaa-4111-8111-111111111111
+connection.stable-id:
+connection.type:dummy
+connection.interface-name:du0
+connection.autoconnect:yes
+connection.autoconnect-priority:5
+connection.autoconnect-retries:-1
+connection.multi-connect:0
+connection.auth-retries:-1
+connection.timestamp:0
+connection.permissions:
+connection.zone:home
+connection.controller:
+connection.master:
+connection.slave-type:
+connection.port-type:
+connection.autoconnect-slaves:-1
+connection.autoconnect-ports:-1
+connection.down-on-poweroff:-1
+connection.secondaries:
+connection.gateway-ping-timeout:0
+connection.ip-ping-timeout:0
+connection.ip-ping-addresses:
+connection.ip-ping-addresses-require-all:-1
+connection.metered:unknown
+connection.lldp:default
+connection.mdns:-1
+connection.llmnr:-1
+connection.dns-over-tls:-1
+connection.mptcp-flags:0x0
+connection.wait-device-timeout:-1
+connection.wait-activation-delay:-1
+ipv4.method:disabled
+ipv4.dns:
+ipv4.dns-search:
+ipv4.dns-options:
+ipv4.dns-priority:0
+ipv4.addresses:
+ipv4.gateway:
+ipv4.routes:
+ipv4.route-metric:-1
+ipv4.route-table:0
+ipv4.routing-rules:
+ipv4.replace-local-rule:-1
+ipv4.dhcp-send-release:-1
+ipv4.routed-dns:-1
+ipv4.ignore-auto-routes:no
+ipv4.ignore-auto-dns:no
+ipv4.dhcp-client-id:
+ipv4.dhcp-iaid:
+ipv4.dhcp-dscp:
+ipv4.dhcp-timeout:0
+ipv4.dhcp-send-hostname-deprecated:yes
+ipv4.dhcp-send-hostname:-1
+ipv4.dhcp-hostname:
+ipv4.dhcp-fqdn:
+ipv4.dhcp-hostname-flags:0x0
+ipv4.never-default:no
+ipv4.may-fail:yes
+ipv4.required-timeout:-1
+ipv4.dad-timeout:-1
+ipv4.dhcp-vendor-class-identifier:
+ipv4.dhcp-ipv6-only-preferred:-1
+ipv4.link-local:0
+ipv4.dhcp-reject-servers:
+ipv4.auto-route-ext-gw:-1
+ipv4.shared-dhcp-range:
+ipv4.shared-dhcp-lease-time:0
+ipv6.method:disabled
+ipv6.dns:
+ipv6.dns-search:
+ipv6.dns-options:
+ipv6.dns-priority:0
+ipv6.addresses:
+ipv6.gateway:
+ipv6.routes:
+ipv6.route-metric:-1
+ipv6.route-table:0
+ipv6.routing-rules:
+ipv6.replace-local-rule:-1
+ipv6.dhcp-send-release:-1
+ipv6.routed-dns:-1
+ipv6.ignore-auto-routes:no
+ipv6.ignore-auto-dns:no
+ipv6.never-default:no
+ipv6.may-fail:yes
+ipv6.required-timeout:-1
+ipv6.ip6-privacy:-1
+ipv6.temp-valid-lifetime:0
+ipv6.temp-preferred-lifetime:0
+ipv6.addr-gen-mode:default
+ipv6.ra-timeout:0
+ipv6.mtu:auto
+ipv6.dhcp-pd-hint:
+ipv6.dhcp-duid:
+ipv6.dhcp-iaid:
+ipv6.dhcp-timeout:0
+ipv6.dhcp-send-hostname-deprecated:yes
+ipv6.dhcp-send-hostname:-1
+ipv6.dhcp-hostname:
+ipv6.dhcp-hostname-flags:0x0
+ipv6.auto-route-ext-gw:-1
+ipv6.token:
+proxy.method:none
+proxy.browser-only:no
+proxy.pac-url:
+proxy.pac-script:
+GENERAL.NAME:same
+GENERAL.UUID:00000003-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:du0
+GENERAL.IP-IFACE:du0
+GENERAL.STATE:activated
+GENERAL.DEFAULT:no
+GENERAL.DEFAULT6:no
+GENERAL.SPEC-OBJECT:
+GENERAL.VPN:no
+GENERAL.DBUS-PATH:/org/freedesktop/NetworkManager/ActiveConnection/2
+GENERAL.CON-PATH:/org/freedesktop/NetworkManager/Settings/2
+GENERAL.ZONE:home
+GENERAL.MASTER-PATH:
+
+connection.id:same
+connection.uuid:00000009-aaaa-4111-8111-111111111111
+connection.stable-id:
+connection.type:dummy
+connection.interface-name:du0
+connection.autoconnect:no
+connection.autoconnect-priority:0
+connection.autoconnect-retries:-1
+connection.multi-connect:0
+connection.auth-retries:-1
+connection.timestamp:0
+connection.permissions:
+connection.zone:
+connection.controller:
+connection.master:
+connection.slave-type:
+connection.port-type:
+connection.autoconnect-slaves:-1
+connection.autoconnect-ports:-1
+connection.down-on-poweroff:-1
+connection.secondaries:
+connection.gateway-ping-timeout:0
+connection.ip-ping-timeout:0
+connection.ip-ping-addresses:
+connection.ip-ping-addresses-require-all:-1
+connection.metered:unknown
+connection.lldp:default
+connection.mdns:-1
+connection.llmnr:-1
+connection.dns-over-tls:-1
+connection.mptcp-flags:0x0
+connection.wait-device-timeout:-1
+connection.wait-activation-delay:-1
+ipv4.method:disabled
+ipv4.dns:
+ipv4.dns-search:
+ipv4.dns-options:
+ipv4.dns-priority:0
+ipv4.addresses:
+ipv4.gateway:
+ipv4.routes:
+ipv4.route-metric:-1
+ipv4.route-table:0
+ipv4.routing-rules:
+ipv4.replace-local-rule:-1
+ipv4.dhcp-send-release:-1
+ipv4.routed-dns:-1
+ipv4.ignore-auto-routes:no
+ipv4.ignore-auto-dns:no
+ipv4.dhcp-client-id:
+ipv4.dhcp-iaid:
+ipv4.dhcp-dscp:
+ipv4.dhcp-timeout:0
+ipv4.dhcp-send-hostname-deprecated:yes
+ipv4.dhcp-send-hostname:-1
+ipv4.dhcp-hostname:
+ipv4.dhcp-fqdn:
+ipv4.dhcp-hostname-flags:0x0
+ipv4.never-default:no
+ipv4.may-fail:yes
+ipv4.required-timeout:-1
+ipv4.dad-timeout:-1
+ipv4.dhcp-vendor-class-identifier:
+ipv4.dhcp-ipv6-only-preferred:-1
+ipv4.link-local:0
+ipv4.dhcp-reject-servers:
+ipv4.auto-route-ext-gw:-1
+ipv4.shared-dhcp-range:
+ipv4.shared-dhcp-lease-time:0
+ipv6.method:disabled
+ipv6.dns:
+ipv6.dns-search:
+ipv6.dns-options:
+ipv6.dns-priority:0
+ipv6.addresses:
+ipv6.gateway:
+ipv6.routes:
+ipv6.route-metric:-1
+ipv6.route-table:0
+ipv6.routing-rules:
+ipv6.replace-local-rule:-1
+ipv6.dhcp-send-release:-1
+ipv6.routed-dns:-1
+ipv6.ignore-auto-routes:no
+ipv6.ignore-auto-dns:no
+ipv6.never-default:no
+ipv6.may-fail:yes
+ipv6.required-timeout:-1
+ipv6.ip6-privacy:-1
+ipv6.temp-valid-lifetime:0
+ipv6.temp-preferred-lifetime:0
+ipv6.addr-gen-mode:default
+ipv6.ra-timeout:0
+ipv6.mtu:auto
+ipv6.dhcp-pd-hint:
+ipv6.dhcp-duid:
+ipv6.dhcp-iaid:
+ipv6.dhcp-timeout:0
+ipv6.dhcp-send-hostname-deprecated:yes
+ipv6.dhcp-send-hostname:-1
+ipv6.dhcp-hostname:
+ipv6.dhcp-hostname-flags:0x0
+ipv6.auto-route-ext-gw:-1
+ipv6.token:
+proxy.method:none
+proxy.browser-only:no
+proxy.pac-url:
+proxy.pac-script:
+exit 0
+=== nmcli -p connection show café
+===============================================================================
+                       Connection profile details (café)
+===============================================================================
+connection.id:                          café
+connection.uuid:                        00000001-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        802-11-wireless
+connection.interface-name:              --
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+-------------------------------------------------------------------------------
+802-11-wireless.ssid:                   café
+802-11-wireless.mode:                   infrastructure
+802-11-wireless.band:                   --
+802-11-wireless.channel:                0
+802-11-wireless.bssid:                  --
+802-11-wireless.mac-address:            --
+802-11-wireless.cloned-mac-address:     --
+802-11-wireless.generate-mac-address-mask:--
+802-11-wireless.mac-address-denylist:   --
+802-11-wireless.mac-address-randomization:default
+802-11-wireless.mtu:                    auto
+802-11-wireless.seen-bssids:            --
+802-11-wireless.hidden:                 no
+802-11-wireless.powersave:              0 (default)
+802-11-wireless.wake-on-wlan:           0x1 (default)
+802-11-wireless.ap-isolation:           -1 (default)
+802-11-wireless.channel-width:          0 (auto)
+-------------------------------------------------------------------------------
+802-11-wireless-security.key-mgmt:      wpa-psk
+802-11-wireless-security.wep-tx-keyidx: 0
+802-11-wireless-security.auth-alg:      --
+802-11-wireless-security.proto:         --
+802-11-wireless-security.pairwise:      --
+802-11-wireless-security.group:         --
+802-11-wireless-security.pmf:           0 (default)
+802-11-wireless-security.leap-username: --
+802-11-wireless-security.wep-key0:      <hidden>
+802-11-wireless-security.wep-key1:      <hidden>
+802-11-wireless-security.wep-key2:      <hidden>
+802-11-wireless-security.wep-key3:      <hidden>
+802-11-wireless-security.wep-key-flags: 0 (none)
+802-11-wireless-security.wep-key-type:  unknown
+802-11-wireless-security.psk:           <hidden>
+802-11-wireless-security.psk-flags:     0 (none)
+802-11-wireless-security.leap-password: <hidden>
+802-11-wireless-security.leap-password-flags:0 (none)
+802-11-wireless-security.wps-method:    0x0 (default)
+802-11-wireless-security.fils:          0 (default)
+-------------------------------------------------------------------------------
+ipv4.method:                            auto
+ipv4.dns:                               --
+ipv4.dns-search:                        --
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            --
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+-------------------------------------------------------------------------------
+ipv6.method:                            auto
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+-------------------------------------------------------------------------------
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+-------------------------------------------------------------------------------
+===============================================================================
+       Active connection details (00000001-aaaa-4111-8111-111111111111)
+===============================================================================
+GENERAL.NAME:                           café
+GENERAL.UUID:                           00000001-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        wlan0
+GENERAL.IP-IFACE:                       wlan0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        no
+GENERAL.DEFAULT6:                       no
+GENERAL.SPEC-OBJECT:                    /org/freedesktop/NetworkManager/AccessPoint/3
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/3
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/4
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+-------------------------------------------------------------------------------
+IP4.ADDRESS[1]:                         10.7.0.2/24
+IP4.GATEWAY:                            10.7.0.1
+-------------------------------------------------------------------------------
+exit 0
+=== nmcli -s -f 802-11-wireless-security connection show café
+802-11-wireless-security.key-mgmt:      wpa-psk
+802-11-wireless-security.wep-tx-keyidx: 0
+802-11-wireless-security.auth-alg:      --
+802-11-wireless-security.proto:         --
+802-11-wireless-security.pairwise:      --
+802-11-wireless-security.group:         --
+802-11-wireless-security.pmf:           0 (default)
+802-11-wireless-security.leap-username: --
+802-11-wireless-security.wep-key0:      --
+802-11-wireless-security.wep-key1:      --
+802-11-wireless-security.wep-key2:      --
+802-11-wireless-security.wep-key3:      --
+802-11-wireless-security.wep-key-flags: 0 (none)
+802-11-wireless-security.wep-key-type:  unknown
+802-11-wireless-security.psk:           correct horse
+802-11-wireless-security.psk-flags:     0 (none)
+802-11-wireless-security.leap-password: --
+802-11-wireless-security.leap-password-flags:0 (none)
+802-11-wireless-security.wps-method:    0x0 (default)
+802-11-wireless-security.fils:          0 (default)
+exit 0
+=== nmcli -m tabular connection show office
+name        id      uuid                                  stable-id  type            interface-name  autoconnect  autoconnect-priority  autoconnect-retries  multi-connect  auth-retries  timestamp  permissions  zone  controller  master  slave-type  port-type  autoconnect-slaves  autoconnect-ports  down-on-poweroff  secondaries  gateway-ping-timeout  ip-ping-timeout  ip-ping-addresses  ip-ping-addresses-require-all  metered  lldp     mdns          llmnr         dns-over-tls  mptcp-flags    wait-device-timeout  wait-activation-delay $
+connection  office  00000007-aaaa-4111-8111-111111111111  --         802-3-ethernet  --              yes          0                     -1 (default)         0 (default)    -1            0          --           --    --          --      --          --         -1 (default)        -1 (default)       -1 (default)      --           0                     0                --                 -1 (default)                   unknown  default  -1 (default)  -1 (default)  -1 (default)  0x0 (default)  -1                   -1                    $
+
+name            port  speed  duplex  auto-negotiate  mac-address  cloned-mac-address  generate-mac-address-mask  mac-address-denylist  mtu   s390-subchannels  s390-nettype  s390-options  wake-on-lan  wake-on-lan-password  accept-all-mac-addresses $
+802-3-ethernet  --    0      --      no              --           --                  --                         --                    1400  --                --            --            default      --                    -1 (default)             $
+
+name  method  dns                  dns-search           dns-options  dns-priority  addresses  gateway  routes                                           route-metric  route-table  routing-rules  replace-local-rule  dhcp-send-release  routed-dns    ignore-auto-routes  ignore-auto-dns  dhcp-client-id  dhcp-iaid  dhcp-dscp  dhcp-timeout  dhcp-send-hostname-deprecated  dhcp-send-hostname  dhcp-hostname  dhcp-fqdn  dhcp-hostname-flags  never-default  may-fail  required-timeout  dad-timeout   dhcp-vendor-class-identifier  dhcp-ipv6-only-preferred  link-local   dhcp-reject-servers  auto-route-ext-gw  shared-dhcp-range  shared-dhcp-lease-time $
+ipv4  auto    192.0.2.1,192.0.2.2  a.example,b.example  --           0             --         --       { ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 50 }  -1            0 (unspec)   --             -1 (default)        -1 (default)       -1 (default)  no                  no               --              --         --         0 (default)   yes                            -1 (default)        --             --         0x0 (none)           no             yes       -1 (default)      -1 (default)  --                            -1 (default)              0 (default)  --                   -1 (default)       --                 0 (default)            $
+
+name  method  dns  dns-search  dns-options  dns-priority  addresses  gateway  routes  route-metric  route-table  routing-rules  replace-local-rule  dhcp-send-release  routed-dns    ignore-auto-routes  ignore-auto-dns  never-default  may-fail  required-timeout  ip6-privacy   temp-valid-lifetime  temp-preferred-lifetime  addr-gen-mode     ra-timeout   mtu   dhcp-pd-hint  dhcp-duid  dhcp-iaid  dhcp-timeout  dhcp-send-hostname-deprecated  dhcp-send-hostname  dhcp-hostname  dhcp-hostname-flags  auto-route-ext-gw  token $
+ipv6  auto    --   --          --           0             --         --       --      -1            0 (unspec)   --             -1 (default)        -1 (default)       -1 (default)  no                  no               no             yes       -1 (default)      -1 (default)  0 (default)          0 (default)              default-or-eui64  0 (default)  auto  --            --         --         0 (default)   yes                            -1 (default)        --             0x0 (none)           -1 (default)       --    $
+
+name   method  browser-only  pac-url  pac-script $
+proxy  none    no            --       --         $
+
+GROUP    NAME    UUID                                  DEVICES  IP-IFACE  STATE      DEFAULT  DEFAULT6  SPEC-OBJECT  VPN  DBUS-PATH                                           CON-PATH                                    ZONE  MASTER-PATH $
+GENERAL  office  00000007-aaaa-4111-8111-111111111111  eth0     eth0      activated  yes      yes       --           no   /org/freedesktop/NetworkManager/ActiveConnection/1  /org/freedesktop/NetworkManager/Settings/1  --    --          $
+
+GROUP  ADDRESS                        GATEWAY      ROUTE                                                                                                                                                                      DNS                    DOMAIN     SEARCHES               WINS      $
+IP4    192.0.2.10/24 | 192.0.2.11/32  192.0.2.254  dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100 | dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100 | dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77  192.0.2.1 | 192.0.2.2  a.example  b.example | c.example  192.0.2.9 $
+
+GROUP  OPTION                                                                                                            $
+DHCP4  domain_name_servers = 192.0.2.1 192.0.2.2 | expiry = 1700003600 | ip_address = 192.0.2.10 | routers = 192.0.2.254 $
+
+GROUP  ADDRESS                       GATEWAY      ROUTE                                                                            DNS           DOMAIN  SEARCHES $
+IP6    2001:db8::10/64 | fe80::1/64  2001:db8::1  dst = 2001:db8::/64, nh = ::, mt = 100 | dst = ::/0, nh = 2001:db8::1, mt = 100  2001:db8::53  --      --       $
+
+exit 0
+=== nmcli -m tabular -f ipv4,ipv6.method,GENERAL.STATE connection show office tagged
+name  method  dns                  dns-search           dns-options  dns-priority  addresses  gateway  routes                                           route-metric  route-table  routing-rules  replace-local-rule  dhcp-send-release  routed-dns    ignore-auto-routes  ignore-auto-dns  dhcp-client-id  dhcp-iaid  dhcp-dscp  dhcp-timeout  dhcp-send-hostname-deprecated  dhcp-send-hostname  dhcp-hostname  dhcp-fqdn  dhcp-hostname-flags  never-default  may-fail  required-timeout  dad-timeout   dhcp-vendor-class-identifier  dhcp-ipv6-only-preferred  link-local   dhcp-reject-servers  auto-route-ext-gw  shared-dhcp-range  shared-dhcp-lease-time $
+ipv4  auto    192.0.2.1,192.0.2.2  a.example,b.example  --           0             --         --       { ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 50 }  -1            0 (unspec)   --             -1 (default)        -1 (default)       -1 (default)  no                  no               --              --         --         0 (default)   yes                            -1 (default)        --             --         0x0 (none)           no             yes       -1 (default)      -1 (default)  --                            -1 (default)              0 (default)  --                   -1 (default)       --                 0 (default)            $
+
+method $
+auto   $
+STATE     $
+activated $
+
+name  method  dns  dns-search  dns-options  dns-priority  addresses    gateway   routes  route-metric  route-table  routing-rules  replace-local-rule  dhcp-send-release  routed-dns    ignore-auto-routes  ignore-auto-dns  dhcp-client-id  dhcp-iaid  dhcp-dscp  dhcp-timeout  dhcp-send-hostname-deprecated  dhcp-send-hostname  dhcp-hostname  dhcp-fqdn  dhcp-hostname-flags  never-default  may-fail  required-timeout  dad-timeout   dhcp-vendor-class-identifier  dhcp-ipv6-only-preferred  link-local   dhcp-reject-servers  auto-route-ext-gw  shared-dhcp-range  shared-dhcp-lease-time $
+ipv4  manual  --   --          --           0             10.7.0.2/24  10.7.0.1  --      -1            0 (unspec)   --             -1 (default)        -1 (default)       -1 (default)  no                  no               --              --         --         0 (default)   yes                            -1 (default)        --             --         0x0 (none)           no             yes       -1 (default)      -1 (default)  --                            -1 (default)              0 (default)  --                   -1 (default)       --                 0 (default)            $
+
+method $
+auto   $
+STATE     $
+activated $
+exit 0
+=== nmcli -t -m tabular -f profile connection show bond0
+exit 10
+=== nmcli -f all connection show tunnel
+connection.id:                          tunnel
+connection.uuid:                        00000005-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        wireguard
+connection.interface-name:              wg0
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+ipv4.method:                            disabled
+ipv4.dns:                               --
+ipv4.dns-search:                        --
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            --
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            disabled
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+wireguard.private-key:                  <hidden>
+wireguard.private-key-flags:            0 (none)
+wireguard.listen-port:                  51820
+wireguard.fwmark:                       0x0
+wireguard.peer-routes:                  yes
+wireguard.mtu:                          0
+wireguard.ip4-auto-default-route:       -1 (default)
+wireguard.ip6-auto-default-route:       -1 (default)
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+exit 0
+=== nmcli -s -f wireguard connection show tunnel
+wireguard.private-key:                  AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
+wireguard.private-key-flags:            0 (none)
+wireguard.listen-port:                  51820
+wireguard.fwmark:                       0x0
+wireguard.peer-routes:                  yes
+wireguard.mtu:                          0
+wireguard.ip4-auto-default-route:       -1 (default)
+wireguard.ip6-auto-default-route:       -1 (default)
+exit 0
+=== nmcli -g connection.id,GENERAL.STATE,IP4.ADDRESS connection show office bridge
+office
+activated
+192.0.2.10/24 | 192.0.2.11/32
+
+bridge
+exit 0
+=== nmcli -f active connection show office
+GENERAL.NAME:                           office
+GENERAL.UUID:                           00000007-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0
+GENERAL.IP-IFACE:                       eth0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        yes
+GENERAL.DEFAULT6:                       yes
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/1
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/1
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+IP4.ADDRESS[1]:                         192.0.2.10/24
+IP4.ADDRESS[2]:                         192.0.2.11/32
+IP4.GATEWAY:                            192.0.2.254
+IP4.ROUTE[1]:                           dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:                           dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:                           dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:                             192.0.2.1
+IP4.DNS[2]:                             192.0.2.2
+IP4.DOMAIN[1]:                          a.example
+IP4.SEARCHES[1]:                        b.example
+IP4.SEARCHES[2]:                        c.example
+IP4.WINS[1]:                            192.0.2.9
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+IP6.ADDRESS[1]:                         2001:db8::10/64
+IP6.ADDRESS[2]:                         fe80::1/64
+IP6.GATEWAY:                            2001:db8::1
+IP6.ROUTE[1]:                           dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:                           dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:                             2001:db8::53
+exit 0
+=== nmcli -f GENERAL,DHCP4 connection show apath 1
+GENERAL.NAME:                           office
+GENERAL.UUID:                           00000007-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0
+GENERAL.IP-IFACE:                       eth0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        yes
+GENERAL.DEFAULT6:                       yes
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/1
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/1
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+exit 0
+=== nmcli -t -f IP4,IP6 connection show office
+IP4.ADDRESS[1]:192.0.2.10/24
+IP4.ADDRESS[2]:192.0.2.11/32
+IP4.GATEWAY:192.0.2.254
+IP4.ROUTE[1]:dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:192.0.2.1
+IP4.DNS[2]:192.0.2.2
+IP4.DOMAIN[1]:a.example
+IP4.SEARCHES[1]:b.example
+IP4.SEARCHES[2]:c.example
+IP4.WINS[1]:192.0.2.9
+IP6.ADDRESS[1]:2001:db8::10/64
+IP6.ADDRESS[2]:fe80::1/64
+IP6.GATEWAY:2001:db8::1
+IP6.ROUTE[1]:dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:2001:db8::53
+exit 0
+=== nmcli -f active,GENERAL.NAME connection show office
+exit 2
+=== nmcli -f ipv4.nope connection show office
+exit 2
+=== nmcli connection show office nope tagged
+connection.id:                          office
+connection.uuid:                        00000007-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        802-3-ethernet
+connection.interface-name:              --
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+802-3-ethernet.port:                    --
+802-3-ethernet.speed:                   0
+802-3-ethernet.duplex:                  --
+802-3-ethernet.auto-negotiate:          no
+802-3-ethernet.mac-address:             --
+802-3-ethernet.cloned-mac-address:      --
+802-3-ethernet.generate-mac-address-mask:--
+802-3-ethernet.mac-address-denylist:    --
+802-3-ethernet.mtu:                     1400
+802-3-ethernet.s390-subchannels:        --
+802-3-ethernet.s390-nettype:            --
+802-3-ethernet.s390-options:            --
+802-3-ethernet.wake-on-lan:             default
+802-3-ethernet.wake-on-lan-password:    --
+802-3-ethernet.accept-all-mac-addresses:-1 (default)
+ipv4.method:                            auto
+ipv4.dns:                               192.0.2.1,192.0.2.2
+ipv4.dns-search:                        a.example,b.example
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            { ip = 10.9.0.0/16, nh = 192.0.2.254, mt = 50 }
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            auto
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default-or-eui64
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+GENERAL.NAME:                           office
+GENERAL.UUID:                           00000007-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0
+GENERAL.IP-IFACE:                       eth0
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        yes
+GENERAL.DEFAULT6:                       yes
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/1
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/1
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+IP4.ADDRESS[1]:                         192.0.2.10/24
+IP4.ADDRESS[2]:                         192.0.2.11/32
+IP4.GATEWAY:                            192.0.2.254
+IP4.ROUTE[1]:                           dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:                           dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:                           dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:                             192.0.2.1
+IP4.DNS[2]:                             192.0.2.2
+IP4.DOMAIN[1]:                          a.example
+IP4.SEARCHES[1]:                        b.example
+IP4.SEARCHES[2]:                        c.example
+IP4.WINS[1]:                            192.0.2.9
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+IP6.ADDRESS[1]:                         2001:db8::10/64
+IP6.ADDRESS[2]:                         fe80::1/64
+IP6.GATEWAY:                            2001:db8::1
+IP6.ROUTE[1]:                           dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:                           dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:                             2001:db8::53
+exit 10
+=== nmcli connection show nope
+exit 10
+=== nmcli connection show id
+exit 2
+=== nmcli connection show filename /etc/NetworkManager/system-connections/c7.nmconnection
+connection.id:                          tagged
+connection.uuid:                        00000006-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        vlan
+connection.interface-name:              eth0.7
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   0
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+802-3-ethernet.port:                    --
+802-3-ethernet.speed:                   0
+802-3-ethernet.duplex:                  --
+802-3-ethernet.auto-negotiate:          no
+802-3-ethernet.mac-address:             --
+802-3-ethernet.cloned-mac-address:      --
+802-3-ethernet.generate-mac-address-mask:--
+802-3-ethernet.mac-address-denylist:    --
+802-3-ethernet.mtu:                     auto
+802-3-ethernet.s390-subchannels:        --
+802-3-ethernet.s390-nettype:            --
+802-3-ethernet.s390-options:            --
+802-3-ethernet.wake-on-lan:             default
+802-3-ethernet.wake-on-lan-password:    --
+802-3-ethernet.accept-all-mac-addresses:-1 (default)
+ipv4.method:                            manual
+ipv4.dns:                               --
+ipv4.dns-search:                        --
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         10.7.0.2/24
+ipv4.gateway:                           10.7.0.1
+ipv4.routes:                            --
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            auto
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+vlan.parent:                            eth0
+vlan.id:                                7
+vlan.flags:                             1 (REORDER_HEADERS)
+vlan.protocol:                          --
+vlan.ingress-priority-map:              --
+vlan.egress-priority-map:               --
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+GENERAL.NAME:                           tagged
+GENERAL.UUID:                           00000006-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        eth0.7
+GENERAL.IP-IFACE:                       eth0.7
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        no
+GENERAL.DEFAULT6:                       no
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/6
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/7
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+IP4.ADDRESS[1]:                         10.7.0.2/24
+IP4.GATEWAY:                            10.7.0.1
+exit 0
+=== nmcli connection show --active bridge outside
+connection.id:                          outside
+connection.uuid:                        00000004-aaaa-4111-8111-111111111111
+connection.stable-id:                   --
+connection.type:                        dummy
+connection.interface-name:              du2
+connection.autoconnect:                 yes
+connection.autoconnect-priority:        0
+connection.autoconnect-retries:         -1 (default)
+connection.multi-connect:               0 (default)
+connection.auth-retries:                -1
+connection.timestamp:                   1700000000
+connection.permissions:                 --
+connection.zone:                        --
+connection.controller:                  --
+connection.master:                      --
+connection.slave-type:                  --
+connection.port-type:                   --
+connection.autoconnect-slaves:          -1 (default)
+connection.autoconnect-ports:           -1 (default)
+connection.down-on-poweroff:            -1 (default)
+connection.secondaries:                 --
+connection.gateway-ping-timeout:        0
+connection.ip-ping-timeout:             0
+connection.ip-ping-addresses:           --
+connection.ip-ping-addresses-require-all:-1 (default)
+connection.metered:                     unknown
+connection.lldp:                        default
+connection.mdns:                        -1 (default)
+connection.llmnr:                       -1 (default)
+connection.dns-over-tls:                -1 (default)
+connection.mptcp-flags:                 0x0 (default)
+connection.wait-device-timeout:         -1
+connection.wait-activation-delay:       -1
+ipv4.method:                            disabled
+ipv4.dns:                               --
+ipv4.dns-search:                        --
+ipv4.dns-options:                       --
+ipv4.dns-priority:                      0
+ipv4.addresses:                         --
+ipv4.gateway:                           --
+ipv4.routes:                            --
+ipv4.route-metric:                      -1
+ipv4.route-table:                       0 (unspec)
+ipv4.routing-rules:                     --
+ipv4.replace-local-rule:                -1 (default)
+ipv4.dhcp-send-release:                 -1 (default)
+ipv4.routed-dns:                        -1 (default)
+ipv4.ignore-auto-routes:                no
+ipv4.ignore-auto-dns:                   no
+ipv4.dhcp-client-id:                    --
+ipv4.dhcp-iaid:                         --
+ipv4.dhcp-dscp:                         --
+ipv4.dhcp-timeout:                      0 (default)
+ipv4.dhcp-send-hostname-deprecated:     yes
+ipv4.dhcp-send-hostname:                -1 (default)
+ipv4.dhcp-hostname:                     --
+ipv4.dhcp-fqdn:                         --
+ipv4.dhcp-hostname-flags:               0x0 (none)
+ipv4.never-default:                     no
+ipv4.may-fail:                          yes
+ipv4.required-timeout:                  -1 (default)
+ipv4.dad-timeout:                       -1 (default)
+ipv4.dhcp-vendor-class-identifier:      --
+ipv4.dhcp-ipv6-only-preferred:          -1 (default)
+ipv4.link-local:                        0 (default)
+ipv4.dhcp-reject-servers:               --
+ipv4.auto-route-ext-gw:                 -1 (default)
+ipv4.shared-dhcp-range:                 --
+ipv4.shared-dhcp-lease-time:            0 (default)
+ipv6.method:                            disabled
+ipv6.dns:                               --
+ipv6.dns-search:                        --
+ipv6.dns-options:                       --
+ipv6.dns-priority:                      0
+ipv6.addresses:                         --
+ipv6.gateway:                           --
+ipv6.routes:                            --
+ipv6.route-metric:                      -1
+ipv6.route-table:                       0 (unspec)
+ipv6.routing-rules:                     --
+ipv6.replace-local-rule:                -1 (default)
+ipv6.dhcp-send-release:                 -1 (default)
+ipv6.routed-dns:                        -1 (default)
+ipv6.ignore-auto-routes:                no
+ipv6.ignore-auto-dns:                   no
+ipv6.never-default:                     no
+ipv6.may-fail:                          yes
+ipv6.required-timeout:                  -1 (default)
+ipv6.ip6-privacy:                       -1 (default)
+ipv6.temp-valid-lifetime:               0 (default)
+ipv6.temp-preferred-lifetime:           0 (default)
+ipv6.addr-gen-mode:                     default
+ipv6.ra-timeout:                        0 (default)
+ipv6.mtu:                               auto
+ipv6.dhcp-pd-hint:                      --
+ipv6.dhcp-duid:                         --
+ipv6.dhcp-iaid:                         --
+ipv6.dhcp-timeout:                      0 (default)
+ipv6.dhcp-send-hostname-deprecated:     yes
+ipv6.dhcp-send-hostname:                -1 (default)
+ipv6.dhcp-hostname:                     --
+ipv6.dhcp-hostname-flags:               0x0 (none)
+ipv6.auto-route-ext-gw:                 -1 (default)
+ipv6.token:                             --
+proxy.method:                           none
+proxy.browser-only:                     no
+proxy.pac-url:                          --
+proxy.pac-script:                       --
+GENERAL.NAME:                           outside
+GENERAL.UUID:                           00000004-aaaa-4111-8111-111111111111
+GENERAL.DEVICES:                        du2
+GENERAL.IP-IFACE:                       du2
+GENERAL.STATE:                          activated
+GENERAL.DEFAULT:                        no
+GENERAL.DEFAULT6:                       no
+GENERAL.SPEC-OBJECT:                    --
+GENERAL.VPN:                            no
+GENERAL.DBUS-PATH:                      /org/freedesktop/NetworkManager/ActiveConnection/7
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/Settings/9
+GENERAL.ZONE:                           --
+GENERAL.MASTER-PATH:                    --
+exit 0
+=== nmcli device
+DEVICE  TYPE      STATE                                  CONNECTION $
+eth0    ethernet  connected                              office     $
+eth0.7  vlan      connected                              tagged     $
+wlan0   wifi      connected                              café       $
+du0     dummy     connected                              same       $
+du1     dummy     connected                              port       $
+du5     dummy     connected                              gone       $
+bond0   bond      connecting (getting IP configuration)  b:0 \ x    $
+du3     dummy     connecting (configuring)               starts     $
+du4     dummy     deactivating                           stops      $
+du2     dummy     connected (externally)                 outside    $
+gre0    gretap    connection failed                      --         $
+br0     bridge    disconnected                           --         $
+wlan1   wifi      disconnected                           --         $
+ve0     ethernet  unavailable                            --         $
+lo      loopback  unmanaged                              --         $
+exit 0
+=== nmcli -c yes device
+DEVICE  TYPE      STATE                                  CONNECTION $
+[32meth0[0m    [32methernet[0m  [32mconnected[0m                              [32moffice[0m     $
+[32meth0.7[0m  [32mvlan[0m      [32mconnected[0m                              [32mtagged[0m     $
+[32mwlan0[0m   [32mwifi[0m      [32mconnected[0m                              [32mcafé[0m       $
+[32mdu0[0m     [32mdummy[0m     [32mconnected[0m                              [32msame[0m       $
+[32mdu1[0m     [32mdummy[0m     [32mconnected[0m                              [32mport[0m       $
+[32mdu5[0m     [32mdummy[0m     [32mconnected[0m                              [32mgone[0m       $
+[33mbond0[0m   [33mbond[0m      [33mconnecting (getting IP configuration)[0m  [33mb:0 \ x[0m    $
+[33mdu3[0m     [33mdummy[0m     [33mconnecting (configuring)[0m               [33mstarts[0m     $
+du4     dummy     deactivating                           stops      $
+[32;2mdu2[0m     [32;2mdummy[0m     [32;2mconnected (externally)[0m                 [32;2moutside[0m    $
+gre0    gretap    connection failed                      --         $
+[31mbr0[0m     [31mbridge[0m    [31mdisconnected[0m                           [31m--[0m         $
+[31mwlan1[0m   [31mwifi[0m      [31mdisconnected[0m                           [31m--[0m         $
+[2mve0[0m     [2methernet[0m  [2munavailable[0m                            [2m--[0m         $
+[2mlo[0m      [2mloopback[0m  [2munmanaged[0m                              [2m--[0m         $
+exit 0
+=== nmcli -t -f all device
+eth0:ethernet:connected:full:limited:/org/freedesktop/NetworkManager/Devices/1:office:00000007-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/1
+eth0.7:vlan:connected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/6:tagged:00000006-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/6
+wlan0:wifi:connected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/2:café:00000001-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/3
+du0:dummy:connected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/3:same:00000003-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/2
+du1:dummy:connected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/5:port:00000002-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/5
+du5:dummy:connected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/10:gone:00000099-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/10
+bond0:bond:connecting (getting IP configuration):unknown:unknown:/org/freedesktop/NetworkManager/Devices/4:b\:0 \\ x:00000008-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/4
+du3:dummy:connecting (configuring):unknown:unknown:/org/freedesktop/NetworkManager/Devices/8:starts:00000010-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/8
+du4:dummy:deactivating:unknown:unknown:/org/freedesktop/NetworkManager/Devices/9:stops:00000011-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/9
+du2:dummy:connected (externally):unknown:unknown:/org/freedesktop/NetworkManager/Devices/7:outside:00000004-aaaa-4111-8111-111111111111:/org/freedesktop/NetworkManager/ActiveConnection/7
+gre0:gretap:connection failed:unknown:unknown:/org/freedesktop/NetworkManager/Devices/15:::
+br0:bridge:disconnected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/11:::
+wlan1:wifi:disconnected:unknown:unknown:/org/freedesktop/NetworkManager/Devices/14:::
+ve0:ethernet:unavailable:unknown:unknown:/org/freedesktop/NetworkManager/Devices/13:::
+lo:loopback:unmanaged:unknown:unknown:/org/freedesktop/NetworkManager/Devices/12:::
+exit 0
+=== nmcli -f DEVICE,IP4-CONNECTIVITY,ip6-connectivity device status
+DEVICE  IP4-CONNECTIVITY  IP6-CONNECTIVITY $
+eth0    full              limited          $
+eth0.7  unknown           unknown          $
+wlan0   unknown           unknown          $
+du0     unknown           unknown          $
+du1     unknown           unknown          $
+du5     unknown           unknown          $
+bond0   unknown           unknown          $
+du3     unknown           unknown          $
+du4     unknown           unknown          $
+du2     unknown           unknown          $
+gre0    unknown           unknown          $
+br0     unknown           unknown          $
+wlan1   unknown           unknown          $
+ve0     unknown           unknown          $
+lo      unknown           unknown          $
+exit 0
+=== nmcli -p device
+=====================
+  Status of devices
+=====================
+DEVICE  TYPE      STATE                                  CONNECTION $
+------------------------------------------------------------------------------------------
+eth0    ethernet  connected                              office     $
+eth0.7  vlan      connected                              tagged     $
+wlan0   wifi      connected                              café       $
+du0     dummy     connected                              same       $
+du1     dummy     connected                              port       $
+du5     dummy     connected                              gone       $
+bond0   bond      connecting (getting IP configuration)  b:0 \ x    $
+du3     dummy     connecting (configuring)               starts     $
+du4     dummy     deactivating                           stops      $
+du2     dummy     connected (externally)                 outside    $
+gre0    gretap    connection failed                      --         $
+br0     bridge    disconnected                           --         $
+wlan1   wifi      disconnected                           --         $
+ve0     ethernet  unavailable                            --         $
+lo      loopback  unmanaged                              --         $
+exit 0
+=== nmcli device status x
+exit 2
+=== nmcli device show
+GENERAL.DEVICE:                         eth0
+GENERAL.TYPE:                           ethernet
+GENERAL.HWADDR:                         02:00:00:00:00:01
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected)
+GENERAL.CONNECTION:                     office
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/1
+WIRED-PROPERTIES.CARRIER:               on
+IP4.ADDRESS[1]:                         192.0.2.10/24
+IP4.ADDRESS[2]:                         192.0.2.11/32
+IP4.GATEWAY:                            192.0.2.254
+IP4.ROUTE[1]:                           dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:                           dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:                           dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:                             192.0.2.1
+IP4.DNS[2]:                             192.0.2.2
+IP4.DOMAIN[1]:                          a.example
+IP4.SEARCHES[1]:                        b.example
+IP4.SEARCHES[2]:                        c.example
+IP4.WINS[1]:                            192.0.2.9
+IP6.ADDRESS[1]:                         2001:db8::10/64
+IP6.ADDRESS[2]:                         fe80::1/64
+IP6.GATEWAY:                            2001:db8::1
+IP6.ROUTE[1]:                           dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:                           dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:                             2001:db8::53
+
+GENERAL.DEVICE:                         eth0.7
+GENERAL.TYPE:                           vlan
+GENERAL.HWADDR:                         02:00:00:00:00:06
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected)
+GENERAL.CONNECTION:                     tagged
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/6
+IP4.ADDRESS[1]:                         10.7.0.2/24
+IP4.GATEWAY:                            10.7.0.1
+
+GENERAL.DEVICE:                         wlan0
+GENERAL.TYPE:                           wifi
+GENERAL.HWADDR:                         02:00:00:00:00:02
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected)
+GENERAL.CONNECTION:                     café
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/3
+IP4.ADDRESS[1]:                         10.7.0.2/24
+IP4.GATEWAY:                            10.7.0.1
+
+GENERAL.DEVICE:                         du0
+GENERAL.TYPE:                           dummy
+GENERAL.HWADDR:                         02:00:00:00:00:03
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected)
+GENERAL.CONNECTION:                     same
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/2
+
+GENERAL.DEVICE:                         du1
+GENERAL.TYPE:                           dummy
+GENERAL.HWADDR:                         02:00:00:00:00:05
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected)
+GENERAL.CONNECTION:                     port
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/5
+
+GENERAL.DEVICE:                         du5
+GENERAL.TYPE:                           dummy
+GENERAL.HWADDR:                         02:00:00:00:00:0A
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected)
+GENERAL.CONNECTION:                     gone
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/10
+
+GENERAL.DEVICE:                         bond0
+GENERAL.TYPE:                           bond
+GENERAL.HWADDR:                         02:00:00:00:00:04
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          70 (connecting (getting IP configuration))
+GENERAL.CONNECTION:                     b:0 \ x
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/4
+
+GENERAL.DEVICE:                         du3
+GENERAL.TYPE:                           dummy
+GENERAL.HWADDR:                         02:00:00:00:00:08
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          50 (connecting (configuring))
+GENERAL.CONNECTION:                     starts
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/8
+
+GENERAL.DEVICE:                         du4
+GENERAL.TYPE:                           dummy
+GENERAL.HWADDR:                         02:00:00:00:00:09
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          110 (deactivating)
+GENERAL.CONNECTION:                     stops
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/9
+
+GENERAL.DEVICE:                         du2
+GENERAL.TYPE:                           dummy
+GENERAL.HWADDR:                         02:00:00:00:00:07
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          100 (connected (externally))
+GENERAL.CONNECTION:                     outside
+GENERAL.CON-PATH:                       /org/freedesktop/NetworkManager/ActiveConnection/7
+
+GENERAL.DEVICE:                         gre0
+GENERAL.TYPE:                           gretap
+GENERAL.HWADDR:                         02:00:00:00:00:0F
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          120 (connection failed)
+GENERAL.CONNECTION:                     --
+GENERAL.CON-PATH:                       --
+
+GENERAL.DEVICE:                         br0
+GENERAL.TYPE:                           bridge
+GENERAL.HWADDR:                         02:00:00:00:00:0B
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          30 (disconnected)
+GENERAL.CONNECTION:                     --
+GENERAL.CON-PATH:                       --
+
+GENERAL.DEVICE:                         wlan1
+GENERAL.TYPE:                           wifi
+GENERAL.HWADDR:                         (unknown)
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          30 (disconnected)
+GENERAL.CONNECTION:                     --
+GENERAL.CON-PATH:                       --
+
+GENERAL.DEVICE:                         ve0
+GENERAL.TYPE:                           ethernet
+GENERAL.HWADDR:                         02:00:00:00:00:0D
+GENERAL.MTU:                            1500
+GENERAL.STATE:                          20 (unavailable)
+GENERAL.CONNECTION:                     --
+GENERAL.CON-PATH:                       --
+WIRED-PROPERTIES.CARRIER:               off
+
+GENERAL.DEVICE:                         lo
+GENERAL.TYPE:                           loopback
+GENERAL.HWADDR:                         00:00:00:00:00:00
+GENERAL.MTU:                            65536
+GENERAL.STATE:                          10 (unmanaged)
+GENERAL.CONNECTION:                     --
+GENERAL.CON-PATH:                       --
+exit 0
+=== nmcli -t device show eth0
+GENERAL.DEVICE:eth0
+GENERAL.TYPE:ethernet
+GENERAL.HWADDR:02:00:00:00:00:01
+GENERAL.MTU:1500
+GENERAL.STATE:100 (connected)
+GENERAL.CONNECTION:office
+GENERAL.CON-PATH:/org/freedesktop/NetworkManager/ActiveConnection/1
+WIRED-PROPERTIES.CARRIER:on
+IP4.ADDRESS[1]:192.0.2.10/24
+IP4.ADDRESS[2]:192.0.2.11/32
+IP4.GATEWAY:192.0.2.254
+IP4.ROUTE[1]:dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100
+IP4.ROUTE[2]:dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100
+IP4.ROUTE[3]:dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+IP4.DNS[1]:192.0.2.1
+IP4.DNS[2]:192.0.2.2
+IP4.DOMAIN[1]:a.example
+IP4.SEARCHES[1]:b.example
+IP4.SEARCHES[2]:c.example
+IP4.WINS[1]:192.0.2.9
+IP6.ADDRESS[1]:2001:db8::10/64
+IP6.ADDRESS[2]:fe80::1/64
+IP6.GATEWAY:2001:db8::1
+IP6.ROUTE[1]:dst = 2001:db8::/64, nh = ::, mt = 100
+IP6.ROUTE[2]:dst = ::/0, nh = 2001:db8::1, mt = 100
+IP6.DNS[1]:2001:db8::53
+exit 0
+=== nmcli -p device show wlan1
+===============================================================================
+                            Device details (wlan1)
+===============================================================================
+GENERAL.DEVICE:                         wlan1
+-------------------------------------------------------------------------------
+GENERAL.TYPE:                           wifi
+-------------------------------------------------------------------------------
+GENERAL.HWADDR:                         (unknown)
+-------------------------------------------------------------------------------
+GENERAL.MTU:                            1500
+-------------------------------------------------------------------------------
+GENERAL.STATE:                          30 (disconnected)
+-------------------------------------------------------------------------------
+GENERAL.CONNECTION:                     --
+-------------------------------------------------------------------------------
+GENERAL.CON-PATH:                       --
+-------------------------------------------------------------------------------
+exit 0
+=== nmcli -m tabular device show eth0
+DEVICE $
+eth0   $
+
+TYPE     $
+ethernet $
+
+HWADDR            $
+02:00:00:00:00:01 $
+
+MTU  $
+1500 $
+
+STATE           $
+100 (connected) $
+
+CONNECTION $
+office     $
+
+CON-PATH                                           $
+/org/freedesktop/NetworkManager/ActiveConnection/1 $
+
+NAME              CARRIER  S390-SUBCHANNELS $
+WIRED-PROPERTIES  on       --               $
+
+GROUP  ADDRESS                        GATEWAY      ROUTE                                                                                                                                                                      DNS                    DOMAIN     SEARCHES               WINS      $
+IP4    192.0.2.10/24 | 192.0.2.11/32  192.0.2.254  dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100 | dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100 | dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77  192.0.2.1 | 192.0.2.2  a.example  b.example | c.example  192.0.2.9 $
+
+GROUP  ADDRESS                       GATEWAY      ROUTE                                                                            DNS           DOMAIN  SEARCHES $
+IP6    2001:db8::10/64 | fe80::1/64  2001:db8::1  dst = 2001:db8::/64, nh = ::, mt = 100 | dst = ::/0, nh = 2001:db8::1, mt = 100  2001:db8::53  --      --       $
+exit 0
+=== nmcli -m tabular -f GENERAL.DEVICE,IP4,CONNECTIONS device show
+DEVICE $
+eth0   $
+
+GROUP  ADDRESS                        GATEWAY      ROUTE                                                                                                                                                                      DNS                    DOMAIN     SEARCHES               WINS      $
+IP4    192.0.2.10/24 | 192.0.2.11/32  192.0.2.254  dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100 | dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100 | dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77  192.0.2.1 | 192.0.2.2  a.example  b.example | c.example  192.0.2.9 $
+
+NAME         AVAILABLE-CONNECTION-PATHS                  AVAILABLE-CONNECTIONS                         $
+CONNECTIONS  /org/freedesktop/NetworkManager/Settings/1  00000007-aaaa-4111-8111-111111111111 | office $
+
+DEVICE $
+eth0.7 $
+
+GROUP  ADDRESS      GATEWAY   ROUTE  DNS  DOMAIN  SEARCHES  WINS $
+IP4    10.7.0.2/24  10.7.0.1  --     --   --      --        --   $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+wlan0  $
+
+GROUP  ADDRESS      GATEWAY   ROUTE  DNS  DOMAIN  SEARCHES  WINS $
+IP4    10.7.0.2/24  10.7.0.1  --     --   --      --        --   $
+
+NAME         AVAILABLE-CONNECTION-PATHS                  AVAILABLE-CONNECTIONS                       $
+CONNECTIONS  /org/freedesktop/NetworkManager/Settings/4  00000001-aaaa-4111-8111-111111111111 | café $
+
+DEVICE $
+du0    $
+
+NAME         AVAILABLE-CONNECTION-PATHS                                                             AVAILABLE-CONNECTIONS                                                                     $
+CONNECTIONS  /org/freedesktop/NetworkManager/Settings/2,/org/freedesktop/NetworkManager/Settings/3  00000003-aaaa-4111-8111-111111111111 | same | 00000009-aaaa-4111-8111-111111111111 | same $
+
+DEVICE $
+du1    $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+du5    $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+bond0  $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+du3    $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+du4    $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+du2    $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+gre0   $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+br0    $
+
+NAME         AVAILABLE-CONNECTION-PATHS                   AVAILABLE-CONNECTIONS                         $
+CONNECTIONS  /org/freedesktop/NetworkManager/Settings/12  00000012-aaaa-4111-8111-111111111111 | bridge $
+
+DEVICE $
+wlan1  $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+ve0    $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+
+DEVICE $
+lo     $
+
+NAME         AVAILABLE-CONNECTION-PATHS  AVAILABLE-CONNECTIONS $
+CONNECTIONS  --                          --                    $
+exit 0
+=== nmcli -f CAPABILITIES,INTERFACE-FLAGS,WIRED-PROPERTIES,WIFI-PROPERTIES,BOND,BRIDGE,VLAN,DHCP4,CONNECTIONS device show
+CAPABILITIES.CARRIER-DETECT:            yes
+CAPABILITIES.SPEED:                     1000 Mb/s
+CAPABILITIES.IS-SOFTWARE:               no
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+WIRED-PROPERTIES.CARRIER:               on
+DHCP4.OPTION[1]:                        domain_name_servers = 192.0.2.1 192.0.2.2
+DHCP4.OPTION[2]:                        expiry = 1700003600
+DHCP4.OPTION[3]:                        ip_address = 192.0.2.10
+DHCP4.OPTION[4]:                        routers = 192.0.2.254
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: /org/freedesktop/NetworkManager/Settings/1
+CONNECTIONS.AVAILABLE-CONNECTIONS[1]:   00000007-aaaa-4111-8111-111111111111 | office
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+VLAN.PARENT:                            eth0
+VLAN.ID:                                7
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     540 Mb/s
+CAPABILITIES.IS-SOFTWARE:               no
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+WIFI-PROPERTIES.WEP:                    yes
+WIFI-PROPERTIES.WPA:                    yes
+WIFI-PROPERTIES.WPA2:                   yes
+WIFI-PROPERTIES.TKIP:                   yes
+WIFI-PROPERTIES.CCMP:                   yes
+WIFI-PROPERTIES.AP:                     yes
+WIFI-PROPERTIES.ADHOC:                  no
+WIFI-PROPERTIES.2GHZ:                   yes
+WIFI-PROPERTIES.5GHZ:                   yes
+WIFI-PROPERTIES.6GHZ:                   no
+WIFI-PROPERTIES.MESH:                   no
+WIFI-PROPERTIES.IBSS-RSN:               no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: /org/freedesktop/NetworkManager/Settings/4
+CONNECTIONS.AVAILABLE-CONNECTIONS[1]:   00000001-aaaa-4111-8111-111111111111 | café
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: /org/freedesktop/NetworkManager/Settings/2,/org/freedesktop/NetworkManager/Settings/3
+CONNECTIONS.AVAILABLE-CONNECTIONS[1]:   00000003-aaaa-4111-8111-111111111111 | same
+CONNECTIONS.AVAILABLE-CONNECTIONS[2]:   00000009-aaaa-4111-8111-111111111111 | same
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+BOND.SLAVES:                            du1
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+BRIDGE.SLAVES:                          --
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: /org/freedesktop/NetworkManager/Settings/12
+CONNECTIONS.AVAILABLE-CONNECTIONS[1]:   00000012-aaaa-4111-8111-111111111111 | bridge
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+WIFI-PROPERTIES.WEP:                    no
+WIFI-PROPERTIES.WPA:                    no
+WIFI-PROPERTIES.WPA2:                   no
+WIFI-PROPERTIES.TKIP:                   no
+WIFI-PROPERTIES.CCMP:                   no
+WIFI-PROPERTIES.AP:                     no
+WIFI-PROPERTIES.ADHOC:                  no
+WIFI-PROPERTIES.2GHZ:                   unknown
+WIFI-PROPERTIES.5GHZ:                   unknown
+WIFI-PROPERTIES.6GHZ:                   unknown
+WIFI-PROPERTIES.MESH:                   no
+WIFI-PROPERTIES.IBSS-RSN:               no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+WIRED-PROPERTIES.CARRIER:               off
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+
+CAPABILITIES.CARRIER-DETECT:            no
+CAPABILITIES.SPEED:                     unknown
+CAPABILITIES.IS-SOFTWARE:               yes
+CAPABILITIES.SRIOV:                     no
+INTERFACE-FLAGS.UP:                     yes
+INTERFACE-FLAGS.LOWER-UP:               yes
+INTERFACE-FLAGS.CARRIER:                yes
+INTERFACE-FLAGS.PROMISC:                no
+CONNECTIONS.AVAILABLE-CONNECTION-PATHS: --
+exit 0
+=== nmcli -f AP device show wlan0
+AP[1].IN-USE:                            $
+AP[1].BSSID:                            02:00:00:00:01:01
+AP[1].SSID:                             n1
+AP[1].MODE:                             Infra
+AP[1].CHAN:                             1
+AP[1].RATE:                             54 Mbit/s
+AP[1].SIGNAL:                           100
+AP[1].BARS:                             ▂▄▆█
+AP[1].SECURITY:                         --
+AP[2].IN-USE:                            $
+AP[2].BSSID:                            02:00:00:00:01:02
+AP[2].SSID:                             n2
+AP[2].MODE:                             Infra
+AP[2].CHAN:                             1
+AP[2].RATE:                             54 Mbit/s
+AP[2].SIGNAL:                           81
+AP[2].BARS:                             ▂▄▆█
+AP[2].SECURITY:                         WPA2
+AP[3].IN-USE:                           *
+AP[3].BSSID:                            02:00:00:00:01:03
+AP[3].SSID:                             café
+AP[3].MODE:                             Infra
+AP[3].CHAN:                             36
+AP[3].RATE:                             540 Mbit/s
+AP[3].SIGNAL:                           80
+AP[3].BARS:                             ▂▄▆_
+AP[3].SECURITY:                         WPA1 WPA2
+AP[4].IN-USE:                            $
+AP[4].BSSID:                            02:00:00:00:01:04
+AP[4].SSID:                             --
+AP[4].MODE:                             Infra
+AP[4].CHAN:                             1
+AP[4].RATE:                             54 Mbit/s
+AP[4].SIGNAL:                           56
+AP[4].BARS:                             ▂▄▆_
+AP[4].SECURITY:                         WPA2 802.1X
+AP[5].IN-USE:                            $
+AP[5].BSSID:                            02:00:00:00:01:08
+AP[5].SSID:                             n8
+AP[5].MODE:                             Ad-Hoc
+AP[5].CHAN:                             1
+AP[5].RATE:                             130 Mbit/s
+AP[5].SIGNAL:                           55
+AP[5].BARS:                             ▂▄__
+AP[5].SECURITY:                         OWE-TM
+AP[6].IN-USE:                            $
+AP[6].BSSID:                            02:00:00:00:01:05
+AP[6].SSID:                             hidden
+AP[6].MODE:                             Infra
+AP[6].CHAN:                             1
+AP[6].RATE:                             54 Mbit/s
+AP[6].SIGNAL:                           55
+AP[6].BARS:                             ▂▄__
+AP[6].SECURITY:                         WPA3
+AP[7].IN-USE:                            $
+AP[7].BSSID:                            02:00:00:00:01:06
+AP[7].SSID:                             A[31m
+AP[7].MODE:                             Infra
+AP[7].CHAN:                             1
+AP[7].RATE:                             54 Mbit/s
+AP[7].SIGNAL:                           55
+AP[7].BARS:                             ▂▄__
+AP[7].SECURITY:                         WPA2 WPA3
+AP[8].IN-USE:                            $
+AP[8].BSSID:                            02:00:00:00:01:07
+AP[8].SSID:                             n7
+AP[8].MODE:                             Infra
+AP[8].CHAN:                             6
+AP[8].RATE:                             54 Mbit/s
+AP[8].SIGNAL:                           55
+AP[8].BARS:                             ▂▄__
+AP[8].SECURITY:                         OWE
+AP[9].IN-USE:                            $
+AP[9].BSSID:                            02:00:00:00:01:0E
+AP[9].SSID:                             éÿ
+AP[9].MODE:                             Infra
+AP[9].CHAN:                             1
+AP[9].RATE:                             54 Mbit/s
+AP[9].SIGNAL:                           44
+AP[9].BARS:                             ▂▄__
+AP[9].SECURITY:                         --
+AP[10].IN-USE:                           $
+AP[10].BSSID:                           02:00:00:00:01:09
+AP[10].SSID:                            n9
+AP[10].MODE:                            Infra
+AP[10].CHAN:                            14
+AP[10].RATE:                            54 Mbit/s
+AP[10].SIGNAL:                          31
+AP[10].BARS:                            ▂▄__
+AP[10].SECURITY:                        WPA-EAP-SUITE-B-192
+AP[11].IN-USE:                           $
+AP[11].BSSID:                           02:00:00:00:01:0C
+AP[11].SSID:                            中文
+AP[11].MODE:                            Infra
+AP[11].CHAN:                            13
+AP[11].RATE:                            11 Mbit/s
+AP[11].SIGNAL:                          6
+AP[11].BARS:                            ▂___
+AP[11].SECURITY:                        --
+AP[12].IN-USE:                           $
+AP[12].BSSID:                           02:00:00:00:01:0D
+AP[12].SSID:                            b:c\d
+AP[12].MODE:                            Infra
+AP[12].CHAN:                            0
+AP[12].RATE:                            0 Mbit/s
+AP[12].SIGNAL:                          0
+AP[12].BARS:                            ____
+AP[12].SECURITY:                        --
+AP[13].IN-USE:                           $
+AP[13].BSSID:                           02:00:00:00:01:0A
+AP[13].SSID:                            n10
+AP[13].MODE:                            Infra
+AP[13].CHAN:                            0
+AP[13].RATE:                            54 Mbit/s
+AP[13].SIGNAL:                          30
+AP[13].BARS:                            ▂___
+AP[13].SECURITY:                        WEP
+AP[14].IN-USE:                           $
+AP[14].BSSID:                           02:00:00:00:01:0B
+AP[14].SSID:                            n11
+AP[14].MODE:                            Infra
+AP[14].CHAN:                            184
+AP[14].RATE:                            1 Mbit/s
+AP[14].SIGNAL:                          5
+AP[14].BARS:                            ____
+AP[14].SECURITY:                        WEP
+exit 0
+=== nmcli -m tabular -f AP device show
+
+
+NAME    IN-USE  BSSID              SSID    MODE    CHAN  RATE        SIGNAL  BARS  SECURITY            $
+AP[1]           02:00:00:00:01:01  n1      Infra   1     54 Mbit/s   100     ▂▄▆█  --                  $
+AP[2]           02:00:00:00:01:02  n2      Infra   1     54 Mbit/s   81      ▂▄▆█  WPA2                $
+AP[3]   *       02:00:00:00:01:03  café    Infra   36    540 Mbit/s  80      ▂▄▆_  WPA1 WPA2           $
+AP[4]           02:00:00:00:01:04  --      Infra   1     54 Mbit/s   56      ▂▄▆_  WPA2 802.1X         $
+AP[5]           02:00:00:00:01:08  n8      Ad-Hoc  1     130 Mbit/s  55      ▂▄__  OWE-TM              $
+AP[6]           02:00:00:00:01:05  hidden  Infra   1     54 Mbit/s   55      ▂▄__  WPA3                $
+AP[7]           02:00:00:00:01:06  A[31m       Infra   1     54 Mbit/s   55      ▂▄__  WPA2 WPA3           $
+AP[8]           02:00:00:00:01:07  n7      Infra   6     54 Mbit/s   55      ▂▄__  OWE                 $
+AP[9]           02:00:00:00:01:0E  éÿ      Infra   1     54 Mbit/s   44      ▂▄__  --                  $
+AP[10]          02:00:00:00:01:09  n9      Infra   14    54 Mbit/s   31      ▂▄__  WPA-EAP-SUITE-B-192 $
+AP[11]          02:00:00:00:01:0C  中文    Infra   13    11 Mbit/s   6       ▂___  --                  $
+AP[12]          02:00:00:00:01:0D  b:c\d   Infra   0     0 Mbit/s    0       ____  --                  $
+AP[13]          02:00:00:00:01:0A  n10     Infra   0     54 Mbit/s   30      ▂___  WEP                 $
+AP[14]          02:00:00:00:01:0B  n11     Infra   184   1 Mbit/s    5       ____  WEP                 $
+
+
+
+
+
+
+
+
+
+
+NAME  IN-USE  BSSID  SSID  MODE  CHAN  RATE  SIGNAL  BARS  SECURITY $
+
+
+exit 0
+=== nmcli -g IP4.ADDRESS,IP4.ROUTE device show eth0
+192.0.2.10/24 | 192.0.2.11/32
+dst = 192.0.2.0/24, nh = 0.0.0.0, mt = 100 | dst = 0.0.0.0/0, nh = 192.0.2.254, mt = 100 | dst = 10.9.0.0/16, nh = 192.0.2.254, mt = 50, mtu=1300,src=192.0.2.10,table=77
+exit 0
+=== nmcli -t -f GENERAL.DEVICE,GENERAL.TYPE,GENERAL.DRIVER,GENERAL.HWADDR,GENERAL.STATE device show
+GENERAL.DEVICE:eth0
+GENERAL.TYPE:ethernet
+GENERAL.DRIVER:e1000
+GENERAL.HWADDR:02:00:00:00:00:01
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:eth0.7
+GENERAL.TYPE:vlan
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:06
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:wlan0
+GENERAL.TYPE:wifi
+GENERAL.DRIVER:mt76
+GENERAL.HWADDR:02:00:00:00:00:02
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:du0
+GENERAL.TYPE:dummy
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:03
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:du1
+GENERAL.TYPE:dummy
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:05
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:du5
+GENERAL.TYPE:dummy
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:0A
+GENERAL.STATE:100 (connected)
+
+GENERAL.DEVICE:bond0
+GENERAL.TYPE:bond
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:04
+GENERAL.STATE:70 (connecting (getting IP configuration))
+
+GENERAL.DEVICE:du3
+GENERAL.TYPE:dummy
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:08
+GENERAL.STATE:50 (connecting (configuring))
+
+GENERAL.DEVICE:du4
+GENERAL.TYPE:dummy
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:09
+GENERAL.STATE:110 (deactivating)
+
+GENERAL.DEVICE:du2
+GENERAL.TYPE:dummy
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:07
+GENERAL.STATE:100 (connected (externally))
+
+GENERAL.DEVICE:gre0
+GENERAL.TYPE:gretap
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:0F
+GENERAL.STATE:120 (connection failed)
+
+GENERAL.DEVICE:br0
+GENERAL.TYPE:bridge
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:0B
+GENERAL.STATE:30 (disconnected)
+
+GENERAL.DEVICE:wlan1
+GENERAL.TYPE:wifi
+GENERAL.DRIVER:
+GENERAL.HWADDR:
+GENERAL.STATE:30 (disconnected)
+
+GENERAL.DEVICE:ve0
+GENERAL.TYPE:ethernet
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:02:00:00:00:00:0D
+GENERAL.STATE:20 (unavailable)
+
+GENERAL.DEVICE:lo
+GENERAL.TYPE:loopback
+GENERAL.DRIVER:dummy
+GENERAL.HWADDR:00:00:00:00:00:00
+GENERAL.STATE:10 (unmanaged)
+exit 0
+=== nmcli -f IP4.ADDRESS[1] device show eth0
+exit 2
+=== nmcli device show later
+exit 10
+=== nmcli device show nope
+exit 10
+=== nmcli device show eth0 x
+exit 2
+=== nmcli device lldp
+NEIGHBOR[0].DEVICE:                     eth0
+NEIGHBOR[0].CHASSIS-ID:                 00:11
+NEIGHBOR[0].PORT-ID:                    p9
+NEIGHBOR[0].PORT-DESCRIPTION:           nine
+NEIGHBOR[0].SYSTEM-NAME:                sw
+NEIGHBOR[0].SYSTEM-DESCRIPTION:         a switch
+NEIGHBOR[0].SYSTEM-CAPABILITIES:        20 (mac-bridge,router)
+NEIGHBOR[1].DEVICE:                     eth0
+NEIGHBOR[1].CHASSIS-ID:                 --
+NEIGHBOR[1].PORT-ID:                    p2
+NEIGHBOR[1].PORT-DESCRIPTION:           --
+NEIGHBOR[1].SYSTEM-NAME:                --
+NEIGHBOR[1].SYSTEM-DESCRIPTION:         --
+NEIGHBOR[1].SYSTEM-CAPABILITIES:        0 (none)
+exit 0
+=== nmcli -t -f all device lldp list ifname eth0
+NEIGHBOR[0].DEVICE:eth0
+NEIGHBOR[0].CHASSIS-ID:00:11
+NEIGHBOR[0].PORT-ID:p9
+NEIGHBOR[0].PORT-DESCRIPTION:nine
+NEIGHBOR[0].SYSTEM-NAME:sw
+NEIGHBOR[0].SYSTEM-DESCRIPTION:a switch
+NEIGHBOR[0].SYSTEM-CAPABILITIES:20 (mac-bridge,router)
+NEIGHBOR[0].IEEE-802-1-PVID:
+NEIGHBOR[0].IEEE-802-1-PPVID:
+NEIGHBOR[0].IEEE-802-1-PPVID-FLAGS:
+NEIGHBOR[0].IEEE-802-1-VID:
+NEIGHBOR[0].IEEE-802-1-VLAN-NAME:
+NEIGHBOR[0].DESTINATION:nearest-bridge
+NEIGHBOR[0].CHASSIS-ID-TYPE:4
+NEIGHBOR[0].PORT-ID-TYPE:5
+NEIGHBOR[1].DEVICE:eth0
+NEIGHBOR[1].CHASSIS-ID:
+NEIGHBOR[1].PORT-ID:p2
+NEIGHBOR[1].PORT-DESCRIPTION:
+NEIGHBOR[1].SYSTEM-NAME:
+NEIGHBOR[1].SYSTEM-DESCRIPTION:
+NEIGHBOR[1].SYSTEM-CAPABILITIES:0 (none)
+NEIGHBOR[1].IEEE-802-1-PVID:
+NEIGHBOR[1].IEEE-802-1-PPVID:
+NEIGHBOR[1].IEEE-802-1-PPVID-FLAGS:
+NEIGHBOR[1].IEEE-802-1-VID:
+NEIGHBOR[1].IEEE-802-1-VLAN-NAME:
+NEIGHBOR[1].DESTINATION:
+NEIGHBOR[1].CHASSIS-ID-TYPE:
+NEIGHBOR[1].PORT-ID-TYPE:
+exit 0
+=== nmcli -m tabular device lldp
+DEVICE  CHASSIS-ID  PORT-ID  PORT-DESCRIPTION  SYSTEM-NAME  SYSTEM-DESCRIPTION  SYSTEM-CAPABILITIES    $
+eth0    00:11       p9       nine              sw           a switch            20 (mac-bridge,router) $
+eth0    --          p2       --                --           --                  0 (none)               $
+exit 0
+=== nmcli device wifi list --rescan no
+IN-USE  BSSID              SSID    MODE    CHAN  RATE        SIGNAL  BARS  SECURITY            $
+        02:00:00:00:01:01  n1      Infra   1     54 Mbit/s   100     ▂▄▆█  --                  $
+        02:00:00:00:01:02  n2      Infra   1     54 Mbit/s   81      ▂▄▆█  WPA2                $
+*       02:00:00:00:01:03  café    Infra   36    540 Mbit/s  80      ▂▄▆_  WPA1 WPA2           $
+        02:00:00:00:01:04  --      Infra   1     54 Mbit/s   56      ▂▄▆_  WPA2 802.1X         $
+        02:00:00:00:01:08  n8      Ad-Hoc  1     130 Mbit/s  55      ▂▄__  OWE-TM              $
+        02:00:00:00:01:05  hidden  Infra   1     54 Mbit/s   55      ▂▄__  WPA3                $
+        02:00:00:00:01:06  A[31m       Infra   1     54 Mbit/s   55      ▂▄__  WPA2 WPA3           $
+        02:00:00:00:01:07  n7      Infra   6     54 Mbit/s   55      ▂▄__  OWE                 $
+        02:00:00:00:01:0E  éÿ      Infra   1     54 Mbit/s   44      ▂▄__  --                  $
+        02:00:00:00:01:09  n9      Infra   14    54 Mbit/s   31      ▂▄__  WPA-EAP-SUITE-B-192 $
+        02:00:00:00:01:0C  中文    Infra   13    11 Mbit/s   6       ▂___  --                  $
+        02:00:00:00:01:0D  b:c\d   Infra   0     0 Mbit/s    0       ____  --                  $
+        02:00:00:00:01:0A  n10     Infra   0     54 Mbit/s   30      ▂___  WEP                 $
+        02:00:00:00:01:0B  n11     Infra   184   1 Mbit/s    5       ____  WEP                 $
+
+IN-USE  BSSID  SSID  MODE  CHAN  RATE  SIGNAL  BARS  SECURITY $
+exit 0
+=== nmcli -c yes device wifi list --rescan no
+IN-USE  BSSID              SSID    MODE    CHAN  RATE        SIGNAL  BARS  SECURITY            $
+[32m [0m       [32m02:00:00:00:01:01[0m  [32mn1[0m      [32mInfra[0m   [32m1[0m     [32m54 Mbit/s[0m   [32m100[0m     [32m▂▄▆█[0m  [32m--[0m                  $
+[32m [0m       [32m02:00:00:00:01:02[0m  [32mn2[0m      [32mInfra[0m   [32m1[0m     [32m54 Mbit/s[0m   [32m81[0m      [32m▂▄▆█[0m  [32mWPA2[0m                $
+[33m*[0m       [33m02:00:00:00:01:03[0m  [33mcafé[0m    [33mInfra[0m   [33m36[0m    [33m540 Mbit/s[0m  [33m80[0m      [33m▂▄▆_[0m  [33mWPA1 WPA2[0m           $
+[33m [0m       [33m02:00:00:00:01:04[0m  [33m--[0m      [33mInfra[0m   [33m1[0m     [33m54 Mbit/s[0m   [33m56[0m      [33m▂▄▆_[0m  [33mWPA2 802.1X[0m         $
+[35m [0m       [35m02:00:00:00:01:08[0m  [35mn8[0m      [35mAd-Hoc[0m  [35m1[0m     [35m130 Mbit/s[0m  [35m55[0m      [35m▂▄__[0m  [35mOWE-TM[0m              $
+[35m [0m       [35m02:00:00:00:01:05[0m  [35mhidden[0m  [35mInfra[0m   [35m1[0m     [35m54 Mbit/s[0m   [35m55[0m      [35m▂▄__[0m  [35mWPA3[0m                $
+[35m [0m       [35m02:00:00:00:01:06[0m  [35mA[31m[0m       [35mInfra[0m   [35m1[0m     [35m54 Mbit/s[0m   [35m55[0m      [35m▂▄__[0m  [35mWPA2 WPA3[0m           $
+[35m [0m       [35m02:00:00:00:01:07[0m  [35mn7[0m      [35mInfra[0m   [35m6[0m     [35m54 Mbit/s[0m   [35m55[0m      [35m▂▄__[0m  [35mOWE[0m                 $
+[35m [0m       [35m02:00:00:00:01:0E[0m  [35méÿ[0m      [35mInfra[0m   [35m1[0m     [35m54 Mbit/s[0m   [35m44[0m      [35m▂▄__[0m  [35m--[0m                  $
+[35m [0m       [35m02:00:00:00:01:09[0m  [35mn9[0m      [35mInfra[0m   [35m14[0m    [35m54 Mbit/s[0m   [35m31[0m      [35m▂▄__[0m  [35mWPA-EAP-SUITE-B-192[0m $
+[36m [0m       [36m02:00:00:00:01:0C[0m  [36m中文[0m    [36mInfra[0m   [36m13[0m    [36m11 Mbit/s[0m   [36m6[0m       [36m▂___[0m  [36m--[0m                  $
+[2m [0m       [2m02:00:00:00:01:0D[0m  [2mb:c\d[0m   [2mInfra[0m   [2m0[0m     [2m0 Mbit/s[0m    [2m0[0m       [2m____[0m  [2m--[0m                  $
+[2m [0m       [2m02:00:00:00:01:0A[0m  [2mn10[0m     [2mInfra[0m   [2m0[0m     [2m54 Mbit/s[0m   [2m30[0m      [2m▂___[0m  [2mWEP[0m                 $
+[2m [0m       [2m02:00:00:00:01:0B[0m  [2mn11[0m     [2mInfra[0m   [2m184[0m   [2m1 Mbit/s[0m    [2m5[0m       [2m____[0m  [2mWEP[0m                 $
+
+IN-USE  BSSID  SSID  MODE  CHAN  RATE  SIGNAL  BARS  SECURITY $
+exit 0
+=== nmcli -t -f all device wifi list --rescan no
+AP[1]:n1:6E31:02\:00\:00\:00\:01\:01:Infra:1:2412 MHz:54 Mbit/s:40 MHz:100:▂▄▆█::(none):(none):wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/1
+AP[2]:n2:6E32:02\:00\:00\:00\:01\:02:Infra:1:2412 MHz:54 Mbit/s:60 MHz:81:▂▄▆█:WPA2:(none):pair_ccmp group_ccmp psk:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/2
+AP[3]:café:636166C3A9:02\:00\:00\:00\:01\:03:Infra:36:5180 MHz:540 Mbit/s:20 MHz:80:▂▄▆_:WPA1 WPA2:pair_tkip group_tkip psk:pair_ccmp group_ccmp psk:wlan0:yes:*:/org/freedesktop/NetworkManager/AccessPoint/3
+AP[4]:::02\:00\:00\:00\:01\:04:Infra:1:2412 MHz:54 Mbit/s:40 MHz:56:▂▄▆_:WPA2 802.1X:(none):pair_ccmp group_ccmp 802.1X:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/4
+AP[5]:n8:6E38:02\:00\:00\:00\:01\:08:Ad-Hoc:1:2412 MHz:130 Mbit/s:60 MHz:55:▂▄__:OWE-TM:(none):owe:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/8
+AP[6]:hidden:68696464656E:02\:00\:00\:00\:01\:05:Infra:1:2412 MHz:54 Mbit/s:60 MHz:55:▂▄__:WPA3:(none):pair_ccmp sae:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/5
+AP[7]:A[31m:411B5B33316D:02\:00\:00\:00\:01\:06:Infra:1:2412 MHz:54 Mbit/s:20 MHz:55:▂▄__:WPA2 WPA3:(none):pair_ccmp group_ccmp psk sae:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/6
+AP[8]:n7:6E37:02\:00\:00\:00\:01\:07:Infra:6:2437 MHz:54 Mbit/s:40 MHz:55:▂▄__:OWE:(none):owe:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/7
+AP[9]:éÿ:E9FF:02\:00\:00\:00\:01\:0E:Infra:1:2412 MHz:54 Mbit/s:60 MHz:44:▂▄__::(none):(none):wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/14
+AP[10]:n9:6E39:02\:00\:00\:00\:01\:09:Infra:14:2484 MHz:54 Mbit/s:20 MHz:31:▂▄__:WPA-EAP-SUITE-B-192:(none):wpa-eap-suite-b-192:wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/9
+AP[11]:中文:E4B8ADE69687:02\:00\:00\:00\:01\:0C:Infra:13:2472 MHz:11 Mbit/s:20 MHz:6:▂___::(none):(none):wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/12
+AP[12]:b\:c\\d:623A635C64:02\:00\:00\:00\:01\:0D:Infra:0:58320 MHz:0 Mbit/s:40 MHz:0:____::(none):(none):wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/13
+AP[13]:n10:6E3130:02\:00\:00\:00\:01\:0A:Infra:0:5955 MHz:54 Mbit/s:40 MHz:30:▂___:WEP:(none):(none):wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/10
+AP[14]:n11:6E3131:02\:00\:00\:00\:01\:0B:Infra:184:4920 MHz:1 Mbit/s:60 MHz:5:____:WEP:(none):(none):wlan0:no: :/org/freedesktop/NetworkManager/AccessPoint/11
+
+exit 0
+=== nmcli -e no -g SSID,SSID-HEX,BSSID device wifi list --rescan no ifname wlan0
+n1:6E31:02:00:00:00:01:01
+n2:6E32:02:00:00:00:01:02
+café:636166C3A9:02:00:00:00:01:03
+::02:00:00:00:01:04
+n8:6E38:02:00:00:00:01:08
+hidden:68696464656E:02:00:00:00:01:05
+A[31m:411B5B33316D:02:00:00:00:01:06
+n7:6E37:02:00:00:00:01:07
+éÿ:E9FF:02:00:00:00:01:0E
+n9:6E39:02:00:00:00:01:09
+中文:E4B8ADE69687:02:00:00:00:01:0C
+b:c\d:623A635C64:02:00:00:00:01:0D
+n10:6E3130:02:00:00:00:01:0A
+n11:6E3131:02:00:00:00:01:0B
+exit 0
+=== nmcli -p device wifi list --rescan no
+===========================
+  Wi-Fi scan list (wlan0)
+===========================
+IN-USE  BSSID              SSID    MODE    CHAN  RATE        SIGNAL  BARS  SECURITY            $
+---------------------------------------------------------------------------------------------------------------------------
+        02:00:00:00:01:01  n1      Infra   1     54 Mbit/s   100     ▂▄▆█  --                  $
+        02:00:00:00:01:02  n2      Infra   1     54 Mbit/s   81      ▂▄▆█  WPA2                $
+*       02:00:00:00:01:03  café    Infra   36    540 Mbit/s  80      ▂▄▆_  WPA1 WPA2           $
+        02:00:00:00:01:04  --      Infra   1     54 Mbit/s   56      ▂▄▆_  WPA2 802.1X         $
+        02:00:00:00:01:08  n8      Ad-Hoc  1     130 Mbit/s  55      ▂▄__  OWE-TM              $
+        02:00:00:00:01:05  hidden  Infra   1     54 Mbit/s   55      ▂▄__  WPA3                $
+        02:00:00:00:01:06  A[31m       Infra   1     54 Mbit/s   55      ▂▄__  WPA2 WPA3           $
+        02:00:00:00:01:07  n7      Infra   6     54 Mbit/s   55      ▂▄__  OWE                 $
+        02:00:00:00:01:0E  éÿ      Infra   1     54 Mbit/s   44      ▂▄__  --                  $
+        02:00:00:00:01:09  n9      Infra   14    54 Mbit/s   31      ▂▄__  WPA-EAP-SUITE-B-192 $
+        02:00:00:00:01:0C  中文    Infra   13    11 Mbit/s   6       ▂___  --                  $
+        02:00:00:00:01:0D  b:c\d   Infra   0     0 Mbit/s    0       ____  --                  $
+        02:00:00:00:01:0A  n10     Infra   0     54 Mbit/s   30      ▂___  WEP                 $
+        02:00:00:00:01:0B  n11     Infra   184   1 Mbit/s    5       ____  WEP                 $
+
+===========================
+  Wi-Fi scan list (wlan1)
+===========================
+IN-USE  BSSID  SSID  MODE  CHAN  RATE  SIGNAL  BARS  SECURITY $
+------------------------------------------------------------------------------------------
+exit 0
+=== nmcli -m multiline -f SSID,SECURITY,BARS,IN-USE device wifi list ifname wlan0 --rescan no
+SSID:                                   n1
+SECURITY:                               --
+BARS:                                   ▂▄▆█
+IN-USE:                                  $
+SSID:                                   n2
+SECURITY:                               WPA2
+BARS:                                   ▂▄▆█
+IN-USE:                                  $
+SSID:                                   café
+SECURITY:                               WPA1 WPA2
+BARS:                                   ▂▄▆_
+IN-USE:                                 *
+SSID:                                   --
+SECURITY:                               WPA2 802.1X
+BARS:                                   ▂▄▆_
+IN-USE:                                  $
+SSID:                                   n8
+SECURITY:                               OWE-TM
+BARS:                                   ▂▄__
+IN-USE:                                  $
+SSID:                                   hidden
+SECURITY:                               WPA3
+BARS:                                   ▂▄__
+IN-USE:                                  $
+SSID:                                   A[31m
+SECURITY:                               WPA2 WPA3
+BARS:                                   ▂▄__
+IN-USE:                                  $
+SSID:                                   n7
+SECURITY:                               OWE
+BARS:                                   ▂▄__
+IN-USE:                                  $
+SSID:                                   éÿ
+SECURITY:                               --
+BARS:                                   ▂▄__
+IN-USE:                                  $
+SSID:                                   n9
+SECURITY:                               WPA-EAP-SUITE-B-192
+BARS:                                   ▂▄__
+IN-USE:                                  $
+SSID:                                   中文
+SECURITY:                               --
+BARS:                                   ▂___
+IN-USE:                                  $
+SSID:                                   b:c\d
+SECURITY:                               --
+BARS:                                   ____
+IN-USE:                                  $
+SSID:                                   n10
+SECURITY:                               WEP
+BARS:                                   ▂___
+IN-USE:                                  $
+SSID:                                   n11
+SECURITY:                               WEP
+BARS:                                   ____
+IN-USE:                                  $
+exit 0
+=== nmcli device wifi list bssid 02:00:00:00:01:03 --rescan no
+IN-USE  BSSID              SSID  MODE   CHAN  RATE        SIGNAL  BARS  SECURITY  $
+        02:00:00:00:01:03  café  Infra  36    540 Mbit/s  80      ▂▄▆_  WPA1 WPA2 $
+
+exit 0
+=== nmcli device wifi list bssid 02:00:00:00:01:99 --rescan no
+exit 10
+=== nmcli device wifi list ifname eth0
+exit 10
+=== nmcli device wifi list --rescan maybe
+exit 2
+=== nmcli device wifi show-password
+SSID: café
+Security: WPA
+Password: correct horse
+
+exit 0
+=== nmcli device wifi show-password ifname wlan1
+exit 1
+=== nmcli nope
+exit 2
+=== nmcli device nope
+exit 2
+=== nmcli connection nope
+exit 2
+=== nmcli general nope
+exit 2
+=== nmcli -w x general
+exit 2
+=== nmcli -t -p general
+exit 2
