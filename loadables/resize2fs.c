@@ -22,6 +22,7 @@
 #include "ext-change.h"
 #include "ext-fs.h"
 #include "ext-mounted.h"
+#include "ext-undo.h"
 #include "ext-walk.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
@@ -37,6 +38,7 @@ static int rs_fd = -1;
 static int rs_regular;                  /* an image file */
 static uint64_t rs_length;              /* its size at the start */
 static int rs_longer;                   /* it was made longer */
+static const char *rs_undo;
 static int rs_late;                     /* the filesystem is being written to */
 
 static struct { int force, least, show, progress, wide, narrow; unsigned debug; } rs;
@@ -990,6 +992,14 @@ rs_read_old (void *to, size_t n, uint64_t at)
     return xf_pread_now (rs_fd, to, n, at);
 }
 
+/* With -z even a free block must keep its original bytes until the
+   transaction is on disk. */
+static int
+rs_hold (uint64_t block)
+{
+    return rs_undo || rs_was_used (block);
+}
+
 /* Copy N blocks. What was in use is written over only at the end. */
 static void
 rs_copy (uint64_t from, uint64_t to, uint64_t n)
@@ -1002,9 +1012,9 @@ rs_copy (uint64_t from, uint64_t to, uint64_t n)
         buffer = xf_alloc ((size_t) SOME * bs);
     for (uint64_t done = 0, some; done < n; done += some)
     {
-        int wait = rs_was_used (to + done), r;
+        int wait = rs_hold (to + done), r;
 
-        for (some = 1; some < SOME && done + some < n && rs_was_used (to + done + some) == wait; some++)
+        for (some = 1; some < SOME && done + some < n && rs_hold (to + done + some) == wait; some++)
             ;
         r = rs_read_old (buffer, (size_t) some * bs, (from + done) * bs);
         if (r == 0)
@@ -1020,7 +1030,7 @@ rs_clear (uint64_t at, uint64_t n)
     unsigned char *none = xf_alloc (rs_y.bs);
 
     for (uint64_t i = 0; i < n; i++)
-        rs_check ((rs_was_used (at + i) ? xf_pwrite : xf_pwrite_now) (rs_fd, none, rs_y.bs, (at + i) * rs_y.bs));
+        rs_check ((rs_hold (at + i) ? xf_pwrite : xf_pwrite_now) (rs_fd, none, rs_y.bs, (at + i) * rs_y.bs));
     free (none);
 }
 
@@ -1583,6 +1593,27 @@ rs_sync (void)
     return fsync (rs_fd) < 0 && errno != EINVAL ? errno : 0;
 }
 
+/* The primary superblock in the undo header must describe the completed
+   resize, before rs_write_out temporarily marks it dirty. */
+static void
+rs_save (uint64_t keep, uint64_t end)
+{
+    int r = undo_save_range (rs_fd, rs_undo, 0, keep, end);
+    if (r)
+        rs_die ("%s while writing undo file %s", strerror (r), rs_undo);
+}
+
+static void
+rs_unchanged (void)
+{
+    if (rs_undo)
+    {
+        xh_begin (rs_x.bs);
+        rs_save (UINT64_MAX, 0);
+    }
+    rs_exit (0);
+}
+
 /* Write all that waits. While that lasts the superblock says that the
    filesystem has to be checked. */
 static int
@@ -1725,6 +1756,14 @@ rs_resize (uint64_t length)
         for (uint32_t i = 0; i < y->table_blocks; i++)
             xw_bits_set (&rs_tables, xf_gd_block (y, g, GD_TABLE) + i);
     rs_signals (SIG_IGN);
+    if (rs_undo)
+    {
+        if (rs_regular && !rs.wide && !rs.narrow && length * x->bs < rs_length)
+            rs_save (length, rs_length / x->bs);
+        else
+            rs_save (UINT64_MAX, 0);
+        rs_check (xh_reserve (rs_fd));
+    }
     r = rs_write_out ();
     if (r)
         rs_give_up (rs_why (r));
@@ -1863,7 +1902,7 @@ rs_main (int argc, char **argv)
         case 'b': rs.wide = 1; break;
         case 's': rs.narrow = 1; break;
         case 'S': break;                /* tables are not spread over the disks of an array */
-        case 'z': rs_die ("undo files are not made here");
+        case 'z': rs_undo = g.optarg; break;
         default: rs_usage ();
         }
     if (g.noperands < 1 || g.noperands > 2)
@@ -1877,6 +1916,12 @@ rs_main (int argc, char **argv)
     text = g.noperands > 1 ? g.operands[1] : NULL;
     use = xm_use (rs_device, where, sizeof where);
     rs_open (!rs.show && !(use & XM_MOUNTED));
+    if (rs_undo)
+    {
+        if ((use & (XM_MOUNTED | XM_BUSY | XM_SWAP)) || (x->incompat & FI_MMP))
+            rs_die ("an undo file requires an unmounted filesystem without MMP");
+        rs_undo = undo_name (rs_undo, rs_program, rs_device);
+    }
     if (!(use & XM_MOUNTED))
     {
         uint32_t state = xf_g16 (x->sb + SB_STATE);
@@ -1889,7 +1934,7 @@ rs_main (int argc, char **argv)
     if (rs.show)
     {
         printf ("Estimated minimum size of the filesystem: %llu\n", (unsigned long long) least);
-        rs_exit (0);
+        rs_unchanged ();
     }
     explicit = text && !rs.least && !rs.wide && !rs.narrow;
     room = rs_room () / x->bs;
@@ -1904,7 +1949,7 @@ rs_main (int argc, char **argv)
         blocks = x->blocks;
     else
         blocks = room - (x->bs < 4096 ? room % (4096 / x->bs) : 0);
-    if (!(x->incompat & FI_64BIT) && blocks > UINT32_MAX)
+    if (blocks > INT64_MAX / x->bs || (!(x->incompat & FI_64BIT) && blocks > UINT32_MAX))
         rs_die ("New size too large to be expressed in 32 bits\n");
     if (blocks <= x->first)
         rs_die ("New size smaller than minimum (%llu)\n", (unsigned long long) least);
@@ -1942,14 +1987,17 @@ rs_main (int argc, char **argv)
         if (rs.wide ? x->desc_size >= 64 : x->desc_size < 64)
         {
             fprintf (stderr, "The filesystem is already %d-bit.\n", rs.wide ? 64 : 32);
-            rs_exit (0);
+            rs_unchanged ();
         }
     }
     else if (length == x->blocks || blocks == x->blocks)
     {
         fprintf (stderr, "The filesystem is already %llu (%uk) blocks long.  Nothing to do!\n\n", (unsigned long long) x->blocks, x->bs / 1024);
-        rs_exit (0);
+        rs_unchanged ();
     }
+    if (rs_undo && rs_regular && !rs.wide && !rs.narrow && length * x->bs < rs_length
+        && rs_length != x->blocks * x->bs)
+        rs_die ("cannot save an image with trailing data before truncation");
     if (blocks < x->blocks && x->compat & 0x800)
     {
         fprintf (stderr, "Cannot shrink this filesystem because it has the stable_inodes feature flag.\n");
@@ -1977,8 +2025,13 @@ rs_main (int argc, char **argv)
             printf ("Resizing the filesystem on %s to %llu (%uk) blocks.\n", rs_device, (unsigned long long) blocks, x->bs / 1024);
         fflush (stdout);
         rs_resize (length);
-        if (rs_regular && !rs.wide && !rs.narrow && length * x->bs != rs_length && ftruncate (rs_fd, (off_t) (length * x->bs)) < 0)
-            rs_die ("%s while trying to truncate %s", strerror (errno), rs_device);
+        if (rs_regular && !rs.wide && !rs.narrow && length * x->bs != rs_length)
+        {
+            if (ftruncate (rs_fd, (off_t) (length * x->bs)) < 0)
+                rs_die ("%s while trying to truncate %s", strerror (errno), rs_device);
+            if (rs_undo)
+                rs_check (rs_sync ());
+        }
     }
     printf ("The filesystem on %s is now %llu (%uk) blocks long.\n\n", rs_device, (unsigned long long) blocks, x->bs / 1024);
     rs_locked = 0;
@@ -2011,6 +2064,8 @@ char *resize2fs_doc[] = {
     "  -b, -s      switch the 64bit feature on or off; the size stays",
     "  -d FLAGS    show more; 32: how the smallest size is found",
     "  -F, -S N    accepted, without effect",
+    "  -z FILE     save original blocks for e2undo in a new file, offline only",
+    "              include the discarded end of an image when shrinking",
     "",
     "The filesystem must have been checked with e2fsck -f before. Make the partition",
     "larger before the filesystem, and smaller only after it.",

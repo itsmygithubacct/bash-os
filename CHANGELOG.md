@@ -7,6 +7,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `resize2fs -z FILE` saves changed blocks for `e2undo` on an unmounted
+  filesystem without MMP. When shrinking a regular image, it also saves
+  the part that would be cut off. `e2undo` checks the old size and restores
+  that part before putting back the larger filesystem.
 - `tune2fs -z FILE` saves the original blocks in a new file for `e2undo`
   before changing an unmounted filesystem without MMP.
 - `rfkill` lists radios and switches their software blocks, with the columns,
