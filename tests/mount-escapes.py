@@ -150,10 +150,8 @@ class Mounts(unittest.TestCase):
                     self.ok('mount -t tmpfs -o size=64k "so urce" "$1"', path)
                     self.assertEqual(len(self.mounted(path)), 1)
                     shown = re.sub(rb"[\t\n]", b"?", path)
-                    # How df shows a control character is not the matter here: as it is, or as "?".
-                    either = re.escape(shown).replace(rb"\?", rb"[?\t\n]")
-                    self.assertRegex(self.ok('df --output=source,target "$1"', path), rb"\nso urce +" + either + rb"\n$")
-                    self.assertRegex(self.ok("df -a --output=target"), rb"\n" + either + rb"\n")
+                    self.assertRegex(self.ok('df --output=source,target "$1"', path), rb"\nso urce +" + re.escape(shown) + rb"\n$")
+                    self.assertIn(b"\n" + shown + b"\n", self.ok("df -a --output=target"))
                     self.assertIn(b"so urce on " + shown + b" type tmpfs ", self.ok("mount"))
                     self.assertIn(path, self.ok('ramdisk list "$1"', path))
                     self.ok('umount "$1"', path)
@@ -165,6 +163,41 @@ class Mounts(unittest.TestCase):
                     self.assertEqual(self.mounted(path)[0][-2], rb"so\040urce")
                     self.ok('umount "$1"', path)
                     self.assertEqual(self.mounted(path), [])
+
+    def test_df_cells(self):
+        # A non-final text column must pad using screen cells. Raw bytes
+        # outside the locale stay intact and suppress padding on that cell.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.fsencode(tmp)
+            for source, shown, width in (
+                    (b'a\tb\n\r', b'a?b??', 5), (b'\x1b[1m\x7f', b'?[1m?', 5),
+                    (b'\xc3\xa4', b'\xc3\xa4', 1), (b'a\xcc\x88', b'a\xcc\x88', 1),
+                    (b'\xe4\xb8\xad', b'\xe4\xb8\xad', 2), (b'bad\xff', b'bad\xff', None)):
+                with self.subTest(source=source):
+                    self.ok('mount -t tmpfs -o size=64k "$1" "$2"', source, path)
+                    try:
+                        for loc in ('C', 'C.UTF-8'):
+                            pad = 1 if width is None or (loc == 'C' and not source.isascii()) else 15 - width
+                            p = shell('df --output=source,fstype "$1"', path, LC_ALL=loc)
+                            self.assertEqual((p.returncode, p.stderr), (0, b''))
+                            self.assertEqual(p.stdout, b'Filesystem     Type\n' + shown + b' ' * pad + b'tmpfs\n')
+                    finally:
+                        self.ok('umount "$1"', path)
+
+    def test_df_long_bind_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.fsencode(os.path.realpath(tmp))
+            source = root + b'/original'
+            path = root + (b'/' + b'a' * 200) * 3 + b'/tab\treturn\r'
+            os.mkdir(source)
+            os.makedirs(path)
+            self.ok('mount --bind "$1" "$2"', source, path)
+            try:
+                target = path.replace(b'\t', b'?').replace(b'\r', b'?')
+                self.assertEqual(self.ok('df --output=target "$1" "$1/."', path),
+                                 b'Mounted on\n' + target + b'\n' + target + b'\n')
+            finally:
+                self.ok('umount "$1"', path)
 
 
 @unittest.skipUnless(os.environ.get(INNER), "no private user and mount namespace")

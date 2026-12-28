@@ -69,7 +69,7 @@ mt_add (struct mt_table *t, const struct mt_row *r)
 
 /* Take a line of mountinfo apart; 0 when it is one. */
 static int
-mt_kernel_line (char *line, struct mt_row *r)
+mt_kernel_line (char *line, struct mt_row *r, char most)
 {
     char *f[6], *s;
     for (int i = 0; i < 6; i++)
@@ -92,10 +92,10 @@ mt_kernel_line (char *line, struct mt_row *r)
     r->root = f[3];
     r->target = f[4];
     r->vfs = f[5];
-    mt_unescape (r->root);
-    mt_unescape (r->target);
-    mt_unescape (r->source);
-    mt_unescape (r->type);
+    octal_unescape (r->root, r->root, SIZE_MAX, most);
+    octal_unescape (r->target, r->target, SIZE_MAX, most);
+    octal_unescape (r->source, r->source, SIZE_MAX, most);
+    octal_unescape (r->type, r->type, SIZE_MAX, most);
     return 0;
 }
 
@@ -128,9 +128,10 @@ mt_fstab_line (char *line, struct mt_row *r)
 }
 
 /* Read NAME, an fstab when WRONG is given: it is called for every line that
-   cannot be used. 0, or -1 with errno. */
+   cannot be used. MOST limits the first octal digit in mountinfo.
+   Return 0, or -1 with errno. */
 static int
-mt_read (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t))
+mt_read_table (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t), char most)
 {
     char *line = NULL;
     size_t room = 0, number = 0;
@@ -144,7 +145,7 @@ mt_read (struct mt_table *t, const char *name, void (*wrong) (const char *, size
         number++;
         if (n && line[n - 1] == '\n')
             line[n - 1] = '\0';
-        int found = wrong ? mt_fstab_line (line, &r) : mt_kernel_line (line, &r) ? 0 : 1;
+        int found = wrong ? mt_fstab_line (line, &r) : mt_kernel_line (line, &r, most) ? 0 : 1;
         if (found < 0)
             wrong (name, number);
         if (found <= 0)
@@ -161,6 +162,12 @@ mt_read (struct mt_table *t, const char *name, void (*wrong) (const char *, size
     fclose (f);
     errno = saved;
     return saved ? -1 : 0;
+}
+
+static inline int
+mt_read (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t))
+{
+    return mt_read_table (t, name, wrong, '3');
 }
 
 /* Add the options that only programs know, from /run/mount/utab. The newest

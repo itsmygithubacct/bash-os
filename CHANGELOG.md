@@ -115,6 +115,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `df` now finds long mount paths and names containing carriage returns.
+  It replaces ASCII controls with `?` in the table and aligns columns by
+  display width, including wide letters and combining marks.
 - Standalone shells and packages for commands such as `lsblk`, `wipefs` and
   `mke2fs` now build the private `libblkid` archive even when the `blkid`
   command is absent from the selection.

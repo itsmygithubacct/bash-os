@@ -40,14 +40,13 @@
 #include <sys/sysmacros.h>
 
 #include "loadables.h"
-#include "free-list.h"
+#include "ucs-width.h"
 #include "gnu-quote.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include "block-size.h"
 #include "digit-group.h"
-#include "octal-escape.h"
-
+#include "mount-table.h"
 
 /* Runtime diagnostics use GNU df's "df: MESSAGE" form; usage errors keep the
    shell's builtin_error prefix. */
@@ -118,12 +117,6 @@ bdf_print_help (void)
         puts (*lp);
 }
 
-/* Decode any backslash-octal escapes in /proc/mounts entries. */
-static void
-bdf_unescape (char *s)
-{
-    octal_unescape (s, s, SIZE_MAX, '7');
-}
 
 static int
 bdf_is_remote (const char *source, const char *type)
@@ -280,74 +273,43 @@ bdf_parse_output (const char *spec, bdf_opts *o)
     return 0;
 }
 
-static int
-bdf_find_mount_info (const char *path, char *fs, size_t fssz,
-                     char *type, size_t typesz, char *mnt, size_t mntsz)
+/* Use the longest matching directory on this device. Prefer a real
+   filesystem over one that only stands for the kernel. If the closest
+   directory is overmounted, fall back to the last mount of the device. */
+static const struct mt_row *
+bdf_find_mount_info (const struct mt_table *mounts, const char *path, dev_t device)
 {
-    struct stat pst;
-    if (stat (path, &pst) < 0)
-        return -1;
     char *resolved = realpath (path, NULL);
-    if (resolved == NULL)
-        return -1;
-
-    FILE *mp = fopen ("/proc/mounts", "r");
-    if (!mp) mp = fopen ("/proc/self/mounts", "r");
-    if (!mp) {
-        free (resolved);
-        return -1;
-    }
-
-    /* The mount that has the longest part of the name, where one of a real
-       file system goes before all of those that only stand for the kernel.
-       When that is on another device, the last mount of the right one. */
-    int found = 0, right = 0, dummy = 1, last_dummy = 1, last_found = 0;
+    const struct mt_row *best = NULL, *last = NULL;
     size_t best_len = 0;
-    char line[4096], last_fs[512] = "", last_mnt[512] = "", last_type[64] = "";
-    while (fgets (line, sizeof line, mp)) {
-        char dev[512], cur_mnt[512], cur_type[64];
-        struct stat mst;
-        if (sscanf (line, "%511s %511s %63s", dev, cur_mnt, cur_type) != 3)
-            continue;
-        bdf_unescape (dev);
-        bdf_unescape (cur_mnt);
-        bdf_unescape (cur_type);
-        size_t len = strlen (cur_mnt);
-        /* Bind mounts can share st_dev with unrelated mount points. Only
-           consider mount points containing the canonical operand, with a
-           component boundary (and '/' containing every absolute path). */
-        int stands = bdf_dummy (cur_type), same = -1;
-        if (strncmp (resolved, cur_mnt, len) == 0
+    int right = 0, dummy = 1, last_dummy = 1;
+    if (!resolved)
+        return NULL;
+    for (size_t i = 0; i < mounts->count; i++) {
+        const struct mt_row *m = &mounts->row[i];
+        struct stat st;
+        size_t len = strlen (m->target);
+        int stands = bdf_dummy (m->type), same = -1;
+        if (strncmp (resolved, m->target, len) == 0
             && (len == 1 || resolved[len] == '\0' || resolved[len] == '/')
-            && (!found || ((dummy || !stands) && len >= best_len))) {
-            same = stat (cur_mnt, &mst) == 0 && mst.st_dev == pst.st_dev;
-            snprintf (fs, fssz, "%s", dev);
-            snprintf (type, typesz, "%s", cur_type);
-            snprintf (mnt, mntsz, "%s", cur_mnt);
+            && (!best || ((dummy || !stands) && len >= best_len))) {
+            same = stat (m->target, &st) == 0 && st.st_dev == device;
+            best = m;
             best_len = len;
             dummy = stands;
             right = same;
-            found = 1;
         }
-        if (right || (last_found && !last_dummy && stands))
+        if (right || (last && !last_dummy && stands))
             continue;
-        if (same < 0) same = stat (cur_mnt, &mst) == 0 && mst.st_dev == pst.st_dev;
+        if (same < 0)
+            same = stat (m->target, &st) == 0 && st.st_dev == device;
         if (same) {
-            strcpy (last_fs, dev);
-            strcpy (last_type, cur_type);
-            strcpy (last_mnt, cur_mnt);
+            last = m;
             last_dummy = stands;
-            last_found = 1;
         }
     }
-    fclose (mp);
     free (resolved);
-    if (!right && last_found) {
-        snprintf (fs, fssz, "%s", last_fs);
-        snprintf (type, typesz, "%s", last_type);
-        snprintf (mnt, mntsz, "%s", last_mnt);
-    }
-    return right || last_found ? 0 : -1;
+    return right ? best : last;
 }
 
 static int
@@ -579,9 +541,14 @@ typedef struct {
 } bdf_col;
 
 typedef struct {
+    char *text;
+    int width;
+} bdf_cell;
+
+typedef struct {
     bdf_col cols[BDF_TABLE_COLS];
     int ncols;
-    char **cells;
+    bdf_cell *cells;
     int nrows;
     int cap;
 } bdf_table;
@@ -591,35 +558,61 @@ bdf_table_free (bdf_table *t)
 {
     if (!t->cells)
         return;
-    bos_free_list (t->cells, t->nrows * t->ncols);
+    for (size_t i = 0; i < (size_t) t->nrows * t->ncols; i++)
+        free (t->cells[i].text);
+    free (t->cells);
     t->cells = NULL;
     t->nrows = t->cap = 0;
 }
 
+/* One table row per line, even for a name containing a newline. Keep
+   unprintable multibyte data intact, but do not try to pad that cell. */
+static int
+bdf_width (char *s)
+{
+    mbstate_t state = { 0 };
+    int width = 0;
+    char *end = s;
+    for (; *end; end++)
+        if ((unsigned char) *end < ' ' || *end == 127)
+            *end = '?';
+    while (s < end) {
+        if ((unsigned char) *s < 128) {
+            width++;
+            s++;
+        } else {
+            wchar_t wc;
+            size_t n = mbrtowc (&wc, s, end - s, &state);
+            if (n == (size_t) -1 || n == (size_t) -2 || !n)
+                return -1;
+            int columns = bos_wcwidth (wc);
+            if (columns < 0)
+                return -1;
+            width += columns;
+            s += n;
+        }
+    }
+    return width;
+}
+
+/* On success the table takes the row's strings. */
 static int
 bdf_table_store (bdf_table *t, char **src)
 {
-    char **nv, **dst;
-    int ncap;
-
     if (t->nrows == t->cap) {
-        ncap = t->cap ? t->cap * 2 : 8;
-        nv = realloc (t->cells, (size_t) ncap * (size_t) t->ncols * sizeof *nv);
+        int ncap = t->cap ? t->cap * 2 : 8;
+        bdf_cell *nv = realloc (t->cells, (size_t) ncap * t->ncols * sizeof *nv);
         if (!nv)
             return -1;
         t->cells = nv;
         t->cap = ncap;
     }
-    dst = t->cells + (size_t) t->nrows * (size_t) t->ncols;
+    bdf_cell *dst = t->cells + (size_t) t->nrows * t->ncols;
     for (int i = 0; i < t->ncols; i++) {
-        dst[i] = strdup (src[i]);
-        if (!dst[i]) {
-            while (i > 0)
-                free (dst[--i]);
-            return -1;
-        }
-        if ((int) strlen (dst[i]) > t->cols[i].width)
-            t->cols[i].width = (int) strlen (dst[i]);
+        dst[i].text = src[i];
+        dst[i].width = bdf_width (src[i]);
+        if (dst[i].width > t->cols[i].width)
+            t->cols[i].width = dst[i].width;
     }
     t->nrows++;
     return 0;
@@ -676,10 +669,11 @@ bdf_table_begin (bdf_table *t, const bdf_opts *o)
         }
     }
     rc = bdf_table_store (t, headers);
-    for (int i = 0; i < n; i++)
-        free (headers[i]);
-    if (rc < 0)
+    if (rc < 0) {
+        for (int i = 0; i < n; i++)
+            free (headers[i]);
         t->ncols = 0;
+    }
     return rc;
 }
 
@@ -737,8 +731,9 @@ bdf_table_add_row (bdf_table *t, const bdf_opts *o, const bdf_row *row)
         }
     }
     rc = bdf_table_store (t, src);
-    for (int i = 0; i < t->ncols; i++)
-        free (src[i]);
+    if (rc < 0)
+        for (int i = 0; i < t->ncols; i++)
+            free (src[i]);
     return rc;
 }
 
@@ -746,9 +741,9 @@ static void
 bdf_table_print (const bdf_table *t)
 {
     for (int r = 0; r < t->nrows; r++) {
-        char **cells = t->cells + (size_t) r * (size_t) t->ncols;
+        const bdf_cell *cells = t->cells + (size_t) r * (size_t) t->ncols;
         for (int c = 0; c < t->ncols; c++) {
-            int fill = t->cols[c].width - (int) strlen (cells[c]);
+            int fill = cells[c].width < 0 ? 0 : t->cols[c].width - cells[c].width;
             if (c)
                 putchar (' ');
             if (fill < 0)
@@ -756,7 +751,7 @@ bdf_table_print (const bdf_table *t)
             if (t->cols[c].align_right)
                 for (; 0 < fill; fill--)
                     putchar (' ');
-            fputs (cells[c], stdout);
+            fputs (cells[c].text, stdout);
             if (c + 1 < t->ncols)
                 for (; 0 < fill; fill--)
                     putchar (' ');
@@ -944,26 +939,32 @@ df_main (bos_getopt *g, int nargs)
     bdf_row total = {0};
     bdf_row *totalp = o.totalflag ? &total : NULL;
     bdf_table table = {0};
+    struct mt_table kernel = { 0 };
 
+    /* All operands use the same snapshot. Keep the original field bytes
+       for matching and replace control characters only in the output. */
+    if (mt_read_table (&kernel, "/proc/self/mountinfo", NULL, '7') < 0) {
+        int error = errno;
+        mt_free (&kernel);
+        if (!g->noperands) {
+            bdf_diag ("cannot read table of mounted file systems: %s", strerror (error));
+            return EXECUTION_FAILURE;
+        }
+    }
     if (g->noperands > 0) {
         /* Per-path mode. */
         for (int i = 0; i < g->noperands; i++) {
             const char *name = g->operands[i];
-            char fs[512], type[64], mnt[512];
             struct stat st;
             if (stat (name, &st) < 0) {
                 bdf_name_error (name, errno);
                 rc = EXECUTION_FAILURE;
                 continue;
             }
-            const char *display_fs = name;
-            const char *display_type = "";
-            const char *display_path = name;
-            if (bdf_find_mount_info (name, fs, sizeof fs, type, sizeof type, mnt, sizeof mnt) == 0) {
-                display_fs = fs;
-                display_type = type;
-                display_path = mnt;
-            }
+            const struct mt_row *m = bdf_find_mount_info (&kernel, name, st.st_dev);
+            const char *display_fs = m ? m->source : name;
+            const char *display_type = m ? m->type : "";
+            const char *display_path = m ? m->target : name;
             if (o.lflag && bdf_is_remote (display_fs, display_type))
                 continue;
             if (!bdf_type_selected (&o, display_type))
@@ -974,6 +975,7 @@ df_main (bos_getopt *g, int nargs)
                          &o, &table, &header_emitted, totalp) < 0)
                 rc = EXECUTION_FAILURE;
         }
+        mt_free (&kernel);
         if (!header_emitted && rc == EXECUTION_SUCCESS) {
             bdf_diag ("no file systems processed");
             rc = EXECUTION_FAILURE;
@@ -983,57 +985,22 @@ df_main (bos_getopt *g, int nargs)
         return rc;
     }
 
-    /* mountinfo supplies both the device number and the root within the
-       filesystem, needed to choose between bind mounts. */
-    FILE *mp = fopen ("/proc/self/mountinfo", "r");
-    if (!mp) {
-        bdf_diag ("cannot read table of mounted file systems: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
     typedef struct {
-        char *source, *path, *type, *root;
+        const char *source, *path, *type, *root;
         dev_t dev;
         int selected;
     } mount_row;
-    mount_row *mounts = NULL;
-    size_t count = 0, capacity = 0;
-    char *line = NULL;
-    size_t linecap = 0;
-    while (getline (&line, &linecap, mp) >= 0) {
-        char *sep = strstr (line, " - "), *save, *tok;
-        char *root = NULL, *path = NULL, *type, *source;
-        unsigned maj, min;
-        if (!sep) continue;
-        *sep = 0;
-        tok = strtok_r (line, " ", &save); /* mount ID */
-        if (!tok || !(tok = strtok_r (NULL, " ", &save)) /* parent */
-            || !(tok = strtok_r (NULL, " ", &save))
-            || sscanf (tok, "%u:%u", &maj, &min) != 2
-            || !(root = strtok_r (NULL, " ", &save))
-            || !(path = strtok_r (NULL, " ", &save))) continue;
-        type = strtok_r (sep + 3, " ", &save);
-        source = strtok_r (NULL, " ", &save);
-        if (!type || !source) continue;
-        bdf_unescape (root); bdf_unescape (path);
-        bdf_unescape (type); bdf_unescape (source);
-        if (capacity == count) {
-            size_t next = capacity ? capacity * 2 : 32;
-            mount_row *v = realloc (mounts, next * sizeof *v);
-            if (!v) { rc = EXECUTION_FAILURE; break; }
-            mounts = v; capacity = next;
-        }
-        mount_row *m = &mounts[count];
-        m->root = strdup (root); m->path = strdup (path);
-        m->type = strdup (type); m->source = strdup (source);
-        if (!m->root || !m->path || !m->type || !m->source) {
-            free (m->root); free (m->path); free (m->type); free (m->source);
-            rc = EXECUTION_FAILURE; break;
-        }
-        m->dev = makedev (maj, min); m->selected = 1;
-        count++;
+    size_t count = kernel.count;
+    mount_row *mounts = count ? calloc (count, sizeof *mounts) : NULL;
+    if (count && !mounts) {
+        mt_free (&kernel);
+        return EXECUTION_FAILURE;
     }
-    if (ferror (mp)) rc = EXECUTION_FAILURE;
-    free (line); fclose (mp);
+    for (size_t i = 0; i < count; i++) {
+        const struct mt_row *m = &kernel.row[i];
+        mounts[i] = (mount_row) { m->source, m->target, m->type, m->root,
+                                 makedev (m->major, m->minor), 1 };
+    }
 
     /* -a: per device, the mount entry GNU's filter_mount_list keeps. */
     bdf_owner *owners = count ? calloc (count, sizeof *owners) : NULL;
@@ -1123,10 +1090,7 @@ df_main (bos_getopt *g, int nargs)
                 rc = EXECUTION_FAILURE;
         }
     }
-    for (size_t i = 0; i < count; i++) {
-        free (mounts[i].source); free (mounts[i].path);
-        free (mounts[i].type); free (mounts[i].root);
-    }
+    mt_free (&kernel);
     free (mounts);
     free (owners);
     if (!header_emitted && rc == EXECUTION_SUCCESS) {
