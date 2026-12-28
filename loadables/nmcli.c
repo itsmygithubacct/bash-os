@@ -284,6 +284,7 @@ nc_command (struct nc *n, const char *what, char **word)
     if (!strcmp (command, "reapply")) return ne_device_reapply (n, word);
     if (!strcmp (command, "modify")) return ne_device_modify (n, word);
     if (!strcmp (command, "set")) return ne_device_set (n, word);
+    if (!strcmp (command, "monitor")) return nw_monitor (n, NW_DEVICE, word);
     if (!strcmp (command, "checkpoint")) return ne_checkpoint (n, word);
     if (strcmp (command, "wifi")) return nc_not_yet (what, command);
     which = *word ? nc_which (*word, nc_wifi) : 0;
@@ -341,6 +342,7 @@ nc_connection_command (struct nc_state *n, char **word)
     if (!strcmp (name, "up")) return ne_up (&n->nc, word);
     if (!strcmp (name, "down")) return ne_down (&n->nc, word);
     if (!strcmp (name, "delete")) return ne_delete (&n->nc, word);
+    if (!strcmp (name, "monitor")) return nw_monitor (&n->nc, NW_CONNECTION, word);
     if (!strcmp (name, "migrate")) return ne_migrate (&n->nc, word);
     if (!strcmp (name, "add")) return ne_add (&n->nc, word);
     if (!strcmp (name, "modify")) return ne_modify (&n->nc, word, temporary);
@@ -383,7 +385,11 @@ nmcli_builtin (WORD_LIST *list)
         else rc = nl_overview (&n.nc);
     } else if (!strcmp (nc_objects[is], "monitor") || !strcmp (nc_objects[is], "agent")) {
         if (nc_wants_help (word + 1)) rc = EXECUTION_SUCCESS;
-        else rc = nc_open (&n.nc) ? NC_NOT_RUNNING : nc_not_yet ("nmcli", nc_objects[is]);
+        else if (!strcmp (nc_objects[is], "monitor")) {
+            n.nc.k = nk_open ();
+            if (!n.nc.k || (n.nc.k->owner && nk_load (n.nc.k))) { nc_error ("cannot open the system bus"); rc = NC_NOT_RUNNING; }
+            else rc = nw_monitor (&n.nc, NW_ALL, word + 1);
+        } else rc = nc_open (&n.nc) ? NC_NOT_RUNNING : nc_not_yet ("nmcli", nc_objects[is]);
     } else rc = nc_command (&n.nc, nc_objects[is], word + 1);
 done:
     free (n.nc.words); free (n.nc.answer);
@@ -397,6 +403,7 @@ char *nmcli_doc[] = {
     "connection files.",
     "",
     "    nmcli                                everything at a glance",
+    "    nmcli monitor | connection monitor [NAME ...] | device monitor [NAME ...]",
     "    nmcli general [status | hostname [NAME] | permissions |",
     "                  logging [level LEVEL] [domains A,B] | reload [WHAT,...]]",
     "    nmcli networking [on | off | connectivity [check]]",
@@ -454,7 +461,7 @@ char *nmcli_doc[] = {
     "you change the timeout. Type Yes to keep the changes after COMMAND.",
     "Migration uses keyfile by default and selects all profiles without NAME.",
     "",
-    "monitor, agent and connection edit, import and export are not here yet.",
+    "agent and connection edit, import and export are not here yet.",
     "",
     "Exit status: 0, 1 when something failed, 2 for a wrong command line, 3 when it",
     "took too long, 4 when a connection did not come up or standard input is no",

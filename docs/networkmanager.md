@@ -43,6 +43,13 @@ The options `-t`, `-p`, `-f`, `-g`, `-m`, `-c`, `-e` and `-s` work with all of
 them. Fields, their order, the order of the rows, colours, escapes and exit
 status are those of nmcli 1.52.1.
 
+Use `nmcli monitor` for a running account of service, device and connection
+changes. It also reports when the service stops and starts again.
+`nmcli device monitor eth0 eth1` ends when both interfaces are gone.
+`nmcli connection monitor id office` follows the selected profiles through
+renames. It keeps listening after removal. Leave out the names to follow all
+devices or profiles. Both commands also report additions and removals.
+
 ## Changing something
 
 ```sh
@@ -83,8 +90,8 @@ an error. Leaving the question unanswered lets the service restore the
 previous settings when the timer expires. A timeout of zero disables that
 timer.
 
-Work still to come includes `monitor`, `agent`, `connection edit`, `import`,
-`export`, `connection monitor`, `device monitor` and the questions for
+Work still to come includes `agent`, `connection edit`, `import`,
+`export` and the questions for
 missing arguments to `connection add`. With
 `--offline`, `--ask` is refused.
 
@@ -163,5 +170,7 @@ they also compare the bytes directly.
 `tests/nmcli/change.sh` gives 171 command lines that change something to a
 service that does what it is told (`react.c`). It compares the output, the exit
 status and every call that the service got. `change.own` has what differs on
-purpose. `tests/run.sh` builds `out/bash-nmcli` for these tests. The two
+purpose. `watch.py` runs monitors while another client changes the same
+network, and checks what happens when the service or a profile disappears.
+`tests/run.sh` builds `out/bash-nmcli` for these tests. The two
 that use the private bus need `dbus-daemon` and a C compiler.

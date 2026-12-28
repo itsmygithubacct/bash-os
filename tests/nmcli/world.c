@@ -179,7 +179,13 @@ main (int argc, char **argv)
     for (;;) {
         struct pollfd p = { c->fd, POLLIN, 0 };
         long wait;
-        while ((m = nb_next (c))) { if (reacts && m->type != NB_CALL) react_reply (m); no_handle (&t, c, m); }
+        while ((m = nb_next (c))) {
+            int snapshot = argc > 4 && !strcmp (argv[4], "watch") && m->type == NB_CALL &&
+                           m->member && !strcmp (m->member, "GetManagedObjects");
+            if (reacts && m->type != NB_CALL) react_reply (m);
+            no_handle (&t, c, m);
+            if (snapshot) { puts ("snapshot"); fflush (stdout); }
+        }
         wait = reacts ? react_due (&t) : -1;
         if (c->dead) return 0;
         if (nb_flush (c) == 1) p.events |= POLLOUT;

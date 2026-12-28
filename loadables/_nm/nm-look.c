@@ -49,14 +49,14 @@ nc_show (struct nc *n, struct nt *t, const char *all, const char *common, const 
 static struct nk_obj *nl_root (struct nc *n) { return nk_find (n->k, NK_ROOT); }
 static const char *nl_yes (int on) { return on ? "yes" : "no"; }
 
-static const char *
+const char *
 nl_connectivity_word (uint64_t v)
 {
     static const char *const word[] = { "unknown", "none", "portal", "limited", "full" };
     return word[v < 5 ? v : 0];
 }
 
-static const char *
+const char *
 nl_connectivity_colour (uint64_t v)
 {
     return v == 1 ? NT_RED : v == 2 || v == 3 ? NT_YELLOW : v == 4 ? NT_GREEN : NULL;
@@ -285,21 +285,31 @@ nl_device_names (struct nc *n, const struct nk_obj *o, const char *face, const c
 
 /* --- general, networking, radio ----------------------------------------------- */
 
+const char *
+nl_manager_state (uint64_t state, const char **colour)
+{
+    static const struct { int state; const char *word, *colour; } states[] = {
+        { 10, "asleep", NT_RED }, { 20, "disconnected", NT_RED }, { 30, "disconnecting", NT_YELLOW }, { 40, "connecting", NT_YELLOW }, { 50, "connected (local only)", NT_GREEN }, { 60, "connected (site only)", NT_GREEN }, { 70, "connected", NT_GREEN } };
+
+    for (size_t i = 0; i < sizeof states / sizeof *states; i++)
+        if (states[i].state == (int) state) { *colour = states[i].colour; return states[i].word; }
+    *colour = NULL;
+    return "unknown";
+}
+
 int
 nl_general (struct nc *n)
 {
     struct nk_obj *o = nl_root (n);
     uint64_t state = nk_number (o, "", "State"), c = nk_number (o, "", "Connectivity"), radio = nk_number (o, "", "RadioFlags");
     struct nt *t = nt_new (NULL, 0, NL_STATUS_FIELDS);
-    static const struct { int state; const char *word, *colour; } states[] = {
-        { 10, "asleep", NT_RED }, { 20, "disconnected", NT_RED }, { 30, "disconnecting", NT_YELLOW }, { 40, "connecting", NT_YELLOW }, { 50, "connected (local only)", NT_GREEN }, { 60, "connected (site only)", NT_GREEN }, { 70, "connected", NT_GREEN } };
+    const char *colour;
 
     nt_row (t, NULL, NULL);
     nt_put (t, 0, "running");
     nt_put (t, 1, nk_text (o, "", "Version"));
-    nt_put (t, 2, "unknown");
-    for (size_t i = 0; i < sizeof states / sizeof *states; i++)
-        if (states[i].state == (int) state) { nt_again (t, 2, states[i].word); nt_paint (t, 2, states[i].colour); }
+    nt_put (t, 2, nl_manager_state (state, &colour));
+    nt_paint (t, 2, colour);
     nt_put (t, 3, nk_number (o, "", "Startup") ? "starting" : "started");
     nt_paint (t, 3, nk_number (o, "", "Startup") ? NT_YELLOW : NT_GREEN);
     nt_put (t, 4, nl_connectivity_word (c));

@@ -42,5 +42,6 @@ status=0
 diff -a "$here/change.own.expected" "$D/own/out" || status=1
 diff -a "$here/change.expected" "$D/ours/out" || status=1
 [ -z "$real" ] || diff -a "$D/real/out" "$D/ours/out" || status=1
+python3 -I "$here/watch.py" "$bash" "$D/world" || status=1
 [ $status = 0 ] && echo "$(cat "$D"/{ours,own}/out | grep -ac '^===') command lines"
 exit $status

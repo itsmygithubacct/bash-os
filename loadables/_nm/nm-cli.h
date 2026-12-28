@@ -25,6 +25,11 @@ int *nc_choose (struct nc *, const char *all, const char *common);
 int nc_show (struct nc *, struct nt *, const char *all, const char *common, const char *title);
 
 /* The commands; WORD is what follows, ended by NULL. They give the exit status. */
+enum nw_scope { NW_ALL, NW_DEVICE, NW_CONNECTION };
+int nw_monitor (struct nc *, enum nw_scope, char **word);
+const char *nl_connectivity_word (uint64_t);
+const char *nl_connectivity_colour (uint64_t);
+const char *nl_manager_state (uint64_t, const char **colour);
 int nl_overview (struct nc *);
 int nl_general (struct nc *);
 int nl_hostname (struct nc *);

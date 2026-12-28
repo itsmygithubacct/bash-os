@@ -407,13 +407,13 @@ nk_signal (struct nk *k, struct nb_msg *m)
         const char *name = nb_get_text (&in), *now;
         nb_get_text (&in);
         now = nb_get_text (&in);
-        if (!strcmp (name, NK_NAME)) {
-            free (k->owner);
-            k->owner = *now ? nk_dup (now) : NULL;
-            nk_drop_all (k);
-            if (k->owner) nk_load (k);
-        }
-    } else if (!strcmp (member, "InterfacesAdded") && !strcmp (sig, "oa{sa{sv}}")) {
+        if (in.bad || strcmp (name, NK_NAME) || !m->sender || strcmp (m->sender, NK_DBUS)) return;
+        free (k->owner);
+        k->owner = *now ? nk_dup (now) : NULL;
+        nk_drop_all (k);
+        if (k->owner) nk_load (k);
+    } else if (!m->sender || !k->owner || strcmp (m->sender, k->owner)) return;
+    else if (!strcmp (member, "InterfacesAdded") && !strcmp (sig, "oa{sa{sv}}")) {
         const char *path = nb_get_text (&in);
         nk_add (k, path, &in);
     } else if (!strcmp (member, "InterfacesRemoved") && !strcmp (sig, "oas") && (o = nk_find (k, nb_get_text (&in)))) o->gone = 1;
