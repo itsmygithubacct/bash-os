@@ -106,7 +106,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
-  to the shadow file no longer forces the request to start over.
+  to the shadow file no longer forces the request to start over. If the
+  service cannot get the lock in time, the client can retry the request.
 - `ptybroker` gives a client the full three seconds to send the first
   request and handles queued messages before closing idle connections.
 - `blockdev` recognizes a dash-prefixed device after `--` and reports the

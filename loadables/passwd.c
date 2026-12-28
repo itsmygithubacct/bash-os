@@ -1275,7 +1275,16 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
   begin_unwind_frame ("passwd mutation lock");
   add_unwind_protect (bpw_unlock_dirs, &locks);
   if (bpw_lock_dirs (&locks, paths, 1) < 0)
-    { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
+    {
+      /* No file has been touched. A service client can safely retry the
+         whole request, including authentication, after a competing writer.
+         Never retry a failure once the transaction has begun. */
+      if (owner && errno == EBUSY)
+        rc = ASV_BUSY;
+      else
+        bpw_error ("cannot lock account directory: %s", strerror (errno));
+      goto done;
+    }
   bpw_user existing;
   if (!bpw_valid_user (user) || bpw_lookup_user (user, &existing, "/bin/bash") < 0) goto done;
   if (owner)

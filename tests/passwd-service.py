@@ -569,6 +569,21 @@ class Service(harness.ServiceTest):
         self.assertEqual(self.change_during_update(self.passwd, "alice", 2, 4900), DENIED)
         self.unchanged(before)
 
+    def test_wait_for_writer(self):
+        """A busy writer leaves the account untouched and the request retryable."""
+        before = self.shadow.read_text()
+        directory = os.open(self.shadow.parent, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory)
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        try:
+            code = as_user(ALICE, lambda: self.send_once(request(CHANGE, OLD, NEW)))
+            self.assertEqual(code, BUSY)
+            self.unchanged(before)
+        finally:
+            fcntl.flock(directory, fcntl.LOCK_UN)
+        self.assertEqual(self.ask(ALICE, CHANGE, OLD, NEW), OK)
+        self.assertTrue(self.verifies("alice", NEW))
+
     def test_concurrent_changes(self):
         """Every change survives the others, also next to a busy user."""
         stop = self.root / "stop"
