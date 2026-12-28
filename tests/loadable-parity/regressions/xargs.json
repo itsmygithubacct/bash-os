@@ -720,7 +720,7 @@
         "xargs",
         "printf"
       ],
-      "script": "printf 'a b\\nc STOP d\\ne\\n' > in\nxargs -E STOP /usr/bin/printf '<%s>' < in; echo\nxargs -ESTOP -n1 /usr/bin/printf '<%s>' < in; echo\nxargs -eSTOP /usr/bin/printf '<%s>' < in; echo\nxargs --eof=STOP /usr/bin/printf '<%s>' < in; echo\nxargs -e /usr/bin/printf '<%s>' < in; echo\nxargs --eof /usr/bin/printf '<%s>' < in; echo\nxargs -E '' /usr/bin/printf '<%s>' < in; echo\nxargs -E STOP -I{} /usr/bin/printf '[{}]' < in; echo\nxargs -E 'c STOP d' -L1 /usr/bin/printf '<%s>' < in; echo\nprintf '\"STOP\" x\\nSTOP\\ny\\n' | xargs -E STOP /usr/bin/printf '<%s>'; echo",
+      "script": "printf 'a b\\nc STOP d\\ne\\n' > in\nxargs -E STOP /usr/bin/printf '<%s>' < in; echo\nxargs -ESTOP -n1 /usr/bin/printf '<%s>' < in; echo\nxargs -eSTOP /usr/bin/printf '<%s>' < in; echo\nxargs --eof=STOP /usr/bin/printf '<%s>' < in; echo\nxargs -e /usr/bin/printf '<%s>' < in; echo\nxargs --eof /usr/bin/printf '<%s>' < in; echo\nxargs -E '' /usr/bin/printf '<%s>' < in; echo\nxargs -E STOP -I{} /usr/bin/printf '[{}]' < in; echo\nxargs -E 'c STOP d' -L1 /usr/bin/printf '<%s>' < in; echo\nprintf '\"STOP\" x\\nSTOP\\ny\\n' > quoted\nxargs -E STOP /usr/bin/printf '<%s>' < quoted; echo",
       "expected_status": 0,
       "stderr": "empty"
     },
