@@ -16,6 +16,7 @@
 #include "loadables.h"
 #include "bos-gnu-help.h"
 #include "terminfo-entry.h"
+#include "terminfo-names.h"
 
 /* ---- strings that grow ---- */
 

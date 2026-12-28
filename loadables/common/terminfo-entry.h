@@ -1,11 +1,10 @@
 /* SPDX-License-Identifier: MIT */
-/* Descriptions of terminals in memory, shared by infocmp, tic and toe. The functions are in infocmp.c. */
+/* Descriptions of terminals in memory, shared by infocmp, tic and toe. The functions and the tables of names are in infocmp.c. */
 #ifndef BOS_TERMINFO_ENTRY_H
 #define BOS_TERMINFO_ENTRY_H
 
 #include <stddef.h>
 #include <stdio.h>
-#include "terminfo-names.h"
 
 #define TI_BOOLS 44
 #define TI_NUMS 39
@@ -37,6 +36,10 @@
 
 enum { TI_BOOL, TI_NUM, TI_STR };
 enum { TI_ABSENT, TI_SET, TI_CANCELLED };
+
+/* The standard capabilities, in the order of compiled entries: terminfo-names.h. */
+struct ti_name { const char *name, *longname, *code, *subsets; };
+extern const struct ti_name bashos_ti_bool_names[TI_BOOLS], bashos_ti_num_names[TI_NUMS], bashos_ti_str_names[TI_STRS];
 
 struct ti_value { signed char state; int num; char *str; };
 struct ti_ext { char *name; int type; struct ti_value v; };
@@ -87,7 +90,8 @@ ti_type (int i)
 static inline const struct ti_name *
 ti_name (int i)
 {
-  return i < TI_BOOLS ? &ti_bool_names[i] : i < TI_STR0 ? &ti_num_names[i - TI_BOOLS] : &ti_str_names[i - TI_STR0];
+  return i < TI_BOOLS ? &bashos_ti_bool_names[i] : i < TI_STR0 ? &bashos_ti_num_names[i - TI_BOOLS]
+         : &bashos_ti_str_names[i - TI_STR0];
 }
 
 #endif

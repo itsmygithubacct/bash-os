@@ -354,6 +354,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - The 15 commands that use the package database share one copy of its code.
   The full shell is 156 KiB smaller on x86-64. A custom build with just one
   of these commands can grow by 40 KiB.
+- `tic` and `infocmp` share the 497 terminal capability names. This saves
+  60 KiB in the full shell and 16 KiB in the static build on x86-64.
 - `xxd` and `factor` take a quarter of the time, `tr` a third to a half, `wc -l` two thirds.
 - `undo` and `redo` of an editor buffer, the objects that `obj` writes, minimum
   and maximum of `vec`, and the searches of `pkg` are written once each.

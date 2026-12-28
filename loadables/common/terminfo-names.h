@@ -3,9 +3,7 @@
 #ifndef BOS_TERMINFO_NAMES_H
 #define BOS_TERMINFO_NAMES_H
 
-struct ti_name { const char *name, *longname, *code, *subsets; };
-
-static const struct ti_name ti_bool_names[] = {
+const struct ti_name bashos_ti_bool_names[TI_BOOLS] = {
   { "bw", "auto_left_margin", "bw", "shab" },
   { "am", "auto_right_margin", "am", "shab" },
   { "xsb", "no_esc_ctlc", "xb", "shab" },
@@ -52,7 +50,7 @@ static const struct ti_name ti_bool_names[] = {
   { "OTxr", "return_does_clr_eol", "xr", "b" },
 };
 
-static const struct ti_name ti_num_names[] = {
+const struct ti_name bashos_ti_num_names[TI_NUMS] = {
   { "cols", "columns", "co", "shab" },
   { "it", "init_tabs", "it", "shab" },
   { "lines", "lines", "li", "shab" },
@@ -94,7 +92,7 @@ static const struct ti_name ti_num_names[] = {
   { "OTkn", "number_of_function_keys", "kn", "" },
 };
 
-static const struct ti_name ti_str_names[] = {
+const struct ti_name bashos_ti_str_names[TI_STRS] = {
   { "cbt", "back_tab", "bt", "shab" },
   { "bel", "bell", "bl", "shab" },
   { "cr", "carriage_return", "cr", "shab" },
