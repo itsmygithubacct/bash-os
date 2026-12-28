@@ -39,7 +39,8 @@ with tempfile.TemporaryDirectory(prefix='sol-diff-alloc-') as tmp:
                 expected = 2 if fail_at <= count else (0 if a == b else 1)
                 assert (p.returncode, p.stdout) == (0, f'status={expected}\n'.encode()), p
                 if fail_at <= count:
-                    assert b'out of memory' in p.stderr, p.stderr
+                    # The shared option parser has its own allocation diagnostic.
+                    assert b'out of memory' in p.stderr or b'diff: memory exhausted\n' in p.stderr, p.stderr
                 else:
                     assert not p.stderr, p.stderr
                 assert b'AddressSanitizer' not in p.stderr and b'runtime error:' not in p.stderr, p.stderr

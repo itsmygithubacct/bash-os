@@ -589,7 +589,7 @@ genl|genl
 mlock|mlock
 utmp|utmp
 userdb|userdb
-keyctl|keyctl {session|add|search|print|revoke|clear} ...
+keyctl|keyctl COMMAND [ARG]...
 caps|caps probe|drop|add|clear|file|has ARGS
 cred|cred
 ns|ns
@@ -757,7 +757,7 @@ claude|claude
 ldap|ldap
 integrity|integrity
 dns|dns A|AAAA|MX|TXT|... HOST [-s SERVER] [-t TIMEOUT_MS] [-d] [--validate] [--skew SEC]
-login|login
+login|login [-p] [-h HOST] [-H] [[-f] USER] or login --bash-os VERB [ARG]...
 passwd|passwd
 auth|auth
 su|su

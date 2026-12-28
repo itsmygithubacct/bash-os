@@ -107,7 +107,7 @@ static int fixture_close(int fd) {
 #include "../loadables/_bashauth/cred_exec.c"
 static int fixture_ioctl(int fd,unsigned long op,...);
 static int fixture_execve(const char *p,char *const *argv,char *const *env);
-static void fixture_crypto_wipe(void *p,size_t n);
+static void fixture_explicit_bzero(void *p,size_t n);
 static long fixture_syscall(long n,...) {
   CHECK(n==SYS_close_range);   /* the only one outside the service */
   if(range_fallback){errno=ENOSYS;return -1;}
@@ -131,9 +131,9 @@ static struct dirent *fixture_readdir(DIR *d) {
 #define fork fixture_fork
 #define waitpid fixture_waitpid
 #define readdir fixture_readdir
-#define crypto_wipe fixture_crypto_wipe
+#define explicit_bzero fixture_explicit_bzero
 #include SU_SOURCE
-#undef crypto_wipe
+#undef explicit_bzero
 #undef getuid
 #undef fopen
 #undef open
@@ -145,10 +145,10 @@ static struct dirent *fixture_readdir(DIR *d) {
 #undef waitpid
 #undef readdir
 
-static void fixture_crypto_wipe(void *p,size_t n) {
+static void fixture_explicit_bzero(void *p,size_t n) {
   const struct bsu_auth_token_req *r=p;
   int token=n==sizeof *r && r->purpose==BSU_AUTH_TOKEN_SU && !strcmp(r->user,"fixture");
-  crypto_wipe(p,n);
+  explicit_bzero(p,n);
   for(size_t i=0;i<n;i++)CHECK(((unsigned char *)p)[i]==0);
   if(token)events[TOKEN_WIPE]++;
 }

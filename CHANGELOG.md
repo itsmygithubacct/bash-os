@@ -101,6 +101,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `keyctl` rejects serials outside the signed 32-bit range before a syscall,
+  checks key type and description lengths, and reports buffered write errors.
+  Its help distinguishes `new_session`, `padd` and `pipe` from the interactive,
+  argument and display forms. The catalog also gives the full `login` syntax.
 - Large line counts work with `split` on 32-bit systems. An invalid unit after
   an overflowing number also reports the range error.
 - Selecting `localedef` on its own brings in the digest helper needed

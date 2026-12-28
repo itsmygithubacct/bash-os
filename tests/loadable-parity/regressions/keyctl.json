@@ -29,7 +29,7 @@
       "id": "documented-help-text",
       "purpose": "Verify the registered synopsis and documented body; Bash may indent static builtin help differently from dynamically loaded help.",
       "kind": "contract",
-      "script": "doc=$(help keyctl) || exit 1; [[ $doc == *\"keyctl {session|add|search|print|revoke|clear} ...\"* && $doc == *\"Small Linux keyring syscall wrapper.\"* && $doc == *\"Verbs: session, add, search, print, revoke, clear.\"* && $doc == *\"add reads at most 1048575 payload bytes; key types may impose smaller limits.\"* && $doc == *\"Names/descriptions: at most 4095 bytes. Serials: signed 32-bit decimal.\"* ]] || exit 1; printf \"documented keyctl metadata\\n\"",
+      "script": "doc=$(help keyctl) || exit 1; [[ $doc == *\"keyctl COMMAND [ARG]...\"* && $doc == *\"Manage Linux kernel keys and keyrings.\"* && $doc == *\"new_session [NAME] joins a keyring for the calling shell.\"* && $doc == *\"session [NAME [COMMAND...]] runs a command in a new session.\"* && $doc == *\"add TYPE DESC DATA RING takes a payload argument. Use padd TYPE DESC RING for stdin.\"* && $doc == *\"pipe KEY writes raw bytes. print KEY displays text or hexadecimal.\"* && $doc == *\"Input is limited to 1048575 bytes. Some key types impose smaller limits.\"* && $doc == *\"Names and descriptions may use up to 4095 bytes. Serials are signed 32-bit integers.\"* ]] || exit 1; printf \"documented keyctl metadata\\n\"",
       "expected_status": 0,
       "stdout": "documented keyctl metadata\n",
       "stderr": "empty"

@@ -16,6 +16,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #include "run-apart.h"
+#include "read-all.h"
 
 #define KC_LIMIT 1048575
 #define kc(op,a,b,c,d) syscall (SYS_keyctl, KEYCTL_##op, (long)(a), (long)(b), (long)(c), (long)(d))
@@ -94,25 +95,31 @@ kc_id (const char *s)
         fprintf (stderr, "Can't find '%s:%s'\n", type, name);
         _exit (1);
     }
-    return (int) kc_number (s, "key");
+    long id = kc_number (s, "key");
+    if (id < INT32_MIN || id > INT32_MAX || *s == '+' || isspace ((unsigned char)*s)) {
+        fprintf (stderr, "Unparsable key: '%s'\n", s);
+        _exit (2);
+    }
+    return (int)id;
+}
+
+static void
+kc_check_name (const char *type, const char *name)
+{
+    if (!*type || *type == '.' || strlen (type) > 31 || strlen (name) > 4095 ||
+        (*name == '.' && !strcmp (type, "keyring")))
+        kc_bad ("keyctl: invalid key type or description", 2);
 }
 
 static unsigned char *
 kc_input (const char *file, size_t *len)
 {
-    int fd = file ? open (file, O_RDONLY | O_CLOEXEC) : 0;
-    if (fd < 0) kc_fail (file);
-    unsigned char *p = xmalloc (KC_LIMIT+1);
-    *len = 0;
-    while (*len <= KC_LIMIT) {
-        ssize_t n = read (fd, p+*len, KC_LIMIT+1-*len);
-        if (n < 0) kc_fail (file ? file : "read");
-        if (!n) break;
-        *len += n;
+    unsigned char *p = (unsigned char *)(file ? bos_read_file (file, KC_LIMIT, len)
+                                               : bos_read_all (STDIN_FILENO, KC_LIMIT, len));
+    if (!p) {
+        if (errno == EFBIG) kc_bad ("Input too long", 1);
+        kc_fail (file ? file : "read");
     }
-    if (*len > KC_LIMIT) kc_bad ("Input too long", 1);
-    if (file) close (fd);
-    p[*len] = 0;
     return p;
 }
 
@@ -123,7 +130,9 @@ kc_data (const char *text, int hex, size_t *len)
     if (text) {
         *len = strlen (text);
         if (*len > KC_LIMIT) kc_bad ("Input too long", 1);
-        p = (unsigned char *)savestring (text);
+        p = malloc (*len + 1);
+        if (!p) kc_fail ("malloc");
+        memcpy (p, text, *len + 1);
     } else p = kc_input (NULL, len);
     if (!hex) return p;
     int high = -1;
@@ -156,7 +165,9 @@ kc_fetch (int op, int id, size_t *len)
         }
         if (buf && (size_t)n <= cap) { *len = n; buf[n] = 0; return buf; }
         cap = n;
-        buf = xrealloc (buf, cap+1);
+        char *next = realloc (buf, cap+1);
+        if (!next) { free (buf); return NULL; }
+        buf = next;
     }
     free (buf);
     errno = EAGAIN;
@@ -181,8 +192,8 @@ kc_read (int id, const char *cmd)
     size_t len;
     unsigned char *data = kc_fetch (KEYCTL_READ, id, &len);
     if (!data) kc_fail ("keyctl_read_alloc");
-    if (!strcmp (cmd, "pipe")) { fwrite (data, 1, len, stdout); return; }
-    if (!strcmp (cmd, "print")) {
+    if (!strcmp (cmd, "pipe")) fwrite (data, 1, len, stdout);
+    else if (!strcmp (cmd, "print")) {
         size_t i = 0;
         while (i < len && isprint (data[i])) i++;
         if (i == len) puts ((char *)data);
@@ -192,6 +203,7 @@ kc_read (int id, const char *cmd)
             putchar ('\n');
         }
     } else kc_dump (data, len, "key");
+    free (data);
 }
 
 struct kc_desc { char *type, *name; unsigned uid, gid, perm; };
@@ -497,6 +509,7 @@ kc_main (int argc, char **argv)
         int join = IS ("session");
         if (!join && n > 1) kc_usage ();
         char *name = n && (!join || strcmp (a[0], "-")) ? a[0] : NULL;
+        if (name) kc_check_name ("keyring", name);
         CHECK (kc (JOIN_SESSION_KEYRING, name, 0, 0, 0), "keyctl_join_session_keyring");
         if (!join) {
             long id = result;
@@ -530,9 +543,13 @@ kc_main (int argc, char **argv)
         int ring = IS ("newring"), count = ring ? 2 : IS ("add") ? 4 : 3;
         ARITY (count,count);
         int dest = kc_id (a[n-1]);
+        const char *type = ring ? "keyring" : a[0], *name = a[!ring];
+        kc_check_name (type, name);
         size_t len = 0;
         unsigned char *data = ring ? NULL : kc_data (n == 4 ? a[2] : NULL, hex, &len);
-        CHECK (syscall (SYS_add_key, ring ? "keyring" : a[0], a[!ring], data, len, dest), "add_key");
+        result = syscall (SYS_add_key, type, name, data, len, (long)dest);
+        free (data);
+        if (result < 0) kc_fail ("add_key");
         printf ("%ld\n", result);
         return;
     }
@@ -645,6 +662,7 @@ kc_main (int argc, char **argv)
         }
         puts (s);
     } else if (IS ("search")) {
+        kc_check_name (a[1], a[2]);
         CHECK (kc (SEARCH, id, a[1], a[2], n == 4 ? kc_id (a[3]) : 0), "keyctl_search");
         printf ("%ld\n", result);
     } else if (IS ("get_persistent")) {
@@ -678,15 +696,25 @@ kc_main (int argc, char **argv)
     }
 }
 
-int keyctl_builtin (WORD_LIST *list) { return bos_run_apart (list, kc_main); }
+/* Flush here so a buffered write failure changes this command's status. */
+static void
+kc_run (int argc, char **argv)
+{
+    kc_main (argc, argv);
+    if (fflush (stdout) || ferror (stdout)) kc_fail ("write stdout");
+}
+
+int keyctl_builtin (WORD_LIST *list) { return bos_run_apart (list, kc_run); }
 
 char *keyctl_doc[] = {
-    "Small Linux keyring syscall wrapper.",
-    "Verbs: session, add, search, print, revoke, clear.",
-    "add reads at most 1048575 payload bytes; key types may impose smaller limits.",
-    "Names/descriptions: at most 4095 bytes. Serials: signed 32-bit decimal.",
-    "Use padd to read standard input, add for an argument, and pipe for raw output.",
-    "Run keyctl without arguments for the other key management operations.",
+    "Manage Linux kernel keys and keyrings.",
+    "new_session [NAME] joins a keyring for the calling shell.",
+    "session [NAME [COMMAND...]] runs a command in a new session.",
+    "add TYPE DESC DATA RING takes a payload argument. Use padd TYPE DESC RING for stdin.",
+    "pipe KEY writes raw bytes. print KEY displays text or hexadecimal.",
+    "Input is limited to 1048575 bytes. Some key types impose smaller limits.",
+    "Names and descriptions may use up to 4095 bytes. Serials are signed 32-bit integers.",
+    "Run keyctl without arguments for the full command list.",
     (char *) NULL
 };
 
@@ -695,6 +723,6 @@ struct builtin keyctl_struct = {
     keyctl_builtin,
     BUILTIN_ENABLED,
     keyctl_doc,
-    "keyctl {session|add|search|print|revoke|clear} ...",
+    "keyctl COMMAND [ARG]...",
     0
 };
