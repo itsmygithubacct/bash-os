@@ -224,28 +224,46 @@ def prepare(folder):
         STEPS["dumpe2fs"].append(["dumpe2fs", "-h", name])
 
 
-def content(path):
-    """The image, without the times of writing and the checksums over them."""
-    if not path.exists():
-        return None
-    data = path.read_bytes()
-    out = bytearray(data)
-    if path.name == "shared":
-        place = int.from_bytes(data[1024 + 360:1024 + 368], "little") * 1024
-        out[place + 8:place + 16] = bytes(8)
-    at = data.find(b"\x53\xef", 1024)
+def normalized(block, offset, size, mmp):
+    """Mask the same mutable fields in a 1 KiB aligned piece of an image."""
+    out = bytearray(block)
+    if mmp is not None and offset <= mmp < offset + len(block):
+        start = mmp - offset
+        out[start + 8:start + 16] = bytes(8)
+    at = block.find(b"\x53\xef", max(0, 1024 - offset))
     while at >= 0:
         start = at - 56
         if start % 1024 == 0:
-            out[start + 48:start + 52] = bytes(4)
-            if path.name == "shared":
-                out[start + 376:start + 384] = bytes(8)     # what was written in all
-            out[start + 1020:start + 1024] = bytes(4)
-            out[start + 376:start + 384] = bytes(8)
-        at = data.find(b"\x53\xef", at + 2)
-    if out[-1:] == b"0":        # Debian's resize2fs tries with it whether the file is long enough
-        out[-1] = 0
-    return bytes(out)
+            out[start + 48:start + 52] = bytes(4)         # write time
+            out[start + 376:start + 384] = bytes(8)      # total writes
+            out[start + 1020:start + 1024] = bytes(4)    # checksum
+        at = block.find(b"\x53\xef", at + 2)
+    if offset + len(block) == size and out[-1:] == b"0":
+        out[-1] = 0    # resize2fs probes the last byte when growing a file
+    return out
+
+
+def same_image(left, right):
+    """Compare even the 3 GiB sparse image without materializing either copy."""
+    if not left.exists() or not right.exists():
+        return left.exists() == right.exists()
+    size = left.stat().st_size
+    if size != right.stat().st_size:
+        return False
+    # All masked fields fit within their aligned 1 KiB blocks.
+    chunk = 1 << 20
+    with left.open("rb") as a, right.open("rb") as b:
+        mmp_a = mmp_b = None
+        for offset in range(0, size, chunk):
+            x, y = a.read(chunk), b.read(chunk)
+            if offset == 0 and left.name == "shared":
+                mmp_a = int.from_bytes(x[1024 + 360:1024 + 368], "little") * 1024
+                mmp_b = int.from_bytes(y[1024 + 360:1024 + 368], "little") * 1024
+            if x == y and mmp_a == mmp_b:
+                continue
+            if normalized(x, offset, size, mmp_a) != normalized(y, offset, size, mmp_b):
+                return False
+    return True
 
 
 def run(folder, binary, side, name):
@@ -311,7 +329,7 @@ def main():
         for name in STEPS:
             want, have = results["ref", name], results["new", name]
             names = sorted({f.name for side in ("ref", "new") for f in (base / f"{side}-{name}").iterdir() if f.is_file()} if name != "filefrag" else ())
-            changed = [f for f in names if f != "pieces" and content(base / f"ref-{name}" / f) != content(base / f"new-{name}" / f)]
+            changed = [f for f in names if f != "pieces" and not same_image(base / f"ref-{name}" / f, base / f"new-{name}" / f)]
             good = want == have and not changed and want.count("status 0") > 1
             failed += not good
             print("ok" if good else "FAIL", name, f"({len(STEPS[name])} commands)", *changed)
