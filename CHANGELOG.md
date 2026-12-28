@@ -101,6 +101,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `blockdev` recognizes a dash-prefixed device after `--` and reports the
+  unsupported marker in the same order as Debian.
 - `sudo` rejects `-i` and `-E` together for root, including bundled and long
   forms. The check runs before starting a login shell.
 - `keyctl` rejects serials outside the signed 32-bit range before a syscall,

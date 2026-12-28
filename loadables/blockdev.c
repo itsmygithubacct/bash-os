@@ -247,8 +247,12 @@ blockdev_builtin (WORD_LIST *list)
         return finish_output (0);
     }
     while (list && list->word->word[0] == '-') {
-        const struct action *a = find_action (list->word->word);
+        const char *word = list->word->word;
+        const struct action *a = find_action (word);
         list = list->next;
+        /* util-linux stops looking for options here, but still processes
+           the marker as a command after opening the first device. */
+        if (!strcmp (word, "--")) break;
         if (list && a && (a->type == T_RA || a->type == T_BSZ)) list = list->next;
     }
     if (!list) { fputs ("blockdev: no device specified\n", stderr); return blockdev_try (); }

@@ -120,22 +120,28 @@ def main():
         command = shlex.join(['blockdev'] + acts + [d['name'] for d in devices])
         check(name, command + '\nrc=$?; blockdev_fixture trace; exit "$rc"',
               values(acts, devices) + trace(acts, devices))
-    for badargs in [[], ['--'], ['--getro'], ['--getro', '--'],
-                    ['--nonsense', '/fixture/a'], ['-x', '/fixture/a'],
-                    ['--getss=4096', '/fixture/a']]:
+    for badargs in [[], ['--'], ['--getro'], ['--getro', '--']]:
         check('malformed ' + repr(badargs), shlex.join(['blockdev'] + badargs) +
               '\nrc=$?; blockdev_fixture trace; exit "$rc"', '', 1, 'blockdev:')
+    for bad in ['--nonsense', '-x', '--getss=4096']:
+        check('unknown action ' + bad, shlex.join(['blockdev', bad, '/fixture/a']) +
+              '\nrc=$?; blockdev_fixture trace; exit "$rc"', trace([], DEVICES[:1]),
+              1, 'blockdev: Unknown command: ' + bad + '\n')
     check('device without actions is opened and closed',
           'blockdev /fixture/a || exit; blockdev_fixture trace',
           trace([], DEVICES[:1]))
-    check('explicit option terminator', 'blockdev --getss -- /fixture/a\nblockdev_fixture trace',
-          '4096\n' + trace(['--getss'], DEVICES[:1]))
+    # The first device opens before action validation. Earlier actions still
+    # run and the failed command must close the descriptor and stop.
+    check('marker after a valid action', 'blockdev --getss -- /fixture/a /fixture/b\n'
+          'rc=$?; blockdev_fixture trace; exit "$rc"',
+          '4096\n' + trace(['--getss'], DEVICES[:1]), 1, 'blockdev: Unknown command: --\n')
     dash = dict(DEVICES[1], name='-fixture')
     check('dash-prefixed device after terminator',
           'blockdev_fixture device ' + shlex.join(str(dash[k]) for k in
               ('name', 'bytes', 'sectors', 'ss', 'bsz', 'ro')) + ' v1\n'
-          'blockdev --getsz -- -fixture\nblockdev_fixture trace',
-          values(['--getsz'], [dash]) + trace(['--getsz'], [dash]))
+          'blockdev --getsz -- -fixture\nrc=$?; blockdev_fixture trace; exit "$rc"',
+          values(['--getsz'], [dash]) + trace(['--getsz'], [dash]),
+          1, 'blockdev: Unknown command: --\n')
     check('empty operand stops before next device', "blockdev --getss '' /fixture/b\nrc=$?; blockdev_fixture trace; exit \"$rc\"",
           'open  ro\n', 1, 'No such file')
     check('option after device is operand', 'blockdev --getss /fixture/a --setro\nrc=$?; blockdev_fixture trace; exit "$rc"',
@@ -151,7 +157,9 @@ def main():
                   f'blockdev_fixture fail /fixture/a {ioctl_name} {code}\n' +
                   shlex.join(['blockdev', a, '--getbsz'] + [d['name'] for d in DEVICES]) +
                   '\nrc=$?; blockdev_fixture trace; exit "$rc"',
-                  trace([a], DEVICES[:1]), 1, f'ioctl error on {ioctl_name}: {os.strerror(code)}')
+                  trace([a], DEVICES[:1]), 1,
+                  'blockdev: could not get device size\n' if a == '--getsz' else
+                  f'ioctl error on {ioctl_name}: {os.strerror(code)}')
     # Check the complete maintenance diagnostic, including the ioctl name.
     for action, request, codes in [('--flushbufs', 'BLKFLSBUF', (errno.EACCES,)),
                                     ('--rereadpt', 'BLKRRPART', (errno.EBUSY, errno.EINVAL))]:
