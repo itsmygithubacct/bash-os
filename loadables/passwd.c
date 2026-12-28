@@ -1261,10 +1261,12 @@ bpw_snapshot_unwind (void *arg)
 
 /* A shadow rewrite can fail after rename (for example on directory fsync).
    Keep the old file until that outcome is known.  Nothing is written, and
-   nothing is said, when BPW_AUTH_CHANGED is returned. */
+   nothing is said, when BPW_AUTH_CHANGED is returned.  For an OWNER
+   changing their own password, a positive return is the service refusal. */
 static int
 bpw_shadow_set_transaction_checked (const char *user, const char *phc,
-                                    int add_missing, const bpw_auth_snapshot *auth)
+                                    int add_missing, const bpw_auth_snapshot *auth,
+                                    const uid_t *owner)
 {
   const char *paths[] = { bpw_shadow_path () };
   bpw_dir_locks locks = { 0 };
@@ -1276,7 +1278,25 @@ bpw_shadow_set_transaction_checked (const char *user, const char *phc,
     { bpw_error ("cannot lock account directory: %s", strerror (errno)); goto done; }
   bpw_user existing;
   if (!bpw_valid_user (user) || bpw_lookup_user (user, &existing, "/bin/bash") < 0) goto done;
-  if (auth)
+  if (owner)
+    {
+      /* Updating any user replaces shadow.  Under the directory lock check
+         the caller's identity, verified hash and current aging rules in the
+         new file.  Retrying on every inode change can starve another user. */
+      if (!auth || auth->fd < 0 || existing.uid != *owner)
+        { rc = ASV_DENIED; goto done; }
+      int fd = open (paths[0], O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+      if (fd < 0) goto done;
+      char current[512] = { 0 };
+      int status = asv_shadow (fd, user, current, sizeof current, NULL);
+      close (fd);
+      int same = !strcmp (current, auth->phc);
+      explicit_bzero (current, sizeof current);
+      if (!same) { rc = ASV_DENIED; goto done; }
+      if (status != ASV_OK && status != ASV_MUST_CHANGE)
+        { rc = status; goto done; }
+    }
+  else if (auth)
     {
       char current[512] = { 0 };
       bpw_auth_snapshot now = { .fd = -1 };
@@ -1307,7 +1327,7 @@ done:
 static int
 bpw_shadow_set_transaction (const char *user, const char *phc, int add_missing)
 {
-  return bpw_shadow_set_transaction_checked (user, phc, add_missing, NULL);
+  return bpw_shadow_set_transaction_checked (user, phc, add_missing, NULL, NULL);
 }
 
 static int
@@ -2245,7 +2265,7 @@ done:
 static int
 bpw_set_hash (const char *user, const char *phc, const bpw_auth_snapshot *auth)
 {
-  int rc = bpw_shadow_set_transaction_checked (user, phc, 1, auth);
+  int rc = bpw_shadow_set_transaction_checked (user, phc, 1, auth, NULL);
   if (rc == BPW_AUTH_CHANGED) bpw_error ("authentication changed; retry password change");
   return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
@@ -2472,41 +2492,31 @@ bpw_own_verify (const char *user, const unsigned char *current, size_t current_l
 
 /* Verify USER's current password and, unless NEW is null, replace it. */
 static int
-bpw_own_change (const char *user, const unsigned char *current, size_t current_len,
+bpw_own_change (const char *user, uid_t owner, const unsigned char *current, size_t current_len,
                 const unsigned char *new, size_t new_len, unsigned int *value)
 {
-  char verified[512] = "", phc[512] = "";
+  char phc[512] = "";
   int code = ASV_DENIED;
   bpw_change_state state = { .auth = { .fd = -1 }, .secret = { -1, 0, 0 }, .old = NULL };
   begin_unwind_frame ("passwd own change");
   add_unwind_protect (bpw_change_cleanup, &state);
-  /* Another account's change replaces the shadow file too.  Read it again
-     then, so that a busy user cannot make other users' changes fail. */
-  for (int tries = 0; tries < 10; tries++)
+  bpw_quiet = 1;   /* a user could fill the service's log with these */
+  if (!bpw_shadow_phc_capture (user, state.auth.phc, sizeof state.auth.phc, &state.auth))
+    code = bpw_own_verify (user, current, current_len, state.auth.phc, state.auth.fd, value);
+  bpw_quiet = 0;
+  if (new && (code == ASV_OK || code == ASV_MUST_CHANGE))
     {
-      bpw_quiet = 1;   /* a user could fill the service's log with these */
-      int r = bpw_shadow_phc_capture (user, state.auth.phc, sizeof state.auth.phc, &state.auth);
-      code = r ? ASV_DENIED : ASV_OK;
-      if (!r && strcmp (verified, state.auth.phc))
-        {
-          code = bpw_own_verify (user, current, current_len, state.auth.phc, state.auth.fd, value);
-          if (code == ASV_OK || code == ASV_MUST_CHANGE) strcpy (verified, state.auth.phc);
-        }
-      bpw_quiet = 0;
-      if (!new || (code && code != ASV_MUST_CHANGE)) break;
-      code = ASV_OK;
       if (new_len == current_len && !memcmp (new, current, new_len)) code = BPW_OWN_SAME;
       else if (new_len < BPW_NEW_MIN) code = BPW_OWN_SHORT;
       else if (new_len > BPW_NEW_MAX) code = BPW_OWN_LONG;
-      else if (!*phc && bpw_hash_secret (new, new_len, phc, sizeof phc) < 0) code = ASV_FAILED;
-      if (code) break;
-      r = bpw_shadow_set_transaction_checked (user, phc, 0, &state.auth);
-      code = r ? ASV_FAILED : ASV_OK;
-      if (r != BPW_AUTH_CHANGED) break;
-      bpw_change_cleanup (&state);
+      else if (bpw_hash_secret (new, new_len, phc, sizeof phc) < 0) code = ASV_FAILED;
+      else
+        {
+          int r = bpw_shadow_set_transaction_checked (user, phc, 0, &state.auth, &owner);
+          code = r < 0 ? ASV_FAILED : r;
+        }
     }
   run_unwind_frame ("passwd own change");
-  explicit_bzero (verified, sizeof verified);
   explicit_bzero (phc, sizeof phc);
   return code;
 }
@@ -2548,7 +2558,7 @@ bpw_serve_one (int fd, const struct ucred *peer, const bashos_auth_user *u,
     [BPW_ASK_GROUP_PASSWORD] = "password set of group", [BPW_ASK_GROUP_REMOVE] = "password removed of group",
     [BPW_ASK_GROUP_RESTRICT] = "access restricted to group",
   };
-  (void) peer; (void) started;
+  (void) started;
   unsigned int value = 0;
   int code = ASV_DENIED;
   bpw_request *q = asv_map (sizeof *q);
@@ -2556,11 +2566,11 @@ bpw_serve_one (int fd, const struct ucred *peer, const bashos_auth_user *u,
   alarm (0);
   int ask = bpw_request_ok (q) ? (int) q->ask : 0;
   if (ask == BPW_ASK_CHECK || ask == BPW_ASK_PASSWORD)
-    code = bpw_own_change (u->name, q->current, q->current_len,
+    code = bpw_own_change (u->name, peer->uid, q->current, q->current_len,
                            ask == BPW_ASK_PASSWORD ? q->new : NULL, q->new_len, &value);
   else if (ask == BPW_ASK_SHELL || ask == BPW_ASK_FINGER)
     {
-      code = bpw_own_change (u->name, q->current, q->current_len, NULL, 0, &value);
+      code = bpw_own_change (u->name, peer->uid, q->current, q->current_len, NULL, 0, &value);
       if (code == ASV_OK || code == ASV_EARLY) code = bpw_account_change (q, u->name, &value);
     }
   else if (ask) code = bpw_account_change (q, u->name, &value);
@@ -2680,7 +2690,7 @@ bpw_login_cmd (const char *name, int quiet)
       if (!quiet) { printf ("Changing password for %s.\n", u.name); fflush (stdout); }
       if (bpw_read_login_password ("Current password: ", &state.old, &old_len) < 0) goto done;
       code = service ? bpw_service_password (state.old, old_len, NULL, 0, &seconds)
-                     : bpw_own_change (u.name, state.old, old_len, NULL, 0, &seconds);
+                     : bpw_own_change (u.name, u.uid, state.old, old_len, NULL, 0, &seconds);
       bpw_check_signals ();
       if (code == ASV_NO_ANSWER) code = ASV_FAILED;
       if (code && code != ASV_MUST_CHANGE) { bpw_own_message (code, seconds); goto done; }
@@ -2705,7 +2715,7 @@ bpw_login_cmd (const char *name, int quiet)
         { fputs ("No password has been supplied.\n", stderr); continue; }
       if (ordinary)
         code = service ? bpw_service_password (state.old, old_len, pw, len, &seconds)
-                       : bpw_own_change (u.name, state.old, old_len, pw, len, &seconds);
+                       : bpw_own_change (u.name, u.uid, state.old, old_len, pw, len, &seconds);
       else if (len > BPW_NEW_MAX) code = BPW_OWN_LONG;
       else
         {

@@ -9,8 +9,11 @@ of fixture accounts; no system account file is read or written.
 
 Usage: python3 tests/passwd-service.py [BASH]"""
 
+import ctypes
+import fcntl
 import os
 import re
+import select
 import signal
 import socket
 import struct
@@ -513,6 +516,58 @@ class Service(harness.ServiceTest):
     def test_uids_without_account_take_no_place(self):
         self.hold([4299, 5000, 5001, 5002, 5003, 5004, 5005, 5006, TWIN])
         self.children(0)
+
+    def change_during_update(self, path, account, column, value):
+        """Simulate an administrator replacing the file while a change waits."""
+        replacement = self.root / "replacement"
+        replacement.touch(path.stat().st_mode & 0o777)
+        rows = [row.split(":") for row in path.read_text().splitlines()]
+        next(row for row in rows if row[0] == account)[column] = str(value)
+        replacement.write_text("".join(":".join(row) + "\n" for row in rows))
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, directory)
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        libc = ctypes.CDLL(None)
+        events = libc.inotify_init1(os.O_CLOEXEC)
+        self.assertGreaterEqual(events, 0)
+        self.addCleanup(os.close, events)
+        # IN_OPEN on the directory itself marks the start of the transaction.
+        self.assertGreaterEqual(libc.inotify_add_watch(events, os.fsencode(path.parent), 0x20), 0)
+        client = start_as(ALICE, lambda: self.send(request(CHANGE, OLD, NEW)))
+        try:
+            opened = False
+            while not opened:
+                self.assertTrue(select.select([events], [], [], 10)[0], "no account directory open")
+                buf = os.read(events, 4096)
+                pos = 0
+                while pos < len(buf):
+                    _, mask, _, length = struct.unpack_from("=iIII", buf, pos)
+                    opened |= bool(mask & 0x40000000)  # IN_ISDIR
+                    pos += 16 + length
+            replacement.replace(path)
+        finally:
+            fcntl.flock(directory, fcntl.LOCK_UN)
+            result = result_of(client)
+        return result
+
+    def test_unrelated_replacement(self):
+        self.assertEqual(self.change_during_update(self.shadow, "bob", 3, 3), OK)
+        self.assertTrue(self.verifies("alice", NEW))
+        self.assertEqual(self.fields("bob")[3], "3")
+
+    def test_recheck_policy(self):
+        self.set_fields("alice", last=TODAY)
+        self.assertEqual(self.change_during_update(self.shadow, "alice", 3, 1), EARLY)
+        self.assertEqual(self.fields("alice")[1:4], [self.hash, str(TODAY), "1"])
+
+    def test_recheck_lock(self):
+        self.assertEqual(self.change_during_update(self.shadow, "alice", 1, "!" + self.hash), DENIED)
+        self.assertEqual(self.fields("alice")[1], "!" + self.hash)
+
+    def test_recheck_owner(self):
+        before = self.shadow.read_text()
+        self.assertEqual(self.change_during_update(self.passwd, "alice", 2, 4900), DENIED)
+        self.unchanged(before)
 
     def test_concurrent_changes(self):
         """Every change survives the others, also next to a busy user."""
