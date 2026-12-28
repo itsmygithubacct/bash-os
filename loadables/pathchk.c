@@ -197,6 +197,8 @@ static int
 pathchk_one (const char *path, int portable, int hyphens)
 {
     if (!*path) {
+        if (!portable && !hyphens)
+            return pathchk_error (path, ENOENT);
         builtin_error ("empty file name");
         return EXECUTION_FAILURE;
     }

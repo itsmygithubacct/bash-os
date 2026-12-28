@@ -1,6 +1,6 @@
 # head option and performance completion
 
-Private stdin descriptors start above stderr. `tests/review-head-descriptors.py` checks that closed output fails without overwriting read/write stdin, for byte, line, header and negative-count modes.
+`tests/review-head-descriptors.py` checks that closed output fails without overwriting read/write stdin, for byte, line, header and negative-count modes.
 
 The current [MIT implementation](../loadables/head.c) replaces a patched
 example. Measurements below describe the earlier implementation and do not
@@ -25,12 +25,14 @@ They identify `-` as `standard input`; quiet suppresses them and verbose forces
 them for a single input. Failed opens do not introduce header separators.
 On pipes, positive line counts consume input in blocks. A repeated `-`
 operand starts at the descriptor's position after the previous block.
-Read/open/write failures accumulate across files and return failure, and stdout
-is flushed and its error flag cleared before returning to the persistent shell.
+After an input error the command proceeds to the next file and returns
+failure. An output error stops the command. The command checks the final
+flush and clears the stream's error flag before returning to the shell.
 
-Each input owns a private `FILE` and descriptor. Standard input is duplicated;
-an opened file is owned even if its descriptor number is zero. Seekable input
-returns stdio read-ahead before closing, preserving the next reader's offset.
+The command borrows descriptor 0 for standard input and closes only the
+descriptors it opens. Named inputs are kept above the standard descriptors.
+For seekable input the command returns excess bytes with a relative seek.
+An interruption discards output still buffered by the command.
 Positive line counts scan blocks as they arrive. Once the count is reached,
 the command returns even if the producer remains open.
 Byte counts read only the requested byte count. These lifetime guarantees and

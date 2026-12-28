@@ -1,6 +1,6 @@
 # head and sed in a persistent shell
 
-`head` and `sed` now start each stdin redirection with a fresh input stream.
+`head` and `sed` read each new redirection independently.
 For a file containing `a\nb\nc\n`, these loops print `a\n` three times and
 `A\nb\nc\n` three times respectively:
 
@@ -25,11 +25,11 @@ bytes. The earlier `sed` also used `stdin`, and its `getline` loop left the EOF
 indicator set after the first invocation. It separately removed the input
 newline and unconditionally printed one, losing the unterminated-line case.
 
-Both commands now duplicate fd 0 into a private `FILE` and close it after the
-call. On seekable stdin, `fseeko(stream, 0, SEEK_CUR)` returns stdio's unread
-bytes to the shared descriptor position before closing. This lets a later
-shell `read` continue immediately after `head`'s last line or `sed`'s early
-quit. Simply closing a buffered duplicate would lose that data.
+`sed` duplicates fd 0 into a private `FILE`. On seekable stdin it returns
+stdio's unread bytes with `fseeko(stream, 0, SEEK_CUR)` before closing
+the duplicate. `head` reads fd 0 directly and uses `lseek` to return excess
+bytes on seekable input. A later shell `read` can continue immediately
+after the last line printed by `head` or an early quit in `sed`.
 
 Positive line counts in `head` read a block at a time. If the Nth delimiter
 falls inside a block, seekable input is repositioned immediately after the

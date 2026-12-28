@@ -121,22 +121,16 @@ stf_render (struct stf_line *line, const char *fmt, const struct tm *local,
                 spec[3] = conversion;
             }
             n = strftime (field, sizeof field, spec, local);
-            if (n && code != '%' && !strcmp (field, spec)) {
-                /* libc echoed a conversion it does not implement. Keep
-                   the original spelling, including flags and width. */
+            /* Recognized locale output may exceed the buffer. */
+            if (!n && !modifier && strchr ("aAbBchpPrxXZ", code)) {
+                errno = EOVERFLOW;
+                return -1;
+            }
+            /* An unsupported directive may be rejected or echoed. Keep
+               its original spelling, flags and width in either case. */
+            if (!n || (code != '%' && !strcmp (field, spec))) {
                 if (stf_append (line, start, (size_t) (p - start), width,
                                 pad == '0' ? '0' : ' ') < 0)
-                    return -1;
-                continue;
-            }
-            if (!n) {
-                /* A recognized locale field can also exceed the buffer.
-                   Never silently print the directive in its place. */
-                if (!modifier && strchr ("aAbBchpPrxXZ", code)) {
-                    errno = EOVERFLOW;
-                    return -1;
-                }
-                if (stf_append (line, start, (size_t) (p - start), 0, 0) < 0)
                     return -1;
                 continue;
             }

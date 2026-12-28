@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -16,7 +17,6 @@
 #include "name-error.h"
 #include "sized-number.h"
 #include "utility-signal.h"
-#include "write-all.h"
 
 #define HEAD_USAGE "head [-qvz] [-n COUNT | -c COUNT | -NUMBER] [FILE...]"
 
@@ -146,7 +146,7 @@ head_write (const void *data, size_t length)
         errno = EINTR;
         return 0;
     }
-    return bos_write_until (STDOUT_FILENO, data, length, bos_stopped);
+    return fwrite (data, 1, length, stdout);
 }
 
 static int
@@ -417,6 +417,8 @@ head_files (const struct head_options *opt, const bos_getopt *args)
         used_stdin |= borrowed;
         if (fd < 0) {
             int error = errno;
+            if (!bos_stopped () && fflush (stdout) == EOF)
+                return head_write_error (errno);
             if (!bos_stopped ())
                 fprintf (stderr, "head: cannot open %s for reading: %s\n",
                          bos_qaf (path), strerror (error));
@@ -443,6 +445,8 @@ head_files (const struct head_options *opt, const bos_getopt *args)
             builtin_error ("memory exhausted");
             return EXECUTION_FAILURE;
         }
+        if ((status == HEAD_READ_ERROR || close_error) && fflush (stdout) == EOF)
+            return head_write_error (errno);
         if (status == HEAD_READ_ERROR) {
             fprintf (stderr, "head: error reading %s: %s\n",
                      bos_qaf (name), strerror (error));
@@ -503,8 +507,8 @@ head_builtin (WORD_LIST *list)
     struct head_options opt = { .count = 10, .delimiter = '\n' };
     bos_getopt args;
 
-    /* Order our descriptor writes after any buffered shell output. No
-       command data or errors are left in the shell's output stream. */
+    /* Let the shell buffer redirected output across input files. Keep
+       earlier shell output separate from the bytes of this invocation. */
     clearerr (stdout);
     if (fflush (stdout) == EOF) {
         int saved = errno;
@@ -522,6 +526,19 @@ head_builtin (WORD_LIST *list)
     bos_getopt_init (&args, "head", "c:n:qvz0123456789", head_options_long, list);
     int rc = head_run (&args, &opt);
     bos_getopt_free (&args);
+    if (bos_stopped ()) {
+        /* A signal ends the command before its pending output is sent. */
+        __fpurge (stdout);
+        clearerr (stdout);
+        return EXECUTION_FAILURE;
+    }
+    if (fflush (stdout) == EOF || ferror (stdout)) {
+        int error = errno;
+        __fpurge (stdout);
+        clearerr (stdout);
+        if (rc == EXECUTION_SUCCESS)
+            return head_write_error (error);
+    }
     return rc;
 }
 

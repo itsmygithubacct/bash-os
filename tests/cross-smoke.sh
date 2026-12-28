@@ -25,6 +25,17 @@ if [[ -n $qemu_version ]] && (( ${qemu_version%%.*} < 9 )); then
   export BASH_OS_NO_SUBREAPER="qemu-user $qemu_version does not emulate prctl(PR_SET_CHILD_SUBREAPER), which ptybroker requires"
 fi
 BASH_OS_RUNNER="$runner" run_group profile python3 tests/profile-smoke.py "$binary"
+run_group arrays-and-time "$d/bash-os" -e -c '
+  export PATH= TZ=UTC LC_ALL=C
+  a=([4294967297]=15 [3]=5)
+  fltexpr "a[4294967297] += a[3] / 2"
+  [[ ${a[4294967297]} == 17.5 ]]
+  asort -ni keys a
+  [[ ${keys[*]} == "3 4294967297" ]]
+  [[ $(strptime -f "%Y-%j" 2050-001) == 2524608000 ]]
+  [[ $(strftime "%F %T" 2524608000) == "2050-01-01 00:00:00" ]]
+  [[ $(strftime "%3N|%6Q|%^Q" 0) == "%3N|   %6Q|%^Q" ]]
+'
 run_group compression-nested "$d/bash-os" -e -o pipefail -c '
   PATH=
   [[ $(printf "compression fixture" | zstd -c - | zstd -dc -) == "compression fixture" ]]
