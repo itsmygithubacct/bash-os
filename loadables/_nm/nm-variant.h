@@ -6,8 +6,8 @@
 #include "nm-conn.h"
 
 /* Writes the settings of C. SECRETS: only those of this setting, the others empty, for GetSecrets;
-   NULL: everything but the secrets; nv_owned: all but the secrets that are not kept by an agent. */
-extern const char nv_owned[];
+   NULL: everything but the secrets; nv_owned: all but the secrets that are not kept by an agent; nv_all: all. */
+extern const char nv_owned[], nv_all[];
 void nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o);
 /* Writes the text ADDRESS as four bytes in the order of the network, or 0. */
 uint32_t nv_ip4 (const char *address);

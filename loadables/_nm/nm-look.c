@@ -92,7 +92,7 @@ nl_state_word (uint64_t v)
 static int nl_external (const struct nk_obj *active) { return active && nk_number (active, NL_ACTIVE, "StateFlags") & 0x80; }
 
 /* The state of a device in words; those that others have set up say so. */
-static const char *
+const char *
 nl_device_state (struct nc *n, const struct nk_obj *d, const char **colour)
 {
     uint64_t v = nk_number (d, "Device", "State");
@@ -119,7 +119,7 @@ nl_active_colour (const struct nk_obj *active)
 }
 
 /* Why a device is in its state, after the numbers of the D-Bus interface. */
-static const char *
+const char *
 nl_reason (unsigned v)
 {
     static const char *const why[] = {
@@ -816,8 +816,6 @@ nl_fill_active (struct nc *n, struct nt *t, struct nk_obj *a, int what)
     }
 }
 
-static struct nk_obj **
-nl_access_points (struct nc *n, const struct nk_obj *d, const char *bssid, size_t *count);
 static void nl_fill_ap (struct nt *t, const struct nk_obj *d, const struct nk_obj *ap, size_t number, int all, int one_only);
 
 static int
@@ -1082,6 +1080,18 @@ nl_connection_details (struct nc *n, struct nk_obj *saved, struct nk_obj *active
     return 0;
 }
 
+/* Where the service has the saved connection O in its list. */
+static size_t
+nl_listed (struct nc *n, const struct nk_obj *o)
+{
+    const struct nk_obj *all = nk_find (n->k, NK_ROOT "/Settings");
+    size_t count = all ? nk_count (all, "Settings", "Connections") : 0, i = 0;
+
+    while (i < count && strcmp (nk_item (all, "Settings", "Connections", i), o->path)) i++;
+    return i;
+}
+
+/* The connections that WORD names, in the order of the service. */
 size_t
 nl_find (struct nc *n, const char *kind, const char *word, struct nk_obj **found, size_t max)
 {
@@ -1105,6 +1115,8 @@ nl_find (struct nc *n, const char *kind, const char *word, struct nk_obj **found
         }
         if (same && saved && count < max) found[count++] = saved;
     }
+    for (size_t i = 1; i < count; i++)
+        for (size_t k = i; k && nl_listed (n, found[k]) < nl_listed (n, found[k - 1]); k--) { struct nk_obj *o = found[k]; found[k] = found[k - 1]; found[k - 1] = o; }
     return count;
 }
 
@@ -1327,7 +1339,7 @@ nl_compare_ap (const void *x, const void *y)
     return strcmp (a->path, b->path);
 }
 
-static struct nk_obj **
+struct nk_obj **
 nl_access_points (struct nc *n, const struct nk_obj *d, const char *bssid, size_t *count)
 {
     size_t all = nk_count (d, "Device.Wireless", "AccessPoints");
@@ -1337,7 +1349,9 @@ nl_access_points (struct nc *n, const struct nk_obj *d, const char *bssid, size_
     *count = 0;
     for (size_t i = 0; i < all; i++) {
         struct nk_obj *o = nk_find (n->k, nk_item (d, "Device.Wireless", "AccessPoints", i));
-        if (o && (!bssid || !strcasecmp (bssid, nk_text (o, "AccessPoint", "HwAddress")))) ap[(*count)++] = o;
+        if (!o || (bssid && strcasecmp (bssid, nk_text (o, "AccessPoint", "HwAddress")))) continue;
+        if (bssid) *count = 0;     /* the last one that is called so */
+        ap[(*count)++] = o;
     }
     qsort (ap, *count, sizeof *ap, nl_compare_ap);
     return ap;
@@ -1371,7 +1385,7 @@ nl_fill_ap (struct nt *t, const struct nk_obj *d, const struct nk_obj *ap, size_
     static const char *const colour[] = { NT_FAINT, "36", "35", NT_YELLOW, NT_GREEN };
     unsigned strength = nk_number (ap, "AccessPoint", "Strength"), wpa = nk_number (ap, "AccessPoint", "WpaFlags"), rsn = nk_number (ap, "AccessPoint", "RsnFlags"), mode = nk_number (ap, "AccessPoint", "Mode");
     unsigned f = nk_number (ap, "AccessPoint", "Frequency");
-    int bars = strength > 80 ? 4 : strength > 55 ? 3 : strength > 30 ? 2 : strength > 5 ? 1 : 0, used = !one_only && !strcmp (nk_text (d, "Device.Wireless", "ActiveAccessPoint"), ap->path);
+    int bars = strength > 80 ? 4 : strength > 55 ? 3 : strength > 30 ? 2 : strength > 5 ? 1 : 0, used = !one_only && nk_number (d, "Device", "State") == 100 && !strcmp (nk_text (d, "Device.Wireless", "ActiveAccessPoint"), ap->path);
     struct nb_in in = nk_get (ap, "AccessPoint", "Ssid", "ay");
     size_t end = nb_get_array (&in, 'y');
     struct nm_buf hex = { 0 }, ssid = { 0 }, safe = { 0 }, w = { 0 }, r = { 0 };
@@ -1495,7 +1509,7 @@ nl_password (struct nc *n, const struct nk_obj *d)
     const char *ssid, *mode, *psk;
     struct nm_buf name = { 0 };
 
-    if (!(c = nk_applied (n->k, d))) return -1;
+    if (!(c = nk_applied (n->k, d, NULL))) return -1;
     if (!saved || !(ssid = nm_text (c, "802-11-wireless", "ssid"))) { snprintf (n->k->error, sizeof n->k->error, "it is in no network"); nm_conn_free (c); return -1; }
     if (!nm_setting_get (c, safe)) { snprintf (n->k->error, sizeof n->k->error, "its network has no password"); nm_conn_free (c); return -1; }
     if (nk_secrets (n->k, saved, c, safe)) { nm_conn_free (c); return -1; }

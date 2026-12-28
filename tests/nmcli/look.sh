@@ -4,7 +4,7 @@
 here=$(cd "$(dirname "$0")" && pwd) bash=$1 real=$2; [[ $bash != */* ]] || bash=$(realpath "$bash"); D=$(mktemp -d) || exit 1
 trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
 cd "$here/../../loadables/_nm" || exit 1
-"${CC:-cc}" -std=gnu11 -O1 -I. "$here/world.c" nm-{bus,link,object,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c -o "$D/world" || exit 1
+"${CC:-cc}" -std=gnu11 -O1 -I. -I"$here" "$here"/{world,react}.c nm-{bus,link,object,dict,variant,conn,keyfile,check,bond,tc,team,rules,set,line}.c -o "$D/world" || exit 1
 cat >"$D/conf" <<C
 <busconfig><listen>unix:path=$D/bus</listen><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
 C

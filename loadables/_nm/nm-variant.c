@@ -13,6 +13,9 @@ int nm_team_open (struct nm_conn *c, const char *section);
 static const char *const nv_names[][2] = {
     { "controller", "master" }, { "port-type", "slave-type" }, { "autoconnect-ports", "autoconnect-slaves" }, { "mac-address-denylist", "mac-address-blacklist" },
     { "dhcp-send-hostname", "dhcp-send-hostname-v2" }, { "dhcp-send-hostname-deprecated", "dhcp-send-hostname" } };
+/* The service writes the names and forms that older programs know. A program that talks to it
+   writes the new ones, and for these both. */
+static int nv_client;
 /* and some have another type than their kind has otherwise. */
 static const char *const nv_types[][2] = {
     { "ipv4.route-metric", "x" }, { "ipv6.route-metric", "x" }, { "link.", "x" }, { "802-1x.auth-timeout", "i" }, { "macsec.mode", "i" }, { "macsec.port", "i" },
@@ -90,11 +93,10 @@ nv_addresses (const struct nm_conn *c, const char *setting, struct nb_out *o)
     int family = setting[3] == '4' ? AF_INET : AF_INET6;
     const struct nm_value *v = nm_value_get (c, setting, "addresses"), *r = nm_value_get (c, setting, "routes");
     const char *gateway = nm_text (c, setting, "gateway");
-    size_t k, e;
+    size_t k = 0, e;
 
-    nv_entry (o, "addresses", family == AF_INET ? "aau" : "a(ayuay)");
-    k = nb_array (o, family == AF_INET ? 'a' : '(');
-    for (size_t i = 0; v && i < v->n; i++) {
+    if (!nv_client) { nv_entry (o, "addresses", family == AF_INET ? "aau" : "a(ayuay)"); k = nb_array (o, family == AF_INET ? 'a' : '('); }
+    for (size_t i = 0; !nv_client && v && i < v->n; i++) {
         struct nv_net n = nv_net (v->item[i], family);
         if (family == AF_INET) {
             e = nb_array (o, 'u');
@@ -102,7 +104,7 @@ nv_addresses (const struct nm_conn *c, const char *setting, struct nb_out *o)
             nb_end (o, e);
         } else { nb_align (o, 8); nv_ip6 (o, n.address); nb_u32 (o, n.prefix); nv_ip6 (o, i || !gateway ? "::" : gateway); }
     }
-    nb_end (o, k);
+    if (!nv_client) nb_end (o, k);
     nv_entry (o, "address-data", "aa{sv}");
     k = nb_array (o, 'a');
     for (size_t i = 0; v && i < v->n; i++) {
@@ -113,9 +115,8 @@ nv_addresses (const struct nm_conn *c, const char *setting, struct nb_out *o)
         nb_end (o, e);
     }
     nb_end (o, k);
-    nv_entry (o, "routes", family == AF_INET ? "aau" : "a(ayuayu)");
-    k = nb_array (o, family == AF_INET ? 'a' : '(');
-    for (size_t i = 0; r && i < r->n; i++) {
+    if (!nv_client) { nv_entry (o, "routes", family == AF_INET ? "aau" : "a(ayuayu)"); k = nb_array (o, family == AF_INET ? 'a' : '('); }
+    for (size_t i = 0; !nv_client && r && i < r->n; i++) {
         struct nv_net n = nv_net (r->item[i], family);
         uint32_t metric = *n.metric ? strtoul (n.metric, NULL, 10) : 0;
         if (family == AF_INET) {
@@ -124,7 +125,7 @@ nv_addresses (const struct nm_conn *c, const char *setting, struct nb_out *o)
             nb_end (o, e);
         } else { nb_align (o, 8); nv_ip6 (o, n.address); nb_u32 (o, n.prefix); nv_ip6 (o, *n.via ? n.via : "::"); nb_u32 (o, metric); }
     }
-    nb_end (o, k);
+    if (!nv_client) nb_end (o, k);
     nv_entry (o, "route-data", "aa{sv}");
     k = nb_array (o, 'a');
     for (size_t i = 0; r && i < r->n; i++) {
@@ -306,7 +307,7 @@ nv_function (struct nb_out *o, const char *key, const char *text)
 }
 
 static void
-nv_peers (const struct nm_conn *c, int secret, struct nb_out *o)
+nv_peers (const struct nm_conn *c, int open, int secret, struct nb_out *o)
 {
     size_t k, e, w;
     nv_entry (o, "peers", "aa{sv}");
@@ -315,11 +316,11 @@ nv_peers (const struct nm_conn *c, int secret, struct nb_out *o)
         const struct nm_peer *p = &c->peer[i];
         e = nb_array (o, '{');
         nv_entry (o, "public-key", "s"); nb_text (o, p->key);
-        if (!secret && p->endpoint) { nv_entry (o, "endpoint", "s"); nb_text (o, p->endpoint); }
+        if (open && p->endpoint) { nv_entry (o, "endpoint", "s"); nb_text (o, p->endpoint); }
         if (secret && p->psk) { nv_entry (o, "preshared-key", "s"); nb_text (o, p->psk); }
-        if (!secret && p->psk_flags && strcmp (p->psk_flags, "4")) { nv_entry (o, "preshared-key-flags", "u"); nb_u32 (o, atoi (p->psk_flags)); }
-        if (!secret && p->keepalive) { nv_entry (o, "persistent-keepalive", "u"); nb_u32 (o, strtoul (p->keepalive, NULL, 10)); }
-        if (!secret && p->nallowed) {
+        if (open && p->psk_flags && strcmp (p->psk_flags, "4")) { nv_entry (o, "preshared-key-flags", "u"); nb_u32 (o, atoi (p->psk_flags)); }
+        if (open && p->keepalive) { nv_entry (o, "persistent-keepalive", "u"); nb_u32 (o, strtoul (p->keepalive, NULL, 10)); }
+        if (open && p->nallowed) {
             nv_entry (o, "allowed-ips", "as");
             w = nb_array (o, 's');
             for (size_t x = 0; x < p->nallowed; x++) nb_text (o, p->allowed[x]);
@@ -434,6 +435,7 @@ nv_always (const struct nm_conn *c, const struct nm_setting *s, struct nb_out *o
         { "ovs-port", "trunks", "aa{sv}" } };
     const char *name = s->section->name;
     const char *device = nm_text (c, "connection", "interface-name");
+    const struct nm_value *secret;
 
     for (size_t i = 0; i < sizeof list / sizeof *list; i++) {
         const struct nm_value *v;
@@ -445,9 +447,13 @@ nv_always (const struct nm_conn *c, const struct nm_setting *s, struct nb_out *o
     if (device && nm_word_in ("bond,bridge,team,vlan", name)) { nv_entry (o, "interface-name", "s"); nb_text (o, device); }
     if (!strcmp (name, "ipv6") && !nm_value_get (c, name, "addr-gen-mode")) { nv_entry (o, "addr-gen-mode", "i"); nb_u32 (o, 2); }
     if (!strncmp (name, "ipv", 3) && strlen (name) == 4) nv_addresses (c, name, o);
+    if (!nv_client) return;
+    if (!strcmp (name, "connection") && !nm_value_get (c, name, "autoconnect-ports")) { nv_entry (o, "autoconnect-ports", "i"); nb_u32 (o, (uint32_t) -1); }
+    if (!strcmp (name, "vpn") && !((secret = nm_value_get (c, name, "secrets")) && secret->n)) { nv_entry (o, "secrets", "a{ss}"); nb_end (o, nb_array (o, '{')); }
+    if (nm_word_in ("802-3-ethernet,802-11-wireless", name) && !nm_value_get (c, name, "mac-address-denylist")) { nv_entry (o, "mac-address-denylist", "as"); nb_end (o, nb_array (o, 's')); }
 }
 
-const char nv_owned[] = "*";
+const char nv_owned[] = "*", nv_all[] = "+";
 
 /* Whether an agent keeps the secret NAME of S. */
 static int
@@ -459,11 +465,21 @@ nv_agents (const struct nm_setting *s, const char *name)
     return 0;
 }
 
+/* Whether parts of the text of a team stand on their own. */
+static int
+nv_parts (const struct nm_setting *s)
+{
+    for (size_t k = 0; k < s->n; k++) if (s->value[k].prop->kind >= NM_TINT) return 1;
+    return 0;
+}
+
 static void
 nv_values (const struct nm_setting *s, const char *secrets, struct nb_out *o)
 {
     const char *setting = s->section->name;
+    int parts = nv_parts (s), whole = 0;
 
+    for (size_t k = 0; k < s->n; k++) whole |= !strncmp (setting, "team", 4) && !strcmp (s->value[k].prop->name, "config") && s->value[k].n;
     for (size_t k = 0; k < s->n; k++) {
         const struct nm_value *v = &s->value[k];
         const struct nm_prop *p = v->prop;
@@ -473,6 +489,9 @@ nv_values (const struct nm_setting *s, const char *secrets, struct nb_out *o)
         if (!secret != !secrets || p->kind == NM_ALIAS || p->kind == NM_ADDR || p->kind == NM_ROUTE) continue;
         if (secrets == nv_owned && !nv_agents (s, name)) continue;
         if (!v->n && !empty_goes) continue;
+        /* the text of a team or its parts, not both */
+        if (p->kind >= NM_TINT && !nv_client && whole) continue;
+        if (nv_client && parts && !strcmp (name, "config")) continue;
         if (usual && p->kind == NM_BOOL) usual = *usual == '1' ? "true" : "false";
         if (!strcmp (name, "addr-gen-mode")) usual = "3";
         if (p->kind == NM_TINT || p->kind == NM_TBOOL || !strcmp (name, "fec-mode")) usual = NULL;
@@ -484,6 +503,7 @@ nv_values (const struct nm_setting *s, const char *secrets, struct nb_out *o)
             e = nb_array (o, 's');
             for (size_t x = 0; x < v->n; x++) nb_text (o, v->item[x]);
             nb_end (o, e);
+            if (nv_client) continue;
             nv_entry (o, "dns", four ? "au" : "aay");
             e = nb_array (o, four ? 'u' : 'a');
             for (size_t x = 0; x < v->n; x++) {
@@ -507,6 +527,7 @@ nv_values (const struct nm_setting *s, const char *secrets, struct nb_out *o)
         }
         for (size_t x = 0; x < sizeof nv_names / sizeof *nv_names; x++) if (!strcmp (name, nv_names[x][0])) { name = nv_names[x][1]; break; }
         type = nv_type (setting, p);
+        if (nv_client && strcmp (name, p->name) && strncmp (p->name, "dhcp-", 5)) { nv_entry (o, p->name, type); nv_value (o, s, v, type); }
         nv_entry (o, name, type);
         nv_value (o, s, v, type);
     }
@@ -516,9 +537,10 @@ void
 nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
 {
     size_t all = nb_array (o, '{');
-    int owned = secrets == nv_owned;
+    int owned = secrets == nv_owned, every = secrets == nv_all;
 
-    if (owned) secrets = NULL;
+    if (owned || every) secrets = NULL;
+    nv_client = every;
     for (size_t i = 0; i < c->n; i++) {
         const struct nm_setting *s = &c->setting[i];
         const char *setting = s->section->name;
@@ -528,8 +550,8 @@ nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
         mark = nb_array (o, '{');
         if (secrets && strcmp (setting, secrets)) { nb_end (o, mark); continue; }
         nv_values (s, secrets, o);
-        if (owned) nv_values (s, nv_owned, o);
-        if (!secrets && !strncmp (setting, "team", 4) && nm_text (c, setting, "config")) {
+        if (owned || every) nv_values (s, owned ? nv_owned : nv_all, o);
+        if (!secrets && !strncmp (setting, "team", 4) && nm_text (c, setting, "config") && !(nv_client && nv_parts (s))) {
             /* besides the JSON text there are the properties that stand in it */
             struct nm_conn *t = nm_conn_new ();
             nm_setting_add (t, s->section);
@@ -540,7 +562,7 @@ nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
         }
         if (!secrets) nv_always (c, s, o);
         if (!secrets && !strcmp (setting, "802-11-wireless") && nm_setting_get (c, "802-11-wireless-security")) { nv_entry (o, "security", "s"); nb_text (o, "802-11-wireless-security"); }
-        if (!strcmp (setting, "wireguard") && c->npeers) nv_peers (c, secrets != NULL, o);
+        if (!strcmp (setting, "wireguard") && c->npeers) nv_peers (c, !secrets, secrets || every, o);
         nb_end (o, mark);
     }
     nb_end (o, all);

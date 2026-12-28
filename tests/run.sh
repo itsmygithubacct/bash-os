@@ -121,6 +121,7 @@ if [[ -x out/bash-nmcli ]]; then
   check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
   if type -P dbus-daemon "${CC:-cc}" >/dev/null; then
     check 'nmcli shows a made-up service as recorded from NetworkManager' bash tests/nmcli/look.sh out/bash-nmcli
+    check 'nmcli changes a made-up service as recorded from NetworkManager' bash tests/nmcli/change.sh out/bash-nmcli
   fi
 fi
 if command -v "${CC:-cc}" >/dev/null; then

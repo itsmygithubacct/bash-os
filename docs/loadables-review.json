@@ -8127,9 +8127,11 @@
       ]
     },
     "nmcli": {
-      "scope": "NetworkManager connection files with --offline; the commands that need the service are not there yet.",
+      "scope": "Shows and changes what NetworkManager does, and connection files with --offline; monitor, agent, connection edit, import, export and migrate are not there yet.",
       "evidence": [
-        "tests/nmcli/offline.sh"
+        "tests/nmcli/offline.sh",
+        "tests/nmcli/look.sh",
+        "tests/nmcli/change.sh"
       ]
     }
   }

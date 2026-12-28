@@ -23,6 +23,7 @@ struct nk {
     char error[512], error_name[128];              /* of the last call that failed */
     /* Told of every signal of the service after the objects have followed it. */
     void (*heard) (void *data, struct nk *, struct nb_msg *); void *data;
+    void (*called) (void *data, struct nk *, struct nb_msg *);       /* somebody calls a method; it is to be answered and freed */
 };
 
 struct nk *nk_open (void);                         /* NULL and errno: no bus. OWNER may be NULL */
@@ -45,10 +46,11 @@ struct nb_msg *nk_call (struct nk *, const char *path, const char *method, const
 int nk_do (struct nk *, const char *path, const char *method, const char *sig, struct nb_out *args, int ms);    /* the same without an answer: 0 or -1 */
 int nk_set (struct nk *, const char *path, const char *face, const char *name, const char *sig, struct nb_out *value);
 uint32_t nk_send (struct nk *, const char *path, const char *method, const char *sig, struct nb_out *args);     /* does not wait; the serial */
-/* Reads the settings of a saved connection; SECRETS: with its passwords, as far as they are given out. */
+/* Reads the settings of a saved connection; SECRETS: with its passwords, as far as they are given out (1: to show them, 2: for a copy). */
 struct nm_conn *nk_settings (struct nk *, struct nk_obj *, int secrets);
 int nk_secrets (struct nk *, const struct nk_obj *, struct nm_conn *, const char *section);     /* adds those of one section: 0 or -1 */
-struct nm_conn *nk_applied (struct nk *, const struct nk_obj *device);      /* what a device was set up with, to be freed */
+/* What a device was set up with, to be freed, and the number of that state (may be NULL). */
+struct nm_conn *nk_applied (struct nk *, const struct nk_obj *device, uint64_t *version);
 /* Handles what has arrived. nk_wait waits for it up to MS (-1 for ever): 1 something came, 0 not, -1 the bus is gone or a signal of the system. */
 void nk_handle (struct nk *);
 int nk_wait (struct nk *, int ms);

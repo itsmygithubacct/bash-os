@@ -331,7 +331,7 @@ nk_set (struct nk *k, const char *path, const char *face, const char *name, cons
 
 /* The settings that METHOD of PATH answers with, or NULL and ERROR. */
 static struct nm_conn *
-nk_read_settings (struct nk *k, const char *path, const char *method, const char *sig, struct nb_out *args, const char *answer, int part)
+nk_read_settings (struct nk *k, const char *path, const char *method, const char *sig, struct nb_out *args, const char *answer, int part, uint64_t *version)
 {
     struct nb_msg *m = nk_call (k, path, method, sig, args, 25000);
     struct nm_conn *c = NULL;
@@ -342,6 +342,7 @@ nk_read_settings (struct nk *k, const char *path, const char *method, const char
     in = nb_read (m);
     if (m->sig && !strcmp (m->sig, answer)) c = nv_get (&in, part, &kind, k->error, sizeof k->error);
     else snprintf (k->error, sizeof k->error, "the answer has the wrong type");
+    if (c && version) *version = nb_get_u64 (&in);
     nb_free (m);
     return c;
 }
@@ -354,7 +355,7 @@ nk_secrets (struct nk *k, const struct nk_obj *o, struct nm_conn *c, const char 
     struct nm_conn *s;
 
     nb_text (&a, section);
-    if (!(s = nk_read_settings (k, o->path, "Settings.Connection.GetSecrets", "s", &a, "a{sa{sv}}", 1))) return -1;
+    if (!(s = nk_read_settings (k, o->path, "Settings.Connection.GetSecrets", "s", &a, "a{sa{sv}}", 1, NULL))) return -1;
     for (size_t x = 0; x < s->n; x++) {
         struct nm_setting *from = &s->setting[x], *to = nm_setting_get (c, from->section->name);
         for (size_t y = 0; to && y < from->n; y++) {
@@ -375,24 +376,24 @@ nk_secrets (struct nk *k, const struct nk_obj *o, struct nm_conn *c, const char 
 struct nm_conn *
 nk_settings (struct nk *k, struct nk_obj *o, int secrets)
 {
-    static const char with[] = "802-3-ethernet,802-11-wireless-security,802-1x,adsl,cdma,gsm,macsec,pppoe,vpn,wireguard";
+    static const char with[] = "802-11-wireless-security,802-1x,adsl,cdma,gsm,macsec,pppoe,vpn,wireguard";
     struct nm_conn *c;
 
     if (o->conn && !secrets) return o->conn;
-    if (!(c = nk_read_settings (k, o->path, "Settings.Connection.GetSettings", "", NULL, "a{sa{sv}}", 1))) return NULL;
+    if (!(c = nk_read_settings (k, o->path, "Settings.Connection.GetSettings", "", NULL, "a{sa{sv}}", 1, NULL))) return NULL;
     nm_conn_free (o->conn);
     o->conn = c;
-    for (size_t i = 0; secrets && i < c->n; i++) if (nm_word_in (with, c->setting[i].section->name)) nk_secrets (k, o, c, c->setting[i].section->name);
+    for (size_t i = 0; secrets && i < c->n; i++) if (nm_word_in (with, c->setting[i].section->name) || (secrets == 1 && !strcmp (c->setting[i].section->name, "802-3-ethernet"))) nk_secrets (k, o, c, c->setting[i].section->name);
     return c;
 }
 
 struct nm_conn *
-nk_applied (struct nk *k, const struct nk_obj *d)
+nk_applied (struct nk *k, const struct nk_obj *d, uint64_t *version)
 {
     struct nb_out a = { 0 };
 
     nb_u32 (&a, 0);
-    return nk_read_settings (k, d->path, "Device.GetAppliedConnection", "u", &a, "a{sa{sv}}t", 1);
+    return nk_read_settings (k, d->path, "Device.GetAppliedConnection", "u", &a, "a{sa{sv}}t", 1, version);
 }
 
 static void
@@ -430,8 +431,8 @@ nk_handle (struct nk *k)
 {
     struct nb_msg *m;
     while ((m = nb_next (k->bus))) {
+        if (m->type == NB_CALL && k->called) { k->called (k->data, k, m); continue; }
         if (m->type == NB_SIGNAL) nk_signal (k, m);
-        else if (k->heard) k->heard (k->data, k, m);
         nb_free (m);
     }
 }

@@ -60,7 +60,7 @@ to extend it. Either option on its own starts with an empty selection.
 compilation and selects shared C helpers and libraries automatically.
 
 Two optional loadables embed [Perl](docs/perl.md) and [CPython](docs/python.md). A
-third, `nmcli`, writes [NetworkManager connection files](docs/networkmanager.md).
+third, `nmcli`, controls [NetworkManager](docs/networkmanager.md).
 The [profile guide](docs/build-profiles.md#optional-interpreters) shows how
 to build both. The `full` profile already includes the `uv` builtin, which
 runs the [separately installed uv executable](docs/packages.md#uv).

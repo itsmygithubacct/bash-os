@@ -50,6 +50,8 @@ nc_error (const char *format, ...)
     free (text);
 }
 
+int nc_interrupted (void) { return interrupt_state != 0; }
+
 /* The option WORD is, with one dash or two, or -1. */
 static int
 nc_option (const char *word, char **value)
@@ -164,7 +166,7 @@ nc_offline (int adding, char **word)
         nm_conn_check (c, unused, sizeof unused);       /* what is missing may still be given */
         c->checked = 1;
     }
-    if (adding ? nm_line_add (c, word, &say, err, sizeof err) : nm_line_modify (c, word, &say, err, sizeof err)) goto done;
+    if (adding ? nm_line_add (c, word, NULL, &say, err, sizeof err) : nm_line_modify (c, word, NULL, &say, err, sizeof err)) goto done;
     rc = EXECUTION_FAILURE;
     if (nm_conn_check (c, err, sizeof err)) goto done;
     text = nm_file_write (c, &size);
@@ -221,23 +223,29 @@ nc_command (struct nc *n, const char *what, char **word)
     if (list == nc_general) {
         if (!strcmp (command, "status")) return nl_general (n);
         if (!strcmp (command, "permissions")) return nl_permissions (n);
-        if (!strcmp (command, "logging") && !*word) return nl_logging (n);
-        if (!strcmp (command, "hostname") && !*word) return nl_hostname (n);
-        return nc_not_yet (what, command);
+        if (!strcmp (command, "logging")) return *word ? ne_logging (n, word) : nl_logging (n);
+        if (!strcmp (command, "hostname")) return *word ? ne_hostname (n, word) : nl_hostname (n);
+        return ne_general_reload (n, word);
     }
     if (list == nc_networking) {
         if (!given) return nl_networking (n);
-        if (strcmp (command, "connectivity")) return nc_not_yet (what, command);
+        if (strcmp (command, "connectivity")) return ne_networking (n, !strcmp (command, "on"));
         if (*word && (!nc_is (*word, "check") || word[1])) { builtin_error ("networking connectivity: '%s' is one word too many", nc_is (*word, "check") ? word[1] : *word); return NC_USAGE; }
         return nl_connectivity (n, *word != NULL);
     }
     if (list == nc_radio) {
         if (*word && !nm_word_in ("on,off", *word)) { builtin_error ("radio %s: '%s' is neither on nor off", command, *word); return NC_USAGE; }
-        return *word ? nc_not_yet (what, command) : nl_radio (n, command);
+        return *word ? ne_radio (n, command, !strcmp (*word, "on")) : nl_radio (n, command);
     }
     if (!strcmp (command, "status")) return nl_devices (n, word);
     if (!strcmp (command, "show")) return nl_device_show (n, word);
     if (!strcmp (command, "lldp")) return nl_lldp (n, word);
+    if (nm_word_in ("connect,up", command)) return ne_device_connect (n, word);
+    if (nm_word_in ("disconnect,down", command)) return ne_device_disconnect (n, word);
+    if (!strcmp (command, "delete")) return ne_device_delete (n, word);
+    if (!strcmp (command, "reapply")) return ne_device_reapply (n, word);
+    if (!strcmp (command, "modify")) return ne_device_modify (n, word);
+    if (!strcmp (command, "set")) return ne_device_set (n, word);
     if (strcmp (command, "wifi")) return nc_not_yet (what, command);
     which = *word ? nc_which (*word, nc_wifi) : 0;
     if (which < 0) { builtin_error ("device wifi: '%s' is no command", *word); return NC_USAGE; }
@@ -245,14 +253,28 @@ nc_command (struct nc *n, const char *what, char **word)
     if (!strcmp (nc_wifi[which], "help")) { builtin_help (); return EXECUTION_SUCCESS; }
     if (!strcmp (nc_wifi[which], "list")) return nl_wifi (n, word);
     if (!strcmp (nc_wifi[which], "show-password")) return nl_wifi_password (n, word);
-    return nc_not_yet ("device wifi", nc_wifi[which]);
+    if (!strcmp (nc_wifi[which], "connect")) return nj_connect (n, word);
+    if (!strcmp (nc_wifi[which], "hotspot")) return nj_hotspot (n, word);
+    return nj_rescan (n, word);
+}
+
+/* Takes --temporary, which can be shortened and have one dash. */
+static int
+nc_temporary (char ***word)
+{
+    const char *w = **word;
+
+    if (!w || *w != '-' || !nc_is (w + 1 + (w[1] == '-'), "temporary")) return 0;
+    ++*word;
+    return 1;
 }
 
 static int
 nc_connection_command (struct nc_state *n, char **word)
 {
+    const char *name;
     char *value;
-    int is, command;
+    int is, command, temporary = 0;
 
     while (*word && **word == '-') {
         is = nc_option (*word, &value);
@@ -265,18 +287,27 @@ nc_connection_command (struct nc_state *n, char **word)
     if (command < 0) { builtin_error ("connection: '%s' is no command", *word); return NC_USAGE; }
     if (!strcmp (nc_connection[command], "help")) { builtin_help (); return EXECUTION_SUCCESS; }
     if (*word) word++;
-    if (!strcmp (nc_connection[command], "add") || !strcmp (nc_connection[command], "modify")) {
-        int adding = *nc_connection[command] == 'a';
+    name = nc_connection[command];
+    if (!strcmp (name, "add") || !strcmp (name, "modify")) {
+        int adding = *name == 'a';
         if (*word && (!strcmp (*word, "help") || !strcmp (*word, "-h") || !strcmp (*word, "-help") || !strcmp (*word, "--help"))) { builtin_help (); return EXECUTION_SUCCESS; }
-        if (!adding && *word && !strcmp (*word, "--temporary")) word++;
+        if (!adding) temporary = nc_temporary (&word);
         if (n->nc.offline && n->nc.ask) { builtin_error ("--ask is not available yet"); return NC_USAGE; }
         if (n->nc.offline) return nc_offline (adding, word);
     }
-    if (n->nc.offline) { builtin_error ("connection %s does not work with --offline", nc_connection[command]); return NC_USAGE; }
+    if (n->nc.offline) { builtin_error ("connection %s does not work with --offline", name); return NC_USAGE; }
     if (nc_wants_help (word)) return EXECUTION_SUCCESS;
     if (nc_open (&n->nc)) return NC_NOT_RUNNING;
     if (!command) return nl_connections (&n->nc, word);
-    return nc_not_yet ("connection", nc_connection[command]);
+    if (!strcmp (name, "up")) return ne_up (&n->nc, word);
+    if (!strcmp (name, "down")) return ne_down (&n->nc, word);
+    if (!strcmp (name, "delete")) return ne_delete (&n->nc, word);
+    if (!strcmp (name, "add")) return ne_add (&n->nc, word);
+    if (!strcmp (name, "modify")) return ne_modify (&n->nc, word, temporary);
+    if (!strcmp (name, "clone")) { temporary = nc_temporary (&word); return ne_clone (&n->nc, word, temporary); }
+    if (!strcmp (name, "reload")) return ne_reload (&n->nc);
+    if (!strcmp (name, "load")) return ne_load (&n->nc, word);
+    return nc_not_yet ("connection", name);
 }
 
 int
@@ -321,28 +352,53 @@ done:
 }
 
 char *nmcli_doc[] = {
-    "Show what NetworkManager does, and make and change its connection files.",
+    "Show what NetworkManager does, tell it what to do, and make and change its",
+    "connection files.",
     "",
     "    nmcli                                everything at a glance",
-    "    nmcli general [status | hostname | permissions | logging]",
-    "    nmcli networking [connectivity [check]]",
-    "    nmcli radio [all | wifi | wwan]",
+    "    nmcli general [status | hostname [NAME] | permissions |",
+    "                  logging [level LEVEL] [domains A,B] | reload [WHAT,...]]",
+    "    nmcli networking [on | off | connectivity [check]]",
+    "    nmcli radio [all | wifi | wwan] [on | off]",
     "    nmcli connection show [--active] [--order ORDER] [[id | uuid | path |",
     "                          apath | filename] NAME ...]",
+    "    nmcli connection up [NAME] [ifname NAME] [ap ADDRESS] [passwd-file FILE]",
+    "    nmcli connection down NAME ...",
+    "    nmcli connection add type TYPE [ifname NAME] [WORD VALUE ...]",
+    "    nmcli connection modify [--temporary] NAME [WORD VALUE |",
+    "                            remove SETTING ...]",
+    "    nmcli connection clone [--temporary] NAME NEW",
+    "    nmcli connection delete NAME ... | reload | load FILE ...",
     "    nmcli device [status | show [NAME] | lldp [list [ifname NAME]]]",
+    "    nmcli device connect | reapply NAME",
+    "    nmcli device disconnect | delete NAME ...",
+    "    nmcli device modify NAME [WORD VALUE | remove SETTING ...]",
+    "    nmcli device set NAME [autoconnect yes|no] [managed yes|no]",
     "    nmcli device wifi [list [ifname NAME] [bssid ADDRESS]",
     "                      [--rescan auto|yes|no] | show-password [ifname NAME]]",
+    "    nmcli device wifi connect NETWORK [password PASSWORD] [ifname NAME]",
+    "                      [bssid ADDRESS] [name NAME] [wep-key-type key|phrase]",
+    "                      [private yes|no] [hidden yes|no]",
+    "    nmcli device wifi hotspot [ifname NAME] [con-name NAME] [ssid SSID]",
+    "                      [band a|bg [channel CHANNEL]] [password PASSWORD]",
+    "    nmcli device wifi rescan [ifname NAME] [ssid SSID ...]",
     "    nmcli --offline connection add type TYPE [ifname NAME] [WORD VALUE ...]",
     "    nmcli --offline connection modify [WORD VALUE | remove SETTING ...]",
     "",
     "Options come before the command: -t for programs, -p for people, -f A,B or",
     "-g A,B to choose fields (or all), -m tabular or multiline, -c yes, no or auto",
     "for colours, -e no to leave out the \\ before : and \\ of -t, -s to show",
-    "passwords. ORDER is made of active, name, type and path with : between them",
-    "and - before one that is to be turned round.",
+    "passwords. -a asks for passwords that are needed, -w SECONDS is the longest",
+    "wait; with -w 0 nothing is waited for. ORDER is made of active, name, type and",
+    "path with : between them and - before one that is to be turned round.",
     "",
-    "With --offline, add writes a new connection to standard output; modify reads",
-    "one from standard input and writes it with the changes to standard output.",
+    "The NAME of a connection is its name, its UUID or its path on D-Bus; id, uuid,",
+    "path or filename before it says which. A passwd-file has lines such as",
+    "802-11-wireless-security.psk:PASSWORD.",
+    "",
+    "With --offline before connection, add writes a new connection to standard",
+    "output; modify reads one from standard input and writes it with the changes to",
+    "standard output.",
     "Files for NetworkManager belong in /etc/NetworkManager/system-connections,",
     "readable by root only, with names that end in .nmconnection.",
     "",
@@ -351,11 +407,14 @@ char *nmcli_doc[] = {
     "-SETTING.PROPERTY takes from it. Settings, properties, types and commands can",
     "be shortened to a beginning.",
     "",
-    "The commands that change what the service does are not here yet.",
+    "monitor, agent and connection edit, import, export and migrate are not here",
+    "yet.",
     "",
-    "Exit status: 0, 1 when something failed, 2 for a wrong command line, 4 when",
-    "standard input is no connection file, 8 without the service, 10 when there is",
-    "no such connection, device or access point.",
+    "Exit status: 0, 1 when something failed, 2 for a wrong command line, 3 when it",
+    "took too long, 4 when a connection did not come up or standard input is no",
+    "connection file, 6 when a device was not disconnected, 7 when a connection was",
+    "not deleted, 8 without the service, 10 when there is no such connection,",
+    "device or access point.",
     (char *) NULL
 };
 

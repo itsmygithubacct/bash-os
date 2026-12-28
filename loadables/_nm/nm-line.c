@@ -104,6 +104,7 @@ static const struct nl_short { const char *word, *section, *prop; int need; cons
 
 struct nl {
     struct nm_conn *c;
+    struct nm_known *known;
     struct nm_buf *say;
     char *err;
     size_t errsize;
@@ -215,6 +216,7 @@ nl_usual_device (struct nl *n)
 
     if (!t || !nm_word_in ("bond,bridge,team", t) || nm_text (n->c, "connection", "interface-name")) return;
     snprintf (name, sizeof name, "nm-%s", t);
+    for (int i = 1; n->known && n->known->taken (n->known->data, name, 1); i++) snprintf (name, sizeof name, "nm-%s%d", t, i);
     nm_put (n->c, "connection", "interface-name", name);
 }
 
@@ -291,13 +293,21 @@ nl_bluetooth (struct nl *n, const char *value)
 static int
 nl_controller (struct nl *n, char op, const char *value)
 {
-    static const char *const by[] = { "ifname/", "id/", "uuid/" };
+    static const char *const by[] = { "ifname", "id", "uuid" };
     const struct nm_section *s = nm_section_named ("connection");
+    const char *how = NULL, *port = nm_text (n->c, "connection", "port-type");
+    char uuid[37], type[32];
+    int found = 0;
 
-    for (int i = 0; i < 3; i++) if (!strncmp (value, by[i], strlen (by[i]))) { value += strlen (by[i]); break; }
+    for (int i = 0; i < 3 && !how; i++) if (!strncmp (value, by[i], strlen (by[i])) && value[strlen (by[i])] == '/') { how = by[i]; value += strlen (how) + 1; }
     if (!*value) return nl_no (n, "a controller has to be named");
-    if (n->say) nm_buf_printf (n->say, "Warning: controller='%s' doesn't refer to any existing profile.\n", value);
-    return nm_prop_change (n->c, s, nm_prop_named (s, "controller"), op, value, n->say, n->err, n->errsize);
+    if (n->known) found = n->known->controller (n->known->data, how, value, port, uuid, type);
+    if (!found && n->say) nm_buf_printf (n->say, "Warning: controller='%s' doesn't refer to any existing profile.\n", value);
+    if (nm_prop_change (n->c, s, nm_prop_named (s, "controller"), op, found == 2 ? uuid : value, n->say, n->err, n->errsize)) return -1;
+    if (!found || port) return 0;
+    if (nm_prop_change (n->c, s, nm_prop_named (s, "port-type"), '=', type, n->say, n->err, n->errsize)) return -1;
+    if (n->adding) nl_port_section (n);
+    return 0;
 }
 
 /* A short word. */
@@ -335,6 +345,32 @@ nl_word (struct nl *n, const char *word, char op, const char *value)
     return 0;
 }
 
+/* The VPNs of connection.secondaries can have their names: puts the UUIDs into TO. */
+static int
+nl_secondaries (struct nl *n, char op, const char *value, struct nm_buf *to)
+{
+    for (const char *p = value; *p; ) {
+        char name[256], uuid[37];
+        size_t k;
+        int is;
+        p += strspn (p, " \t,");
+        if (!(k = strcspn (p, ","))) break;
+        snprintf (name, sizeof name, "%.*s", (int) (k < 250 ? k : 250), p);
+        p += k;
+        for (k = strlen (name); k && (name[k - 1] == ' ' || name[k - 1] == '\t'); ) name[--k] = 0;
+        is = n->known->vpn (n->known->data, name, uuid);
+        if (op != '-') {
+            if (is == 2) return nl_no (n, "'%s' is no VPN", name);
+            if (!is && !nm_is_uuid (name)) return nl_no (n, "there is no connection '%s'", name);
+            if (!is && n->say) nm_buf_printf (n->say, "Warning: %s is not an UUID of any existing connection profile\n", name);
+        }
+        if (!is && !nm_is_uuid (name)) continue;
+        if (to->s && strstr (to->s, is ? uuid : name)) continue;
+        nm_buf_printf (to, "%s%s", to->n ? "," : "", is ? uuid : name);
+    }
+    return 0;
+}
+
 static int
 nl_change (struct nl *n, const char *name, const char *value)
 {
@@ -351,6 +387,12 @@ nl_change (struct nl *n, const char *name, const char *value)
     for (size_t i = 0; i < NL_SHORTS; i++) if (!strcmp (nl_shorts[i].section, s->name) && !strcmp (nl_shorts[i].prop, p->name)) n->given[i] = 1;
     if (!strcmp (p->name, "method") && (!strcmp (s->name, "ipv4") || !strcmp (s->name, "ipv6"))) n->method[s->name[3] == '6'] = 1;
     if (!strcmp (s->name, "connection") && !strcmp (p->name, "type") && op != '-') return nl_full_type (n, value);
+    if (n->known && *value && !strcmp (p->name, "secondaries")) {
+        struct nm_buf uuids = { 0 };
+        int bad = nl_secondaries (n, op, value, &uuids) || (uuids.n && nm_prop_change (n->c, s, p, op, uuids.s, n->say, n->err, n->errsize));
+        free (uuids.s);
+        return bad ? -1 : 0;
+    }
     if (nm_prop_change (n->c, s, p, op, value, n->say, n->err, n->errsize)) return -1;
     if (n->adding && !strcmp (s->name, "connection") && nm_word_in ("port-type,slave-type", p->name)) nl_port_section (n);
     return 0;
@@ -380,14 +422,23 @@ nl_methods (struct nl *n)
 }
 
 int
-nm_line_modify (struct nm_conn *c, char **word, struct nm_buf *say, char *err, size_t errsize)
+nm_line_modify (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize)
 {
-    struct nl n = { .c = c, .say = say, .err = err, .errsize = errsize };
+    struct nl n = { .c = c, .known = known, .say = say, .err = err, .errsize = errsize };
 
+    static const char *const fixed[] = { "type", "uuid" };
+    char had[2][64];
+
+    for (int i = 0; i < 2; i++) snprintf (had[i], sizeof had[i], "%s", nm_text (c, "connection", fixed[i]) ? nm_text (c, "connection", fixed[i]) : "");
     while (*word) {
         if (!strcmp (*word, "remove")) {
             if (nl_remove (&n, word[1])) return -1;
         } else if (nl_change (&n, word[0], word[1])) return -1;
+        /* a service keeps these as they are */
+        for (int i = 0; known && i < 2; i++) {
+            const char *now = nm_text (c, "connection", fixed[i]);
+            if (strcmp (now ? now : "", had[i])) return nl_no (&n, "the %s of a connection cannot be changed", fixed[i]);
+        }
         word += 2;
     }
     nl_methods (&n);
@@ -395,12 +446,12 @@ nm_line_modify (struct nm_conn *c, char **word, struct nm_buf *say, char *err, s
 }
 
 int
-nm_line_add (struct nm_conn *c, char **word, struct nm_buf *say, char *err, size_t errsize)
+nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize)
 {
-    struct nl n = { .c = c, .say = say, .err = err, .errsize = errsize, .adding = 1 };
+    struct nl n = { .c = c, .known = known, .say = say, .err = err, .errsize = errsize, .adding = 1 };
     const struct nl_type *t;
     const char *id, *device, *port;
-    char text[256];
+    char text[256], base[256];
     int ended = 0, save = 1;
 
     c->checked = 1;
@@ -423,8 +474,11 @@ nm_line_add (struct nm_conn *c, char **word, struct nm_buf *say, char *err, size
         if ((port = nm_text (c, "connection", "port-type"))) snprintf (text, sizeof text, "%.*s-slave", (int) (!strncmp (port, "ovs-", 4) ? 3 : strlen (port)), port);
         else snprintf (text, sizeof text, "%s", t->also ? t->also : t->name);
         if (device) { size_t have = strlen (text); snprintf (text + have, sizeof text - have, "-%s", device); }
+        snprintf (base, sizeof base, "%s", text);
+        for (int i = 1; known && known->taken (known->data, text, 0); i++) snprintf (text, sizeof text, "%.240s-%d", base, i);
         nm_put (c, "connection", "id", text);
     }
+    if (known) known->save = save;
     if (!nm_text (c, "connection", "uuid")) { nm_new_uuid (text); nm_put (c, "connection", "uuid", text); }
     return 0;
 }

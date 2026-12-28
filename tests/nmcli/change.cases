@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: MIT
+# Commands that change something. change.sh gives them to nmcli and compares
+# what they print, their exit status and what the made-up service was told.
+A=-aaaa-4111-8111-111111111111
+
+# Bringing connections up and down
+x -w 0 connection up cable; settle
+x connection up cable
+x connection up id cable ifname eth0
+x connection up uuid "00000008$A"
+x connection up path 8
+x -t connection up twin
+x connection up ifname eth0
+x connection up bridge
+x connection up cable ifname eth1
+x connection up cable ifname nix
+x connection up nix
+x connection up
+x connection up cable foo
+x connection up 'fails cable'
+x connection up 'refused cable'
+x -w 1 connection up 'slow cable'
+x connection down 'slow cable' nix
+x connection down cable
+x connection up cable ap x
+x connection down id cable uuid "00000008$A"
+x connection up bridge
+x connection down bridge bridge
+x connection down
+x c d nix
+
+# Passwords
+x connection up 'asks cable'
+X $'\nopen sesame' --ask connection up 'asks cable'
+X $'\nwrong' --ask connection up 'asks cable'
+X 'open sesame' --ask connection up 'asks wifi'
+echo '802-11-wireless-security.psk:open sesame' >"$D/pass"; x connection up 'asks wifi' passwd-file "$D/pass"
+echo 'wifi-sec.psk:wrong' >"$D/pass"; x connection up 'asks wifi' passwd-file "$D/pass"
+printf '# mine\n\n802-1x.identity:ann\n802-1x.password = open\\040sesame\n' >"$D/pass"; x connection up 'asks cable' passwd-file "$D/pass"
+echo 'nonsense' >"$D/pass"; x connection up 'asks cable' passwd-file "$D/pass"
+x connection up 'asks cable' passwd-file "$D/none"
+
+# Saved connections
+x connection add type ethernet ifname eth2 con-name lab ip4 192.0.2.9/24 gw4 192.0.2.1
+x connection add type ethernet ifname eth2
+x connection add type ethernet ifname eth2
+x connection add type ethernet ifname '*' con-name lab autoconnect no
+x connection add type bridge
+x connection add type bridge
+x connection add type vlan dev eth0 id 7
+x connection add type vlan ifname v7 dev eth0
+x connection add type bridge-port ifname eth2 master bridge
+x connection add type ethernet ifname eth2 con-name port controller br0
+x connection add type ethernet ifname eth2 con-name port port-type bridge controller nix
+x connection add type wifi ifname wlan0 con-name w ssid 'Open sea' -- wifi-sec.key-mgmt sae wifi-sec.psk 'grey heron'
+x connection add type dummy ifname du1 ipv4.method manual con-name bare
+x connection add type dummy
+x connection add type nix
+x connection add ifname eth0
+x connection add type ethernet con-name 'refused one' ifname eth0
+x connection add type ethernet con-name vpns ifname eth0 connection.secondaries tunnel
+x connection add type ethernet con-name vpns ifname eth0 connection.secondaries cable
+x connection modify home +ipv4.addresses 192.0.2.7/24 -ipv4.dns 192.0.2.2 ipv6.method disabled
+x connection modify id cable connection.zone lab ipv4.dns-search a.example,b.example
+x connection modify --temporary "00000002$A" ipv4.route-metric 5
+x connection modify cable remove 802-3-ethernet
+x connection modify Tower wifi-sec.psk 'grey heron'
+x connection modify tunnel +vpn.data 'port=5' vpn.secrets password=pearl
+x connection modify cable connection.id line
+x connection modify line connection.id cable
+x connection modify cable connection.type bond
+x connection modify cable ipv4.nix x
+x connection modify cable ipv4.method
+x connection modify cable
+x connection modify nix ipv4.method auto
+x connection modify 'refused cable' ipv4.method auto
+x -p connection modify cable ipv4.may-fail no
+x connection clone home 'home 2'
+x connection clone Tower Tower2
+x connection clone wg wg2
+x connection clone tunnel tunnel2
+x connection clone --temporary uuid "00000014$A" spare2
+x connection clone home
+x connection clone nix a
+x connection delete lab
+x connection delete Tower2 nix wg2
+x connection delete 'refused cable'
+x connection delete uuid "00000014$A"
+x connection delete
+x connection reload
+x connection load /etc/NetworkManager/system-connections/a.nmconnection /bad
+x connection load
+
+# Devices
+x device connect eth0
+x device connect du0
+x device connect eth2
+x device connect nix
+x device connect
+x -w 0 device connect eth2; settle
+x device disconnect eth2
+x device disconnect eth2
+x device disconnect du0 nix
+x device disconnect stuck
+x device delete br0
+x device delete br0
+x device reapply eth1
+x device reapply stuck
+x device modify eth1 ipv4.route-metric 7 +ipv4.dns 9.9.9.9
+x device modify eth1 ipv4.nix 7
+x device modify eth0 ipv4.route-metric 7
+x device set eth0 autoconnect no
+x device set ifname eth0 managed no autoconnect yes
+x device set eth0
+x device set eth0 managed maybe
+
+# Wi-Fi
+x device wifi connect Harbour password 'grey heron' name harbour
+x device wifi connect 'Open sea' name shore
+x device wifi connect Tower
+x device wifi connect 02:00:00:00:01:01 password 'grey heron' ifname wlan0 private yes name mine
+x device wifi connect Harbour password short name harbour2
+x device wifi connect Nowhere
+x device wifi connect Hidden password 'grey heron' hidden yes
+x device wifi connect Harbour ifname eth0
+x device wifi connect
+x -w 0 d w c Harbour name harbour3 password 'grey heron' bssid 02:00:00:00:01:01; settle
+x device wifi hotspot ssid Cave password 'grey heron'
+x device wifi hotspot ssid Cave band bg channel 6 con-name cave
+x device wifi hotspot ssid Cave2 band a con-name cave
+x device wifi hotspot band a channel 6
+x device wifi hotspot ssid Cave password short
+x device wifi rescan
+x device wifi rescan ifname wlan0 ssid A ssid 'B C'
+x device wifi rescan ifname eth0
+
+# The service as a whole
+x general hostname box2
+x general hostname box2 more
+x general hostname
+x general logging level DEBUG domains WIFI,CORE
+x general logging level
+x general reload
+x general reload conf,dns-rc
+x general reload 4
+x general reload nix
+x radio wifi off
+x radio all on
+x radio wwan maybe
+x networking off
+x networking off
+x networking on
+x networking maybe

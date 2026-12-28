@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
-/* A made-up NetworkManager, for programs that ask it: world ADDRESS FILE.
+/* A made-up NetworkManager, for programs that ask it: world ADDRESS FILE [CALLS].
+   With CALLS it also does what it is told, see react.c.
    FILE has one thing a line:
      + PATH FACE|FACE       an object, its faces without "org.freedesktop.NetworkManager"
      NAME=VALUE             a property of it
@@ -13,9 +14,10 @@
 #include <string.h>
 #include "nm-object.h"
 #include "nm-variant.h"
+#include "react.h"
 
 static char *perm[64][2];
-static int perms;
+static int perms, reacts;
 
 static void
 bytes (struct nb_out *o, const char *hex)
@@ -106,6 +108,7 @@ answer (void *data, struct no_obj *o, const struct no_api *api, const struct no_
     struct nb_msg *a;
 
     (void) api;
+    if (reacts && (a = react (data, o, m, call, in))) return a;
     a = nb_answer (call);
     if (m->kind == 'P') return a;
     if (!strcmp (m->name, "GetSettings") || !strcmp (m->name, "GetSecrets")) { nb_set (&a->sig, "a{sa{sv}}"); nv_put (o->of, m->name[5] == 'c' ? nb_get_text (in) : NULL, &a->body); return a; }
@@ -141,6 +144,7 @@ main (int argc, char **argv)
     FILE *f;
 
     if (argc < 3 || !(f = fopen (argv[2], "r")) || !(c = nb_connect (argv[1], 1))) { perror ("world"); return 1; }
+    if (argc > 3) { if (react_begin (argv[3])) { perror (argv[3]); return 1; } reacts = 1; }
     list[0] = c;
     t.conn = list;
     t.conns = 1;
@@ -174,9 +178,11 @@ main (int argc, char **argv)
     fflush (stdout);
     for (;;) {
         struct pollfd p = { c->fd, POLLIN, 0 };
-        while ((m = nb_next (c))) no_handle (&t, c, m);
+        long wait;
+        while ((m = nb_next (c))) { if (reacts && m->type != NB_CALL) react_reply (m); no_handle (&t, c, m); }
+        wait = reacts ? react_due (&t) : -1;
         if (c->dead) return 0;
         if (nb_flush (c) == 1) p.events |= POLLOUT;
-        poll (&p, 1, -1);
+        poll (&p, 1, wait);
     }
 }
