@@ -6,7 +6,10 @@
     "Compare exact, similar, new and obsolete messages with previous IDs and backups.",
     "Preserve translation metadata and size plural translations from the old header.",
     "Apply one template to multiple domains independently.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Order standard header fields and preserve previous IDs on obsolete messages.",
+    "Count progress marks in single-threaded merges for several catalog sizes.",
+    "Convert a legacy translation to the UTF-8 template charset."
   ],
   "exclusions": [],
   "cases": [
@@ -49,6 +52,36 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgmerge --unknown-option\necho $?\nmsgmerge </dev/null\necho $?\nmsgmerge one\necho $?\nmsgmerge missing.po ref.pot\necho $?\n\ntrue\n",
       "stdout": "msgmerge: unrecognized option '--unknown-option'\nTry 'msgmerge --help' for more information.\n1\nmsgmerge: no input files given\nTry 'msgmerge --help' for more information.\n1\nmsgmerge: exactly 2 input files required\nTry 'msgmerge --help' for more information.\n1\nmsgmerge: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
+    },
+    {
+      "id": "metadata-order",
+      "kind": "contract",
+      "purpose": "Order standard header fields and preserve previous IDs on obsolete messages.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\ncat > a <<'END'\n# demo\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: A\\n\"\n\"X-Other: test\\n\"\n\"Language: de\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"PO-Revision-Date: 2020\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\n#, fuzzy\n#| msgid \"previous\"\nmsgid \"original\"\nmsgstr \"old\"\nEND\ncat > b <<'END'\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: B\\n\"\n\"POT-Creation-Date: 2021\\n\"\n\"Report-Msgid-Bugs-To: demo\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"new\"\nmsgstr \"\"\nEND\nmsgmerge -q a b\nmsgmerge -qN --lang=fr a b\nmsgmerge --for-msgfmt a b\ntrue\n",
+      "stdout": "# demo\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: A\\n\"\n\"Report-Msgid-Bugs-To: demo\\n\"\n\"POT-Creation-Date: 2021\\n\"\n\"PO-Revision-Date: 2020\\n\"\n\"Language: de\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"X-Other: test\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"new\"\nmsgstr \"\"\n\n#, fuzzy\n#~| msgid \"previous\"\n#~ msgid \"original\"\n#~ msgstr \"old\"\n# demo\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: A\\n\"\n\"Report-Msgid-Bugs-To: demo\\n\"\n\"POT-Creation-Date: 2021\\n\"\n\"PO-Revision-Date: 2020\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"X-Other: test\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"new\"\nmsgstr \"\"\n\n#, fuzzy\n#~| msgid \"previous\"\n#~ msgid \"original\"\n#~ msgstr \"old\"\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: A\\n\"\n\"Report-Msgid-Bugs-To: demo\\n\"\n\"POT-Creation-Date: 2021\\n\"\n\"PO-Revision-Date: 2020\\n\"\n\"Language: de\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"X-Other: test\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n"
+    },
+    {
+      "id": "progress",
+      "kind": "contract",
+      "purpose": "Count progress marks in single-threaded merges for several catalog sizes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\nfor n in 1 3 10 100; do\n  : >messages\n  for ((j=0;j<n;j++)); do\n    printf 'msgid \"item%d\"\\nmsgstr \"value%d\"\\n' \"$j\" \"$j\" >>messages\n  done\n  msgmerge messages messages >/dev/null\n  msgmerge -Nv messages messages >/dev/null\ndone\ntrue\n",
+      "stdout": ". done.\n.\nRead 1 old + 1 reference, merged 1, fuzzied 0, missing 0, obsolete 0.\n. done.\n.\nRead 1 old + 1 reference, merged 3, fuzzied 0, missing 0, obsolete 0.\n.. done.\n..\nRead 1 old + 1 reference, merged 10, fuzzied 0, missing 0, obsolete 0.\n........... done.\n...........\nRead 1 old + 1 reference, merged 100, fuzzied 0, missing 0, obsolete 0.\n"
+    },
+    {
+      "id": "recode",
+      "kind": "contract",
+      "purpose": "Convert a legacy translation to the UTF-8 template charset.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\nprintf 'msgid \"\"\\nmsgstr \"Content-Type: text/plain; charset=ISO-8859-1\\\\n\"\\nmsgid \"example\"\\nmsgstr \"caf\\351\"\\n' >old\nprintf 'msgid \"\"\\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\\\n\"\\nmsgid \"example\"\\nmsgstr \"\"\\n' >new\nmsgmerge -q old new\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\n\"\n\nmsgid \"example\"\nmsgstr \"café\"\n"
     }
   ]
 }

@@ -5,7 +5,8 @@
   "coverage": [
     "Filter translations with and without newline handling and propagate filter failures.",
     "Change quotation marks and transliterate Serbian text without an external program.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Check how an obsolete translation and its previous ID are handled."
   ],
   "exclusions": [],
   "cases": [
@@ -38,6 +39,16 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgfilter --unknown-option\necho $?\nmsgfilter </dev/null\necho $?\nmsgfilter -i missing.po cat\necho $?\n\ntrue\n",
       "stdout": "msgfilter: unrecognized option '--unknown-option'\nTry 'msgfilter --help' for more information.\n1\nmsgfilter: missing filter name\n1\nmsgfilter: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
+    },
+    {
+      "id": "obsolete",
+      "kind": "contract",
+      "purpose": "Check how an obsolete translation and its previous ID are handled.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\ncat >a.po <<'END'\nmsgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#~| msgid \"old\"\n#~ msgid \"gone\"\n#~ msgstr \"weg\"\nEND\ncp a.po b.po\necho 'msgid \"gone\"\nmsgstr \"new\"' >c.po\nmsgfilter -i a.po cat\ntrue\n",
+      "stdout": "msgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#~| msgid \"old\"\n#~ msgid \"gone\"\n#~ msgstr \"weg\"\n"
     }
   ]
 }

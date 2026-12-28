@@ -6,7 +6,8 @@
     "Compare conflict separators, source references, sorting and frequency bounds.",
     "Check wrapping, comments, locations and properties conversion.",
     "Reject malformed PO syntax and duplicate definitions.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Wrap plural rules, operators, brackets and East Asian text at display-cell boundaries."
   ],
   "exclusions": [],
   "cases": [
@@ -49,6 +50,16 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgcat --unknown-option\necho $?\nmsgcat </dev/null\necho $?\nmsgcat missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msgcat -\necho $?\n\ntrue\n",
       "stdout": "msgcat: unrecognized option '--unknown-option'\nTry 'msgcat --help' for more information.\n1\n0\nmsgcat: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsgcat: found 1 fatal error\n1\n"
+    },
+    {
+      "id": "wrap-punctuation",
+      "kind": "contract",
+      "purpose": "Wrap plural rules, operators, brackets and East Asian text at display-cell boundaries.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\ncat >input <<'END'\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\nmsgid \"Hello!Hello?Hello!Hello\"\nmsgstr \"这是一个很长的句子，用于比较换行。\"\n\nmsgid \"abcdefghi(x)abcdefghij\"\nmsgstr \"hello世界hello世界hello世界\"\n\nmsgid \"abc (long long long long) test\"\nmsgstr \"12345678 12345678==1234\"\nEND\nmsgcat -w40 input\nmsgcat -w20 input\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; \"\n\"charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n !\"\n\"= 1);\\n\"\n\nmsgid \"Hello!Hello?Hello!Hello\"\nmsgstr \"\"\n\"这是一个很长的句子，用于比较换行。\"\n\nmsgid \"abcdefghi(x)abcdefghij\"\nmsgstr \"hello世界hello世界hello世界\"\n\nmsgid \"abc (long long long long) test\"\nmsgstr \"12345678 12345678==1234\"\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: \"\n\"text/plain; \"\n\"charset=UTF-8\\n\"\n\"Plural-Forms: \"\n\"nplurals=2; \"\n\"plural=(n != 1);\\n\"\n\nmsgid \"\"\n\"Hello!Hello?Hello!\"\n\"Hello\"\nmsgstr \"\"\n\"这是一个很长的句\"\n\"子，用于比较换行。\"\n\nmsgid \"abcdefghi(x)abcdefghij\"\nmsgstr \"\"\n\"hello世界hello世界\"\n\"hello世界\"\n\nmsgid \"\"\n\"abc (long long \"\n\"long long) test\"\nmsgstr \"\"\n\"12345678 \"\n\"12345678==1234\"\n"
     }
   ]
 }

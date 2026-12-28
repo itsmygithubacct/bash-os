@@ -32,6 +32,30 @@ set_field (Message *h, const char *key, const char *value)
         p!=text && p[-1]!='\n'?"\n":"",key,value,tail+!!*tail);
 }
 
+/* msgmerge emits the standard fields in a fixed order, then any
+   additional lines (including Plural-Forms) in their input order. */
+static void
+order_header (Message *h)
+{
+    static const char *keys[]={
+        "Project-Id-Version:", "Report-Msgid-Bugs-To:", "POT-Creation-Date:",
+        "PO-Revision-Date:", "Last-Translator:", "Language-Team:", "Language:",
+        "MIME-Version:", "Content-Type:", "Content-Transfer-Encoding:"
+    };
+    enum { count=sizeof keys/sizeof *keys };
+    Buffer fields[count+1]={0}, result={0};
+    for (const char *s=translation (h,0);*s;) {
+        const char *end=s+strcspn (s,"\n");
+        int i=0;
+        while (i<count && strncasecmp (s,keys[i],strlen (keys[i]))) i++;
+        append (&fields[i],s,end-s);
+        buffer_byte (&fields[i],'\n');
+        s=end+!!*end;
+    }
+    for (int i=0;i<=count;i++) if (fields[i].n) append (&result,fields[i].s,fields[i].n);
+    h->translations.v[0]=result.s?result.s:"";
+}
+
 static const char *
 encoding_of (Message *h)
 {
@@ -86,8 +110,12 @@ convert (Messages a, const char *code)
     }
     if (!strcasecmp (code,"utf-8")) code="UTF-8";
     if (!strcasecmp (code,"ascii") || EQ (code,"ANSI_X3.4-1968")) code="ASCII";
+    if (!known_encoding (code))
+        error_out (0,"target charset \"%s\" is not a portable encoding name.",code);
+    if (!known_encoding (from))
+        error_out (0,"present charset \"%s\" is not a portable encoding name",from);
     iconv_t cd=iconv_open (code,from);
-    if (cd==(iconv_t)-1 || !known_encoding (code))
+    if (cd==(iconv_t)-1)
         error_out (0,"target charset \"%s\" is not a portable encoding name.",code);
     for (int i=0;i<a.n;i++) {
         Message *m=a.v[i];
@@ -137,14 +165,21 @@ plural_rule (const char *l)
     return NULL;
 }
 
-static void
-title (Message *h, const char *l)
+static const char *
+language_name (const char *l)
 {
     static const char *names[][2]={{"en","English"},{"fr","French"},{"de","German"},{"es","Spanish"},
         {"ja","Japanese"},{"zh","Chinese"},{"pl","Polish"},{"ru","Russian"},{"pt","Portuguese"},
         {"it","Italian"},{"cs","Czech"},{"ar","Arabic"},{"nl","Dutch"},{"ko","Korean"},{NULL,NULL}};
-    const char *name=fmt ("Language %s",l), *project=field_value (h,"Project-Id-Version");
+    const char *name=fmt ("Language %s",l);
     for (int i=0;names[i][0];i++) if (!strncmp (l,names[i][0],2)) name=names[i][1];
+    return name;
+}
+
+static void
+title (Message *h, const char *l)
+{
+    const char *name=language_name (l), *project=field_value (h,"Project-Id-Version");
     const char *pkg=part (project,strcspn (project," "));
     time_t now=time (NULL);
     struct tm *tm=localtime (&now);
@@ -157,6 +192,27 @@ title (Message *h, const char *l)
         if ((p=strstr (s,"PACKAGE"))) s=fmt ("%.*s%s%s",(int)(p-s),s,pkg,p+7);
         h->notes.v[i]=s;
     }
+}
+
+/* The noninteractive fallback is local. Do not launch mail tools or make
+   network requests to discover a translator or a language team. */
+static void
+default_translator (Message *h)
+{
+    time_t now=time (NULL);
+    struct tm *tm=localtime (&now);
+    char stamp[64];
+    if (tm && strftime (stamp,sizeof stamp,"%Y-%m-%d %H:%M%z",tm))
+        set_field (h,"PO-Revision-Date",stamp);
+    struct passwd *pw=getpwuid (getuid ());
+    const char *user=pw?pw->pw_name:"";
+    if (pw && pw->pw_gecos && *pw->pw_gecos)
+        user=part (pw->pw_gecos,strcspn (pw->pw_gecos,","));
+    set_field (h,"Last-Translator",fmt ("%s <EMAIL@ADDRESS>",user));
+    const char *base=part (opt.lang,strcspn (opt.lang,"_@"));
+    set_field (h,"Language-Team",language_name (base));
+    if (!isatty (STDIN_FILENO))
+        fputs ("msginit: no terminal available, using a placeholder email address.\n",stderr);
 }
 
 static Messages
@@ -172,7 +228,12 @@ initialize (Messages a)
         memmove (a.v+1,a.v,(a.n-1)*sizeof *a.v);
         a.v[0]=h;
     }
-    if (!init && created && (opt.layout || (!opt.syntax && nonascii (a)))) {
+    const char *cs=encoding_of (h);
+    int extended_input=nonascii (a);
+    int legacy=cs && strcasecmp (cs,"UTF-8") && !EQ (cs,"CHARSET");
+    if (init && legacy && extended_input)
+        error_out (0,"%s: The file contains non-ASCII characters but the present charset \"%s\" is not UTF-8.",file,cs);
+    if (!init && created && (opt.layout || (!opt.syntax && extended_input))) {
         a.n--;
         a.v++;
     }
@@ -180,15 +241,21 @@ initialize (Messages a)
     if (init) {
         if (!field_value (h,"Project-Id-Version")) set_field (h,"Project-Id-Version","PACKAGE VERSION");
         title (h,opt.lang);
-        set_field (h,"PO-Revision-Date",field_value (h,"POT-Creation-Date"));
-        set_field (h,"Last-Translator","Automatically generated");
-        set_field (h,"Language-Team","none");
+        if (opt.automatic) {
+            set_field (h,"PO-Revision-Date",field_value (h,"POT-Creation-Date"));
+            set_field (h,"Last-Translator","Automatically generated");
+            set_field (h,"Language-Team","none");
+        } else default_translator (h);
     }
     set_field (h,"Language",opt.lang);
     if (init) set_field (h,"MIME-Version","1.0");
-    const char *cs=encoding_of (h);
-    if (created || (!init && cs) || (init && (!cs || EQ (cs,"CHARSET"))))
-        set_field (h,"Content-Type",fmt ("text/plain; charset=%s",(!init && (opt.syntax || nonascii (a))) || (init && EQ (opt.locale,"en_US.UTF-8"))?"UTF-8":"ASCII"));
+    if (init && (!cs || EQ (cs,"CHARSET") || legacy)) {
+        int utf8=(EQ (opt.lang,"C") || EQ (opt.lang,"en_US"))
+            && (strcasestr (opt.locale,".utf8") || strcasestr (opt.locale,".utf-8"));
+        set_field (h,"Content-Type",fmt ("text/plain; charset=%s",utf8?"UTF-8":"ASCII"));
+    } else if (!init && (created || cs) && !(legacy && extended_input)) {
+        set_field (h,"Content-Type",fmt ("text/plain; charset=%s",opt.syntax || extended_input?"UTF-8":"ASCII"));
+    }
     if (init || created) set_field (h,"Content-Transfer-Encoding","8bit");
     if (init) set_field (h,"Plural-Forms",plural_rule (opt.lang));
     int count=plural_count (h);

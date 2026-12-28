@@ -5,7 +5,9 @@
   "coverage": [
     "Initialize deterministic French, Russian, Japanese and English catalogs.",
     "Apply locale plural counts and reuse a fixed creation date.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Check locale precedence with no home directory or controlling terminal.",
+    "Reject non-ASCII template text in an incompatible charset."
   ],
   "exclusions": [],
   "cases": [
@@ -38,6 +40,26 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsginit --unknown-option\necho $?\nmsginit </dev/null\necho $?\nmsginit a b\necho $?\n\ntrue\n",
       "stdout": "msginit: unrecognized option '--unknown-option'\nTry 'msginit --help' for more information.\n1\nmsginit: Found no .pot file in the current directory.\n         Please specify the input .pot file through the --input option.\nTry 'msginit --help' for more information.\n1\nmsginit: too many arguments\n1\n"
+    },
+    {
+      "id": "locale-environment",
+      "kind": "contract",
+      "purpose": "Check locale precedence with no home directory or controlling terminal.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\nset +e\nunset LANG LANGUAGE LC_ALL LC_MESSAGES HOME\nprintf 'msgid \"example\"\\nmsgstr \"\"\\n' >x.pot\nmsginit -i x.pot -o - </dev/null\necho $?\nLC_ALL=C LANG=C.UTF-8 msginit -i x.pot -o - </dev/null\necho $?\nLC_ALL=C.UTF-8 msginit --no-translator -i x.pot -o - </dev/null\necho $?\ntrue\n",
+      "stdout": "msginit: You are in a language indifferent environment.  Please set\n         your LANG environment variable, as described in\n         <https://www.gnu.org/software/gettext/manual/html_node/Setting-the-POSIX-Locale.html>.\n         This is necessary so you can test your translations.\n1\nmsginit: You are in a language indifferent environment.  Please set\n         your LANG environment variable, as described in\n         <https://www.gnu.org/software/gettext/manual/html_node/Setting-the-POSIX-Locale.html>.\n         This is necessary so you can test your translations.\n1\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"Language: C\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\nmsgid \"example\"\nmsgstr \"\"\nCreated -.\n0\n"
+    },
+    {
+      "id": "legacy-template",
+      "kind": "contract",
+      "purpose": "Reject non-ASCII template text in an incompatible charset.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\nset +e\nprintf 'msgid \"\"\\nmsgstr \"Content-Type: text/plain; charset=ISO-8859-1\\\\n\"\\nmsgid \"example\"\\nmsgstr \"caf\\351\"\\n' >input\nmsginit --no-translator -i input -o - -l fr\necho $?\ntrue\n",
+      "stdout": "msginit: input: The file contains non-ASCII characters but the present charset \"ISO-8859-1\" is not UTF-8.\n1\n"
     }
   ]
 }

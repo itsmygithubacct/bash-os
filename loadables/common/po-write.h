@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "ucs-width.h"
+#include <wctype.h>
 
 static int
 ref_compare (const void *a, const void *b)
@@ -104,44 +105,71 @@ escaped (Buf *b, unsigned char c)
     } else byte (b, c);
 }
 
-/* Split on real newlines before escaping. Spaces belong to the end of
-   the preceding line and a single unbreakable word can exceed width. */
+/* The most frequent Unicode line-break classes in catalogs. A break
+   belongs before the next character, after any intervening spaces. */
 static int
-break_after (const char *p)
+po_ideograph (wchar_t c)
 {
-    return p[1] && p[1] != ' ' && (*p == ' ' || *p == '/' || (*p == '-' && !isdigit ((unsigned char)p[1])));
+    return (c >= 0x2e80 && c <= 0x9fff) || (c >= 0xac00 && c <= 0xd7a3)
+        || (c >= 0xf900 && c <= 0xfaff) || (c >= 0xff01 && c <= 0xff60)
+        || (c >= 0x20000 && c <= 0x3ffff);
 }
 
 static int
-can_break (const char *s)
+po_boundary (wchar_t prev, wchar_t left, wchar_t right, int space)
 {
-    for (; *s; s++) if (break_after (s)) return 1;
-    return 0;
+    if (!left || (!space && right == '\'') || right == ' ' || wcschr (L"!?,.:;/)]}、。，：；？！）］｝」』】》〉»”’…", right))
+        return 0;
+    if (wcschr (L"([{（［｛「『【《〈«", left)) return 0;
+    if (space) return 1;
+    if (wcschr (L"“‘", left) || wcschr (L"ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶー々", right)) return 0;
+    if (left == '%' && right == '%') return 1;
+    if (right == '\\' && (wcschr (L".,:;\\", left)
+        || (wcschr (L")]", left) && !iswdigit (prev)))) return 1;
+    if (right == '-' || right == 0xa0 || left == 0xa0) return 0;
+    if (left == '-' && (!prev || prev == ' ') && iswalpha (right)) return 0;
+    if (left == '}' || (wcschr (L"$+\\", left) && wcschr (L"([{", right))) return 1;
+    if (left == '-' || left == '/') return right < '0' || right > '9';
+    if (left == '!' || left == '?' || left == 0x2014 || right == 0x2014) return 1;
+    if (wcschr (L",.:;", left) && right >= '0' && right <= '9')
+        return 0;
+    return po_ideograph (left) || po_ideograph (right);
 }
 
-/* Count display cells independently of byte offsets. Keep the byte
-   position of the last legal break for the output slice. */
+/* Count display cells independently of byte offsets. A single word
+   with no legal split point can exceed the requested line width. */
 static int
 po_cut (const char *p, int bytes, int room)
 {
     if (bytes <= room / 2) return bytes;
-    int cells = 0, cut = 0;
+    int cells = 0, cut = 0, space = 0;
+    wchar_t prev = 0, left = 0;
     mbstate_t state = {0};
     for (int i = 0; i < bytes;) {
-        int width = p[i] == 27 ? 0 : 1, n = 1;
-        if ((unsigned char)p[i] >= 128) {
-            wchar_t wc;
+        wchar_t wc = (unsigned char)p[i];
+        int width = wc == 27 ? 0 : 1, n = 1;
+        /* An escaped backslash occupies two cells but cannot be split. */
+        if (wc == '\\' && i+1 < bytes && p[i+1] == '\\') n = width = 2;
+        else if (wc >= 128) {
             size_t used = mbrtowc (&wc, p + i, bytes - i, &state);
             if (used && used <= (size_t)(bytes - i)) {
                 n = used;
                 width = bos_wcwidth (wc);
                 if (width < 0) width = 1;
-            } else memset (&state, 0, sizeof state);
+            } else {
+                memset (&state, 0, sizeof state);
+                wc = (unsigned char)p[i];
+            }
+        }
+        if (i && width && !(wc == '\\' && i == bytes-2 && p[i+1] == 'n')
+            && po_boundary (prev, left, wc, space)) {
+            if (cells > room) return cut ? cut : i;
+            cut = i;
         }
         if (cells + width > room && cut) return cut;
         cells += width;
-        if (break_after (p+i)) cut = i+n;
-        if (cells > room && cut) return cut;
+        if (wc == ' ') space = 1;
+        else if (width) { prev = space ? ' ' : left; left = wc; space = 0; }
         i += n;
     }
     return bytes;
@@ -190,7 +218,7 @@ po_field (Message *m, const char *key, const char *value)
         if (first) {
             if (m->obsolete) fputs ("#~ ", out);
             fprintf (out, "%-*s", prefix, key);
-            if (!indent && (*s || (po_cut (p, line.n, width-prefix-2) < line.n && can_break (p)))) {
+            if (!indent && (*s || (po_cut (p, line.n, width-prefix-2) < line.n))) {
                 fputs ("\"\"\n", out);
                 first = 0;
             }

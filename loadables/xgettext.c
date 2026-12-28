@@ -537,18 +537,15 @@ formats (Message *m, const char *s, const char *flag)
     }
 }
 
+#include "po-utf8.h"
+
 static int
 valid_utf8 (const char *s)
 {
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) {
-        unsigned c = *p++;
-        if (c < 128) continue;
-        if (c < 194 || c > 244) return 0;
-        if ((c == 224 && *p < 160) || (c == 237 && *p > 159)
-            || (c == 240 && *p < 144) || (c == 244 && *p > 143)) return 0;
-        int n = c < 224 ? 1 : c < 240 ? 2 : 3;
-        while (n--) if ((*p++ & 192) != 128) return 0;
+    while (*s) {
+        int n=po_utf8_length (s);
+        if (!n) return 0;
+        s+=n;
     }
     return 1;
 }

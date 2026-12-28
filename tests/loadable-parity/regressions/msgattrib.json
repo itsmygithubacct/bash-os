@@ -5,7 +5,8 @@
   "coverage": [
     "Filter by translation, fuzzy and obsolete status and change previous IDs.",
     "Preserve spaces, normalize flags and indent previous and obsolete messages.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Report columns after UTF-8 characters and tabs in damaged translations."
   ],
   "exclusions": [],
   "cases": [
@@ -38,6 +39,16 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgattrib --unknown-option\necho $?\nmsgattrib </dev/null\necho $?\nmsgattrib missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msgattrib -\necho $?\n\ntrue\n",
       "stdout": "msgattrib: unrecognized option '--unknown-option'\nTry 'msgattrib --help' for more information.\n1\n0\nmsgattrib: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsgattrib: found 1 fatal error\n1\n"
+    },
+    {
+      "id": "invalid-utf8",
+      "kind": "contract",
+      "purpose": "Report columns after UTF-8 characters and tabs in damaged translations.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\nset +e\nprintf 'msgid \"\"\\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\\\n\"\\nmsgid \"a\"\\nmsgstr \"ab\\303\\251\\377z\"\\nmsgid \"b\"\\nmsgstr \"a\\t\\377\"\\n' >broken\nmsgattrib broken\necho $?\ntrue\n",
+      "stdout": "broken:4:12: invalid multibyte sequence\nbroken:6:17: invalid multibyte sequence\nmsgattrib: found 2 fatal errors\n1\n"
     }
   ]
 }

@@ -14,10 +14,33 @@ utf8 (Buffer *b, unsigned n)
     }
 }
 
+#include "po-utf8.h"
+
+static int check_ascii, check_utf8;
+
+static void
+check_quoted (const char *s, const char *base, int line)
+{
+    int col=1;
+    for (const char *p=base;p<s;p++) col+=*p=='\t'?8-(col-1)%8:1;
+    while (*s && *s!='"') {
+        int n=check_ascii ? (unsigned char)*s<128 : po_utf8_length (s);
+        if (!n) {
+            fprintf (stderr,"%s:%d:%d: invalid multibyte sequence\n",file,line,col);
+            if (++errors>=20) fail (0,"too many errors, aborting");
+            n=1;
+        }
+        if (*s=='\\' && s[1]=='"') { n++; col++; }
+        col+=*s=='\t'?8-(col-1)%8:1;
+        s+=n;
+    }
+}
+
 static char *
 decode (Buffer *b, char *s, char *base, int line, int quoted)
 {
     const char *esc="abfnrtv\\\"'?", *val="\a\b\f\n\r\t\v\\\"'?";
+    if (!opt.syntax && (check_ascii || check_utf8)) check_quoted (s,base,line);
     reserve (b,0); b->s[b->n]=0;
     while (*s && (!quoted || *s!='"')) {
         unsigned char c=*s++;
@@ -76,6 +99,11 @@ finish (PoEntry *m, Buffer *str)
         if (!m->count || !str->s) diagnose (m->first,"missing '%s' section",m->plural?"msgstr[]":"msgstr");
         else {
             m->str=str->s; m->len=str->n;
+            if (!m->ctx && !*m->id) {
+                const char *cs=charset (m->str);
+                check_ascii=cs && (!strcasecmp (cs,"ASCII") || !strcasecmp (cs,"US-ASCII"));
+                check_utf8=cs && !strcasecmp (cs,"UTF-8");
+            }
             record (m);
         }
     }
@@ -85,6 +113,7 @@ finish (PoEntry *m, Buffer *str)
 static void
 parse_po (char *input)
 {
+    check_ascii=check_utf8=0;
     PoEntry m={0};
     Buffer str={0}, field={0};
     char **target=NULL;

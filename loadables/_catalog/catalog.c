@@ -8,6 +8,7 @@
 #include <iconv.h>
 #include <limits.h>
 #include <locale.h>
+#include <pwd.h>
 #include <regex.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -147,7 +148,7 @@ record (PoEntry *raw)
     }
     Message *m=lookup (domain,raw->ctx,raw->id);
     if (m->origin) {
-        if (command!='r' && command!='d') {
+        if ((command!='r' && command!='d') || header_entry (m)) {
             diagnose (raw->first,"duplicate message definition...");
             fprintf (stderr,"%s:%d: ...this is the location of the first definition\n",file,m->po_line);
         }
@@ -351,16 +352,24 @@ locale_warning (Messages a)
 {
     const char *cs=encoding_of (header_of (a)), *loc=locale_code ();
     int width=strlen (po_program)+11;
-    if (cs && strcasecmp (cs,loc) && strcasecmp (cs,"ASCII"))
+    if (cs && strcasecmp (cs,loc) && strcasecmp (cs,"ASCII")) {
+        const char *code=EQ (loc,"ANSI_X3.4-1968")?"ASCII":loc;
         fprintf (stderr,"%s: warning: Locale charset \"%s\" is different from\n"
             "%*sinput file charset \"%s\".\n"
             "%*sOutput of '%s' might be incorrect.\n"
             "%*sPossible workarounds are:\n"
             "%*s- Set LC_ALL to a locale with encoding %s.\n"
-            "%*s- Convert the translation catalog to ASCII using 'msgconv',\n"
+            "%*s- Convert the translation catalog to %s using 'msgconv',\n"
             "%*s  then apply '%s',\n"
             "%*s  then convert back to %s using 'msgconv'.\n",po_program,loc,width,"",cs,
-            width,"",po_program,width,"",width,"",cs,width,"",width,"",po_program,width,"",cs);
+            width,"",po_program,width,"",width,"",cs,width,"",code,width,"",po_program,width,"",cs);
+        if (!EQ (code,"UTF-8") && strcasecmp (cs,"UTF-8"))
+            fprintf (stderr,"%*s- Set LC_ALL to a locale with encoding UTF-8,\n"
+                "%*s  convert the translation catalog to UTF-8 using 'msgconv',\n"
+                "%*s  then apply '%s',\n"
+                "%*s  then convert back to %s using 'msgconv'.\n",
+                width,"",width,"",width,"",po_program,width,"",cs);
+    }
 }
 
 static Messages
@@ -391,10 +400,12 @@ prepare_init (void)
     }
     int explicit_locale=opt.locale!=NULL;
     if (!opt.locale) {
-        opt.locale=getenv ("LC_ALL");
-        if (!opt.locale || !*opt.locale) opt.locale=getenv ("LANG");
+        /* Resolve LC_ALL, LC_MESSAGES and LANG in libc's precedence
+           order. An unavailable locale falls back to the C locale. */
+        const char *active=setlocale (LC_MESSAGES,"");
+        if (active) opt.locale=part (active,strlen (active));
     }
-    if (!opt.locale || !*opt.locale || EQ (opt.locale,"POSIX") || (!explicit_locale && *opt.locale=='C'))
+    if (!opt.locale || !*opt.locale || (!explicit_locale && (EQ (opt.locale,"POSIX") || EQ (opt.locale,"C"))))
         error_out (0,"You are in a language indifferent environment.  Please set\n"
             "         your LANG environment variable, as described in\n"
             "         <https://www.gnu.org/software/gettext/manual/html_node/Setting-the-POSIX-Locale.html>.\n"
@@ -479,6 +490,7 @@ write_catalog (Messages a)
     if (opt.syntax || (cs && !strcasecmp (cs,"UTF-8"))) setlocale (LC_CTYPE,"C.UTF-8");
     if (opt.layout) convert (a,"UTF-8");
     else if (!opt.syntax && (!cs || EQ (cs,"ASCII")) && command!='u') {
+        if (opt.omitheader && !opt.escape && nonascii (a)) exit_status=1;
         for (int i=0;i<a.n;i++) a.v[i]->po_charset=-1;
     }
     if (opt.lang && header_of (a)) set_field (header_of (a),"Language",opt.lang);
@@ -579,7 +591,7 @@ run_catalog (int argc, char **argv)
     }
     write_catalog (result);
     if (exit_status) _exit (exit_status);
-    if (command=='i') fprintf (stderr,"Created %s.\n",opt.output);
+    if (command=='i') fprintf (stderr,"%sCreated %s.\n",opt.automatic?"":"\n",opt.output);
 }
 
 int

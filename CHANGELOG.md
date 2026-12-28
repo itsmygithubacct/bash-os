@@ -101,6 +101,10 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- The gettext commands wrap messages by display width, including wide characters.
+  `msgmerge` keeps the order of standard header fields and converts translations
+  when a new template uses UTF-8. `msginit` respects `LC_MESSAGES` and can fill
+  in the translator from the local account without a network connection.
 - `buf text` gives up when a signal ends the shell while the pipe that it writes
   to is full, and the trap on `EXIT` runs. It began the write again and waited
   for ever, as other commands of bash-os's own could. `ls -R` and `du` no longer

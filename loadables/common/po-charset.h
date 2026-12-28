@@ -18,10 +18,15 @@ known_encoding (const char *cs)
     static const char *names[]={
         "ASCII","US-ASCII","UTF-8","KOI8-R","KOI8-U","KOI8-T","CP850","CP866","CP874",
         "CP932","CP949","CP950","CP1250","CP1251","CP1252","CP1253","CP1254","CP1255",
-        "CP1256","CP1257","CP1258","GB2312","EUC-JP","EUC-KR","EUC-TW","BIG5",
+        "CP1256","CP1257","GB2312","EUC-JP","EUC-KR","EUC-TW","BIG5",
         "BIG5-HKSCS","GBK","GB18030","SHIFT_JIS","TIS-620","VISCII","GEORGIAN-PS",NULL
     };
     int valid=!strncasecmp(cs,"ISO-8859-",9) || !strncasecmp(cs,"ISO_8859-",9);
+    if (valid) {
+        const char *part=cs+9;
+        valid=(*part>='1' && *part<='9' && !part[1])
+              || (*part=='1' && part[1]>='3' && part[1]<='5' && !part[2]);
+    }
     for (int i=0;!valid && names[i];i++) valid=!strcasecmp(cs,names[i]);
     if (!valid || strchr (cs,'/')) return 0;
     iconv_t cd=iconv_open ("UTF-8",cs);

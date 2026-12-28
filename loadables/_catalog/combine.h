@@ -75,6 +75,7 @@ combine (Messages all)
         if (header_entry (m)) {
             if (opt.omitheader) continue;
         } else if (m->occurrences<=opt.lower || m->occurrences>=opt.upper) continue;
+        if (command=='d' && m->occurrences>1) m->obsolete=0;
         PUSH (result,m);
     }
     return result;
@@ -173,6 +174,9 @@ merge_catalogs (Messages defs, Messages refs)
 {
     Messages result={0};
     Message *h=header_of (defs), *rh=header_of (refs);
+    const char *source=encoding_of (h), *target=encoding_of (rh);
+    if (target && !strcasecmp (target,"UTF-8") && source && strcasecmp (source,target))
+        convert (defs,target);
     int merged=0, changed=0, missing=0, obsolete=0, original=defs.n;
     for (int i=0;i<opt.compendia.n;i++) {
         Messages a=read_catalog (opt.compendia.v[i]);
@@ -181,6 +185,8 @@ merge_catalogs (Messages defs, Messages refs)
     if (h) {
         set_field (h,"POT-Creation-Date",field_value (rh,"POT-Creation-Date"));
         set_field (h,"Report-Msgid-Bugs-To",field_value (rh,"Report-Msgid-Bugs-To"));
+        set_field (h,"Language",opt.lang);
+        order_header (h);
         h->used=1;
         PUSH (result,h);
         merged++;
@@ -196,6 +202,7 @@ merge_catalogs (Messages defs, Messages refs)
         if (m) {
             if (approx) changed++; else merged++;
             m->used=1;
+            r->origin=m->origin; r->po_line=m->po_line;
             r->notes=m->notes;
             r->translations=m->translations;
             r->previous=(Strings){0};
@@ -207,7 +214,11 @@ merge_catalogs (Messages defs, Messages refs)
                 else if (!fuzzy (m)) previous (r,m);
             }
             if (!r->plural) r->translations.n=1;
-        } else { missing++; r->obsolete=0; }
+        } else {
+            missing++;
+            r->obsolete=0;
+            if (!fuzzy (r)) r->previous.n=0;
+        }
         if (r->plural && (!m || !m->plural || !translated (r))) {
             Strings forms={0};
             for (int j=0;j<count;j++) PUSH (forms,translation (r,0));
@@ -223,7 +234,6 @@ merge_catalogs (Messages defs, Messages refs)
         if (opt.compiling || !translated (m)) continue;
         m->obsolete=1;
         m->comments.n=m->refs.n=0;
-        if (!opt.previous) m->previous.n=0;
         PUSH (result,m);
     }
     if (opt.compiling) for (int i=0;i<result.n;i++) {
@@ -232,8 +242,14 @@ merge_catalogs (Messages defs, Messages refs)
     }
     if (!opt.quiet && !opt.compiling) {
         const char *threads=getenv ("OMP_NUM_THREADS");
-        int dots=1+changed;
-        if (!threads || atoi (threads)!=1) dots+=merged+changed+missing-!!h;
+        /* Each worker reports its start, then every ten messages.
+           Fuzzy matches also produce one mark each. Parallel scheduling
+           makes the exact number of marks variable for large catalogs. */
+        long workers=threads?strtol (threads,NULL,10):sysconf (_SC_NPROCESSORS_ONLN);
+        int total=merged+changed+missing-!!h;
+        if (workers<1) workers=1;
+        if (workers>total+1) workers=total+1;
+        int dots=workers+changed+(total+1-workers)/10;
         for (int i=0;i<dots;i++) fputc ('.',stderr);
         if (opt.verbose) fprintf (stderr,"\nRead 1 old + 1 reference, merged %d, fuzzied %d, missing %d, obsolete %d.\n",
                                   merged,changed,missing,obsolete);
@@ -250,6 +266,7 @@ domain_messages (Messages input, const char *name, int repeat)
     Messages a={0};
     for (int i=0;i<input.n;i++) {
         Message *m=input.v[i];
+        if (command=='c' && m->obsolete) continue;
         if (!EQ (m->domain,repeat?"messages":name)) continue;
         if (repeat) {
             Message *copy=grow (NULL,sizeof *copy);

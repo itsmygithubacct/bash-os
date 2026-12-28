@@ -4,7 +4,8 @@
   "reference": "Debian 13 gettext 0.23.1",
   "coverage": [
     "Emit NUL-delimited translations and run a command once per form.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Check how an obsolete translation and its previous ID are handled."
   ],
   "exclusions": [],
   "cases": [
@@ -27,6 +28,16 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgexec --unknown-option\necho $?\nmsgexec </dev/null\necho $?\nmsgexec -i missing.po cat\necho $?\n\ntrue\n",
       "stdout": "msgexec: unrecognized option '--unknown-option'\nTry 'msgexec --help' for more information.\n1\nmsgexec: missing command name\n1\nmsgexec: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
+    },
+    {
+      "id": "obsolete",
+      "kind": "contract",
+      "purpose": "Check how an obsolete translation and its previous ID are handled.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\ncat >a.po <<'END'\nmsgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#~| msgid \"old\"\n#~ msgid \"gone\"\n#~ msgstr \"weg\"\nEND\ncp a.po b.po\necho 'msgid \"gone\"\nmsgstr \"new\"' >c.po\nmsgexec -i a.po 0 | od -An -tx1\ntrue\n",
+      "stdout": " 65 69 6e 73 00 77 65 67 00\n"
     }
   ]
 }

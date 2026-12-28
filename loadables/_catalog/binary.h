@@ -87,7 +87,9 @@ read_binary (Messages *result, const char *name)
         char *id=i<count?binary_string (&f,ids+8*i,&len):segmented (&f,orig+4*(i-count),&len);
         char *s=i<count?binary_string (&f,strings+8*i,&size):segmented (&f,trans+4*(i-count),&size);
         Message *m=grow (NULL,sizeof *m);
-        *m=(Message){.origin=name,.po_input=1,.id=id};
+        /* A binary catalog carries no PO line numbers. Use the location
+           reported by msgunfmt for output formats that lose information. */
+        *m=(Message){.origin="read-mo.c",.po_line=258,.po_input=1,.id=id};
         if (i>=count) PUSH (m->flags,"c-format");
         size_t key=strlen (id);
         if (key<len) m->plural=id+key+1;

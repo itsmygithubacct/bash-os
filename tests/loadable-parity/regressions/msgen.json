@@ -4,7 +4,9 @@
   "reference": "Debian 13 gettext 0.23.1",
   "coverage": [
     "Generate singular and plural English strings while retaining existing translations.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Check how an obsolete translation and its previous ID are handled.",
+    "Preserve the original charset for text with non-ASCII bytes."
   ],
   "exclusions": [],
   "cases": [
@@ -27,6 +29,26 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgen --unknown-option\necho $?\nmsgen </dev/null\necho $?\nmsgen missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msgen -\necho $?\n\ntrue\n",
       "stdout": "msgen: unrecognized option '--unknown-option'\nTry 'msgen --help' for more information.\n1\nmsgen: no input file given\nTry 'msgen --help' for more information.\n1\nmsgen: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsgen: found 1 fatal error\n1\n"
+    },
+    {
+      "id": "obsolete",
+      "kind": "contract",
+      "purpose": "Check how an obsolete translation and its previous ID are handled.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\ncat >a.po <<'END'\nmsgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#~| msgid \"old\"\n#~ msgid \"gone\"\n#~ msgstr \"weg\"\nEND\ncp a.po b.po\necho 'msgid \"gone\"\nmsgstr \"new\"' >c.po\nmsgen a.po\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\nmsgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#~| msgid \"old\"\n#~ msgid \"gone\"\n#~ msgstr \"weg\"\n"
+    },
+    {
+      "id": "legacy-header",
+      "kind": "contract",
+      "purpose": "Preserve the original charset for text with non-ASCII bytes.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\nprintf 'msgid \"\"\\nmsgstr \"Content-Type: text/plain; charset=ISO-8859-1\\\\n\"\\nmsgid \"example\"\\nmsgstr \"caf\\351\"\\n' >input\nmsgen -E input\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"Content-Type: text/plain; charset=ISO-8859-1\\n\"\n\nmsgid \"example\"\nmsgstr \"caf\\351\"\n"
     }
   ]
 }

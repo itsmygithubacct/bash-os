@@ -4,7 +4,8 @@
   "reference": "Debian 13 gettext 0.23.1",
   "coverage": [
     "Compare shared, unique and sorted messages across files.",
-    "Check argument validation, standard input and exit status."
+    "Check argument validation, standard input and exit status.",
+    "Check how an obsolete translation and its previous ID are handled."
   ],
   "exclusions": [],
   "cases": [
@@ -27,6 +28,16 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgcomm --unknown-option\necho $?\nmsgcomm </dev/null\necho $?\necho 'msgid \"Hello\"\nmsgstr \"Bonjour\"\n\nmsgid \"Book\"\nmsgid_plural \"Books\"\nmsgstr[0] \"Livre\"\nmsgstr[1] \"Livres\"\n\nmsgid \"empty\"\nmsgstr \"\"\n\n#, fuzzy\nmsgid \"Fuzzy\"\nmsgstr \"Test\"\n\nmsgid \"one\"\nmsgstr \"un\"' >a\necho 'msgid \"Hello!\"\nmsgstr \"\"\n\nmsgid \"Hello\"\nmsgstr \"\"\n\nmsgid \"Book\"\nmsgid_plural \"Books now\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\nmsgid \"Fuzzys\"\nmsgstr \"\"\n\nmsgid \"empty!\"\nmsgstr \"\"\n\nmsgid \"ones\"\nmsgstr \"\"' >b\nmsgcomm a b\necho $?\n\ntrue\n",
       "stdout": "msgcomm: unrecognized option '--unknown-option'\nTry 'msgcomm --help' for more information.\n1\nmsgcomm: at least two files must be specified\nTry 'msgcomm --help' for more information.\n1\nmsgid \"Hello\"\nmsgstr \"Bonjour\"\n\nmsgid \"Book\"\nmsgid_plural \"Books\"\nmsgstr[0] \"Livre\"\nmsgstr[1] \"Livres\"\n0\n"
+    },
+    {
+      "id": "obsolete",
+      "kind": "contract",
+      "purpose": "Check how an obsolete translation and its previous ID are handled.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C OMP_NUM_THREADS=1\ncat >a.po <<'END'\nmsgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#~| msgid \"old\"\n#~ msgid \"gone\"\n#~ msgstr \"weg\"\nEND\ncp a.po b.po\necho 'msgid \"gone\"\nmsgstr \"new\"' >c.po\nmsgcomm a.po b.po\nmsgcomm -u a.po c.po\ntrue\n",
+      "stdout": "msgid \"one\"\nmsgstr \"eins\"\n\n# note\n#. extracted\n#: source:2\n#, fuzzy\n#| msgid \"old\"\nmsgid \"gone\"\nmsgstr \"weg\"\nmsgid \"one\"\nmsgstr \"eins\"\n"
     }
   ]
 }
