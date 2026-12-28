@@ -7,6 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- In `debugfs`, use `punch` (also `truncate`) to remove a range of blocks
+  or `fallocate` to fill holes. Both preserve the file size. `copy_inode`
+  copies a regular file into an empty one with independent storage.
 - `resize2fs -z FILE` saves changed blocks for `e2undo` on an unmounted
   filesystem without MMP. When shrinking a regular image, it also saves
   the part that would be cut off. `e2undo` checks the old size and restores
@@ -108,6 +111,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `debugfs` reads unwritten extents as zeros, marks them in `bmap`,
+  `stat` and `dump_extents`, and reports the request name in `htree`
+  and `rdump` errors.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

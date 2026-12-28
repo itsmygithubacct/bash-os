@@ -3,7 +3,7 @@
 #include "loadables.h"
 #include "ext-cli.h"
 #include "ext-fill.h"
-#include "ext-walk.h"
+#include "ext-validate.h"
 #include "ext-show.h"
 #include "ext-hash.h"
 #include "ext-mounted.h"
@@ -266,19 +266,61 @@ hexdump (const unsigned char *p, unsigned size)
     putchar ('\n');
 }
 
-struct mapping { struct xw_runs runs; uint64_t total, search; int print, found; };
+/* Preserve the extent length encoding until it is time to read the
+   contents. Exactly 32768 is a full initialized extent. */
+static uint32_t
+run_length (struct xw_run r)
+{
+    return r.count > 32768 ? r.count - 32768 : r.count;
+}
+
+static void
+add_range (struct xw_runs *runs, uint32_t logical, uint64_t at, uint32_t count, int unwritten)
+{
+    if (!count) return;
+    if (unwritten && runs->n)
+    {
+        struct xw_run *prev = &runs->run[runs->n - 1];
+        uint32_t had = run_length (*prev);
+        if (prev->count > 32768 && had + count < 32768 &&
+            (uint64_t) prev->logical + had == logical && prev->at + had == at)
+        {
+            prev->count += count;
+            return;
+        }
+    }
+    xw_add_run (runs, logical, at, count + (unwritten ? 32768 : 0));
+}
+
+struct mapping
+{
+    struct xw_runs runs, maps;
+    uint64_t total, search, next;
+    int print, found, edit;
+};
 static int
 map_visit (void *arg, int kind, uint64_t at, uint64_t logical, uint32_t count, unsigned char *buf)
 {
     struct mapping *m = arg;
     (void) buf;
     if (at >= fs.blocks || count > fs.blocks - at || m->total > fs.blocks - count) return EIO;
+    if (m->edit)
+    {
+        if (!at || !count) return EUCLEAN;
+        if (kind == XG_MAP)
+            xw_add_run (&m->maps, 0, at, 1);
+        else
+        {
+            if (logical < m->next || logical + count > UINT32_MAX) return EUCLEAN;
+            m->next = logical + count;
+        }
+    }
     m->total += count;
     if (m->search >= at && m->search - at < count) m->found = 1;
     if (m->print)
         for (uint32_t j = 0; j < count; j++) printf ("%" PRIu64 " ", at + j);
-    if (kind == XG_DATA && logical <= UINT32_MAX)
-        xw_add_run (&m->runs, logical, at, count);
+    if (kind != XG_MAP && logical <= UINT32_MAX)
+        add_range (&m->runs, logical, at, count, kind == XG_UNWRITTEN);
     return 0;
 }
 
@@ -286,7 +328,7 @@ static void
 show_map (unsigned char *ip, const char *name, int style)
 {
     struct mapping m = {.print = style == 1};
-    xg_walk (data_device (), ip, map_visit, &m);
+    xg_walk_kind (data_device (), ip, map_visit, &m, XG_UNWRITTEN);
     int extent = xf_g32 (ip + 32) & 0x80000;
     if (style == 2 && !extent)
         fprintf (stderr,"%s: does not uses extent block maps\n",name);
@@ -299,15 +341,18 @@ show_map (unsigned char *ip, const char *name, int style)
         for (size_t i = 0; i < m.runs.n; i++)
         {
             struct xw_run r = m.runs.run[i];
+            int reserved = r.count > 32768;
+            const char *flag = reserved ? "[u]" : "";
+            r.count = run_length (r);
             unsigned last = r.logical + r.count - 1;
             if (style == 2)
-                printf (" 0/ 0 %3zu/%3zu %5u - %5u %5" PRIu64 " - %5" PRIu64 " %6u \n",
-                        i+1, m.runs.n, r.logical, last, r.at, r.at+r.count-1, r.count);
+                printf (" 0/ 0 %3zu/%3zu %5u - %5u %5" PRIu64 " - %5" PRIu64 " %6u %s\n",
+                        i+1, m.runs.n, r.logical, last, r.at, r.at+r.count-1, r.count, reserved ? "Uninit" : "");
             else
             {
                 if (i) fputs (", ", stdout);
-                if (r.count == 1) printf ("(%u):%" PRIu64, r.logical, r.at);
-                else printf ("(%u-%u):%" PRIu64 "-%" PRIu64, r.logical, last, r.at, r.at+r.count-1);
+                if (r.count == 1) printf ("(%u%s):%" PRIu64, r.logical, flag, r.at);
+                else printf ("(%u-%u%s):%" PRIu64 "-%" PRIu64, r.logical, last, flag, r.at, r.at+r.count-1);
             }
         }
         if (style == 0)
@@ -504,9 +549,10 @@ contents_to (unsigned char *ip, FILE *out)
     else if (size / fs.bs <= fs.blocks)
         for (uint64_t i = 0; size; i++)
         {
-            uint64_t at = xf_file_block (data_device (), ip, i);
+            int reserved;
+            uint64_t at = xf_file_block_info (data_device (), ip, i, &reserved);
             size_t bytes = size < fs.bs ? size : fs.bs;
-            if (!at) memset (buf, 0, fs.bs);
+            if (!at || reserved) memset (buf, 0, fs.bs);
             else if (xf_read (data_device (), at, buf)) break;
             if (fwrite (buf, 1, bytes, out) != bytes) break;
             size -= bytes;
@@ -887,6 +933,242 @@ scan (int ac, char **av)
     free (results);
 }
 
+/* A range edit can free both data and blocks of the old map. Check
+   ownership before the first edit and again on the staged result. */
+static int ranges;
+static int
+check_allocation (void)
+{
+    struct xw_bits files, claimed;
+    const char *why;
+    int err = xv_look_at (&fs, &files, &claimed, &why, NULL);
+    xw_bits_free (&files);
+    xw_bits_free (&claimed);
+    if (err && why) fprintf (stderr, "debugfs: %s\n", why);
+    return err < 0 ? EIO : err;
+}
+
+/* Restrict these operations to ordinary files. Do not move system
+   inodes, external attributes or data that need special accounting. */
+static int
+editable (uint32_t n, const unsigned char *ip)
+{
+    if (!ip || n < 11 || n < xf_g32 (fs.sb + SB_FIRST_INODE) ||
+        n == xf_g32 (fs.sb + SB_JOURNAL_INODE) || n == xf_g32 (fs.sb + SB_ORPHAN_FILE) ||
+        !S_ISREG (xf_g16 (ip)) || !xf_g16 (ip + 26) || xf_g32 (ip + 20) ||
+        (xf_g32 (ip + 32) & ~(uint32_t) (0x80000 | 0x80 | 0x40 | 0x8)) ||
+        (fs.ro_compat & (FR_QUOTA | FR_ORPHANS | 0x4000 | 0x1000)) ||
+        (fs.incompat & FI_RECOVER) || fs.unchecked || xv_attributes_at (&fs, ip) ||
+        !xf_bit (xw_inode_map (&writer, (n-1)/fs.group_inodes), (n-1)%fs.group_inodes) ||
+        !xf_inode_whole (&fs, n, ip))
+        return 0;
+    if (fs.inode_size > 128)
+    {
+        unsigned off = 128 + xf_g16 (ip + 128);
+        if (off > fs.inode_size || !xf_is_zero (ip + off, fs.inode_size - off)) return 0;
+    }
+    return 1;
+}
+
+static void
+install_map (uint32_t n, unsigned char *ip, const struct xw_runs *data, uint64_t goal)
+{
+    uint64_t blocks = 0;
+    for (size_t i = 0; i < data->n; i++)
+        blocks += run_length (data->run[i]);
+    if (xf_g32 (ip + 32) & 0x80000)
+        blocks += xw_map_extents (&writer, n, ip, data, goal);
+    else
+    {
+        struct xw_map map;
+        memset (ip + 40, 0, 60);
+        xw_map_begin (&map, &writer, ip, goal);
+        for (size_t i = 0; i < data->n && !writer.error; i++)
+        {
+            struct xw_run r = data->run[i];
+            for (unsigned j = 0; j < r.count && !writer.error; j++)
+                xw_map_put (&map, (uint64_t) r.logical + j, r.at + j);
+        }
+        xw_map_end (&map);
+        blocks += map.mapped;
+    }
+    if (blocks * (fs.bs / 512) > ((fs.ro_compat & FR_HUGE_FILE) ? 0xffffffffffffULL : UINT32_MAX))
+        writer.error = EFBIG;
+    if (!writer.error)
+    {
+        xw_set_blocks (&fs, ip, blocks);
+        xw_put_inode (&writer, n, ip);
+        changed = 1;
+    }
+}
+
+/* Fill a gap or make a private copy of a run. Old-style maps cannot
+   mark blocks as uninitialized, so write zeros to every new block. */
+static void
+new_blocks (struct xw_runs *data, uint64_t *goal, uint64_t first, uint64_t end,
+            uint64_t source, int unwritten)
+{
+    unsigned char *buf = unwritten ? NULL : xf_alloc (fs.bs);
+    for (uint64_t i = first; i < end && !writer.error; i++)
+    {
+        uint64_t block = xw_take (&writer, *goal);
+        if (!block || writer.error) break;
+        if (buf)
+        {
+            if (source && xf_read (&fs, source++, buf)) { writer.error = EIO; break; }
+            xw_block (&writer, block, buf);
+        }
+        add_range (data, i, block, 1, unwritten);
+        *goal = block + 1;
+    }
+    free (buf);
+}
+
+/* Both ends are inclusive. Copying a raw inode with pointers to the
+   same blocks would leave two owners. Give the copy its own storage. */
+static void
+edit_runs (uint32_t n, unsigned char *ip, unsigned char *dest, uint64_t first, uint64_t last, int allocate)
+{
+    struct mapping m = { .edit = 1 };
+    struct xw_runs data = {0};
+    int extents = (xf_g32 (ip + 32) & 0x80000) != 0;
+    uint64_t here = first, goal = fs.first;
+    int change = 0;
+    if (!ranges)
+    {
+        if (changed) writer.error = xw_write_groups (&writer);
+        if (!writer.error) writer.error = check_allocation ();
+        if (writer.error) return;
+        ranges = 1;
+    }
+    int err = xg_walk_kind (&fs, ip, map_visit, &m, XG_UNWRITTEN);
+    if (err || m.total * (fs.bs / 512) != (xf_g32 (ip + 28) | (uint64_t) xf_g16 (ip + 116) << 32))
+    {
+        writer.error = err ? err : EUCLEAN;
+        goto done;
+    }
+    if (dest)
+    {
+        uint32_t links = xf_g16 (dest + 26);
+        memcpy (dest, ip, fs.inode_size);
+        xf_p16 (dest + 26, links);
+    }
+    else if (allocate)
+    {
+        if (last >= UINT32_MAX || (!extents && (!xg_length (ip) || last > (xg_length (ip) - 1) / fs.bs)))
+            goto full;
+        uint64_t need = last - first + 1;
+        for (size_t i = 0; i < m.runs.n; i++)
+        {
+            struct xw_run r = m.runs.run[i];
+            uint64_t end = (uint64_t) r.logical + run_length (r);
+            if (end > first && r.logical <= last)
+                need -= (end < last + 1 ? end : last + 1) - (r.logical > first ? r.logical : first);
+        }
+        if (!need) goto done;
+        if (need > xw_free_blocks (&fs)) goto full;
+    }
+    for (size_t i = 0; i < m.runs.n && !writer.error; i++)
+    {
+        struct xw_run r = m.runs.run[i];
+        uint64_t start = r.logical, end = start + run_length (r);
+        int reserved = r.count > 32768;
+        if (dest)
+        {
+            new_blocks (&data, &goal, start, end, r.at, reserved);
+            continue;
+        }
+        if (allocate && here < start && here <= last)
+        {
+            new_blocks (&data, &goal, here, start < last + 1 ? start : last + 1, 0, extents);
+            change = 1;
+        }
+        if (!allocate && end > first && start <= last)
+        {
+            uint64_t lo = first > start ? first : start, hi = last >= end - 1 ? end : last + 1;
+            add_range (&data, start, r.at, lo - start, reserved);
+            xw_mark_run (&writer, r.at + lo - start, hi - lo, 0);
+            add_range (&data, hi, r.at + hi - start, end - hi, reserved);
+            change = 1;
+        }
+        else
+            add_range (&data, start, r.at, end - start, reserved);
+        if (here < end) here = end;
+        goal = r.at + end - start;
+    }
+    if (allocate && here <= last)
+    {
+        new_blocks (&data, &goal, here, last + 1, 0, extents);
+        change = 1;
+    }
+    if (!writer.error && (dest || change))
+    {
+        for (size_t i = 0; !dest && i < m.maps.n; i++)
+            xw_mark_run (&writer, m.maps.run[i].at, m.maps.run[i].count, 0);
+        install_map (n, dest ? dest : ip, &data, goal);
+    }
+    goto done;
+full:
+    fprintf (stderr, "fallocate: Could not allocate block in ext2 filesystem while fallocating inode %u from %" PRIu64 " to %" PRIu64 "\n\n",
+             n, first, last);
+done:
+    free (m.runs.run);
+    free (m.maps.run);
+    free (data.run);
+}
+
+static void
+range_request (int ac, char **av)
+{
+    int copy = IS ("copy_inode"), allocate = IS ("fallocate");
+    uint64_t blocks[2] = {0, UINT64_MAX};
+    if (ac < 3 || ac > (copy ? 3 : 4))
+    {
+        fprintf (stderr, "%s: Usage: %s %s\n", av[0], av[0],
+                 copy ? "<source file> <dest file>" : "<file> start_blk [end_blk]");
+        return;
+    }
+    uint32_t n = resolve (av[1], 0), to = 0;
+    if (!n) return;
+    if (copy)
+    {
+        to = resolve (av[2], 0);
+        if (!to || to == n) return;
+    }
+    else
+    {
+        for (int i = 2; i < ac; i++)
+        {
+            char *end;
+            errno = 0;
+            blocks[i-2] = strtoull (av[i], &end, 0);
+            if (errno || end == av[i] || *end)
+            {
+                fprintf (stderr, "%s: Bad logical block - %s\n", av[0], av[i]);
+                return;
+            }
+        }
+        if (blocks[0] > blocks[1])
+        {
+            if (!allocate)
+                fprintf (stderr, "%s: Invalid argument while truncating inode %u from %" PRIu64 " to %" PRIu64 "\n\n",
+                         av[0], n, blocks[0], blocks[1]);
+            else if (blocks[0] != blocks[1] + 1)
+                fprintf (stderr, "fallocate: Could not allocate block in ext2 filesystem while fallocating inode %u from %" PRIu64 " to %" PRIu64 "\n\n",
+                         n, blocks[0], blocks[1]);
+            return;
+        }
+    }
+    unsigned char *ip = inode_get (n), *dest = to ? inode_get (to) : NULL;
+    if (!editable (n, ip) || (copy && (!editable (to, dest) || xg_length (dest) ||
+        xf_g32 (dest + 28) || xf_g16 (dest + 116) || xf_g16 (dest + 26) != 1)))
+        fprintf (stderr, "%s: %s\n", av[0], strerror (EOPNOTSUPP));
+    else
+        edit_runs (copy ? to : n, ip, dest, blocks[0], blocks[1], allocate);
+    free (ip);
+    free (dest);
+}
+
 static void
 close_fs (void)
 {
@@ -896,6 +1178,7 @@ close_fs (void)
     {
         xf_p32 (fs.sb+SB_WTIME, writer.now);
         err = xw_write_groups (&writer);
+        if (!err && ranges) err = check_allocation ();
         if (!err) err = xw_write_supers (&writer);
         if (!err && undo) err = undo_save (fs.fd, undo, 0);
         if (!err) err = xh_reserve (fs.fd);
@@ -914,7 +1197,7 @@ close_fs (void)
     free (device);
     free (undo);
     device = undo = NULL;
-    changed = writable = catastrophic = 0;
+    ranges = changed = writable = catastrophic = 0;
 }
 
 static void
@@ -1096,6 +1379,7 @@ request (int ac, char **av)
         {"change_root_directory","chroot"}, {"change_working_directory","cd"},
         {"show_inode_info","stat"}, {"ex","dump_extents"}, {"print_working_directory","pwd"},
         {"undelete","undel"}, {"expand","expand_dir"}, {"dump_inode","dump"}, {"htree","htree_dump"},
+        {"truncate","punch"},
         {"hash","dx_hash"}, {"zap","zap_block"}, {"bd","block_dump"}, {"lq","list_quota"},
         {"gq","get_quota"}, {"id","inode_dump"}, {"orphan","orphan_inodes"}, {"lr","help"},
         {NULL,NULL}
@@ -1106,7 +1390,7 @@ request (int ac, char **av)
     if (IS ("q") || IS ("quit") || IS ("exit")) return -1;
     if (IS ("help") || IS ("?") || IS ("list_requests"))
     {
-        puts ("Available debugfs requests:\nopen close params stats feature pwd cd chroot ls stat imap blocks bmap\ncat dump dirsearch testb testi ffb ffi ncheck icheck lsdel freefrag\nwrite mkdir symlink ln unlink rm rmdir sif ssv ea_list ea_get ea_set ea_rm quit");
+        puts ("Available debugfs requests:\nopen close params stats feature pwd cd chroot ls stat imap blocks bmap\ncat dump dirsearch testb testi ffb ffi ncheck icheck lsdel freefrag\nwrite mkdir symlink ln unlink rm rmdir punch truncate fallocate copy_inode sif ssv ea_list ea_get ea_set ea_rm quit");
         return 0;
     }
     if (IS ("open") && ac > 1)
@@ -1194,9 +1478,11 @@ request (int ac, char **av)
         fputs ("ext2fs_new_block: Block bitmap not loaded \n",stderr);
         return 0;
     }
-    if (!writable && (create || two || sif || ssv || mark || IS ("undel") || IS ("zap_block") || IS ("expand_dir") || IS ("mknod") || IS ("ea_set") || IS ("ea_rm") || IS ("clri")))
-    { fprintf (stderr, "%s: Filesystem opened read/only\n",cmd); return 0; }
-    if ((create && ac == 2) || (two && ac == 3))
+    int range = IS ("punch") || IS ("fallocate") || IS ("copy_inode");
+    if (!writable && (range || create || two || sif || ssv || mark || IS ("undel") || IS ("zap_block") || IS ("expand_dir") || IS ("mknod") || IS ("ea_set") || IS ("ea_rm") || IS ("clri")))
+    { fprintf (stderr, "%s: Filesystem opened read/only\n",range ? av[0] : cmd); return 0; }
+    if (range) range_request (ac, av);
+    else if ((create && ac == 2) || (two && ac == 3))
         modify_dir (IS ("symlink") ? av[1] : av[ac-1], two ? av[IS ("symlink") ? 2 : 1] : NULL,0);
     else if (IS ("mknod") && ac == 3 && !strcmp (av[2],"p")) modify_dir (av[1],av[2],0);
     else if (IS ("mknod") && ac == 5 && (!strcmp (av[2],"b") || !strcmp (av[2],"c")))
@@ -1234,7 +1520,8 @@ request (int ac, char **av)
     else if (IS ("htree_dump") && ac == 2)
     {
         unsigned char *ip = inode_get (resolve (av[1],0));
-        if (ip && !(xf_g32 (ip+32)&0x1000)) fputs ("htree_dump: Not a hash-indexed directory\n",stderr);
+        if (ip && !S_ISDIR (xf_g16 (ip))) fprintf (stderr, "%s: Not a directory\n", av[0]);
+        else if (ip && !(xf_g32 (ip+32)&0x1000)) fprintf (stderr, "%s: Not a hash-indexed directory\n", av[0]);
         free (ip);
     }
     else if (IS ("stats") || IS ("show_super_stats")) stats (ac > 1 && !strcmp (av[1],"-h"));
@@ -1330,8 +1617,14 @@ request (int ac, char **av)
     else if (IS ("bdump") || IS ("block_dump") || IS ("zap_block")) block_request (ac,av,IS ("zap_block"));
     else if (IS ("rdump") && ac >= 3)
     {
-        int fd = open (av[ac-1],O_RDONLY|O_DIRECTORY|O_CLOEXEC);
-        if (fd < 0) { perror (av[ac-1]); return 0; }
+        const char *dest = av[ac-1];
+        int fd = open (dest, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0)
+        {
+            if (errno == ENOTDIR) fprintf (stderr, "rdump: %s is not a directory\n", dest);
+            else fprintf (stderr, "rdump: %s while statting %s\n", strerror (errno), dest);
+            return 0;
+        }
         struct tree_walk w = {av[ac-1],0,1,fd};
         for (int j = 1; j < ac-1; j++)
         {
@@ -1379,7 +1672,12 @@ request (int ac, char **av)
         }
         else if (IS ("cat") || IS ("dump")) contents (ip,IS ("cat") ? NULL : av[i+1],i>1);
         else if (IS ("dirsearch")) { struct lookup l = {av[i+1],0,1}; directory (n,find_name,&l); }
-        else if (IS ("bmap")) printf ("%" PRIu64 "\n",xf_file_block (data_device (),ip,strtoull (av[i+1],NULL,0)));
+        else if (IS ("bmap"))
+        {
+            int reserved;
+            uint64_t at = xf_file_block_info (data_device (), ip, strtoull (av[i+1],NULL,0), &reserved);
+            printf ("%" PRIu64 "%s\n", at, reserved ? " (uninit)" : "");
+        }
         else if (IS ("idump") || IS ("inode_dump")) hexdump (ip,fs.inode_size);
         else if (sif) set_field (n,ip,av[i+1],av[i+2]);
         else if (IS ("clri")) { memset (ip,0,fs.inode_size); xw_put_inode (&writer,n,ip); changed = 1; }
@@ -1491,7 +1789,13 @@ int debugfs_builtin (WORD_LIST *list)
 {
     return bos_run_apart (list, run);
 }
-char *debugfs_doc[] = { "Inspect ext filesystems or edit them with -w. Read commands with -f or run one with -R.", NULL };
+char *debugfs_doc[] = {
+    "Inspect ext filesystems or edit them with -w. Read commands with -f or run one with -R.",
+    "punch FILE FIRST [LAST] (also truncate) removes blocks without changing the file size.",
+    "fallocate FILE FIRST LAST fills holes. Both endpoints count, starting at block zero.",
+    "copy_inode SOURCE DEST needs an empty regular file and makes an independent copy.",
+    NULL
+};
 struct builtin debugfs_struct = {
     "debugfs", debugfs_builtin, BUILTIN_ENABLED, debugfs_doc,
     "debugfs [-wcinDV] [-b size] [-s super] [-R request] [-f file] [device]", 0

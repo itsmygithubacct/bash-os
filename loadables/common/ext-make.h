@@ -502,18 +502,29 @@ xw_take_runs (struct xw *w, struct xw_runs *r, uint64_t goal, uint32_t count)
     return at;
 }
 
+static uint32_t
+xw_extent_crc (const struct xf *x, uint32_t number, const unsigned char *inode, const unsigned char *node, size_t tail)
+{
+    unsigned char id[4];
+    xf_p32 (id, number);
+    uint32_t crc = xf_crc (xf_crc (x->seed, id, 4), inode + 100, 4);
+    return xf_crc (crc, node, tail);
+}
+
+static int XF_UNUSED
+xw_extent_whole (const struct xf *x, uint32_t number, const unsigned char *inode, const unsigned char *node)
+{
+    size_t tail = 12 + (size_t) xf_g16 (node + 4) * 12;
+    if (tail + 4 > x->bs || xf_g16 (node + 2) > xf_g16 (node + 4)) return 0;
+    return !(x->ro_compat & FR_CSUM) || xf_g32 (node + tail) == xw_extent_crc (x, number, inode, node, tail);
+}
+
 static void
 xw_extent_csum (const struct xf *x, uint32_t number, const unsigned char *inode, unsigned char *node)
 {
     size_t tail = 12 + (size_t) xf_g16 (node + 4) * 12;
-    unsigned char id[4];
-    uint32_t crc;
-
-    if (!(x->ro_compat & FR_CSUM))
-        return;
-    xf_p32 (id, number);
-    crc = xf_crc (xf_crc (x->seed, id, 4), inode + 100, 4);
-    xf_p32 (node + tail, xf_crc (crc, node, tail));
+    if ((x->ro_compat & FR_CSUM) && tail + 4 <= x->bs)
+        xf_p32 (node + tail, xw_extent_crc (x, number, inode, node, tail));
 }
 
 static void

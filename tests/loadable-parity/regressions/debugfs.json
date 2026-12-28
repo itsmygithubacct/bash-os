@@ -5,7 +5,8 @@
   "coverage": [
     "Resolve names, inspect inodes, mappings and allocation.",
     "Create, edit, extract and remove a file in an ext2 image.",
-    "Check unknown requests, missing names, read-only state and missing images."
+    "Check unknown requests, missing names, read-only state and missing images.",
+    "Punch holes, preallocate blocks and copy a regular file without sharing storage. Check undo and reads of unwritten blocks."
   ],
   "exclusions": [
     "Mounted filesystems and block devices require the disposable VM."
@@ -90,6 +91,53 @@
       "timeout": 15,
       "script": "exec 2>&1\nset +e\nexport LC_ALL=C TZ=UTC\nif [[ $(ulimit -v) == unlimited ]]; then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]]; then ulimit -t 60; fi\nbase64 -d <<< /Td6WFoAAATm1rRGBMCRBoCAgAEhARYAAAAAAPauocT//2YC/l0AAG/9//+jt392rFCQx7a16ALCnjqQ6l+opRGl4bMcSkmjXreKdHe4rxNriuWP99hrEEBrZ0G5k8DzwxrKh2uUuFgHmOHLgJNGXGT2eiYkIfiVOEbs21oNuOdTj7aqmS0vpfRh8aIvORFURTNmyUWGusP6xBQN8WYt0K12bVMnJl9ovDOSK4fTOVMSQJvZKqE3mo6zwJjCwR04WsyyL4mFdpmLWP6ZLxGGud3S7eECfTuZNDkRrjhTVBV6zNTSia/es9hD+oKvxXbuWNNRIp5uCjKH8Nxst3LX8ddz57Dxg5mT9CpiEFhyLn7dWqq7w5DRCxIizHQLvF5AMgOqsOBSe5Sdd+IVPykqWRGB5a2qp3Rv8Vvi24G/VJpE3ZUyNLViTp3NAwo04rM8iPyp41Oj/9hFiMsbeJpWJgJQxxt6luzmjv0wzdYAaUdm+rnmIz2aRbyVTVnuyqtMZyfk0qFWvCthI1dMOgMF1bpfpVxRD1jIoG1NzBrmQos4s8xNkkvNqopJ9YgVBiZhlJFyMUGBzpXnKIrIaxche1GdS0DJUOmWiMonET3iKXO3vnnsU/W/7svw0WNuNrDIdd9j6lFPH0ry9svK3zRxPn7whUqXiXoYGbV82Wj2jPhuFe3c63eH1gqkcwyO4FYC2gDhTUdMCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpZAk7gMsqbN+1O/DEvS5fqg8+S2ZCkBMO/xCT+HF4WfgLzf+VKEYPqfx83vuaMC5WwI+F84OBwGXEJVP49ZE2MQWlsO5vwXBNRwzRkRGqrWAdus6xJxhcWYbpZlJYvul2rFnk5VsFCPnH2q38+1IrdM0eWyBC+d1TPfgpVFapFIAAmAAFABaOR+i/AAAAAB3BrZRsKT5qAAGtBoCAgAErJn+pscRn+wIAAAAABFla | xz -d > fs\nhead -c 100 fs >tiny\nhead -c 2048 fs >short\nprintf x | dd of=fs seek=1500 bs=1 conv=notrunc status=none\nfor image in tiny short fs; do\n    timeout 4 debugfs -R ls \"$image\"\n    echo \"$?\"\ndone\n",
       "stdout": "debugfs 1.47.2 (1-Jan-2025)\ndebugfs: Attempt to read block from filesystem resulted in short read while trying to open tiny\nls: Filesystem not open\n0\ndebugfs 1.47.2 (1-Jan-2025)\ndebugfs: Attempt to read block from filesystem resulted in short read while trying to open short\nls: Filesystem not open\n0\ndebugfs 1.47.2 (1-Jan-2025)\nChecksum errors in superblock!  Retrying...\n 2  (12) .    2  (12) ..    11  (988) lost+found   \n0\n"
+    },
+    {
+      "id": "range_errors",
+      "kind": "parity",
+      "purpose": "Check aliases, missing paths, range syntax and requests on a read-only filesystem.",
+      "requires": [
+        "debugfs",
+        "mke2fs"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nset -e\nmkdir tree\nprintf '%32768s' X >tree/data\n: >tree/empty\nmake_image () { new -t \"$1\" -b 1024 -O ^has_journal,^orphan_file -d tree f 6M; }\nedit () { debugfs -w -R \"$1\" f >msg 2>&1; }\nget () { debugfs -R \"$1\" f 2>/dev/null; }\nmake_image ext4\ncp f before\nfor q in 'htree /' 'htree_dump /data' 'rdump / missing' 'rdump / before' 'punch /data 3' 'fallocate /data 3 4' 'copy_inode /data /empty'; do\n  debugfs -R \"$q\" f 2>&1\ndone\nfor q in 'punch /data' 'truncate /data bad' 'punch /data 4 bad' 'fallocate /data bad 4' 'copy_inode /data /missing' 'fallocate /missing 0 3'; do\n  debugfs -w -R \"$q\" f 2>&1\ndone\ncmp before f\nrm -rf f before conf tree\n"
+    },
+    {
+      "id": "ranges",
+      "kind": "contract",
+      "purpose": "Preserve length and contents around a hole across indirect blocks, including after an allocation and a replay.",
+      "requires": [
+        "debugfs",
+        "mke2fs",
+        "dd",
+        "e2undo",
+        "e2fsck"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nset -e\nmkdir tree\nprintf '%32768s' X >tree/data\n: >tree/empty\nmake_image () { new -t \"$1\" -b 1024 -O ^has_journal,^orphan_file -d tree f 6M; }\nedit () { debugfs -w -R \"$1\" f >msg 2>&1; }\nget () { debugfs -R \"$1\" f 2>/dev/null; }\nfor kind in ext2 ext4; do\n  make_image \"$kind\"\n  cp f before\n  debugfs -w -z undo -R 'punch /data 2 19' f >msg 2>&1\n  test \"$(get 'bmap /data 3')\" = 0\n  get 'dump /data actual'\n  cp tree/data want\n  dd if=/dev/zero of=want bs=1024 seek=2 count=18 conv=notrunc status=none\n  cmp want actual\n  cp f punched\n  e2undo undo f\n  cmp before f\n  mv punched f\n  edit 'fallocate /data 4 10'\n  test \"$(get 'bmap /data 4')\" != 0\n  if test \"$kind\" = ext4; then\n    get 'bmap /data 4' | grep -q '(uninit)'\n    get 'stat /data' | grep -q '\\[u\\]'\n    get 'ex /data' | grep -q Uninit\n  fi\n  get 'cat /data' >actual\n  cmp want actual\n  test \"$(get 'bmap /data 12')\" = 0\n  e2fsck -fn f >msg 2>&1\n  echo \"checked $kind\"\n  rm -f undo\ndone\nrm -rf f before actual want msg conf tree\n",
+      "stdout": "checked ext2\nchecked ext4\n"
+    },
+    {
+      "id": "independent_copy",
+      "kind": "contract",
+      "purpose": "Copy a sparse regular file. Change one copy and check the other one and the filesystem.",
+      "requires": [
+        "debugfs",
+        "mke2fs",
+        "dd",
+        "e2fsck",
+        "tail"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000 MKE2FS_CONFIG=conf\nprintf '%s\\n' '[defaults]' 'blocksize = 1024' 'inode_size = 256' 'inode_ratio = 16384' 'lazy_itable_init = 0' 'base_features = sparse_super,large_file,filetype,resize_inode,dir_index,ext_attr' '[fs_types]' 'ext3 = {' 'features = has_journal' '}' 'ext4 = {' 'features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize,orphan_file' '}' 'small = {' 'x = 1' '}' 'floppy = {' 'x = 1' '}' > conf\nU=11111111-2222-3333-4444-555555555555 V=22222222-2222-3333-4444-555555555555\nnew () { rm -f f; mke2fs -q -F -U $U -E hash_seed=$U \"$@\"; }\nset -e\nmkdir tree\nprintf '%32768s' X >tree/data\n: >tree/empty\nmake_image () { new -t \"$1\" -b 1024 -O ^has_journal,^orphan_file -d tree f 6M; }\nedit () { debugfs -w -R \"$1\" f >msg 2>&1; }\nget () { debugfs -R \"$1\" f 2>/dev/null; }\nmake_image ext4\nedit 'punch /data 1 3'\nedit 'fallocate /data 2 2'\nedit 'copy_inode /data /empty'\nget 'cat /data' >one\nget 'cat /empty' >two\ntest -s one\ncmp one two\ntest \"$(get 'bmap /data 0')\" != \"$(get 'bmap /empty 0')\"\ntest \"$(get 'bmap /empty 1')\" = 0\nget 'bmap /empty 2' | grep -q '(uninit)'\nedit 'truncate /empty 7'\nget 'cat /empty' >two\ndd if=/dev/zero of=one bs=1024 seek=7 count=25 conv=notrunc status=none\ncmp one two\nget 'cat /data' >one\ntest \"$(wc -c <one)\" = 32768\ntest \"$(tail -c 1 one)\" = X\ncp f before\nfor q in 'copy_inode /data /empty' 'punch / 0' 'fallocate /data 0 4294967295'; do\n  edit \"$q\"\n  cmp f before\ndone\ne2fsck -fn f >msg 2>&1\necho checked\nrm -rf f before one two msg conf tree\n",
+      "stdout": "checked\n"
     }
   ]
 }

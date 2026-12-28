@@ -9,7 +9,7 @@
 
 #include "ext-make.h"
 
-enum { XG_DATA, XG_MAP };               /* contents; blocks of the map */
+enum { XG_DATA, XG_MAP, XG_UNWRITTEN };
 
 /* COUNT blocks from AT on hold what stands at LOGICAL. BLOCK is the content of
    a map block (else NULL), which may be changed and written. Not 0: stop. */
@@ -22,7 +22,7 @@ xg_place (const struct xf *x, uint64_t at, uint64_t n)
 }
 
 static int
-xg_node (const struct xf *x, const unsigned char *node, size_t size, int depth, xg_see *see, void *data)
+xg_node (const struct xf *x, const unsigned char *node, size_t size, uint32_t depth, xg_see *see, void *data, int reserved)
 {
     uint32_t n = xf_g16 (node + 2);
     int r = 0;
@@ -38,9 +38,10 @@ xg_node (const struct xf *x, const unsigned char *node, size_t size, int depth, 
             uint32_t length = xf_g16 (e + 4);
             uint64_t at = xf_g32 (e + 8) | (uint64_t) xf_g16 (e + 6) << 32;
 
+            int kind = length > 32768 ? reserved : XG_DATA;
             if (length > 32768)
                 length -= 32768;
-            r = xg_place (x, at, length) ? see (data, XG_DATA, at, xf_g32 (e), length, NULL) : EUCLEAN;
+            r = length && xg_place (x, at, length) ? see (data, kind, at, xf_g32 (e), length, NULL) : EUCLEAN;
         }
         else
         {
@@ -51,7 +52,7 @@ xg_node (const struct xf *x, const unsigned char *node, size_t size, int depth, 
                 return EUCLEAN;
             block = xf_alloc (x->bs);
             r = xf_read (x, at, block);
-            r = r < 0 ? EIO : r ? r : xg_node (x, block, x->bs, depth - 1, see, data);
+            r = r < 0 ? EIO : r ? r : xg_node (x, block, x->bs, depth - 1, see, data, reserved);
             if (r == 0)
                 r = see (data, XG_MAP, at, xf_g32 (e), 1, block);
             free (block);
@@ -114,7 +115,7 @@ xg_mapped (const struct xf *x, const unsigned char *inode)
 
 /* 0, or an error; EUCLEAN when the map is damaged. */
 static int XF_UNUSED
-xg_walk (const struct xf *x, const unsigned char *inode, xg_see *see, void *data)
+xg_walk_kind (const struct xf *x, const unsigned char *inode, xg_see *see, void *data, int reserved)
 {
     const unsigned char *map = inode + 40;
     uint64_t per = x->bs / 4, logical = 12, span = 1;
@@ -123,7 +124,7 @@ xg_walk (const struct xf *x, const unsigned char *inode, xg_see *see, void *data
     if (!xg_mapped (x, inode))
         return 0;
     if (xf_g32 (inode + 32) & 0x80000)
-        return xf_g16 (map + 6) > 5 ? EUCLEAN : xg_node (x, map, 60, (int) xf_g16 (map + 6), see, data);
+        return xf_g16 (map + 6) > 5 ? EUCLEAN : xg_node (x, map, 60, xf_g16 (map + 6), see, data, reserved);
     for (int i = 0; i < 12 && r == 0; i++)
         r = xg_indirect (x, xf_g32 (map + i * 4), 0, (uint64_t) i, see, data);
     for (int level = 1; level < 4 && r == 0; level++)
@@ -133,6 +134,13 @@ xg_walk (const struct xf *x, const unsigned char *inode, xg_see *see, void *data
         logical += span;
     }
     return r;
+}
+
+/* For allocation and checksums, reserved data blocks count as data. */
+static int XF_UNUSED
+xg_walk (const struct xf *x, const unsigned char *inode, xg_see *see, void *data)
+{
+    return xg_walk_kind (x, inode, see, data, XG_DATA);
 }
 
 /* Give the blocks of an inode back. */

@@ -1419,23 +1419,6 @@ ck_cut (unsigned char *node, uint32_t i)
     xf_p16 (node + 2, n - 1);
 }
 
-/* Does the checksum of this block of a map agree? */
-static int
-ck_extent_sum (const struct ck_map *m, const unsigned char *node)
-{
-    unsigned char *copy;
-    int same;
-
-    if (!(ck_fs.ro_compat & FR_CSUM))
-        return 1;
-    copy = xf_alloc (ck_fs.bs);
-    memcpy (copy, node, ck_fs.bs);
-    xw_extent_csum (&ck_fs, m->number, m->inode, copy);
-    same = memcmp (copy, node, ck_fs.bs) == 0;
-    free (copy);
-    return same;
-}
-
 #define CK_NO_LIMIT UINT64_MAX
 
 /* Where the extents below the entry E of an index begin: what stands in front of
@@ -1617,7 +1600,7 @@ ck_extents (struct ck_map *m, unsigned char *node, size_t size, int depth, uint6
                 next = m->end;
                 if (other)
                     new = 1;
-                else if (!new && !ck_extent_sum (m, b))
+                else if (!new && !xw_extent_whole (&ck_fs, m->number, m->inode, b))
                 {
                     int before = ck_changed;
 

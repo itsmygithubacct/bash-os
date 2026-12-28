@@ -675,12 +675,13 @@ xf_inode_whole (const struct xf *x, uint32_t number, const unsigned char *inode)
 /* The block of the disk that holds block WANT of the file with INODE; 0 for a
    hole or a damaged map. */
 static uint64_t XF_UNUSED
-xf_file_block (const struct xf *x, const unsigned char *inode, uint64_t want)
+xf_file_block_info (const struct xf *x, const unsigned char *inode, uint64_t want, int *unwritten)
 {
     const unsigned char *map = inode + 40;
     unsigned char *block = NULL;
     uint64_t at = 0, per = x->bs / 4, span = 1;
 
+    if (unwritten) *unwritten = 0;
     if (xf_g32 (inode + 32) & 0x10000000)       /* the contents are here, not a map */
         return 0;
     if (xf_g32 (inode + 32) & 0x80000)          /* extents */
@@ -703,10 +704,13 @@ xf_file_block (const struct xf *x, const unsigned char *inode, uint64_t want)
             {
                 uint32_t length = xf_g16 (node + 4), first = xf_g32 (node);
 
-                if (length > 32768)
-                    length -= 32768;    /* reserved, not written */
+                int reserved = length > 32768;
+                if (reserved) length -= 32768;
                 if (want - first < length)
+                {
                     at = (xf_g32 (node + 8) | (uint64_t) xf_g16 (node + 6) << 32) + want - first;
+                    if (unwritten && at && at < x->blocks) *unwritten = reserved;
+                }
                 break;
             }
             at = xf_g32 (node + 4) | (uint64_t) xf_g16 (node + 8) << 32;
@@ -747,6 +751,12 @@ xf_file_block (const struct xf *x, const unsigned char *inode, uint64_t want)
         }
     }
     return at < x->blocks ? at : 0;
+}
+
+static uint64_t XF_UNUSED
+xf_file_block (const struct xf *x, const unsigned char *inode, uint64_t want)
+{
+    return xf_file_block_info (x, inode, want, NULL);
 }
 
 /* ---- texts ---- */
