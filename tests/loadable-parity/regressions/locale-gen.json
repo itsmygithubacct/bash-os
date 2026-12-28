@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "locale-gen",
+  "reference": "Debian 13 output recorded in the disposable VM.",
+  "coverage": [
+    "Check the no-configuration case with and without archive preservation. Archive creation is tested only in the VM."
+  ],
+  "exclusions": [
+    "System configuration changes are covered by tests/locale-gen-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Check the no-configuration case with and without archive preservation. Archive creation is tested only in the VM.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e +o pipefail\nexport LC_ALL=C\n[[ ! -e /etc/locale.gen ]] || exit 77\nlocale-gen\necho \"status $?\"\nlocale-gen --keep-existing\necho \"status $?\"\n",
+      "stdout": "status 0\nstatus 0\n"
+    }
+  ]
+}

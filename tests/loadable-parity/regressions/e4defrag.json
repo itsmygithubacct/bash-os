@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "e4defrag",
+  "reference": "Output recorded with Debian 13 e2fsprogs 1.47.2.",
+  "coverage": [
+    "Diagnose missing paths in check mode.",
+    "Reject invalid options."
+  ],
+  "exclusions": [
+    "Mounted filesystems and block devices require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Diagnose missing paths in check mode.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\ne4defrag -cv missing missing2\n",
+      "stdout": "Failed to get file information: No such file or directory\n \"missing\"\nFailed to get file information: No such file or directory\n \"missing2\"\ne4defrag 1.47.2 (1-Jan-2025)\n\n"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Reject invalid options.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\ne4defrag -Z\n",
+      "stdout": "e4defrag: invalid option -- 'Z'\ne4defrag 1.47.2 (1-Jan-2025)\nUsage\t: e4defrag [-v] file...| directory...| device...\n\t: e4defrag  -c  file...| directory...| device...\n"
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "loadable": "lptest",
+  "reference": "Debian 13 lpr package, lptest command.",
+  "coverage": [
+    "Increment the initial character every line.",
+    "Cycle to space after the last graphic character.",
+    "Read decimal prefixes and ignore surplus operands.",
+    "Handle nonnumeric and negative widths.",
+    "Produce nothing for a negative count.",
+    "Check the default number and length of rows.",
+    "Change just the line width."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "pattern",
+      "kind": "contract",
+      "purpose": "Increment the initial character every line.",
+      "script": "exec 2>&1\nlptest 8 4",
+      "expected_status": 0,
+      "stdout": "!\"#$%&'(\n\"#$%&'()\n#$%&'()*\n$%&'()*+\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "wrap",
+      "kind": "contract",
+      "purpose": "Cycle to space after the last graphic character.",
+      "script": "exec 2>&1\nlptest 102 2",
+      "expected_status": 0,
+      "stdout": "!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ !\"#$%&'\n\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~ !\"#$%&'(\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "prefix",
+      "kind": "contract",
+      "purpose": "Read decimal prefixes and ignore surplus operands.",
+      "script": "exec 2>&1\nlptest 4xyz +2 5",
+      "expected_status": 0,
+      "stdout": "!\"#$\n\"#$%\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "empty",
+      "kind": "contract",
+      "purpose": "Handle nonnumeric and negative widths.",
+      "script": "exec 2>&1\nlptest --help 3; lptest -1 2",
+      "expected_status": 0,
+      "stdout": "\n\n\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "count",
+      "kind": "contract",
+      "purpose": "Produce nothing for a negative count.",
+      "script": "exec 2>&1\nlptest 3 -1",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "defaults",
+      "kind": "contract",
+      "purpose": "Check the default number and length of rows.",
+      "script": "exec 2>&1\nlptest | wc -lc",
+      "expected_status": 0,
+      "stdout": "    200   16000\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "one",
+      "kind": "contract",
+      "purpose": "Change just the line width.",
+      "script": "exec 2>&1\nlptest 1 | wc -c",
+      "expected_status": 0,
+      "stdout": "400\n",
+      "stderr": "empty"
+    }
+  ]
+}

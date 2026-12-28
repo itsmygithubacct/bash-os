@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "loadable": "msgen",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Generate singular and plural English strings while retaining existing translations.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "english",
+      "kind": "contract",
+      "purpose": "Generate singular and plural English strings while retaining existing translations.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nmsgen --lang=en data.po\nmsgen -s --no-location - <data.po\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"\"\n\"Language: en\\n\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"fruit\"\nmsgstr[1] \"fruits\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nmsgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\n# translator\n#. shown\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"fruit\"\nmsgstr[1] \"fruits\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgen --unknown-option\necho $?\nmsgen </dev/null\necho $?\nmsgen missing.po\necho $?\nprintf 'msgid \"unfinished\"\\n' | msgen -\necho $?\n\ntrue\n",
+      "stdout": "msgen: unrecognized option '--unknown-option'\nTry 'msgen --help' for more information.\n1\nmsgen: no input file given\nTry 'msgen --help' for more information.\n1\nmsgen: error while opening \"missing.po\" for reading: No such file or directory\n1\n<stdin>:1: missing 'msgstr' section\nmsgen: found 1 fatal error\n1\n"
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "readprofile",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses.",
+    "Decode sampling intervals, symbol totals, individual bins and counters."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { readprofile \"$@\"; echo \"status $?\"; }\nrun --version\nrun -M bad\nrun --profile absent -i\nrun -p file\nrun --profile=absent --mapfile=missing\nrun --bogus\nrun -Q\n",
+      "stdout": "readprofile from util-linux 2.41.5\nstatus 0\nreadprofile: failed to parse multiplier: 'bad'\nstatus 1\nreadprofile: absent: No such file or directory\nstatus 1\nreadprofile: file: input file is empty\nstatus 1\nreadprofile: absent: No such file or directory\nstatus 1\nreadprofile: unrecognized option '--bogus'\nTry 'readprofile --help' for more information.\nstatus 1\nreadprofile: invalid option -- 'Q'\nTry 'readprofile --help' for more information.\nstatus 1\n"
+    },
+    {
+      "id": "profile",
+      "kind": "contract",
+      "purpose": "Decode sampling intervals, symbol totals, individual bins and counters.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nprintf '\\004\\0\\0\\0\\001\\0\\0\\0\\002\\0\\0\\0\\003\\0\\0\\0\\004\\0\\0\\0' > profile\nprintf '00001000 T _stext\\n00001008 T main\\n0000100c T _etext\\n00001010 D data\\n' > map\nfor flags in -i -v -a -s -b -vb -n; do\n    readprofile -p profile -m map \"$flags\"\n    echo \"status $?\"\ndone\nprintf 'invalid\\n' > map\nreadprofile --mapfile map --profile profile\necho \"status $?\"\n",
+      "stdout": "Sampling_step: 4\nstatus 0\n0000000000001000 _stext                                        1   0.1250\n0000000000001008 main                                          2   0.5000\n     4 *unknown*\n0000000000000000 total                                         3   0.2500\nstatus 0\n     1 _stext                                     0.1250\n     2 main                                       0.5000\n     4 *unknown*\n     3 total                                      0.2500\nstatus 0\n     1 _stext                                     0.1250\n\t0x1000\t_stext+0\t1\n     2 main                                       0.5000\n     4 *unknown*\n     3 total                                      0.2500\nstatus 0\n_stext:\n\t1000\t1\n  total\t\t\t\t1\nmain:\n\t1004\t2\n  total\t\t\t\t2\n     4 *unknown*\n     3 total                                      0.2500\nstatus 0\n_stext:\n\t1000\t1\n  total\t\t\t\t1\nmain:\n\t1004\t2\n  total\t\t\t\t2\n     4 *unknown*\n0000000000000000 total                                         3   0.2500\nstatus 0\n     1 _stext                                     0.1250\n     2 main                                       0.5000\n     4 *unknown*\n     3 total                                      0.2500\nstatus 0\nreadprofile: map(1): wrong map line\nstatus 1\n"
+    }
+  ]
+}

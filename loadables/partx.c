@@ -11,7 +11,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <linux/blkpg.h>
 #include <linux/loop.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -28,6 +27,7 @@
 #include "gnu-longopt.h"
 #include "human-size.h"
 #include "list-options.h"
+#include "partition-ioctl.h"
 #include "shim-prog-name.h"
 
 enum { PX_NR, PX_START, PX_END, PX_SECTORS, PX_SIZE, PX_NAME, PX_UUID, PX_TYPE, PX_FLAGS, PX_SCHEME, PX_COLUMNS };
@@ -79,14 +79,6 @@ px_say (const char *disk, int n, const char *done)
         printf ("%s: partition #%d %s\n", disk, n, done);
 }
 
-static int
-px_ioctl (int fd, int op, int n, long long start, long long length)
-{
-    struct blkpg_partition part = { .start = start, .length = length, .pno = n };
-    struct blkpg_ioctl_arg arg = { .op = op, .datalen = sizeof part, .data = &part };
-    return ioctl (fd, BLKPG, &arg);
-}
-
 /* Read "M", "M:", ":N" or "M:N", also with "-" in the middle. */
 static int
 px_range (const char *text, int *lower, int *upper)
@@ -110,13 +102,6 @@ px_range (const char *text, int *lower, int *upper)
             return -1;
     }
     return 0;
-}
-
-/* Where sysfs has the block device DEV. */
-static void
-px_sysfs (char *path, size_t room, dev_t dev, const char *leaf)
-{
-    snprintf (path, room, "/sys/dev/block/%u:%u%s", major (dev), minor (dev), leaf);
 }
 
 static int

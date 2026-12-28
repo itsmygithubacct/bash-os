@@ -1,20 +1,21 @@
 {
   "version": 1,
   "loadable": "wg",
-  "reference": "No matching GNU wg CLI is assumed. Contracts use the loadable's Bash type/help interface, RFC 7748 X25519 test-vector bytes encoded with standard base64, the documented key-format/clamping rules, and an independently assembled Linux WireGuard generic-netlink message. In the dry-run case only the per-call sequence field is variable; the remaining message bytes and length are fixed by the independent encoder.",
+  "reference": "Debian 13 wireguard-tools 1.0.20210914 for CLI contracts. Dry-run encoding and key tests use independent Linux UAPI and RFC 7748 expectations.",
   "coverage": [
     "Bash loadable availability metadata and help text",
     "RFC 7748 private-to-public X25519 vector",
     "wg genkey output length, standard base64 alphabet, padding and Curve25519 clamp bits",
-    "pubkey invalid-input status and show missing-interface usage status",
+    "Invalid pubkey input and explicit target requirement for dry-run dumps",
     "setconf dry-run parsing and encoded generic-netlink attributes for a small Interface plus one IPv4/IPv6 peer",
     "rejection of an IPv4 AllowedIPs prefix longer than 32 bits",
     "Shared CIDR parser rejects ordinary IPv4 /33 through both setconf and set while explicitly dry-run.",
-    "Valid IPv4 /0 and /32, IPv6 /0, /33 and /128, plus default host masks, retain independently specified Linux UAPI mask bytes in dry-run output."
+    "Valid IPv4 /0 and /32, IPv6 /0, /33 and /128, plus default host masks, retain independently specified Linux UAPI mask bytes in dry-run output.",
+    "Version aliases, help routing, command arity and key input diagnostics"
   ],
   "exclusions": [
-    "No matching GNU CLI is available as an independent command oracle, so no case is labeled GNU parity.",
-    "Actual set, show, and setconf netlink operations require a disposable WireGuard-enabled VM and are deferred. Dry-run checks stop before opening a netlink socket.",
+    "General help prose is original. Live kernel comparisons are in tests/wg-vm.sh.",
+    "The sandbox checks the wire encoder using BASHWG_DRY without opening netlink sockets.",
     "No live network traffic, interface creation, route changes, kernel changes, credentials, or host paths are used.",
     "The bounded rejection fixtures use only the ordinary IPv4 /33 input on fixed code. No malformed-message, crash, live socket, endpoint resolution, interface or kernel operation is exercised."
   ],
@@ -58,7 +59,7 @@
     {
       "id": "show-requires-interface",
       "kind": "contract",
-      "purpose": "Check the documented slice-A usage contract that show requires one explicit interface; the missing-argument path returns before netlink access.",
+      "purpose": "The diagnostic wire encoder needs an explicit target. Exercise the dry-run usage failure without querying interfaces.",
       "script": "export BASHWG_DRY=1\nwg show",
       "expected_status": 2,
       "stderr": "nonempty",
@@ -117,6 +118,60 @@
       "expected_status": 0,
       "stdout": "CIDR boundaries preserved\n",
       "stderr": "empty"
+    },
+    {
+      "id": "versions",
+      "kind": "contract",
+      "purpose": "All version spellings.",
+      "script": "for arg in -v --version version; do wg \"$arg\" || exit; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "wireguard-tools v1.0.20210914 - https://git.zx2c4.com/wireguard-tools/\nwireguard-tools v1.0.20210914 - https://git.zx2c4.com/wireguard-tools/\nwireguard-tools v1.0.20210914 - https://git.zx2c4.com/wireguard-tools/\n"
+    },
+    {
+      "id": "help-routing",
+      "kind": "contract",
+      "purpose": "Check top-level help, invalid subcommands and help with an operand.",
+      "script": "for arg in -h --help help -V -hv bogus 'help show'; do\n  rc=0; wg $arg >out 2>err || rc=$?\n  echo \"$arg $rc\"\n  for file in out err; do\n    if read -r line <\"$file\"; then printf '%s %s\\n' \"$file\" \"$line\"; fi\n  done\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "-h 0\nout Usage: wg <cmd> [<args>]\n--help 0\nout Usage: wg <cmd> [<args>]\nhelp 0\nout Usage: wg <cmd> [<args>]\n-V 1\nerr Invalid subcommand: `-V'\n-hv 1\nerr Invalid subcommand: `-hv'\nbogus 1\nerr Invalid subcommand: `bogus'\nhelp show 1\nerr Invalid subcommand: `help'\n"
+    },
+    {
+      "id": "show-usage",
+      "kind": "contract",
+      "purpose": "Check the status and diagnostic for show help and excess operands.",
+      "script": "exec 2>&1\nfor arg in -h --help help 'interfaces dump' 'a b c'; do\n  rc=0; wg show $arg || rc=$?\n  echo \"$rc\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Usage: wg show { <interface> | all | interfaces } [public-key | private-key | listen-port | fwmark | peers | preshared-keys | endpoints | allowed-ips | latest-handshakes | transfer | persistent-keepalive | dump]\n0\nUsage: wg show { <interface> | all | interfaces } [public-key | private-key | listen-port | fwmark | peers | preshared-keys | endpoints | allowed-ips | latest-handshakes | transfer | persistent-keepalive | dump]\n0\nUsage: wg show { <interface> | all | interfaces } [public-key | private-key | listen-port | fwmark | peers | preshared-keys | endpoints | allowed-ips | latest-handshakes | transfer | persistent-keepalive | dump]\n0\nUsage: wg show { <interface> | all | interfaces } [public-key | private-key | listen-port | fwmark | peers | preshared-keys | endpoints | allowed-ips | latest-handshakes | transfer | persistent-keepalive | dump]\n1\nUsage: wg show { <interface> | all | interfaces } [public-key | private-key | listen-port | fwmark | peers | preshared-keys | endpoints | allowed-ips | latest-handshakes | transfer | persistent-keepalive | dump]\n1\n"
+    },
+    {
+      "id": "extra-operands",
+      "kind": "contract",
+      "purpose": "Check usage for key commands and showconf.",
+      "script": "exec 2>&1\nfor arg in genkey genpsk pubkey; do rc=0; wg \"$arg\" x || rc=$?; echo \"$rc\"; done\nrc=0; wg showconf || rc=$?\necho \"$rc\"\nwg showconf x y",
+      "expected_status": 1,
+      "stderr": "empty",
+      "stdout": "Usage: wg genkey\n1\nUsage: wg genpsk\n1\nUsage: wg pubkey\n1\nUsage: wg showconf <interface>\n1\nUsage: wg showconf <interface>\n"
+    },
+    {
+      "id": "bad-input",
+      "kind": "contract",
+      "purpose": "Reject short, malformed and overlong key material.",
+      "script": "exec 2>&1\nfor n in 0 43 44 45; do\n  rc=0; printf '%*s' \"$n\" '' | wg pubkey || rc=$?\n  echo \"$rc\"\ndone\nprintf '%045d' 0 | wg pubkey",
+      "expected_status": 1,
+      "stderr": "empty",
+      "stdout": "wg: Key is not the correct length or format\n1\nwg: Key is not the correct length or format\n1\nwg: Key is not the correct length or format\n1\nwg: Key is not the correct length or format\n1\nwg: Trailing characters found after key\n"
+    },
+    {
+      "id": "generated-keys",
+      "kind": "contract",
+      "purpose": "Check preshared key form and a private to public round trip.",
+      "script": "for cmd in genpsk genkey; do\n  k=$(wg \"$cmd\") || exit\n  [[ $k =~ ^[a-zA-Z0-9+/]{43}=$ ]] || exit 1\n  echo \"$cmd ${#k}\"\ndone\npub=$(wg pubkey <<< \"$k\") || exit\necho \"public ${#pub}\"",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "genpsk 44\ngenkey 44\npublic 44\n"
     }
   ]
 }

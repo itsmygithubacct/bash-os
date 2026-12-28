@@ -1,6 +1,25 @@
 {
   "commands": {
     "mailx": { "requires": ["mail"] },
+    "msgattrib": { "helpers": ["_catalog"] },
+    "msgcat": { "helpers": ["_catalog"] },
+    "msgcmp": { "helpers": ["_catalog"] },
+    "msgcomm": { "helpers": ["_catalog"] },
+    "msgconv": { "helpers": ["_catalog"] },
+    "msgen": { "helpers": ["_catalog"] },
+    "msgexec": { "helpers": ["_catalog"] },
+    "msgfilter": { "helpers": ["_catalog"] },
+    "msggrep": { "helpers": ["_catalog"] },
+    "msginit": { "helpers": ["_catalog"] },
+    "msgmerge": { "helpers": ["_catalog"] },
+    "msgunfmt": { "helpers": ["_catalog"] },
+    "msguniq": { "helpers": ["_catalog"] },
+    "recode-sr-latin": { "helpers": ["_catalog"] },
+    "git-receive-pack": { "requires": ["git"] },
+    "git-shell": { "requires": ["git"] },
+    "git-upload-archive": { "requires": ["git"] },
+    "git-upload-pack": { "requires": ["git"] },
+    "scalar": { "requires": ["git"] },
     "gettext": { "requires": ["bashgettext"] },
     "ngettext": { "requires": ["gettext"] },
     "ncal": { "requires": ["cal"] },
@@ -48,6 +67,7 @@
     "atrm": { "requires": ["at"] },
     "atq": { "requires": ["at"] },
     "factor": { "requires": ["coreutils"] },
+    "locale-gen": { "requires": ["localedef"] },
     "dir": { "requires": ["ls"] },
     "vdir": { "requires": ["ls"] },
     "install": { "requires": ["coreutils"] },
@@ -116,6 +136,10 @@
       ]
     },
     "findfs": { "libs": ["-lblkid"], "requires": ["blkid"] },
+    "cfdisk": { "requires": ["infocmp"] },
+    "fsck.cramfs": { "libs": ["-lz"] },
+    "mkfs.cramfs": { "libs": ["-lz"] },
+    "readprofile": { "libs": ["-lz"] },
     "parted": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "partx": { "libs": ["-lblkid"], "requires": ["blkid"] },
     "sfdisk": { "libs": ["-lblkid"], "requires": ["blkid"] },
@@ -774,6 +798,7 @@
         "_mbedtls"
       ]
     },
+    "wg-quick": { "requires": ["wg", "ip", "readlink", "stat", "mktemp", "rm", "mv", "sync", "sort", "sysctl"] },
     "acme": {
       "helpers": [
         "_mbedtls"
@@ -839,6 +864,11 @@
       "helpers": [],
       "requires": [
         "ts"
+      ]
+    },
+    "sudoedit": {
+      "requires": [
+        "sudo"
       ]
     },
     "sudo": {
@@ -947,6 +977,11 @@
       ]
     },
     "dumpe2fs": {
+      "libs": [
+        "-lblkid"
+      ]
+    },
+    "e2mmpstatus": {
       "libs": [
         "-lblkid"
       ]
@@ -1094,6 +1129,32 @@
     "dpkg-reconfigure": {
       "requires": [
         "debconf"
+      ]
+    },
+    "man": { "libs": ["-lz"] },
+    "accessdb": {
+      "requires": [
+        "man"
+      ]
+    },
+    "catman": {
+      "requires": [
+        "man"
+      ]
+    },
+    "lexgrog": {
+      "requires": [
+        "man"
+      ]
+    },
+    "man-recode": {
+      "requires": [
+        "man"
+      ]
+    },
+    "mandb": {
+      "requires": [
+        "man"
       ]
     },
     "manpath": {
@@ -1731,6 +1792,7 @@
     }
   },
   "helpers": {
+    "_catalog": { "license": "MIT", "notice": "LICENSE.txt" },
     "_runtime": {
       "license": "MIT",
       "notice": "LICENSE.txt"

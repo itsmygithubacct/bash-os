@@ -182,12 +182,36 @@
     },
     {
       "loadables": [
+        "locale-gen",
+        "update-locale",
+        "validlocale"
+      ],
+      "kind": "cli",
+      "packages": [
+        "locales"
+      ],
+      "notes": "Compare compilation and diagnostics in isolated fixtures."
+    },
+    {
+      "loadables": [
+        "gencat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "libc-dev-bin"
+      ],
+      "notes": "Compare compilation and diagnostics in isolated fixtures."
+    },
+    {
+      "loadables": [
         "getconf",
         "iconv",
+        "iconvconfig",
         "localedef",
         "pldd",
         "tzselect",
-        "zdump"
+        "zdump",
+        "zic"
       ],
       "kind": "cli",
       "packages": [
@@ -721,13 +745,27 @@
     },
     {
       "loadables": [
-        "msgfmt"
+        "msgattrib",
+        "msgcat",
+        "msgcmp",
+        "msgcomm",
+        "msgconv",
+        "msgen",
+        "msgexec",
+        "msgfilter",
+        "msgfmt",
+        "msggrep",
+        "msginit",
+        "msgmerge",
+        "msgunfmt",
+        "msguniq",
+        "recode-sr-latin"
       ],
       "kind": "cli",
       "packages": [
         "gettext"
       ],
-      "notes": "Compare compiled catalogs, diagnostics and translation statistics."
+      "notes": "Compare catalog transformations, binary formats, transliteration and diagnostics."
     },
     {
       "loadables": [
@@ -944,7 +982,12 @@
     },
     {
       "loadables": [
-        "git"
+        "git",
+        "git-receive-pack",
+        "git-shell",
+        "git-upload-archive",
+        "git-upload-pack",
+        "scalar"
       ],
       "kind": "cli",
       "packages": [
@@ -997,7 +1040,10 @@
     },
     {
       "loadables": [
-        "sudo"
+        "sudo",
+        "sudoedit",
+        "visudo",
+        "cvtsudoers"
       ],
       "kind": "cli",
       "packages": [
@@ -1017,7 +1063,8 @@
     },
     {
       "loadables": [
-        "wg"
+        "wg",
+        "wg-quick"
       ],
       "kind": "cli",
       "packages": [
@@ -1921,10 +1968,21 @@
       ],
       "notes": "Private spool/backend fixtures; submission/list/cancel interfaces differ.",
       "programs": [
-        "lpr",
-        "lpq",
-        "lprm"
+        "lpr"
       ]
+    },
+    {
+      "loadables": [
+        "lpc",
+        "lpq",
+        "lprm",
+        "lptest"
+      ],
+      "kind": "cli",
+      "packages": [
+        "lpr"
+      ],
+      "notes": "BSD printer tools. Queue changes use an isolated VM."
     },
     {
       "loadables": [
@@ -2065,6 +2123,21 @@
       ],
       "python_modules": [
         "numpy"
+      ]
+    },
+    {
+      "loadables": [
+        "chpst",
+        "runsv",
+        "runsvchdir",
+        "runsvdir",
+        "svlogd",
+        "utmpset"
+      ],
+      "kind": "cli",
+      "notes": "Debian runit process state, supervision, logging and login accounting commands.",
+      "packages": [
+        "runit"
       ]
     },
     {
@@ -3787,6 +3860,166 @@
     },
     {
       "loadables": [
+        "blkpr"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "blkzone"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "cfdisk"
+      ],
+      "kind": "cli",
+      "packages": [
+        "fdisk"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "chcpu"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "chmem"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "dosfsck"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "dosfslabel"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "fsck.cramfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "fsck.msdos"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "fsck.vfat"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "mkfs.bfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "mkfs.cramfs"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "mkfs.msdos"
+      ],
+      "kind": "cli",
+      "packages": [
+        "dosfstools"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "partprobe"
+      ],
+      "kind": "cli",
+      "packages": [
+        "parted"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "readprofile"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
+        "resizepart"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux-extra"
+      ],
+      "notes": "Device operations are tested in the disposable VM."
+    },
+    {
+      "loadables": [
         "fatlabel"
       ],
       "kind": "cli",
@@ -4106,6 +4339,14 @@
     },
     {
       "loadables": [
+        "debugfs",
+        "e2freefrag",
+        "e2image",
+        "e2mmpstatus",
+        "e2undo",
+        "e4defrag",
+        "logsave",
+        "mklost+found",
         "dumpe2fs"
       ],
       "kind": "cli",
@@ -4734,8 +4975,11 @@
     },
     {
       "loadables": [
+        "cifsiostat",
         "mpstat",
-        "sar"
+        "sadf",
+        "sar",
+        "tapestat"
       ],
       "kind": "cli",
       "packages": [
@@ -4765,6 +5009,11 @@
     },
     {
       "loadables": [
+        "accessdb",
+        "catman",
+        "lexgrog",
+        "man-recode",
+        "mandb",
         "manpath"
       ],
       "kind": "cli",

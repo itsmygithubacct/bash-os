@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "blkzone",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { blkzone \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun foo\nrun report\nrun report a b\nrun -v report file\nrun report -c bad\nrun report -o bad\nrun capacity -l bad\nrun reset -c 1 -l 5 absent\nrun report --offset=1K --count=4 absent\nrun capacity -v file\nrun --bogus\nrun -Q\nrun open missing\nrun reset file\nrun close -f file\nrun report -Q\nrun capacity --wrong\nrun report -c -1\nrun report --count\nrun finish -c\nrun report --force=value\nrun report --v\n",
+      "stdout": "blkzone from util-linux 2.41.5\nstatus 0\nblkzone: no command specified\nstatus 1\nblkzone: foo is not valid command name\nstatus 1\nblkzone: no device specified\nstatus 1\nblkzone: unexpected number of arguments\nstatus 1\nblkzone: no command specified\nstatus 1\nblkzone: failed to parse number of zones: 'bad'\nstatus 1\nblkzone: failed to parse zone offset: 'bad': Invalid argument\nstatus 1\nblkzone: failed to parse number of sectors: 'bad': Invalid argument\nstatus 1\nblkzone: mutually exclusive arguments: --count --length\nstatus 1\nblkzone: cannot open absent: No such file or directory\nstatus 1\nblkzone: file: not a block device\nstatus 1\nblkzone: unrecognized option '--bogus'\nTry 'blkzone --help' for more information.\nstatus 1\nblkzone: invalid option -- 'Q'\nTry 'blkzone --help' for more information.\nstatus 1\nblkzone: missing: unable to determine zone size\nstatus 1\nblkzone: file: unable to determine zone size\nstatus 1\nblkzone: file: unable to determine zone size\nstatus 1\nreport: invalid option -- 'Q'\nTry 'blkzone --help' for more information.\nstatus 1\ncapacity: unrecognized option '--wrong'\nTry 'blkzone --help' for more information.\nstatus 1\nblkzone: failed to parse number of zones: '-1': Numerical result out of range\nstatus 1\nreport: option '--count' requires an argument\nTry 'blkzone --help' for more information.\nstatus 1\nfinish: option requires an argument -- 'c'\nTry 'blkzone --help' for more information.\nstatus 1\nreport: option '--force' doesn't allow an argument\nTry 'blkzone --help' for more information.\nstatus 1\nreport: option '--v' is ambiguous; possibilities: '--verbose' '--version'\nTry 'blkzone --help' for more information.\nstatus 1\n"
+    }
+  ]
+}

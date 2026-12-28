@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "loadable": "chcpu",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { chcpu \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun extra\nrun -e\nrun -e bad\nrun --disable 4-1\nrun --configure 2,\nrun -p invalid\nrun -g 2 -d 1\nrun -e 0 extra\nrun --bogus\nrun -Q\nrun -e bad -d 1\nrun --enable=1\nrun -pvertical\nrun -c wrong -V\n",
+      "stdout": "chcpu from util-linux 2.41.5\nstatus 0\nchcpu: bad usage\nTry 'chcpu --help' for more information.\nstatus 1\nchcpu: bad usage\nTry 'chcpu --help' for more information.\nstatus 1\nchcpu: option requires an argument -- 'e'\nTry 'chcpu --help' for more information.\nstatus 1\nchcpu: failed to parse CPU list: bad\nstatus 1\nchcpu: failed to parse CPU list: 4-1\nstatus 1\nchcpu: failed to parse CPU list: 2,\nstatus 1\nchcpu: unsupported argument: invalid\nstatus 1\nchcpu: mutually exclusive arguments: --configure --disable --enable --deconfigure --dispatch\nstatus 1\nchcpu: bad usage\nTry 'chcpu --help' for more information.\nstatus 1\nchcpu: unrecognized option '--bogus'\nTry 'chcpu --help' for more information.\nstatus 1\nchcpu: invalid option -- 'Q'\nTry 'chcpu --help' for more information.\nstatus 1\nchcpu: failed to parse CPU list: bad\nstatus 1\nchcpu: failed to parse CPU list: --enable=1\nstatus 1\nchcpu: unsupported argument: -pvertical\nstatus 1\nchcpu: failed to parse CPU list: wrong\nstatus 1\n"
+    }
+  ]
+}

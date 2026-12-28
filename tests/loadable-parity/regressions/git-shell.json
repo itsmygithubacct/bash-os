@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "loadable": "git-shell",
+  "reference": "Recorded with Git 2.47.3 in the offline Debian 13 container.",
+  "coverage": [
+    "Reject general shell syntax, extra arguments and unsafe repository options.",
+    "Recognize both service spellings and strictly quoted spaces.",
+    "Default login is disabled and arbitrary arguments are rejected.",
+    "Execute only a local extension and preserve literal shell characters.",
+    "A custom no-interactive-login handler takes precedence over help."
+  ],
+  "exclusions": [
+    "Cross-program transfers are exercised by tests/git-server.sh."
+  ],
+  "cases": [
+    {
+      "id": "restricted",
+      "kind": "contract",
+      "purpose": "Reject general shell syntax, extra arguments and unsafe repository options.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nfor w in \"git status\" \"git-upload-pack\" \"git upload-pack missing\" \"git-upload-pack '-h'\" \"git-receive-pack 'a' 'b'\" \"git upload-archive 'a'; echo bad\" \"../tool\" \"echo hello\"; do\n    git-shell -c \"$w\"\n    echo $?\ndone",
+      "expected_status": 0,
+      "stdout": "fatal: unrecognized command 'git status'\n128\nfatal: bad argument\n128\nfatal: bad argument\n128\nfatal: bad argument\n128\nfatal: bad argument\n128\nfatal: bad argument\n128\nfatal: unrecognized command '../tool'\n128\nfatal: unrecognized command 'echo hello'\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "services",
+      "kind": "contract",
+      "purpose": "Recognize both service spellings and strictly quoted spaces.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-shell -c \"git upload-pack 'no repo'\"\necho $?\ngit-shell -c \"git-receive-pack 'no repo'\"\necho $?",
+      "expected_status": 0,
+      "stdout": "fatal: 'no repo' does not appear to be a git repository\n128\nfatal: 'no repo' does not appear to be a git repository\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "login",
+      "kind": "contract",
+      "purpose": "Default login is disabled and arbitrary arguments are rejected.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit-shell </dev/null\necho $?\ngit-shell foo\necho $?",
+      "expected_status": 0,
+      "stdout": "fatal: Interactive git shell is not enabled.\nhint: ~/git-shell-commands should exist and have read and execute access.\n128\nfatal: Run with no arguments or with -c cmd\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "extension",
+      "kind": "contract",
+      "purpose": "Execute only a local extension and preserve literal shell characters.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nmkdir git-shell-commands\nprintf '%s\\n' '#!/bin/sh' 'printf \"<%s>\\n\" \"$@\"' 'exit 7' >git-shell-commands/tester\nchmod +x git-shell-commands/tester\ngit-shell -c \"tester 'a b' c; echo\"\necho $?\ngit-shell -c '../tester'\necho $?",
+      "expected_status": 0,
+      "stdout": "<a b>\n<c;>\n<echo>\n7\nfatal: unrecognized command '../tester'\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no_login",
+      "kind": "contract",
+      "purpose": "A custom no-interactive-login handler takes precedence over help.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nmkdir git-shell-commands\nprintf '%s\\n' '#!/bin/sh' 'echo disabled' 'exit 23' >git-shell-commands/no-interactive-login\nprintf '%s\\n' '#!/bin/sh' 'echo help' >git-shell-commands/help\nchmod +x git-shell-commands/*\ngit-shell </dev/null\necho $?",
+      "expected_status": 0,
+      "stdout": "disabled\n23\n",
+      "stderr": "empty"
+    }
+  ]
+}

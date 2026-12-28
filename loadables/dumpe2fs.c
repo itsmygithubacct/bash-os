@@ -12,6 +12,7 @@
 #include "bos-gnu-help.h"
 #include "ext-open.h"
 #include "ext-show.h"
+#include "ext-options.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 
@@ -341,41 +342,6 @@ de_usage (void)
 }
 
 static void
-de_extended (const char *given, uint64_t *super, uint32_t *blocksize)
-{
-    char *text = strcpy (xf_alloc (strlen (given) + 1), given), *save, *word, *end;
-
-    for (word = strtok_r (text, ",", &save); word; word = strtok_r (NULL, ",", &save))
-    {
-        char *value = strchr (word, '=');
-
-        if (value)
-            *value++ = '\0';
-        if (value && strcmp (word, "superblock") == 0)
-        {
-            *super = strtoull (value, &end, 0);
-            if (*end == '\0' && end != value)
-                continue;
-            fprintf (stderr, "Invalid superblock parameter: %s\n", value);
-            word = "";
-        }
-        else if (value && strcmp (word, "blocksize") == 0)
-        {
-            *blocksize = (uint32_t) strtoul (value, &end, 0);
-            if (*end == '\0' && end != value)
-                continue;
-            fprintf (stderr, "Invalid blocksize parameter: %s\n", value);
-            word = "";
-        }
-        fprintf (stderr, "\nBad extended option(s) specified: %s\n\n"
-                 "Extended options are separated by commas, and may take an argument which\n"
-                 "\tis set off by an equals ('=') sign.\n\nValid extended options are:\n"
-                 "\tsuperblock=<superblock number>\n\tblocksize=<blocksize>\n", word);
-        _exit (1);
-    }
-}
-
-static void
 de_main (int argc, char **argv)
 {
     WORD_LIST *words = NULL;
@@ -401,7 +367,7 @@ de_main (int argc, char **argv)
         case 'h': header = 1; break;
         case 'i': image = 1; break;
         case 'm': mmp = 1; break;
-        case 'o': de_extended (g.optarg, &super, &blocksize); break;
+        case 'o': ext_extended (g.optarg, &super, &blocksize); break;
         case 'x': de_hex = 1; break;
         case 'V':
             fputs ("\tUsing EXT2FS Library version 1.47.2\n", stderr);

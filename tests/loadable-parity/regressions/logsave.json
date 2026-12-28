@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "loadable": "logsave",
+  "reference": "Output recorded with Debian 13 e2fsprogs 1.47.2.",
+  "coverage": [
+    "Copy standard input, filter marked sections and append.",
+    "Report failure to start a child.",
+    "Require a program or stdin marker."
+  ],
+  "exclusions": [
+    "Mounted filesystems and block devices require the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "stream",
+      "kind": "contract",
+      "purpose": "Copy standard input, filter marked sections and append.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nprintf 'a\\001hidden\\002b\\n' | logsave -s log -\nprintf 'next\\n' | logsave -a log -\nwhile IFS= read -r line; do case $line in 'Log of stdin'|ab|next|----------------) echo \"$line\";; esac; done <log\n",
+      "stdout": "a\u0001hidden\u0002b\nnext\nLog of stdin\nab\n----------------\nLog of stdin\nnext\n----------------\n"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Report failure to start a child.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nlogsave log no-such-command\n",
+      "stdout": "no-such-command: No such file or directory\nno-such-command exited with status code 1\n"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Require a program or stdin marker.",
+      "expected_status": 1,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C TZ=UTC E2FSPROGS_FAKE_TIME=1700000000\nlogsave -as file\n",
+      "stdout": "Usage: logsave [-asv] logfile program\n"
+    }
+  ]
+}

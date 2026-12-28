@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "loadable": "runsvchdir",
+  "reference": "Recorded with Debian 13 runit 2.2.",
+  "coverage": [
+    "Require a target directory.",
+    "Reject dot-prefixed targets before switching directories."
+  ],
+  "exclusions": [
+    "Live services and system changes are tested in tests/runsv-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Require a target directory.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck runsvchdir\n",
+      "stdout": "usage: runsvchdir dir\n\n1\n"
+    },
+    {
+      "id": "dot",
+      "kind": "contract",
+      "purpose": "Reject dot-prefixed targets before switching directories.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\ncheck () { if \"$@\"; then echo 0; else echo \"$?\"; fi; }\ncheck runsvchdir .\ncheck runsvchdir ..\ncheck runsvchdir .hidden extra\ncheck runsvchdir ./dir\n",
+      "stdout": "runsvchdir: fatal: .: must not start with a dot.\n111\nrunsvchdir: fatal: ..: must not start with a dot.\n111\nrunsvchdir: fatal: .hidden: must not start with a dot.\n111\nrunsvchdir: fatal: ./dir: must not start with a dot.\n111\n"
+    }
+  ]
+}

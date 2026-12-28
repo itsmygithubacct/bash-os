@@ -106,12 +106,20 @@ bm_read (const char *path, int quiet)
     rf_put (&t, "", 0);
     while (t.n < BM_MOST && ((n = read (fd, part, sizeof part)) > 0 || (n < 0 && errno == EINTR))) if (n > 0) rf_put (&t, part, (size_t) n);
     int failed = n < 0 ? errno : 0;
+    /* Maintenance commands must never replace a file with a partial page. */
+    if (quiet == 2 && st.st_size > (off_t) t.n) failed = EFBIG;
     close (fd);
     if (failed) { free (t.s); errno = failed; return (struct rf_text) { 0 }; }
     if (t.n > 1 && (unsigned char) t.s[0] == 0x1f && (unsigned char) t.s[1] == 0x8b) {
         struct rf_text whole = { NULL, 0, 0 };
         rf_put (&whole, "", 0);
-        if (bm_unpack (&t, &whole) < 0 && !quiet) {
+        int damaged = bm_unpack (&t, &whole) < 0;
+        if (damaged && quiet == 2) {
+            free (t.s); free (whole.s);
+            errno = EINVAL;
+            return (struct rf_text) { 0 };
+        }
+        if (damaged && !quiet) {
             fflush (stdout);
             fprintf (stderr, "man: %s: the file is damaged or cut off\n", path);
             bm.damaged = 1;
@@ -1033,3 +1041,5 @@ struct builtin man_struct = {
     "man [OPTION...] [SECTION] PAGE...",
     0
 };
+
+#include "man-maintenance.h"

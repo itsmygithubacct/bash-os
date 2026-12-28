@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "mkfs.bfs",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses.",
+    "Compare verbose layout, superblock fields and directory entries without timestamps."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { mkfs.bfs \"$@\"; echo \"status $?\"; }\nrun --version\nrun\nrun absent\nrun --inodes bad file\nrun -N 513 file\nrun -V abcdefg file\nrun -F abcdefg file\nrun --lock=bad file\nrun file bad\nrun file 999\nrun file 1 2\nrun --bogus\nrun -Q\nrun -N 999999999999 file\nrun -F TOOLONG missing\nrun -V\n",
+      "stdout": "mkfs.bfs from util-linux 2.41.5\nstatus 0\nmkfs.bfs: not enough arguments\nTry 'mkfs.bfs --help' for more information.\nstatus 1\nmkfs.bfs: stat of absent failed: No such file or directory\nstatus 1\nmkfs.bfs: invalid number of inodes: 'bad'\nstatus 1\nmkfs.bfs: too many inodes - max is 512\nstatus 1\nmkfs.bfs: volume name too long\nstatus 1\nmkfs.bfs: fsname name too long\nstatus 1\nmkfs.bfs: unsupported lock mode: bad\nstatus 8\nmkfs.bfs: invalid block-count: 'bad'\nstatus 1\nmkfs.bfs: blocks argument too large, max is 0\nstatus 1\nmkfs.bfs: bad usage\nTry 'mkfs.bfs --help' for more information.\nstatus 1\nmkfs.bfs: unrecognized option '--bogus'\nTry 'mkfs.bfs --help' for more information.\nstatus 1\nmkfs.bfs: invalid option -- 'Q'\nTry 'mkfs.bfs --help' for more information.\nstatus 1\nmkfs.bfs: too many inodes - max is 512\nstatus 1\nmkfs.bfs: fsname name too long\nstatus 1\nmkfs.bfs from util-linux 2.41.5\nstatus 0\n"
+    },
+    {
+      "id": "layout",
+      "kind": "contract",
+      "purpose": "Compare verbose layout, superblock fields and directory entries without timestamps.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\ntruncate -s 2M disk\nmkfs.bfs -v disk\nmkfs.bfs --verbose -c -l -N 16 --vname=VOLUME --fname=FSNAME disk 256\nod -An -tx1 -N40 disk\nod -An -tx1 -j512 -N36 disk\nod -An -tx1 -j1536 -N32 disk\nmkfs.bfs -N 16 disk 20\necho \"status $?\"\n",
+      "stdout": "Device: disk\nVolume: <      >\nFSname: <      >\nBlockSize: 512\nInodes: 48 (in 6 blocks)\nBlocks: 4096\nInode end: 3583, Data end: 2097151\nDevice: disk\nVolume: <VOLUME>\nFSname: <FSNAME>\nBlockSize: 512\nInodes: 16 (in 2 blocks)\nBlocks: 256\nInode end: 1535, Data end: 131071\n ce fa ad 1b 00 06 00 00 ff ff 01 00 ff ff ff ff\n ff ff ff ff ff ff ff ff ff ff ff ff 46 53 4e 41\n 4d 45 56 4f 4c 55 4d 45\n 02 00 00 00 03 00 00 00 03 00 00 00 1f 06 00 00\n 02 00 00 00 ed 41 00 00 00 00 00 00 01 00 00 00\n 02 00 00 00\n 02 00 2e 00 00 00 00 00 00 00 00 00 00 00 00 00\n 02 00 2e 2e 00 00 00 00 00 00 00 00 00 00 00 00\nmkfs.bfs: not enough space, need at least 35 blocks\nstatus 1\n"
+    }
+  ]
+}

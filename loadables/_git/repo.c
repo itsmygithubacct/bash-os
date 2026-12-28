@@ -509,6 +509,27 @@ bgit_check_bare (const char *dir)
     return rc;
 }
 
+/* Strict server lookup accepts a gitfile or an actual Git directory.
+   Check ownership before testing the repository layout. */
+char *
+bgit_repo_strict_dir (const char *path)
+{
+    *bgit_repo_refused = 0;
+    int file = bgit_is_file (path);
+    char *dir = file ? bgit_gitfile_target (path) : strdup (path);
+    if (!dir) {
+        if (file) snprintf (bgit_repo_refused, sizeof bgit_repo_refused,
+                            "invalid gitfile format: %s", path);
+        return NULL;
+    }
+    char *head = bgit_join (dir, "HEAD");
+    int ok = !bgit_check_owner (file ? path : NULL, NULL, dir, path) &&
+             head && bgit_is_head (head);
+    free (head);
+    if (!ok) { free (dir); return NULL; }
+    return dir;
+}
+
 int
 bgit_repo_enter (const char *git_dir, bgit_repo *out)
 {

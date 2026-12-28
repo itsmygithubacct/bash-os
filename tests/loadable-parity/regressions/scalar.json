@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "loadable": "scalar",
+  "reference": "Recorded with Git 2.47.3 in the offline Debian 13 container.",
+  "coverage": [
+    "Report version and accept the verbose form.",
+    "Read all global registrations in order.",
+    "List the subcommands for a missing and an unknown command.",
+    "Check enlistment and directory errors.",
+    "Apply large repository defaults to an existing worktree.",
+    "Keep the version report on the diagnostic stream."
+  ],
+  "exclusions": [
+    "Cross-program transfers are exercised by tests/git-server.sh."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Report version and accept the verbose form.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nscalar version\nscalar version -v\necho $?",
+      "expected_status": 0,
+      "stdout": "git version 2.47.3\n\ngit version 2.47.3\n\n0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "list",
+      "kind": "contract",
+      "purpose": "Read all global registrations in order.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit config --global --add scalar.repo /srv/fixture/a\ngit config --global --add scalar.repo /srv/fixture/b\nscalar list\necho $?\nscalar list extra\necho $?",
+      "expected_status": 0,
+      "stdout": "/srv/fixture/a\n/srv/fixture/b\n0\nfatal: `scalar list` does not take arguments\n128\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "List the subcommands for a missing and an unknown command.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nscalar\necho $?\nscalar unknown\necho $?",
+      "expected_status": 0,
+      "stdout": "usage: scalar [-C <directory>] [-c <key>=<value>] <command> [<options>]\n\nCommands:\n\tclone\n\tlist\n\tregister\n\tunregister\n\trun\n\treconfigure\n\tdelete\n\thelp\n\tversion\n\tdiagnose\n\n129\nusage: scalar [-C <directory>] [-c <key>=<value>] <command> [<options>]\n\nCommands:\n\tclone\n\tlist\n\tregister\n\tunregister\n\trun\n\treconfigure\n\tdelete\n\thelp\n\tversion\n\tdiagnose\n\n129\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check enlistment and directory errors.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nscalar -C missing list\necho $?\nscalar register /srv/fixture/missing\necho $?\nscalar run unknown\necho $?\nscalar delete\necho $?",
+      "expected_status": 0,
+      "stdout": "fatal: could not change to 'missing': No such file or directory\n128\nfatal: '/srv/fixture/missing' does not exist\n128\nerror: no such task: 'unknown'\nusage: scalar run <task> [<enlistment>]\n       Tasks:\n       \tconfig\n       \tcommit-graph\n       \tfetch\n       \tloose-objects\n       \tpack-files\n       \n\n129\nusage: scalar delete <enlistment>\n\n129\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "reconfigure",
+      "kind": "contract",
+      "purpose": "Apply large repository defaults to an existing worktree.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\ngit init -q -b main repo\nscalar reconfigure repo\necho $?\ngit -C repo config core.preloadindex\ngit -C repo config index.version\ngit -C repo config fetch.unpacklimit\ngit -C repo config maintenance.auto\necho $?",
+      "expected_status": 0,
+      "stdout": "0\ntrue\n4\n1\n1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "version_stream",
+      "kind": "contract",
+      "purpose": "Keep the version report on the diagnostic stream.",
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C GIT_CONFIG_NOSYSTEM=1 HOME=$PWD\nscalar version >normal 2>diagnostic\necho $?\ncat normal\necho divider\ncat diagnostic",
+      "expected_status": 0,
+      "stdout": "0\ndivider\ngit version 2.47.3\n\n",
+      "stderr": "empty"
+    }
+  ]
+}

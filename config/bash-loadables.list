@@ -101,6 +101,7 @@ od|od
 cmp|cmp
 date|date
 zdump|zdump [-iVv] [-c [L,]U] [-t [L,]U] TIMEZONE...
+zic|zic [OPTION...] [FILE...]
 tzselect|tzselect [-c COORD] [-n LIMIT] [--help] [--version]
 env|env
 xargs|xargs
@@ -159,6 +160,14 @@ badblocks|badblocks [-nwfsvBX] [-b SIZE] [-c COUNT] [-d PERCENT] [-e COUNT] [-i 
 filefrag|filefrag [-BeEkPsvVxX] [-b[SIZE]] FILE...
 e2label|e2label DEVICE [LABEL]
 dumpe2fs|dumpe2fs [-bfghimxV] [-o superblock=N] [-o blocksize=N] DEVICE
+debugfs|debugfs [-wcinDV] [-b size] [-s super] [-R request] [-f file] [device]
+e2freefrag|e2freefrag [-c chunk_kb] device
+e2image|e2image [-rQaIfcnps] device image-file
+e2mmpstatus|e2mmpstatus [-i] device
+e2undo|e2undo [-fhnv] [-o offset] [-z undo_file] transaction filesystem
+e4defrag|e4defrag [-cv] file...
+logsave|logsave [-asv] logfile program [args...]
+mklost+found|mklost+found
 lsmod|lsmod [-svVh]
 kmod|kmod [-Vh] COMMAND [ARG]...
 modinfo|modinfo [-adlpn0m] [-F FIELD] [-k VERSION] [-b DIR] MODULE...
@@ -231,6 +240,22 @@ sulogin|sulogin [OPTION]... [TTY]
 ctrlaltdel|ctrlaltdel [hard|soft]
 fsck.minix|fsck.minix [-larvsmf] DEVICE
 mkfs.minix|mkfs.minix [OPTION]... DEVICE [BLOCKS]
+blkpr|blkpr [options] <device>
+blkzone|blkzone <command> [options] <device>
+cfdisk|cfdisk [options] <disk>
+chcpu|chcpu [options]
+chmem|chmem [options] [SIZE|RANGE|BLOCKRANGE]
+dosfsck|dosfsck [OPTION]... DEVICE
+dosfslabel|dosfslabel [OPTION]... DEVICE [NEW]
+fsck.cramfs|fsck.cramfs [options] <file>
+fsck.msdos|fsck.msdos [OPTION]... DEVICE
+fsck.vfat|fsck.vfat [OPTION]... DEVICE
+mkfs.bfs|mkfs.bfs [options] device [block-count]
+mkfs.cramfs|mkfs.cramfs [-h] [-v] [-b blksize] [-e edition] [-N endian] [-i file] [-n name] dirname outfile
+mkfs.msdos|mkfs.msdos [OPTION]... DEVICE [BLOCKS]
+partprobe|partprobe [OPTION] [DEVICE]...
+readprofile|readprofile [options]
+resizepart|resizepart <disk device> <partition number> <length>
 fatlabel|fatlabel [OPTION]... DEVICE [NEW]
 fsck.fat|fsck.fat [OPTION]... DEVICE
 mkdosfs|mkdosfs [OPTION]... DEVICE [BLOCKS]
@@ -346,8 +371,22 @@ umount|umount [OPTION]... SOURCE|DIRECTORY...
 mount|mount [OPTION]... [SOURCE] [DIRECTORY]
 getent|getent [OPTION]... DATABASE [KEY]...
 gettext|gettext [OPTION]... [[TEXTDOMAIN] MSGID] | gettext [OPTION]... -s [MSGID]...
+msgattrib|msgattrib [OPTION] [INPUTFILE]
+msgcat|msgcat [OPTION] [INPUTFILE]...
+msgcmp|msgcmp [OPTION] def.po ref.pot
+msgcomm|msgcomm [OPTION] [INPUTFILE]...
+msgconv|msgconv [OPTION] [INPUTFILE]
+msgen|msgen [OPTION] INPUTFILE
+msgexec|msgexec [OPTION] COMMAND [COMMAND-OPTION]
+msgfilter|msgfilter [OPTION] FILTER [FILTER-OPTION]
 msgfmt|msgfmt [OPTION] filename.po ...
+msggrep|msggrep [OPTION] [INPUTFILE]
+msginit|msginit [OPTION]
+msgmerge|msgmerge [OPTION] def.po ref.pot
+msgunfmt|msgunfmt [OPTION] [FILE]...
+msguniq|msguniq [OPTION] [INPUTFILE]
 ngettext|ngettext [OPTION]... [TEXTDOMAIN] MSGID MSGID-PLURAL COUNT
+recode-sr-latin|recode-sr-latin [OPTION]
 xgettext|xgettext [OPTION] [INPUTFILE]...
 entr|entr [-acdnprsxz] COMMAND [ARGUMENT]... < NAMES
 envsubst|envsubst [OPTION]... [SHELL-FORMAT]
@@ -545,6 +584,7 @@ hostid|hostid
 sysctl|sysctl
 dmesg|dmesg
 dmidecode|dmidecode [OPTIONS]
+gencat|gencat [OPTION...] [OUTPUT [INPUT...]]
 genl|genl
 mlock|mlock
 utmp|utmp
@@ -579,7 +619,10 @@ scrub|scrub
 bignum|bignum add|sub|mul|divmod|mod|modexp|cmp|bits|shl|shr [-x] ARGS...
 tz|tz
 locale|locale
+locale-gen|locale-gen [--keep-existing]
 localedef|localedef [OPTION...] NAME
+update-locale|update-locale [OPTION...] [VAR[=VALUE]...]
+validlocale|validlocale LOCALE
 scm|scm
 notify|notify
 cluster|cluster
@@ -592,7 +635,11 @@ logrotate|logrotate [-dfv] [-s FILE] [-l FILE] [-m COMMAND] CONFIG...
 payload|payload
 fsck|fsck [OPTION]... [--] [FS-OPTION]... [FILESYSTEM]...
 mkfs|mkfs IMAGE [-L LABEL] [-b BLOCKSIZE] [-m PCT] [-F] [-n]
+lpc|lpc [command [argument ...]]
+lpq|lpq [-al] [-Pprinter] [job# ...] [user ...]
 lpr|lpr {submit FILE|- | list [-l] | cancel ID}
+lprm|lprm [-] [-Pprinter] [[job# ...] [user ...]]
+lptest|lptest [length] [count]
 opt|opt
 getopt|getopt [OPTIONS] [--] [OPTSTRING] [ARG ...]
 cal|cal
@@ -600,6 +647,11 @@ ncal|ncal
 man|man
 apropos|apropos [-aedlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] PATTERN ...
 whatis|whatis [-dlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] NAME ...
+accessdb|accessdb [MAN DATABASE]
+catman|catman [-C FILE] [-M PATH] [SECTION...]
+lexgrog|lexgrog [-cmfw] [-E ENCODING] FILE...
+man-recode|man-recode -t CODE {--suffix SUFFIX | --in-place} FILE...
+mandb|mandb [-cdpqstu] [-C FILE] [-f FILE] [MANPATH]
 manpath|manpath [-cdgq] [-C FILE] [-m SYSTEM]
 figlet|figlet [OPTION]... [MESSAGE]...
 file|file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]
@@ -632,7 +684,13 @@ jq|jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE].
 bc|bc
 dc|dc [-hV] [-e EXPR] [-f FILE] [FILE]...
 vec|vec
+chpst|chpst [OPTIONS] PROG [ARG...]
+runsv|runsv DIR
+runsvchdir|runsvchdir DIR
+runsvdir|runsvdir [-P] DIR [LOG]
 sv|sv
+svlogd|svlogd [-tttv] [-r C] [-R CHARS] [-l LEN] [-b SIZE] DIR...
+utmpset|utmpset [-w] LINE
 cron|cron run [--once] [--interval SEC] | cron next [--from EPOCH] {MIN HOUR DOM MONTH DOW|@daily}
 curl|curl
 fw|fw
@@ -646,10 +704,13 @@ tsort|tsort [FILE]
 yes|yes [STRING]...
 factor|factor [OPTION] [NUMBER]...
 fdupes|fdupes [-rRsHnApcf1Stmiqd] [-G SIZE] [-L SIZE] [-o BY] [-l FILE] FOLDER...
+cifsiostat|cifsiostat [OPTIONS] [INTERVAL [COUNT]]
 iostat|iostat [-cdhkmNstxyz] [-p [DISK,...]] [-g NAME] [-o JSON] [DISK...] [INTERVAL [COUNT]]
 mpstat|mpstat [-AHnTu] [-I KIND] [-P LIST] [-N LIST] [-o JSON] [INTERVAL [COUNT]]
 pidstat|pidstat [-dHhIlRrstuvw] [-p PID,...] [-C TEXT] [-T KIND] [-U [NAME]] [INTERVAL [COUNT]]
+sadf|sadf [OPTIONS] [INTERVAL [COUNT]] [FILE] [-- SAR_OPTIONS]
 sar|sar [OPTIONS] [-f [FILE] | -o [FILE]] [INTERVAL [COUNT]]
+tapestat|tapestat [OPTIONS] [INTERVAL [COUNT]]
 install|install [OPTION]... SOURCE... DEST
 shred|shred [OPTION]... FILE...
 mknod|mknod [OPTION]... NAME TYPE [MAJOR MINOR]
@@ -707,6 +768,11 @@ obj|obj cat|type|size|parse-tree|parse-commit|--batch|--batch-check|hash|blob|tr
 index|index
 pack|pack
 git|git plumbing: objects, refs, config
+git-receive-pack|git-receive-pack <git-dir>
+git-shell|git-shell [-c COMMAND]
+git-upload-archive|git-upload-archive <repository>
+git-upload-pack|git-upload-pack [--strict] [--timeout=N] [--stateless-rpc] [--advertise-refs] <directory>
+scalar|scalar [-C DIR] [-c SETTING] COMMAND [ARG...]
 ssh|ssh [OPTION]... [USER@]HOST [COMMAND [ARG]...]
 ssh-keygen|ssh-keygen [OPTION]... [FILE]...
 sftp-server|sftp-server [-ehR] [-d start_directory] [-f log_facility] [-l log_level] [-P denied_requests] [-p allowed_requests] [-u umask] | sftp-server -Q protocol_feature
@@ -716,6 +782,7 @@ ntp|ntp
 mail|mail [-dEIinv] [-a header] [-b addr] [-c addr] [-r from] [-s subject] addr... or mail submit|serve|queue-list|queue-show|queue-delete [OPTIONS]
 rsync|rsync [OPTION]... SRC... [[USER@]HOST:]DEST
 wg|wg
+wg-quick|wg-quick ACTION CONFIG_FILE_OR_INTERFACE
 acme|acme
 uuidgen|uuidgen
 screen|screen <verb> [args...] [--help|--version]
@@ -731,6 +798,9 @@ select-editor|select-editor
 ts|ts [-r] [-i|-s] [-m] [FORMAT] or ts VERB [ARGUMENT]...
 hl|hl
 sudo|sudo [-n] [-u USER] [-g GROUP] command [args...]
+sudoedit|sudoedit [options] file ...
+visudo|visudo [-chIOPqsV] [[-f] sudoers]
+cvtsudoers|cvtsudoers [options] [input_file ...]
 
 # Persistent graphics canvas and optional GPU renderer
 gpu|gpu COMMAND [ARGUMENT ...]
@@ -749,6 +819,7 @@ shasum|shasum [OPTION]... [FILE]...
 b2sum|b2sum [-bctwz] [-l BITS] [--tag] [FILE...]
 md5sum|md5sum [-bctwz] [--tag] [FILE...]
 iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]
+iconvconfig|iconvconfig [OPTION...] [DIR...]
 patch|patch [-bEefNRst] [-p N] [-F N] [-i PATCH] [-o OUT] [-d DIR] [FILE [PATCH]]
 gzip|gzip [-cdfkntq1-9] [-S SUFFIX] [FILE...]
 gunzip|gunzip [-cfkntq] [FILE...]

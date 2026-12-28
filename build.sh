@@ -600,7 +600,7 @@ def list_names(path):
         line = line.strip()
         if line and not line.startswith('#'):
             name = line.partition('|')[0].strip()
-            assert re.fullmatch(r'[a-z_][a-z0-9_]*(?:(?:[-.]|\+\+)[a-z0-9_]+)*', name), f'{path}:{number}: invalid name {name!r}'
+            assert re.fullmatch(r'(?:mklost\+found|[a-z_][a-z0-9_]*(?:(?:[-.]|\+\+)[a-z0-9_]+)*)', name), f'{path}:{number}: invalid name {name!r}'
             found.append(name)
     return found
 catalog = set(list_names(here/'config/bash-loadables.list')) | set(list_names(here/'config/bash-loadables-optional.list'))

@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "loadable": "cvtsudoers",
+  "reference": "Debian 13 sudo 1.9.16p2, unprivileged command output. Privileged file operations are tested separately in the disposable VM.",
+  "coverage": [
+    "Command options, diagnostics and status."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Compare version behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -V",
+      "expected_status": 0,
+      "stdout": "cvtsudoers version 1.9.16p2\ncvtsudoers grammar version 50\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "csv",
+      "kind": "contract",
+      "purpose": "Compare csv behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -f csv <<< \"u,v ALL=(root) NOPASSWD: /bin/id, /bin/ls\"",
+      "expected_status": 0,
+      "stdout": "rule,user,host,runusers,rungroups,options,command\nrule,\"u,v\",ALL,root,,\"!authenticate\",\"/bin/id,/bin/ls\"\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "json",
+      "kind": "contract",
+      "purpose": "Compare json behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers --output-format=json <<< \"u ALL=(ALL:ALL) NOPASSWD: ALL\"",
+      "expected_status": 0,
+      "stdout": "{\n    \"User_Specs\": [\n        {\n            \"User_List\": [\n                { \"username\": \"u\" }\n            ],\n            \"Host_List\": [\n                { \"hostname\": \"ALL\" }\n            ],\n            \"Cmnd_Specs\": [\n                {\n                    \"runasusers\": [\n                        { \"username\": \"ALL\" }\n                    ],\n                    \"runasgroups\": [\n                        { \"usergroup\": \"ALL\" }\n                    ],\n                    \"Options\": [\n                        { \"authenticate\": false },\n                        { \"setenv\": true }\n                    ],\n                    \"Commands\": [\n                        { \"command\": \"ALL\" }\n                    ]\n                }\n            ]\n        }\n    ]\n}\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "defaults",
+      "kind": "contract",
+      "purpose": "Compare defaults behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -f json <<< $'Defaults env_reset,!authenticate\\nUser_Alias OPS=u,v\\nOPS ALL=/bin/id'",
+      "expected_status": 0,
+      "stdout": "{\n    \"Defaults\": [\n        {\n            \"Options\": [\n                { \"env_reset\": true },\n                { \"authenticate\": false }\n            ]\n        }\n    ],\n    \"User_Aliases\": {\n        \"OPS\": [\n            { \"username\": \"u\" },\n            { \"username\": \"v\" }\n        ]\n    },\n    \"User_Specs\": [\n        {\n            \"User_List\": [\n                { \"useralias\": \"OPS\" }\n            ],\n            \"Host_List\": [\n                { \"hostname\": \"ALL\" }\n            ],\n            \"Cmnd_Specs\": [\n                {\n                    \"Commands\": [\n                        { \"command\": \"/bin/id\" }\n                    ]\n                }\n            ]\n        }\n    ]\n}\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ldif",
+      "kind": "contract",
+      "purpose": "Compare ldif behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -b dc=example,dc=com -O 5 -I 2 -P 2 <<< \"u ALL=(root) NOPASSWD: /bin/id\"",
+      "expected_status": 0,
+      "stdout": "dn: cn=u,dc=example,dc=com\nobjectClass: top\nobjectClass: sudoRole\ncn: u\nsudoUser: u\nsudoHost: ALL\nsudoRunAsUser: root\nsudoOption: !authenticate\nsudoCommand: /bin/id\nsudoOrder: 500\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "read-ldif",
+      "kind": "contract",
+      "purpose": "Compare read ldif behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -i ldif -f sudoers <<< $'dn: cn=fixture,dc=example,dc=com\\nobjectClass: sudoRole\\ncn: fixture\\nsudoUser: u\\nsudoHost: ALL\\nsudoCommand: ALL'",
+      "expected_status": 0,
+      "stdout": "# sudoRole fixture\nu ALL = ALL\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "sudoers",
+      "kind": "contract",
+      "purpose": "Compare sudoers behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -f sudoers <<< $'Defaults env_reset\\n%team ALL=(ALL:ALL) ALL'",
+      "expected_status": 0,
+      "stdout": "Defaults env_reset\n\n%team ALL = (ALL : ALL) ALL\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "expand",
+      "kind": "contract",
+      "purpose": "Compare expand behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -ef sudoers <<< $'User_Alias OPS=u,v\\nOPS ALL=/bin/id'",
+      "expected_status": 0,
+      "stdout": "u, v ALL = /bin/id\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "prune",
+      "kind": "contract",
+      "purpose": "Compare prune behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -pm user=u -f sudoers <<< $'u,v ALL=/bin/id\\nw ALL=ALL'",
+      "expected_status": 0,
+      "stdout": "u ALL = /bin/id\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "suppress",
+      "kind": "contract",
+      "purpose": "Compare suppress behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -s defaults -f sudoers <<< $'Defaults env_reset\\nu ALL=ALL'",
+      "expected_status": 0,
+      "stdout": "u ALL = ALL\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-format",
+      "kind": "contract",
+      "purpose": "Compare bad format behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -f nope",
+      "expected_status": 1,
+      "stdout": "cvtsudoers: unsupported output format nope\nusage: cvtsudoers [-ehMpV] [-b dn] [-c conf_file ] [-d deftypes] [-f output_format] [-i input_format] [-I increment] [-m filter] [-o output_file] [-O start_point] [-P padding] [-s sections] [input_file]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-filter",
+      "kind": "contract",
+      "purpose": "Compare bad filter behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -m bad",
+      "expected_status": 1,
+      "stdout": "cvtsudoers: invalid filter: bad\nusage: cvtsudoers [-ehMpV] [-b dn] [-c conf_file ] [-d deftypes] [-f output_format] [-i input_format] [-I increment] [-m filter] [-o output_file] [-O start_point] [-P padding] [-s sections] [input_file]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "syntax",
+      "kind": "contract",
+      "purpose": "Compare syntax behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -f json <<< \"bad\"",
+      "expected_status": 1,
+      "stdout": "stdin:1:4: syntax error\nbad\n   ^\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "empty",
+      "kind": "contract",
+      "purpose": "Compare empty behavior with Debian.",
+      "script": "exec 2>&1\ncvtsudoers -f json </dev/null",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    }
+  ]
+}

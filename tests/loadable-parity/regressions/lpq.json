@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "loadable": "lpq",
+  "reference": "Debian 13 lpr package, lpq command.",
+  "coverage": [
+    "Reject unknown options in a cluster.",
+    "Use the short option parser for double dashes.",
+    "Require a queue name even after operands.",
+    "Bound job and user filters separately.",
+    "Skip empty queues and ignore the named printer with -a."
+  ],
+  "exclusions": [
+    "Spool mutations and daemon interaction are covered separately in the disposable VM."
+  ],
+  "cases": [
+    {
+      "id": "short",
+      "kind": "contract",
+      "purpose": "Reject unknown options in a cluster.",
+      "script": "exec 2>&1\nlpq -alx",
+      "expected_status": 1,
+      "stdout": "lpq: invalid option -- 'x'\nusage: lpq [-al] [-Pprinter] [job# ...] [user ...]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "long",
+      "kind": "contract",
+      "purpose": "Use the short option parser for double dashes.",
+      "script": "exec 2>&1\nlpq --help",
+      "expected_status": 1,
+      "stdout": "lpq: invalid option -- '-'\nusage: lpq [-al] [-Pprinter] [job# ...] [user ...]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing",
+      "kind": "contract",
+      "purpose": "Require a queue name even after operands.",
+      "script": "exec 2>&1\nlpq 3 fixture -lP",
+      "expected_status": 1,
+      "stdout": "lpq: option requires an argument -- 'P'\nusage: lpq [-al] [-Pprinter] [job# ...] [user ...]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "limit",
+      "kind": "contract",
+      "purpose": "Bound job and user filters separately.",
+      "script": "exec 2>&1\nset +e\nlpq -Pfixture {1..51}\necho $?\nlpq -a u{1..51}",
+      "expected_status": 1,
+      "stdout": "lpq: fixture: too many requests\n1\nlpq: too many users\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "all",
+      "kind": "contract",
+      "purpose": "Skip empty queues and ignore the named printer with -a.",
+      "script": "exec 2>&1\nlpq -al -Pmissing -- -x 10",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    }
+  ]
+}

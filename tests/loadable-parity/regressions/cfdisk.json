@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "loadable": "cfdisk",
+  "reference": "Recorded with Debian 13 in the disposable VM using the parity sandbox.",
+  "coverage": [
+    "Check option forms, operand counts and error statuses.",
+    "Load a script, dump the in-memory table and quit without committing."
+  ],
+  "exclusions": [
+    "Hardware operations require the disposable VM.",
+    "Help descriptions use independent wording."
+  ],
+  "cases": [
+    {
+      "id": "arguments",
+      "kind": "contract",
+      "purpose": "Check option forms, operand counts and error statuses.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\n: > file\nrun () { cfdisk \"$@\"; echo \"status $?\"; }\nrun --version\nrun missing\nrun -r absent extra\nrun --sector-size=777 missing\nrun -b bad absent\nrun --color=bad missing\nrun --lock=bad missing\nrun file\nrun .\nrun --bogus\nrun -Q\nrun --lock=bad file\nrun -b -1 absent\n",
+      "stdout": "cfdisk from util-linux 2.41.5\nstatus 0\ncfdisk: cannot open missing: No such file or directory\nstatus 1\ncfdisk: cannot open absent: No such file or directory\nstatus 1\ncfdisk: invalid sector size argument\nstatus 1\ncfdisk: invalid sector size argument: 'bad'\nstatus 1\ncfdisk: unsupported color mode: 'bad'\nstatus 1\ncfdisk: cannot open missing: No such file or directory\nstatus 1\ncfdisk: cannot open file: Invalid argument\nstatus 1\ncfdisk: cannot open .: Is a directory\nstatus 1\ncfdisk: unrecognized option '--bogus'\nTry 'cfdisk --help' for more information.\nstatus 1\ncfdisk: invalid option -- 'Q'\nTry 'cfdisk --help' for more information.\nstatus 1\ncfdisk: cannot open file: Invalid argument\nstatus 1\ncfdisk: invalid sector size argument: '-1': Numerical result out of range\nstatus 1\n"
+    },
+    {
+      "id": "script",
+      "kind": "contract",
+      "purpose": "Load a script, dump the in-memory table and quit without committing.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C TZ=UTC\nset +e\nexec 2>&1\nexport TERM=dumb\ntruncate -s 4M disk\nprintf 'label: dos\\nlabel-id: 0x12345678\\nstart=2048, size=2048, type=83\\n' > layout\nprintf 'q' | cfdisk -rz disk | wc -c\nprintf 'Llayout\\nuout\\nq' | cfdisk -z disk > screen\necho \"status $?\"\ncat out\ncksum < disk\n",
+      "stdout": "2002\nstatus 0\nlabel: dos\nlabel-id: 0x12345678\ndevice: disk\nunit: sectors\ngrain: 512\nsector-size: 512\n\ndisk1 : start=        2048, size=        2048, type=83\n3413741448 4194304\n"
+    }
+  ]
+}

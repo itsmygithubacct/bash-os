@@ -1,0 +1,494 @@
+{
+  "version": 1,
+  "loadable": "dialog",
+  "reference": "Debian 13 dialog in the reference container.",
+  "coverage": [
+    "Version and output channels, option validation and terminal diagnostics.",
+    "Widget results and default selections with explicit input and output descriptors."
+  ],
+  "exclusions": [
+    "Screen contents and key sequences require a PTY."
+  ],
+  "cases": [
+    {
+      "id": "version",
+      "kind": "contract",
+      "purpose": "Check version behavior against Debian.",
+      "script": "dialog --version",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Version: 1.3-20250116\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "result-version",
+      "kind": "contract",
+      "purpose": "Check result version behavior against Debian.",
+      "script": "exec 2>&1\ndialog --print-version",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Version: 1.3-20250116\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "descriptor",
+      "kind": "contract",
+      "purpose": "Check descriptor behavior against Debian.",
+      "script": "dialog --output-fd 3 --print-version 3>&1",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Version: 1.3-20250116\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "stdout-version",
+      "kind": "contract",
+      "purpose": "Check stdout version behavior against Debian.",
+      "script": "dialog --stdout --print-version --print-version",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Version: 1.3-20250116\nVersion: 1.3-20250116\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "mapped-ok",
+      "kind": "contract",
+      "purpose": "Check mapped ok behavior against Debian.",
+      "script": "DIALOG_OK=7 dialog --version",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 7,
+      "stdout": "Version: 1.3-20250116\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-number",
+      "kind": "contract",
+      "purpose": "Check bad number behavior against Debian.",
+      "script": "exec 2>&1\ndialog --timeout wrong",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nExpected a numeric-parameter for --timeout.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-button",
+      "kind": "contract",
+      "purpose": "Check bad button behavior against Debian.",
+      "script": "exec 2>&1\nDIALOG_ERROR=9 dialog --default-button wrong",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 9,
+      "stdout": "\nButton name \"wrong\" unknown.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-fd",
+      "kind": "contract",
+      "purpose": "Check invalid fd behavior against Debian.",
+      "script": "exec 2>&1\ndialog --output-fd 99 --print-version",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nCannot open output-fd\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-input",
+      "kind": "contract",
+      "purpose": "Check bad input behavior against Debian.",
+      "script": "exec 2>&1\ndialog --input-fd bad",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nExpected a numeric-parameter for --input-fd.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-term",
+      "kind": "contract",
+      "purpose": "Check no term behavior against Debian.",
+      "script": "exec 2>&1\nunset TERM\ndialog --msgbox text 8 32",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 1,
+      "stdout": "Error opening terminal: unknown.\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "print-text",
+      "kind": "contract",
+      "purpose": "Check print text behavior against Debian.",
+      "script": "exec 2>&1\ndialog --print-text-size hello 0 0",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "1 2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "combined",
+      "kind": "contract",
+      "purpose": "Check combined behavior against Debian.",
+      "script": "dialog --no-shadow --title Heading --stdout --print-version",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Version: 1.3-20250116\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-option",
+      "kind": "contract",
+      "purpose": "Check bad option behavior against Debian.",
+      "script": "exec 2>&1\nTERM=dumb dialog --unknown extra >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nUnknown option --unknown.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-args",
+      "kind": "contract",
+      "purpose": "Check missing args behavior against Debian.",
+      "script": "exec 2>&1\nTERM=dumb dialog --msgbox hi 5 >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nExpected at least 20 tokens for --m, have 2.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "incomplete-list",
+      "kind": "contract",
+      "purpose": "Check incomplete list behavior against Debian.",
+      "script": "exec 2>&1\nTERM=dumb dialog --menu pick 10 40 2 one >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nExpected 2 arguments, found only 1.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-dimension",
+      "kind": "contract",
+      "purpose": "Check bad dimension behavior against Debian.",
+      "script": "exec 2>&1\nTERM=dumb dialog --yesno text a 40 >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nExpected a number for token 2 of --yesno.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "bad-separator",
+      "kind": "contract",
+      "purpose": "Check bad separator behavior against Debian.",
+      "script": "exec 2>&1\nTERM=dumb dialog --separate-output --menu pick 10 40 2 one One >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nUnexpected widget with --separate-output --menu.\nUse --help to list options.\n\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-default",
+      "kind": "contract",
+      "purpose": "Verify default result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --defaultno --yesno Hi 8 30 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-yes",
+      "kind": "contract",
+      "purpose": "Verify yes result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --yesno Hi 8 30 3<<<y >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-edit",
+      "kind": "contract",
+      "purpose": "Verify edit result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --inputbox Hi 8 30 abc 3<<<'XYZ' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "abcXYZ",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-menu",
+      "kind": "contract",
+      "purpose": "Verify menu result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --default-item b --menu Hi 10 40 2 a Apple b Berry 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "b",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-toggle",
+      "kind": "contract",
+      "purpose": "Verify toggle result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --checklist Hi 10 40 2 a Apple off b Berry on 3<<<' ' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "a b",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-quote",
+      "kind": "contract",
+      "purpose": "Verify quote result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --checklist Hi 10 40 2 'a b' Apple on b Berry on 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "\"a b\" b",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-separate",
+      "kind": "contract",
+      "purpose": "Verify separate result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --separate-output --checklist Hi 10 40 2 a Apple on b Berry on 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "a\nb\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-radio",
+      "kind": "contract",
+      "purpose": "Verify radio result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --radiolist Hi 10 40 2 a Apple off b Berry on 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "b",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-range",
+      "kind": "contract",
+      "purpose": "Verify range result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --rangebox Hi 10 40 1 10 5 3<<<+ >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "6",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-date",
+      "kind": "contract",
+      "purpose": "Verify date result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --calendar Hi 20 45 1 2 2020 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 255,
+      "stdout": "\nCan't make new window at (-6,17), size (36,45).\n\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-time",
+      "kind": "contract",
+      "purpose": "Verify time result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --timebox Hi 10 40 1 2 3 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "01:02:03",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-form",
+      "kind": "contract",
+      "purpose": "Verify form result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --form Hi 10 40 2 A 1 1 abc 1 5 8 8 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "abc\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-help",
+      "kind": "contract",
+      "purpose": "Verify help result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --help-button --default-button help --item-help --menu Hi 10 40 2 a A Hint 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 2,
+      "stdout": "HELP Hint",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-extra",
+      "kind": "contract",
+      "purpose": "Verify extra result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --extra-button --default-button extra --inputbox Hi 8 40 abc 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 3,
+      "stdout": "abc",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-chain",
+      "kind": "contract",
+      "purpose": "Verify chain result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --inputbox Hi 8 40 a --and-widget --inputbox Hi 8 40 b 3<<<$'\\n' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "a\tb",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-auto",
+      "kind": "contract",
+      "purpose": "Verify auto result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --print-size --msgbox Hello 0 0 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Size: 5, 16\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-autosize",
+      "kind": "contract",
+      "purpose": "Verify autosize result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --print-size --menu Hi 0 0 0 a A b B 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "Size: 11, 30\na",
+      "stderr": "empty"
+    },
+    {
+      "id": "widget-calendar",
+      "kind": "contract",
+      "purpose": "Verify calendar result with a scripted key sequence.",
+      "script": "exec 2>&1\nTERM=dumb LINES=24 COLUMNS=80 dialog --input-fd 3 --calendar Hi 0 0 1 2 2020 3<<<'' >/dev/null",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "01/02/2020",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-operands",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(dialog); then rc=0; else rc=$?; fi\n[[ $result == *\"Usage: dialog \"* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "long-help",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(dialog --help); then rc=0; else rc=$?; fi\n[[ $result == *\"Usage: dialog \"* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "upper-v-help",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(dialog -V); then rc=0; else rc=$?; fi\n[[ $result == *\"Usage: dialog \"* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "lower-v-help",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(dialog -v); then rc=0; else rc=$?; fi\n[[ $result == *\"Usage: dialog \"* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "short-help",
+      "kind": "contract",
+      "purpose": "Check the help channel, option inventory and status.",
+      "script": "if result=$(dialog -h); then rc=0; else rc=$?; fi\n[[ $result == *\"Usage: dialog \"* && $result == *--yesno* && $result == *--checklist* && $result == *--output-fd* ]] || exit 1\nprintf \"help %s\\n\" \"$rc\"",
+      "requires": [
+        "dialog"
+      ],
+      "expected_status": 0,
+      "stdout": "help 0\n",
+      "stderr": "empty"
+    }
+  ]
+}

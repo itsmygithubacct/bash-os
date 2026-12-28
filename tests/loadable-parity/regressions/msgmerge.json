@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "loadable": "msgmerge",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Compare exact, similar, new and obsolete messages with previous IDs and backups.",
+    "Preserve translation metadata and size plural translations from the old header.",
+    "Apply one template to multiple domains independently.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "update",
+      "kind": "contract",
+      "purpose": "Compare exact, similar, new and obsolete messages with previous IDs and backups.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat > a.po <<'END'\n# first\n#: a:1\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\nEND\ncat > b.po <<'END'\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nEND\nmsgmerge -q --previous a.po b.po\nmsgmerge -qN -U --backup=simple --suffix=.bak a.po b.po\ncat a.po a.po.bak\ntrue\n",
+      "stdout": "# first\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"oui\"\n\n#, fuzzy\n#| msgid \"hello world\"\nmsgid \"hello worlds\"\nmsgstr \"bonjour\"\n\nmsgid \"new\"\nmsgstr \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"old\"\n# first\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\n\n#~ msgid \"hello world\"\n#~ msgstr \"bonjour\"\n\n#~ msgid \"removed\"\n#~ msgstr \"old\"\n# first\n#: a:1\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\n"
+    },
+    {
+      "id": "header",
+      "kind": "contract",
+      "purpose": "Preserve translation metadata and size plural translations from the old header.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat >a.po <<'END'\n# title\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"POT-Creation-Date: 2001-01-01 00:00+0000\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\n# mine\n#. hint\n#: foo:2\n#, c-format, fuzzy\n#| msgid \"past\"\nmsgid \"Zoo\"\nmsgstr \"animal\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"empty\"\nmsgstr \"\"\n\n#~ msgid \"old\"\n#~ msgstr \"ancient\"\nEND\ncat >b.po <<'END'\n# other\n#. note\n#: bar:4\nmsgid \"Zoo\"\nmsgstr \"new\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\nEND\nmsgmerge --quiet --previous a.po b.po\nmsgmerge --for-msgfmt a.po a.po\ntrue\n",
+      "stdout": "# title\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"POT-Creation-Date: 2001-01-01 00:00+0000\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\n# mine\n#. note\n#: bar:4\n#, fuzzy\n#| msgid \"past\"\nmsgid \"Zoo\"\nmsgstr \"animal\"\n\n#, fuzzy\n#| msgid \"hello world\"\nmsgid \"hello worlds\"\nmsgstr \"bonjour\"\n\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"old\"\n#~ msgstr \"ancient\"\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"POT-Creation-Date: 2001-01-01 00:00+0000\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\n#~ msgid \"old\"\n#~ msgstr \"ancient\"\n"
+    },
+    {
+      "id": "domains",
+      "kind": "contract",
+      "purpose": "Apply one template to multiple domains independently.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\ncat >a <<'END'\ndomain \"test\"\nmsgid \"one\"\nmsgstr \"first\"\n\ndomain \"other\"\nmsgid \"one\"\nmsgstr \"second\"\nEND\ncat >b <<'END'\nmsgid \"one\"\nmsgstr \"\"\n\nmsgid \"two\"\nmsgstr \"\"\nEND\nmsgmerge -qm a b\ntrue\n",
+      "stdout": "domain \"test\"\n\nmsgid \"one\"\nmsgstr \"first\"\n\nmsgid \"two\"\nmsgstr \"\"\n\ndomain \"other\"\n\nmsgid \"one\"\nmsgstr \"second\"\n\nmsgid \"two\"\nmsgstr \"\"\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgmerge --unknown-option\necho $?\nmsgmerge </dev/null\necho $?\nmsgmerge one\necho $?\nmsgmerge missing.po ref.pot\necho $?\n\ntrue\n",
+      "stdout": "msgmerge: unrecognized option '--unknown-option'\nTry 'msgmerge --help' for more information.\n1\nmsgmerge: no input files given\nTry 'msgmerge --help' for more information.\n1\nmsgmerge: exactly 2 input files required\nTry 'msgmerge --help' for more information.\n1\nmsgmerge: error while opening \"missing.po\" for reading: No such file or directory\n1\n"
+    }
+  ]
+}

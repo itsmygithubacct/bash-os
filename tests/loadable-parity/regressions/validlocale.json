@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "validlocale",
+  "reference": "Output recorded with Debian 13 glibc 2.41 in the reference container.",
+  "coverage": [
+    "Check available and unavailable locales, codeset suggestions and usage."
+  ],
+  "exclusions": [
+    "Help wording is specific to bash-os."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Check available and unavailable locales, codeset suggestions and usage.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e +o pipefail\nexport LC_ALL=C\nvalidlocale\necho \"status $?\"\nfor locale in C POSIX C.UTF-8 xx_ZZ xx_ZZ.utf8 xx_ZZ.UTF-8@mod --help; do\n    validlocale \"$locale\" ignored\n    echo \"status $?\"\ndone\nDEFAULTCHARSET=TEST validlocale xx_ZZ\necho \"status $?\"\n",
+      "stdout": "Usage: /usr/sbin/validlocale <locale>\nstatus 1\nlocale 'C' valid and available\nstatus 0\nlocale 'POSIX' valid and available\nstatus 0\nlocale 'C.UTF-8' valid and available\nstatus 0\nlocale 'xx_ZZ' not available\nxx_ZZ ISO-8859-1\nstatus 1\nlocale 'xx_ZZ.utf8' not available\nxx_ZZ.utf8 utf8\nstatus 1\nlocale 'xx_ZZ.UTF-8@mod' not available\nxx_ZZ.UTF-8@mod UTF-8\nstatus 1\nlocale '--help' not available\n--help ISO-8859-1\nstatus 1\nlocale 'xx_ZZ' not available\nxx_ZZ TEST\nstatus 1\n"
+    }
+  ]
+}

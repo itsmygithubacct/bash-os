@@ -5,11 +5,14 @@
 # not listed here gets no prefix expansion; builtins that match prefixes
 # themselves (their source says so) are left out. The names are in the
 # program's own order, which the message about an ambiguous prefix shows.
+accessdb: debug help usage version
 apropos: debug verbose regex exact wildcard and long sections section=sections systems manpath locale config-file help usage version
 ar: help plugin target version output record-libdeps thin
 basename: multiple suffix zero help version
+catman: config-file debug manpath help usage version
 chgrp: recursive changes dereference from no-dereference no-preserve-root preserve-root quiet=silent silent reference verbose help version
 chown: recursive changes dereference from no-dereference no-preserve-root preserve-root quiet=silent silent reference verbose help version
+cvtsudoers: base config defaults expand-aliases output-format group-file help input-format increment logfile match match-local output order-start passwd-file prune-matches padding suppress version
 dd: help version
 dircolors: bourne-shell c-shell sh=bourne-shell csh=c-shell print-database print-ls-colors help version
 dirname: zero help version
@@ -18,11 +21,16 @@ file: help version magic-file uncompress uncompress-noreport brief checking-prin
 flock: shared exclusive unlock timeout conflict-exit-code close no-fork verbose fcntl help version command nonblock
 head: bytes lines quiet silent=quiet verbose zero-terminated help version
 hexdump: one-byte-octal one-byte-hex one-byte-char canonical two-bytes-decimal two-bytes-octal two-bytes-hex format format-file color length skip no-squeezing help version
+iconvconfig: nostdlib output prefix help usage version
 id: context group groups name real user zero help version
 ipcmk: shmem posix-shmem semaphore posix-semaphore queue posix-mqueue mode name version help
 less: auto-buffers buffers chop-long-lines clear-screen color dumb exit-follow-on-close file-size follow-name force header help hilite-search hilite-unread ignore-case incsearch intr jump-target lesskey-context lesskey-file lesskey-src line-num-width line-numbers log-file long-prompt match-shift max-back-scroll max-forw-scroll modelines mouse no-histdups no-init no-keypad no-lessopen no-number-headers no-search-header-columns no-search-header-lines no-search-headers no-vbell pattern proc-backspace proc-return proc-tab prompt quiet quit-at-eof quit-if-one-screen quit-on-intr quotes raw-control-chars redraw-on-quit rscroll save-marks search-options search-skip-screen shift show-preproc-errors silent squeeze-blank-lines status-col-width status-column status-line tabs tag tag-file tilde underline-special use-backslash use-color version wheel-lines window wordwrap
 locale: all-locales charmaps category-name keyword-name verbose help usage version
+locale-gen: keep-existing
 logname: help version
+lexgrog: debug cat man filters whatis encoding help usage version
+man-recode: debug in-place quiet suffix to-code help usage version
+mandb: create config-file debug filename no-straycats no-purge quiet test user-db help usage version
 man: config-file debug default warnings whatis apropos global-apropos where path location where-cat location-cat local-file catman recode locale systems manpath sections extension ignore-case match-case regex wildcard names-only all update no-subpages pager prompt ascii encoding no-hyphenation nh no-justification nj preprocessor troff troff-device html gxditview ditroff help usage version
 manpath: catpath config-file debug global systems quiet help usage version
 md5sum: check ignore-missing quiet status warn strict tag zero binary text help version
@@ -48,6 +56,7 @@ stty: all save file help version
 strace: abbrev absolute-timestamps always-show-pid argv0 attach columns const-print-style daemonize debug decode-fds decode-pids detach-on env failed-only fault follow-forks help inject instruction-pointer interruptible kill-on-exit kvm no-abbrev output output-append-mode output-separately quiet raw read relative-timestamps seccomp-bpf signal stack-trace stack-trace-frame-limit status string-limit strings-in-hex successful-only summary summary-columns summary-only summary-sort-by summary-syscall-overhead summary-wall-clock syscall-limit syscall-number syscall-times tips trace trace-fds trace-path user verbose version write
 su: command session-command fast login preserve-environment pty no-pty shell group supp-group whitelist-environment help version
 sudo: background preserve-env edit set-home login remove-timestamp list preserve-groups shell other-user validate askpass bell close-from chdir group help host reset-timestamp non-interactive prompt chroot role stdin command-timeout type user version
+sudoedit: askpass bell close-from chdir group help host reset-timestamp non-interactive prompt chroot role stdin command-timeout type user version
 tar: list extract get create diff compare append update catenate concatenate delete test-label sparse hole-detection sparse-version incremental listed-incremental level ignore-failed-read occurrence seek no-seek no-check-device check-device verify remove-files keep-old-files skip-old-files keep-newer-files overwrite unlink-first recursive-unlink no-overwrite-dir overwrite-dir keep-directory-symlink one-top-level to-stdout to-command ignore-command-error no-ignore-command-error owner group owner-map group-map mtime clamp-mtime mode atime-preserve touch same-owner no-same-owner numeric-owner preserve-permissions same-permissions no-same-permissions preserve-order same-order delay-directory-restore no-delay-directory-restore sort xattrs no-xattrs xattrs-include xattrs-exclude selinux no-selinux acls no-acls file force-local rmt-command rsh-command multi-volume tape-length info-script new-volume-script volno-file blocking-factor record-size ignore-zeros read-full-records format old-archive portability posix pax-option label auto-compress no-auto-compress use-compress-program bzip2 gzip gunzip ungzip compress uncompress lzip lzma lzop xz zstd one-file-system absolute-names dereference hard-dereference starting-file newer after-date newer-mtime backup suffix strip-components transform xform checkpoint checkpoint-action check-links totals utc full-time index-file block-number show-defaults show-snapshot-field-ranges show-omitted-dirs show-transformed-names show-stored-names quoting-style quote-chars no-quote-chars interactive confirmation verbose warning restrict add-file directory files-from null no-null unquote no-unquote verbatim-files-from no-verbatim-files-from exclude exclude-from exclude-caches exclude-caches-under exclude-caches-all exclude-tag exclude-ignore exclude-ignore-recursive exclude-tag-under exclude-tag-all exclude-vcs exclude-vcs-ignores exclude-backups recursion no-recursion anchored no-anchored ignore-case no-ignore-case wildcards no-wildcards wildcards-match-slash no-wildcards-match-slash help usage version
 tee: append ignore-interrupts output-error help version
 top: batch-mode cmdline-toggle delay scale-summary-mem scale-task-mem threads-show help idle-toggle iterations list-fields sort-override pid accum-time-toggle secure-mode filter-any-user filter-only-euser version width single-cpu-toggle
@@ -55,32 +64,65 @@ tty: silent help version quiet=silent
 uclampset: all-tasks pid system reset-on-fork help verbose version
 uname: all kernel-name nodename kernel-release kernel-version machine processor hardware-platform operating-system help version
 unlink: help version
+update-locale: help reset remove locale-file no-checks
+visudo: check export file help no-includes owner perms quiet strict version
 vmstat: active forks slabs one-header stats disk disk-sum partition unit wide timestamp help version no-first
 whatis: debug verbose regex wildcard long sections section=sections systems manpath locale config-file help usage version
 whiptail: backtitle cancel-button checklist clear default-item defaultno fb fullbuttons gauge help infobox inputbox menu msgbox no-button nocancel noitem notags ok-button output-fd passwordbox radiolist scrolltext separate-output textbox title topleft version yes-button yesno
 users: help version
 who: all boot count dead heading login lookup message mesg process runlevel short time users writable help version
 whoami: help version
+msgattrib: directory output-file translated untranslated no-fuzzy only-fuzzy no-obsolete only-obsolete set-fuzzy clear-fuzzy set-obsolete clear-obsolete previous clear-previous empty only-file ignore-file fuzzy obsolete properties-input stringtable-input color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+msgcat: files-from directory output-file less-than more-than unique properties-input stringtable-input to-code use-first lang color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+msgcmp: directory multi-domain no-fuzzy-matching use-fuzzy use-untranslated properties-input stringtable-input help version
+msgcomm: files-from directory output-file less-than more-than unique properties-input stringtable-input color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file omit-header help version
+msgconv: directory output-file to-code properties-input stringtable-input color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+msgen: directory output-file properties-input stringtable-input lang color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+msgexec: newline input directory properties-input stringtable-input help version
+msgfilter: input directory output-file newline properties-input stringtable-input color style no-escape escape force-po indent keep-header no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+msggrep: directory output-file location domain msgctxt msgid msgstr comment extracted-comment extended-regexp fixed-strings regexp file ignore-case invert-match properties-input stringtable-input color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+msginit: input output-file properties-input stringtable-input locale no-translator color style properties-output stringtable-output width no-wrap help version
+msgmerge: directory compendium update output-file backup suffix multi-domain for-msgfmt no-fuzzy-matching previous properties-input stringtable-input lang color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version verbose quiet silent
+msgunfmt: java csharp csharp-resources tcl resource locale output-file color style no-escape escape force-po indent strict properties-output stringtable-output width no-wrap sort-output help version verbose
+msguniq: directory output-file repeated unique properties-input stringtable-input to-code use-first color style no-escape escape force-po indent no-location add-location strict properties-output stringtable-output width no-wrap sort-output sort-by-file help version
+recode-sr-latin: help version
 xgettext: files-from directory default-domain output output-dir language c++ from-code join-existing exclude-file add-comments check sentence-end extract-all keyword flag tag trigraphs its qt kde boost debug color style no-escape escape force-po indent no-location add-location strict string-limit properties-output stringtable-output itstool width no-wrap sort-output sort-by-file omit-header copyright-holder foreign-user package-name package-version msgid-bugs-address msgstr-prefix msgstr-suffix help version verbose
 zcat: force help list quiet synchronous recursive suffix test verbose version
+zic: help version
 zstd: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 zstdcat: adapt auto-threads decompress dict exclude-compressed fast filelist force format help keep long maxdict no-dict output-dir-flat output-dir-mirror patch-from priority quiet rm rsyncable single-thread size-hint stdout stream-size target-compressed-block-size test trace train train-cover train-fastcover train-legacy ultra verbose version
 blkid: cache-file no-encoding no-part-details garbage-collect output list-filesystems match-tag match-token list-one label uuid probe hint info size offset usages match-types version help
+blkpr: command flag help key oldkey type version
+blkzone: count force help length offset verbose version
 blockdev: flushbufs getalignoff getbsz getdiscardzeroes getdiskseq getfra getiomin getioopt getmaxsect getpbsz getra getro getsize getsize64 getss getsz getzonesz help report rereadpt setbsz setfra setra setro setrw version
+cfdisk: color help lock read-only sector-size version zero
+chcpu: configure deconfigure disable dispatch enable help rescan version
+chmem: blocks disable enable help verbose version zone
 dmsetup: addnodeoncreate addnodeonresume checks columns concise deferred exec force gid headings help inactive major manglename minor mode nameprefixes noflush noheadings nolockfs noopencount notable noudevrules noudevsync readahead readonly retry select separator setuuid showkeys sort table target tree udevcookie uid uuid verbose verifyudev version yes
+dosfsck: help variant
+dosfslabel: codepage help reset version volume-id
 fatlabel: codepage help reset version volume-id
 fsck: help version
+fsck.cramfs: blocksize extract help verbose version
 fsck.fat: help variant
+fsck.msdos: help variant
+fsck.vfat: help variant
 fsfreeze: help freeze unfreeze version
 fstrim: all fstab help listed-in version offset length minimum types verbose quiet-unsupported dry-run
+gencat: header new output help usage version
 genetstat: all help interfaces listening numeric programs route statistics tcp udp unix version
 halt: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 hwclock: adjust help localtime show hctosys utc version systohc verbose set param-get param-set param-index vl-read vl-clear noadjfile directisa test date delay rtc adjfile systz predict get update-drift
 losetup: all set-capacity detach detach-all find nooverlap help associated json list sector-size noheadings offset output output-all sizelimit partscan read-only direct-io raw loop-ref show verbose version
 mkfs: help type verbose version
 mkdosfs: codepage help invariant mbr offset variant
+mkfs.bfs: fname help inodes lock verbose version vname
 mkfs.fat: codepage help invariant mbr offset variant
+mkfs.msdos: codepage help invariant mbr offset variant
 mkfs.vfat: codepage help invariant mbr offset variant
+partprobe: dry-run help summary version
 poweroff: force halt help no-wall no-wtmp poweroff reboot wtmp-only
+readprofile: all counters help histbin info mapfile multiplier no-auto profile reset verbose version
 reboot: force halt help no-wall no-wtmp poweroff reboot wtmp-only
+resizepart: help version
 wipefs: all backup force help lock no-act offset parsable quiet types version json noheadings output

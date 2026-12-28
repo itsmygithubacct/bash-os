@@ -29,6 +29,7 @@
 #include "roff-chars.h"
 #include "free-list.h"
 
+#define RF_OVERSTRIKE 2         /* cat pages use backspaces for font changes */
 #define RF_EM 24                /* units of a column */
 #define RF_VEE 40               /* units of a line */
 #define RF_ESC 0x110001         /* an escape character met while reading */
@@ -974,6 +975,10 @@ rf_row_write (struct roff *r, const struct rf_row *row)
             if ((want ^ font) & 2) rf_puts (&t, want & 2 ? "\033[4m" : "\033[24m");
             if ((want ^ font) & 1) rf_puts (&t, want & 1 ? "\033[1m" : "\033[22m");
             font = want;
+        }
+        if (r->plain == RF_OVERSTRIKE && c != ' ') {
+            if (want & RF_I) rf_puts (&t, "_\b");
+            if (want & RF_B) { rf_putc (&t, c); rf_puts (&t, "\b"); }
         }
         if (r->ascii && c > 126) {
             const char *s = rf_ascii_of (c);

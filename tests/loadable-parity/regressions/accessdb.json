@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "loadable": "accessdb",
+  "reference": "Debian 13 man-db 2.13.1 on private manual trees.",
+  "coverage": [
+    "Read the raw index including aliases and fixed timestamps.",
+    "Reject a missing or invalid index.",
+    "Check command syntax, version and invalid option status."
+  ],
+  "exclusions": [
+    "Verbose debug tracing and system configuration."
+  ],
+  "cases": [
+    {
+      "id": "dump",
+      "kind": "contract",
+      "purpose": "Read the raw index including aliases and fixed timestamps.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nmkdir -p tree/man1\nprintf '.TH ALPHA 1\\n.SH NAME\\nalpha, beta \\\\- sample utility\\n.SH OPTIONS\\n' >tree/man1/alpha.1\ntouch -d @1234567890 tree/man1/alpha.1\nmandb -q \"$PWD/tree\"\ncheck accessdb tree/index.db\ncheck accessdb --debug tree/index.db\n",
+      "stdout": "$version$ -> \"2.5.0\"\nalpha -> \"- 1 1 1234567890 0 A - - - sample utility\"\nbeta -> \"- 1 1 1234567890 0 C alpha - - \"\nstatus 0\n$version$ -> \"2.5.0\"\nalpha -> \"- 1 1 1234567890 0 A - - - sample utility\"\nbeta -> \"- 1 1 1234567890 0 C alpha - - \"\nstatus 0\n"
+    },
+    {
+      "id": "errors",
+      "kind": "contract",
+      "purpose": "Reject a missing or invalid index.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\nprintf 'text\\n' >bad\ncheck accessdb missing\ncheck accessdb bad\ncheck accessdb a b\n",
+      "stdout": "accessdb: can't open missing for reading: No such file or directory\nstatus 2\naccessdb: can't open bad for reading\nstatus 2\nUsage: accessdb [OPTION...] [MAN DATABASE]\nTry 'accessdb --help' or 'accessdb --usage' for more information.\nstatus 1\n"
+    },
+    {
+      "id": "options",
+      "kind": "contract",
+      "purpose": "Check command syntax, version and invalid option status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nunset MANPATH MANSECT LANGUAGE SYSTEM\ncheck() { \"$@\"; echo \"status $?\"; }\ncheck accessdb --usage\ncheck accessdb --version\ncheck accessdb -Z\n",
+      "stdout": "Usage: accessdb [-d?V] [--debug] [--help] [--usage] [--version] [MAN DATABASE]\nstatus 0\naccessdb 2.13.1\nstatus 0\naccessdb: invalid option -- 'Z'\nTry 'accessdb --help' or 'accessdb --usage' for more information.\nstatus 1\n"
+    }
+  ]
+}

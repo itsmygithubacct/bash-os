@@ -59,7 +59,7 @@ git_setting_add_text (const char *text)
 
 /* Read what stands in single quotes at *FROM, where a quote is written '\''
    and an exclamation mark '\!', and go past it. NULL when it is not that. */
-static char *
+char *
 git_setting_unquoted (const char **from)
 {
     struct git_text text = { NULL, 0, 0 };
@@ -229,7 +229,7 @@ struct git_alias {
 };
 
 /* The words of TEXT, with quotes and \ as in a shell. */
-static WORD_LIST *
+WORD_LIST *
 git_alias_words (const char *text, const char **wrong)
 {
     WORD_LIST *words = NULL;

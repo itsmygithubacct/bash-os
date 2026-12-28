@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "loadable": "msginit",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Initialize deterministic French, Russian, Japanese and English catalogs.",
+    "Apply locale plural counts and reuse a fixed creation date.",
+    "Check argument validation, standard input and exit status."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "locale",
+      "kind": "contract",
+      "purpose": "Initialize deterministic French, Russian, Japanese and English catalogs.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat > a.po <<'END'\n# first\n#: a:1\nmsgid \"yes\"\nmsgstr \"oui\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"removed\"\nmsgstr \"old\"\nEND\ncat > b.po <<'END'\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nEND\nfor l in fr_FR ru ja en; do msginit --no-translator -l \"$l\" -i b.po -o -; done\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"Language: fr\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nCreated -.\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"Language: ru\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && \"\n\"n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\\n\"\n\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nCreated -.\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"Language: ja\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"new\"\nmsgstr \"\"\nCreated -.\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"Language: en\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=2; plural=(n != 1);\\n\"\n\n# second\n#. reference\n#: b:2\nmsgid \"yes\"\nmsgstr \"si\"\n\nmsgid \"hello worlds\"\nmsgstr \"hello worlds\"\n\nmsgid \"new\"\nmsgstr \"new\"\nCreated -.\n"
+    },
+    {
+      "id": "plural",
+      "kind": "contract",
+      "purpose": "Apply locale plural counts and reuse a fixed creation date.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat >a.po <<'END'\n# title\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"POT-Creation-Date: 2001-01-01 00:00+0000\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\n# mine\n#. hint\n#: foo:2\n#, c-format, fuzzy\n#| msgid \"past\"\nmsgid \"Zoo\"\nmsgstr \"animal\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"empty\"\nmsgstr \"\"\n\n#~ msgid \"old\"\n#~ msgstr \"ancient\"\nEND\ncat >b.po <<'END'\n# other\n#. note\n#: bar:4\nmsgid \"Zoo\"\nmsgstr \"new\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\nEND\nmsginit --no-translator --locale=ru_RU --input=a.po -o result.po\ncat result.po\nmsginit --no-translator --locale=ja --input=b.po -o -\ntrue\n",
+      "stdout": "Created result.po.\n# title\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"POT-Creation-Date: 2001-01-01 00:00+0000\\n\"\n\"Language: ru\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && \"\n\"n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\\n\"\n\"PO-Revision-Date: 2001-01-01 00:00+0000\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\n# mine\n#. hint\n#: foo:2\n#, fuzzy, c-format\n#| msgid \"past\"\nmsgid \"Zoo\"\nmsgstr \"animal\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"empty\"\nmsgstr \"\"\n\n#~ msgid \"old\"\n#~ msgstr \"ancient\"\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: PACKAGE VERSION\\n\"\n\"Last-Translator: Automatically generated\\n\"\n\"Language-Team: none\\n\"\n\"Language: ja\\n\"\n\"MIME-Version: 1.0\\n\"\n\"Content-Type: text/plain; charset=ASCII\\n\"\n\"Content-Transfer-Encoding: 8bit\\n\"\n\"Plural-Forms: nplurals=1; plural=0;\\n\"\n\n# other\n#. note\n#: bar:4\nmsgid \"Zoo\"\nmsgstr \"new\"\n\nmsgid \"hello worlds\"\nmsgstr \"\"\n\nmsgid \"apple\"\nmsgid_plural \"apples\"\nmsgstr[0] \"\"\nCreated -.\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsginit --unknown-option\necho $?\nmsginit </dev/null\necho $?\nmsginit a b\necho $?\n\ntrue\n",
+      "stdout": "msginit: unrecognized option '--unknown-option'\nTry 'msginit --help' for more information.\n1\nmsginit: Found no .pot file in the current directory.\n         Please specify the input .pot file through the --input option.\nTry 'msginit --help' for more information.\n1\nmsginit: too many arguments\n1\n"
+    }
+  ]
+}

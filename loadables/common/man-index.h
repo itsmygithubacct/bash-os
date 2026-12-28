@@ -46,6 +46,7 @@ struct mi_index { struct mi_record *r; size_t n, room; };
 static struct {
     const char *me;                     /* the command */
     int warn;                           /* about the environment, manpath does */
+    int trace;                          /* mandb -d */
     int apropos, all, exact, wildcard, regex, whole;
     char *sections, *manpath, *language, *systems, *config;
     int width;
@@ -91,8 +92,9 @@ mi_copy (const char *s, size_t n)
    section, time, its nanoseconds, kind, the page it is only another name of
    ("-": none), filter, compression, and the text. */
 static void
-mi_record (struct mi_index *x, const char *key, size_t nkey, const char *value, size_t nvalue)
+mi_record (void *context, const char *key, size_t nkey, const char *value, size_t nvalue)
 {
+    struct mi_index *x = context;
     if (nkey && !key[nkey - 1])
         nkey--;
     if (nvalue && !value[nvalue - 1])
@@ -158,13 +160,19 @@ mi_number (const unsigned char *p, int size)
    the key, place of the data, size of the key, size of the value. A place
    has 8 bytes, or 4 with the older magic. */
 static int
-mi_read_gdbm (struct mi_index *x, const char *path)
+mi_visit_gdbm (void *x, const char *path,
+               void (*visit) (void *, const char *, size_t, const char *, size_t))
 {
     struct stat st;
     int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return -1;
-    if (fstat (fd, &st) || !S_ISREG (st.st_mode) || st.st_size < 64 || st.st_size > INT32_MAX) {
+    if (fstat (fd, &st)) {
+        close (fd);
+        return -1;
+    }
+    if (!S_ISREG (st.st_mode) || st.st_size < 64 || st.st_size > INT32_MAX) {
+        errno = S_ISDIR (st.st_mode) ? EISDIR : 0;
         close (fd);
         return -1;
     }
@@ -190,23 +198,39 @@ mi_read_gdbm (struct mi_index *x, const char *path)
     uint64_t dir = mi_number (f + 8, wide), dir_size = mi_number (f + 8 + wide, 4),
              bucket = mi_number (f + 16 + wide, 4), count = mi_number (f + 20 + wide, 4), last = 0;
     uint64_t head = wide == 8 ? 112 : 60, each = wide == 8 ? 24 : 20;
-    if (dir > size || dir_size > size - dir || bucket < head || count > (bucket - head) / each)
-        dir_size = 0;
+    if (dir > size || !dir_size || dir_size > size - dir || bucket < head || !count ||
+        count > (bucket - head) / each) {
+        free (f);
+        return -1;
+    }
+    /* In a valid index distinct buckets and their data occupy disjoint
+       ranges. Bound repeated work even if offsets in the file overlap. */
+    uint64_t space = size, data = size;
     for (uint64_t i = 0; i + (uint64_t) wide <= dir_size; i += (uint64_t) wide) {
         uint64_t b = mi_number (f + dir + i, wide);
         if (b == last || b > size || bucket > size - b)
             continue;
+        if (bucket > space) { free (f); return -1; }
+        space -= bucket;
         last = b;
         for (uint64_t k = 0; k < count; k++) {
             const unsigned char *e = f + b + head + each * k;
             uint64_t at = mi_number (e + 8, wide), nkey = mi_number (e + 8 + wide, 4), nvalue = mi_number (e + 12 + wide, 4);
             if (mi_number (e, 4) == UINT32_MAX || at > size || nkey > size - at || nvalue > size - at - nkey)
                 continue;
-            mi_record (x, (const char *) f + at, nkey, (const char *) f + at + nkey, nvalue);
+            if (nkey + nvalue > data) { free (f); return -1; }
+            data -= nkey + nvalue;
+            visit (x, (const char *) f + at, nkey, (const char *) f + at + nkey, nvalue);
         }
     }
     free (f);
     return 0;
+}
+
+static int
+mi_read_gdbm (struct mi_index *x, const char *path)
+{
+    return mi_visit_gdbm (x, path, mi_record);
 }
 
 static int
@@ -309,6 +333,23 @@ mi_config_line (char *s)
     int words = sscanf (s + strlen (names[i]), "%511s %511s", word[0], word[1]);
     if (words < (i == 1 ? 2 : 1))
         return 0;
+    if (mi.trace) {
+        if (i == 0) fprintf (stderr, "  Mandatory mandir `%s'.\n", word[0]);
+        if (i == 1) fprintf (stderr, "  Path `%s' mapped to mandir `%s'.\n", word[0], word[1]);
+        if (i == 2) fprintf (stderr, "  Global mandir `%s', catdir `%s'.\n", word[0], word[words - 1]);
+        if (i == 4) {
+            const char *p = s + strlen (names[i]);
+            fputs ("  Added sections: ", stderr);
+            int first = 1;
+            while (*(p += strspn (p, " \t\r\n")) && *p != '#') {
+                size_t len = strcspn (p, " \t\r\n");
+                fprintf (stderr, "%s`%.*s'", first ? "" : ", ", (int) len, p);
+                first = 0;
+                p += len;
+            }
+            fputs (".\n", stderr);
+        }
+    }
     if (i == 0 && mi.musts < MI_DIRS)
         mi.must[mi.musts++] = savestring (word[0]);
     if (i == 1 && mi.maps < MI_DIRS) {
@@ -331,6 +372,7 @@ mi_config (const char *path)
     size_t room = 0;
     if (!f)
         return -1;
+    if (mi.trace) fprintf (stderr, "From the config file %s:\n", path);
     while (getline (&line, &room, f) > 0) {
         char *s = line + strspn (line, " \t\n\v\f\r");
         if (*s && *s != '#' && !mi_config_line (s)) {
@@ -419,8 +461,10 @@ mi_listed (const char *list, const char *dir)
 static void
 mi_append_new (char **list, const char *dir)
 {
-    if (mi_is_folder (dir) && !mi_listed (*list, dir))
+    if (mi_is_folder (dir) && !mi_listed (*list, dir)) {
+        if (mi.trace) fprintf (stderr, "  adding %s to manpath\n", dir);
         mi_append (list, dir, strlen (dir));
+    }
 }
 
 /* The trees that belong to $PATH, and those that are always there. */
@@ -441,10 +485,12 @@ mi_usual_trees (void)
             n--;
         for (int i = 0; i < mi.maps; i++)
             if (strlen (mi.map[i][0]) == n && !memcmp (mi.map[i][0], p, n)) {
+                if (!known && mi.trace) fprintf (stderr, "path directory %.*s is in the config file\n", (int) n, p);
                 mi_append_new (&list, mi.map[i][1]);
                 known = 1;
             }
         if (!known && n && n < 4000) {
+            if (mi.trace) fprintf (stderr, "path directory %.*s is not in the config file\n", (int) n, p);
             size_t up = n;
             while (up && p[up - 1] != '/')
                 up--;
@@ -461,6 +507,7 @@ mi_usual_trees (void)
         p += all + (p[all] == ':');
     }
     free (path);
+    if (mi.trace) fputs ("adding mandatory man directories\n", stderr);
     for (int i = 0; i < mi.musts; i++)
         mi_append_new (&list, mi.must[i]);
     return list ? list : savestring ("");

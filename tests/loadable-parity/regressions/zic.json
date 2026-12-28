@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "loadable": "zic",
+  "reference": "Output recorded with Debian 13 glibc 2.41 in the reference container.",
+  "coverage": [
+    "Compile a test zone, a fixed offset and an alias in both TZif formats, with cutoffs, extra transitions, leap seconds, warnings and invalid inputs."
+  ],
+  "exclusions": [
+    "Help wording is specific to bash-os."
+  ],
+  "cases": [
+    {
+      "id": "behaviour",
+      "kind": "contract",
+      "purpose": "Compile a test zone, a fixed offset and an alias in both TZif formats, with cutoffs, extra transitions, leap seconds, warnings and invalid inputs.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e +o pipefail\nexport LC_ALL=C\ncat >zones <<'SRC'\nRule Toggle 2001 max - Mar lastSun 1:00u 1:00 D\nRule Toggle 2001 max - Oct lastSun 1:00u 0 S\nZone Test/Clock 0:30 - LMT 1900\n                1:00 Toggle T%sT\nZone Test/Fixed -3:30 - %z\nLink Test/Clock Test/Copy\nSRC\necho 'Leap 1972 Jun 30 23:59:60 + S' >leaps\nfor options in '-b slim' '-b fat' '-r @0/@1300000000' '-R @1400000000' '-L leaps' '-v'; do\n    zic -d data $options zones\n    echo \"status $?\"\n    sha256sum data/Test/{Clock,Copy,Fixed}\ndone\nprintf 'Zone Test/Zero 0 - UTC\\n' | zic -d data -\nsha256sum data/Test/Zero\nfor options in '-b wide' '-d one -d two' '-R 12' '-r @5/@1' 'missing'; do\n    zic $options\n    echo \"status $?\"\ndone\nfor src in 'Zone Bad' 'Bad line' 'Zone Test/Clock bad - UTC' 'Rule Bad' 'Zone Test/Clock 0 - UTC 2000'; do\n    echo \"$src\" | zic -d data -\n    echo \"status $?\"\ndone\ncat >extra <<'SRC'\nZone Test/Fixed 1:30 - TST\nSRC\nprintf '%s\\n' 'Expires 2025 Dec 28 00:00:00' >>leaps\nzic -d data -L leaps extra\necho \"status $?\"\nsha256sum data/Test/Fixed\nprintf '%s\\n' 'Zone Test/A 0 - UTC' 'Link Test/A Test/B' 'Link Test/B Test/C' | zic -v -d data -\necho \"status $?\"\nsha256sum data/Test/{A,B,C}\n",
+      "stdout": "status 0\n926553d02d6bfea4a722a78fe9c4549d81ec7523d7cb820c198844cbef13deb6  data/Test/Clock\n926553d02d6bfea4a722a78fe9c4549d81ec7523d7cb820c198844cbef13deb6  data/Test/Copy\need4f88131f5b1ddd11d91566f651dd390cf8c413389223538376950ac7c99f5  data/Test/Fixed\nstatus 0\n0c3204eb2254c994111cfc4d8ff8a50b5128b31ed3f390e3ff5a1001a4bee62d  data/Test/Clock\n0c3204eb2254c994111cfc4d8ff8a50b5128b31ed3f390e3ff5a1001a4bee62d  data/Test/Copy\neec358178ee2876a172e2ef2fd3d1220e5e7e05f5891e9f6afd49d3cc585b705  data/Test/Fixed\nstatus 0\n363e67c7f8b1ae96a665626ddc3c3bef118a04a5214f9b9d20bc6ee0a280003b  data/Test/Clock\n363e67c7f8b1ae96a665626ddc3c3bef118a04a5214f9b9d20bc6ee0a280003b  data/Test/Copy\n2e765af2ed61306f65482c74fbabf144665161c7efed4a2a3fcff21582fd467a  data/Test/Fixed\nstatus 0\n7e303629bb2f0ef6794f14d8c8875090a2eb9221d7d86d3437ed923c7bbb7914  data/Test/Clock\n7e303629bb2f0ef6794f14d8c8875090a2eb9221d7d86d3437ed923c7bbb7914  data/Test/Copy\need4f88131f5b1ddd11d91566f651dd390cf8c413389223538376950ac7c99f5  data/Test/Fixed\nstatus 0\n4ed486bffb3deb5c4ecaecdf9070d686521a618ca947cfa36b3c5a4d0b15727d  data/Test/Clock\n4ed486bffb3deb5c4ecaecdf9070d686521a618ca947cfa36b3c5a4d0b15727d  data/Test/Copy\n41f137b558aba2cddfb2d3445e4302a6b66e1b03657672fc8fb42f2482826956  data/Test/Fixed\nwarning: \"zones\", line 5: format '%z' not handled by pre-2015 versions of zic\nstatus 0\n926553d02d6bfea4a722a78fe9c4549d81ec7523d7cb820c198844cbef13deb6  data/Test/Clock\n926553d02d6bfea4a722a78fe9c4549d81ec7523d7cb820c198844cbef13deb6  data/Test/Copy\need4f88131f5b1ddd11d91566f651dd390cf8c413389223538376950ac7c99f5  data/Test/Fixed\nfddce1e648a1732ac29afd9a16151b2973cdf082e7ec0c690f7e42be6b598b93  data/Test/Zero\ninvalid option: -b 'wide'\nstatus 1\nzic: More than one -d option specified\nstatus 1\nzic: invalid time: 12\nstatus 1\nzic: invalid time range: @5/@1\nstatus 1\nzic: Can't open missing: No such file or directory\nstatus 1\n\"standard input\", line 1: wrong number of fields on Zone line\nstatus 1\n\"standard input\", line 1: input line of unknown type\nstatus 1\n\"standard input\", line 1: invalid UT offset\nstatus 1\n\"standard input\", line 1: wrong number of fields on Rule line\nstatus 1\n\"standard input\", line 2: expected continuation line not found\nstatus 1\nstatus 0\n98a74a7c4784199990c6db5b9cd6f456cee300b1c050f5f9868bb48072f08919  data/Test/Fixed\nwarning: \"standard input\", line 3: link Test/C targeting link Test/B\nstatus 0\nfddce1e648a1732ac29afd9a16151b2973cdf082e7ec0c690f7e42be6b598b93  data/Test/A\nfddce1e648a1732ac29afd9a16151b2973cdf082e7ec0c690f7e42be6b598b93  data/Test/B\nfddce1e648a1732ac29afd9a16151b2973cdf082e7ec0c690f7e42be6b598b93  data/Test/C\n"
+    }
+  ]
+}

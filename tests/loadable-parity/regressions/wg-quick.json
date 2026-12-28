@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "loadable": "wg-quick",
+  "reference": "Debian 13 wireguard-tools 1.0.20210914 in the reference container.",
+  "coverage": [
+    "Usage, config path selection, strip and SaveConfig validation"
+  ],
+  "exclusions": [
+    "Live setup, saving and removal run only in tests/wg-vm.sh."
+  ],
+  "cases": [
+    {
+      "id": "usage",
+      "kind": "contract",
+      "purpose": "Check help aliases and incorrect argument counts on stderr.",
+      "script": "for arg in '' -h --help help --version 'help x' 'strip'; do\n  rc=0; wg-quick $arg 2>err || rc=$?\n  echo \"$arg $rc\"\n  read -r line <err && echo \"$line\"\ndone",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": " 1\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\n-h 0\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\n--help 0\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\nhelp 0\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\n--version 1\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\nhelp x 1\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\nstrip 1\nUsage: wg-quick [ up | down | save | strip ] [ CONFIG_FILE | INTERFACE ]\n"
+    },
+    {
+      "id": "paths",
+      "kind": "contract",
+      "purpose": "Distinguish interface names, missing paths and invalid basenames.",
+      "script": "exec 2>&1\nfor arg in fixture fixture.conf ./missing.conf /dev/null; do rc=0; wg-quick strip \"$arg\" || rc=$?; echo \"$rc\"; done",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "wg-quick: `/etc/wireguard/fixture.conf' does not exist\n1\nwg-quick: `/etc/wireguard/fixture.conf.conf' does not exist\n1\nwg-quick: `./missing.conf' does not exist\n1\nwg-quick: The config file must be a valid interface name, followed by .conf\n1\n"
+    },
+    {
+      "id": "strip",
+      "kind": "contract",
+      "purpose": "Only remove quick options from the interface section. Preserve comments and blank lines.",
+      "script": "umask 077\nprintf '%s\\n' '# test' ' [INTERFACE] # options' 'Address=192.0.2.1/24, ::1' 'DNS = example.com' 'MTU=1400' 'Table=off' 'PreUp=false' 'PostUp=false' 'PreDown=false' 'PostDown=false' 'SaveConfig=True' ' ListenPort = 51820 # keep ' '' '[Peer]' 'AllowedIPs=::1' 'DNS=keep' >fixture.conf\nwg-quick strip ./fixture.conf",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "# test\n[INTERFACE] # options\nListenPort = 51820 # keep\n\n[Peer]\nAllowedIPs=::1\nDNS=keep\n\n"
+    },
+    {
+      "id": "invalid-boolean",
+      "kind": "contract",
+      "purpose": "Reject a nonboolean SaveConfig value.",
+      "script": "exec 2>&1\numask 077\nprintf '%s\\n' '[Interface]' 'SaveConfig = yes' >fixture.conf\nwg-quick strip ./fixture.conf",
+      "expected_status": 1,
+      "stderr": "empty",
+      "stdout": "wg-quick: `yes' is neither true nor false\n"
+    },
+    {
+      "id": "unterminated",
+      "kind": "contract",
+      "purpose": "Preserve a final line without a newline.",
+      "script": "umask 077\nprintf '[Interface]\\nAddress=::1\\nFwMark=off' >fixture.conf\nwg-quick strip ./fixture.conf",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "[Interface]\nFwMark=off\n\n"
+    }
+  ]
+}

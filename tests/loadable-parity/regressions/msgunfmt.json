@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "loadable": "msgunfmt",
+  "reference": "Debian 13 gettext 0.23.1",
+  "coverage": [
+    "Decode both byte orders with context, plural translations and sorted output.",
+    "Read expanded and system-dependent integer formats in both byte orders.",
+    "Read literal Tcl translations, including escaped newlines.",
+    "Check argument validation, standard input and exit status.",
+    "Check the compiled header and verify that template dates are omitted from the MO file."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "decode",
+      "kind": "contract",
+      "purpose": "Decode both byte orders with context, plural translations and sorted output.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat > data.po <<'END'\n# translator\n#. shown\n#: z.c:7\n#, fuzzy, c-format\n#| msgid \"earlier\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\n#: a.c:12\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"\"\nmsgstr[1] \"\"\n\n#~ msgid \"removed\"\n#~ msgstr \"gone\"\nEND\nsed 's/\\[0\\] \"\"/[0] \"one\"/;s/\\[1\\] \"\"/[1] \"many\"/' data.po >in.po\nfor order in big little; do\n  msgfmt -f --endianness=$order -o in.mo in.po\n  msgunfmt -s in.mo\n  msgunfmt -i <in.mo\ndone\ntrue\n",
+      "stdout": "msgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"one\"\nmsgstr[1] \"many\"\nmsgid   \"Hello %s\"\nmsgstr  \"Hi %s\"\n\nmsgid   \"fruit\"\nmsgid_plural    \"fruits\"\nmsgstr[0]       \"one\"\nmsgstr[1]       \"many\"\n\nmsgctxt \"menu\"\nmsgid   \"Open\"\nmsgstr  \"Start\"\nmsgid \"Hello %s\"\nmsgstr \"Hi %s\"\n\nmsgctxt \"menu\"\nmsgid \"Open\"\nmsgstr \"Start\"\n\nmsgid \"fruit\"\nmsgid_plural \"fruits\"\nmsgstr[0] \"one\"\nmsgstr[1] \"many\"\nmsgid   \"Hello %s\"\nmsgstr  \"Hi %s\"\n\nmsgid   \"fruit\"\nmsgid_plural    \"fruits\"\nmsgstr[0]       \"one\"\nmsgstr[1]       \"many\"\n\nmsgctxt \"menu\"\nmsgid   \"Open\"\nmsgstr  \"Start\"\n"
+    },
+    {
+      "id": "segments",
+      "kind": "contract",
+      "purpose": "Read expanded and system-dependent integer formats in both byte orders.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nexec 2>&1\ncat >p <<'END'\n#, c-format\nmsgid \"count %<PRIu64>\"\nmsgstr \"number %<PRIu64>\"\n\nmsgid \"z\"\nmsgstr \"Z\"\nEND\nfor flags in '' '--no-redundancy' '--endianness=big --no-redundancy'; do\n msgfmt $flags p -o test.mo\n msgunfmt test.mo\ndone\n\ntrue\n",
+      "stdout": "msgid \"count %llu\"\nmsgstr \"number %llu\"\n\nmsgid \"count %lu\"\nmsgstr \"number %lu\"\n\nmsgid \"z\"\nmsgstr \"Z\"\n\n#, c-format\nmsgid \"count %<PRIu64>\"\nmsgstr \"number %<PRIu64>\"\nmsgid \"z\"\nmsgstr \"Z\"\n\n#, c-format\nmsgid \"count %<PRIu64>\"\nmsgstr \"number %<PRIu64>\"\nmsgid \"z\"\nmsgstr \"Z\"\n\n#, c-format\nmsgid \"count %<PRIu64>\"\nmsgstr \"number %<PRIu64>\"\n"
+    },
+    {
+      "id": "tcl",
+      "kind": "contract",
+      "purpose": "Read literal Tcl translations, including escaped newlines.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\ncat >x <<'END'\nmsgid \"\"\nmsgstr \"Content-Type: text/plain; charset=UTF-8\\nLanguage: fr\\n\"\n\nmsgid \"a\"\nmsgstr \"one\"\n\nmsgid \"line\\n\"\nmsgstr \"ligne\\n\"\nEND\nmsgfmt --tcl -l fr -d . x\nmsgunfmt --tcl -l fr -d .\ntrue\n",
+      "stdout": "msgid \"\"\nmsgstr \"\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Language: fr\\n\"\n\nmsgid \"a\"\nmsgstr \"one\"\n\nmsgid \"line\\n\"\nmsgstr \"ligne\\n\"\n"
+    },
+    {
+      "id": "diagnostics",
+      "kind": "contract",
+      "purpose": "Check argument validation, standard input and exit status.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nset +e\nexport LC_ALL=C\nif [[ $(ulimit -v) == unlimited ]] || (( $(ulimit -v) > 4000000 )); then ulimit -v 4000000; fi\nif [[ $(ulimit -t) == unlimited ]] || (( $(ulimit -t) > 60 )); then ulimit -t 60; fi\nmsgunfmt --unknown-option\necho $?\nmsgunfmt </dev/null\necho $?\nprintf 'invalid' | msgunfmt\necho $?\n\ntrue\n",
+      "stdout": "msgunfmt: unrecognized option '--unknown-option'\nTry 'msgunfmt --help' for more information.\n1\nmsgunfmt: file \"-\" is truncated\n1\nmsgunfmt: file \"-\" is not in GNU .mo format\n1\n"
+    },
+    {
+      "id": "compiled-header",
+      "kind": "contract",
+      "purpose": "Check the compiled header and verify that template dates are omitted from the MO file.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "exec 2>&1\nexport LC_ALL=C\ncat >a.po <<'END'\n# title\n#, fuzzy\nmsgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"POT-Creation-Date: 2001-01-01 00:00+0000\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\n# mine\n#. hint\n#: foo:2\n#, c-format, fuzzy\n#| msgid \"past\"\nmsgid \"Zoo\"\nmsgstr \"animal\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n\nmsgid \"empty\"\nmsgstr \"\"\n\n#~ msgid \"old\"\n#~ msgstr \"ancient\"\nEND\nmsgfmt -f -o a.mo a.po\nmsgunfmt a.mo\n",
+      "stdout": "msgid \"\"\nmsgstr \"\"\n\"Project-Id-Version: demo 1\\n\"\n\"Language: fr\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"\n\"Plural-Forms: nplurals=2; plural=(n > 1);\\n\"\n\nmsgid \"Zoo\"\nmsgstr \"animal\"\n\nmsgid \"hello world\"\nmsgstr \"bonjour\"\n"
+    }
+  ]
+}
