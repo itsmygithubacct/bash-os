@@ -82,6 +82,7 @@ else
 fi
 check 'benchmark publication integrity' python3 tests/bench-publish.py
 check profiles python3 tests/profiles.py
+check 'builds out/bash-nmcli' ./build.sh --include nmcli --name nmcli
 if ./build.sh >"$scratch/build.log" 2>&1; then
   echo 'PASS builds out/bash'; pass=$((pass+1))
 else
@@ -117,12 +118,10 @@ check 'programs that a command starts get the variables of now' bash tests/comma
 if real=$(PATH=$PATH:/usr/sbin type -P rfkill) && command -v "${CC:-cc}" >/dev/null; then
   check 'rfkill as in util-linux, on invented radios' bash tests/wifi/rfkill-compare.sh "$real" out/bash
 fi
-if [[ -x out/bash-nmcli ]]; then
-  check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
-  if type -P dbus-daemon "${CC:-cc}" >/dev/null; then
-    check 'nmcli shows a made-up service as recorded from NetworkManager' bash tests/nmcli/look.sh out/bash-nmcli
-    check 'nmcli changes a made-up service as recorded from NetworkManager' bash tests/nmcli/change.sh out/bash-nmcli
-  fi
+check 'nmcli --offline as recorded from NetworkManager' bash tests/nmcli/offline.sh out/bash-nmcli
+if type -P dbus-daemon "${CC:-cc}" >/dev/null; then
+  check 'nmcli shows a made-up service as recorded from NetworkManager' bash tests/nmcli/look.sh out/bash-nmcli
+  check 'nmcli changes a made-up service as recorded from NetworkManager' bash tests/nmcli/change.sh out/bash-nmcli
 fi
 if command -v "${CC:-cc}" >/dev/null; then
   check 'DHCP and router packets, whole and damaged' bash tests/nmcli/lease.sh

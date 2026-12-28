@@ -81,6 +81,11 @@ questions of `--ask` for words that are missing in `connection add`. With
 | 8 | NetworkManager is not running |
 | 10 | There is no such connection, device or access point |
 
+When colour is on, `device wifi show-password` also prints a QR code for
+joining the network. Treat the code as a copy of the password. Use `-c no`
+to leave the code out. The encoder is part of the command. It writes QR
+versions 1 through 9 in byte mode with error correction level L.
+
 These differ on purpose:
 
 - Messages about errors are worded differently.
@@ -88,7 +93,6 @@ These differ on purpose:
   at the end of plain `nmcli`. Help goes to standard output.
 - On a terminal, control characters in names become `?`. The name of a Wi-Fi
   network can come from anybody, and nmcli would let it steer the terminal.
-- `device wifi show-password` shows no QR code yet.
 - `device wifi connect` with a password for a network that has a saved
   connection keeps the kind of protection of that connection. nmcli leaves it
   out, and NetworkManager refuses that.
@@ -132,9 +136,13 @@ of a real nmcli as second argument it compares with that as well.
 
 `tests/nmcli/look.sh` does the same with 128 command lines that look at a made-up
 service. `tests/nmcli/world.c` is that service, on a bus of its own; its objects
-come from `look.world`.
+come from `look.world`. A further 16 cases in `qr.py` vary the network name,
+protection, password, hidden setting, terminal and locale. They check the
+complete output against byte counts and SHA-256 hashes. With a real nmcli
+they also compare the bytes directly.
 
 `tests/nmcli/change.sh` gives 139 command lines that change something to a
 service that does what it is told (`react.c`). It compares the output, the exit
 status and every call that the service got. `change.own` has what differs on
-purpose. `tests/run.sh` includes the three tests when `out/bash-nmcli` exists.
+purpose. `tests/run.sh` builds `out/bash-nmcli` for these tests. The two
+that use the private bus need `dbus-daemon` and a C compiler.

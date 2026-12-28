@@ -38,6 +38,7 @@ int nl_device_show (struct nc *, char **word);
 int nl_lldp (struct nc *, char **word);
 int nl_wifi (struct nc *, char **word);
 int nl_wifi_password (struct nc *, char **word);
+void nq_wifi (const char *security, const char *ssid, const char *password, int hidden);
 
 /* The commands that change something, in nm-do.c. */
 int ne_up (struct nc *, char **word);

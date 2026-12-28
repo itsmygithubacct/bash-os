@@ -1506,23 +1506,25 @@ nl_password (struct nc *n, const struct nk_obj *d)
     static const char safe[] = "802-11-wireless-security";
     struct nk_obj *a = nk_at (n->k, d, "Device", "ActiveConnection"), *saved = a ? nk_at (n->k, a, NL_ACTIVE, "Connection") : NULL;
     struct nm_conn *c;
-    const char *ssid, *mode, *psk;
+    const char *ssid, *mode, *psk, *security = NULL;
     struct nm_buf name = { 0 };
 
     if (!(c = nk_applied (n->k, d, NULL))) return -1;
     if (!saved || !(ssid = nm_text (c, "802-11-wireless", "ssid"))) { snprintf (n->k->error, sizeof n->k->error, "it is in no network"); nm_conn_free (c); return -1; }
-    if (!nm_setting_get (c, safe)) { snprintf (n->k->error, sizeof n->k->error, "its network has no password"); nm_conn_free (c); return -1; }
     if (nk_secrets (n->k, saved, c, safe)) { nm_conn_free (c); return -1; }
+    if (!nm_setting_get (c, safe)) { snprintf (n->k->error, sizeof n->k->error, "its network has no password"); nm_conn_free (c); return -1; }
     nm_show_ssid (ssid, &name);
     printf ("SSID: ");
     nt_say (name.s ? name.s : "");
     putchar ('\n');
     mode = nm_text (c, safe, "key-mgmt");
-    if (mode && nm_word_in ("none,ieee8021x", mode)) puts ("Security: WEP");
-    else if (mode && nm_word_in ("wpa-psk,sae", mode)) puts ("Security: WPA");
-    else if (mode && !strcmp (mode, "owe")) puts ("Security: OWE");
+    if (mode && nm_word_in ("none,ieee8021x", mode)) security = "WEP";
+    else if (mode && nm_word_in ("wpa-psk,sae", mode)) security = "WPA";
+    else if (mode && !strcmp (mode, "owe")) security = "OWE";
+    if (security) printf ("Security: %s\n", security);
     if ((psk = nm_text (c, safe, "psk"))) { printf ("Password: "); nt_say (psk); putchar ('\n'); }
     putchar ('\n');
+    if (n->view.colour) nq_wifi (security, name.s ? name.s : "", psk, nm_number (c, "802-11-wireless", "hidden"));
     free (name.s);
     nm_conn_free (c);
     return 0;
