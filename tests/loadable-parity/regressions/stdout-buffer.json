@@ -102,7 +102,7 @@
         "readlink",
         "awk"
       ],
-      "script": "set +e\nprintf 'a\\nb\\n' > a\nfor run in 'seq 5' 'seq 100000' 'ls -l a' 'cut -c1 a' 'base64 a' 'readlink -f a'; do\n  $run > /dev/full 2> err; echo \"$run $?\"\n  cat err\ndone\ntr a b < a > /dev/full 2> err; echo \"tr $?\"; cat err\nseq 2; echo after\n",
+      "script": "set +e\nprintf 'a\\nb\\n' > a\nfor run in 'seq 5' 'seq 100000' 'ls -l a' 'cut -c1 a' 'base64 a' 'readlink -f a'; do\n  $run > /dev/full 2> err; echo \"$run $?\"\n  cat err\ndone\nfor args in 'a b' '-s a' '-d b'; do\n  tr $args < a > /dev/full 2> err; echo \"tr $args $?\"; cat err\ndone\nseq 2; echo after\n",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15

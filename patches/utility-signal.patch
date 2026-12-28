@@ -252,21 +252,21 @@
 +static int
 +bashos_utility_signals_end (int result)
 +{
-+  int sig, trapped = bashos_utility_held[0] && signal_is_trapped (SIGQUIT);
++  int sig, e = errno;
++  int trapped = bashos_utility_held[0] && signal_is_trapped (SIGQUIT);
++  /* The final flush still needs the SIGPIPE handler. Preserve its errno
++     across the unwind, without marking it as a failure during a diagnostic. */
 +
-+  if (bashos_utility_held[1] && bashos_utility_signal == 0)
-+    {
-+      int e = errno;
-+
-+      /* What is still buffered meets the closed pipe here. */
-+      if (fflush (stdout) == EOF)
-+	bashos_stdout_errno = errno;
-+      errno = e;
-+    }
++  if (bashos_utility_held[1] && bashos_utility_signal == 0
++      && fflush (stdout) == EOF)
++    e = errno;
 +  sig = bashos_utility_signal;
 +  run_unwind_frame ("bashos-utility-signals");
 +  if (sig == 0)
-+    return result;
++    {
++      errno = e;
++      return result;
++    }
 +  fpurge (stdout);
 +  clearerr (stdout);
 +  bashos_stdout_errno = errno = 0;

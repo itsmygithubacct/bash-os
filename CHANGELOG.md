@@ -101,6 +101,7 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `tr` reports why the last write failed when the output device is full.
 - `ps` sizes process, group, session and thread numbers to the kernel's PID
   limit. With a limit of 32768, each number gets five columns. `dmesg` uses
   the same limit to line up caller IDs and the lines of a message.
