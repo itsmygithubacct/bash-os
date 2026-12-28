@@ -79,6 +79,9 @@ typedef struct {
   int sudo_command_len;
   int argv_words_ok;
   int argv1_len;
+  /* The caller verifies these after the sudo command child exits. */
+  char diagnostic[1024], paths[16][PATH_MAX];
+  int nopen, listings;
 } shared_t;
 static shared_t *S;
 
@@ -89,7 +92,7 @@ static int root_route, tty_mode, auth_absent, verify_fail, cred_fail;
 static int handoff_err, handoff_approval, handoff_exit;
 static int open_mode, copyback_drift, exec_real, capture_exit;
 static char scratch[PATH_MAX], passwd_path[PATH_MAX], group_path[PATH_MAX];
-static char last_error[1024];
+#define last_error (S->diagnostic)
 static int quiet;
 static int io_read_fail, io_write_fail, io_read_eintr, io_write_eintr, io_read_garbage;
 static int big_expect_on, big_expect_argc;
@@ -156,7 +159,8 @@ static int fixture_getresgid (gid_t *r, gid_t *e, gid_t *s) { *r = *e = *s = S->
 #undef getresgid
 
 static char list_path[PATH_MAX];
-static int list_fault, list_calls, list_fd = -1;
+static int list_fault, list_fd = -1;
+#define list_calls (S->listings)
 static const char *list_text;
 static int fixture_list_fstat (int fd, struct stat *st)
 {
@@ -379,8 +383,9 @@ copy_blob (unsigned char *dst, unsigned *bytesp, unsigned long long ptr, unsigne
 /* sudoedit OPEN/COPYBACK use the shared safe-open and atomic-copyback helpers
    on the real private originals; only root mediation is simulated. */
 static bashos_sudoedit_identity open_ids[16];
-static char open_targets[16][PATH_MAX], temp_paths[16][PATH_MAX];
-static int open_n;
+static char open_targets[16][PATH_MAX];
+#define temp_paths (S->paths)
+#define open_n (S->nopen)
 
 static int
 fixture_sudoedit_open (struct bashos_auth_exec_handoff_req *h)
@@ -529,7 +534,24 @@ static int fixture_nnp (char *err, size_t len)
   return bc_no_new_privs (err, len);
 }
 #define bc_no_new_privs fixture_nnp
+/* The sudo diagnostics with their own prefix go directly to stderr. */
+static int
+fixture_fprintf (FILE *stream, const char *fmt, ...)
+{
+  va_list ap, copy;
+  va_start (ap, fmt);
+  if (stream == stderr) {
+    va_copy (copy, ap);
+    vsnprintf (last_error, sizeof last_error, fmt, copy);
+    va_end (copy);
+  }
+  int rc = vfprintf (stream, fmt, ap);
+  va_end (ap);
+  return rc;
+}
+#define fprintf fixture_fprintf
 #include DOAS_SOURCE
+#undef fprintf
 #undef fstat
 #undef open
 #undef ioctl
@@ -541,7 +563,7 @@ static int fixture_nnp (char *err, size_t len)
 #undef fopen
 #undef geteuid
 #undef bc_no_new_privs
-#include "../loadables/sudo.c"
+int sudo_builtin (WORD_LIST *);
 /* The real policy parser/renderer is linked; account lookups stay injected.
    Exact user entries and ALL need no NSS; group fixtures use a private row. */
 static struct group *fixture_policy_getgrnam (const char *name)
@@ -584,7 +606,7 @@ int bashos_auth_argon2id_raw (const unsigned char *pass, size_t plen,
 char **export_env;
 void maybe_make_export_env (void) { }
 /* The shell's note of a signal that ends it: there is no shell here. */
-volatile sig_atomic_t terminating_signal;
+volatile sig_atomic_t terminating_signal, interrupt_state;
 
 void
 builtin_error (const char *fmt, ...)
@@ -856,10 +878,10 @@ option_tests (void)
   CHECK (!blob_has (a->env, a->env_bytes, "BASHOS_INLINE_C=3"));
   CHECK (a->p.envc == 5);	/* three caller exports + two assignments */
   reset_state ();
-  CHECK (SUDO ("-u", "fixture", "A=1", "-n", "/bin/true") == 127 && S->nreq == 0);
-  CHECK (strstr (last_error, "command not found in secure path: -n"));
+  CHECK (SUDO ("-u", "fixture", "A=1", "-n", "/bin/true") == 1 && S->nreq == 0);
+  CHECK (strstr (last_error, "sudo: -n: command not found"));
   reset_state ();
-  CHECK (SUDO ("--", "-n") == 127 && S->nreq == 0);
+  CHECK (SUDO ("--", "-n") == 1 && S->nreq == 0);
   reset_state ();
   CHECK (SUDO ("-n", "-u", "fixture", "--", "/bin/echo", "-u", "--", "") == 37);
   CHECK (blob_is (AUTHZ (0)->argv, AUTHZ (0)->argv_bytes, "/bin/echo", "-u", "--", "", NULL));
@@ -868,7 +890,7 @@ option_tests (void)
   CHECK (blob_is (AUTHZ (0)->argv, AUTHZ (0)->argv_bytes, "/bin/echo", "relative", NULL));
   /* -u takes the next word even when it looks like an option. */
   reset_state ();
-  CHECK (SUDO ("-u", "-n", "/bin/true") == 1 && S->nreq == 0 && strstr (last_error, "unknown user: -n"));
+  CHECK (SUDO ("-u", "-n", "/bin/true") == 1 && S->nreq == 0 && strstr (last_error, "sudo: unknown user -n"));
 
   /* Help and version remain first-word forms with checked output. */
   for (int sudo = 0; sudo < 2; sudo++)
@@ -1262,9 +1284,9 @@ root_tests (void)
   struct { const char *cmd[7]; int rc; } real[] = {
     { { "sh", "-c", "exit 23" }, 23 },
     { { "/bin/sh", "-c", "kill -TERM $$" }, 143 },
-    { { "/not/a/command" }, 127 },
-    { { "not-a-command-anywhere" }, 127 },
-    { { "/dev/null" }, 126 },
+    { { "/not/a/command" }, 1 },
+    { { "not-a-command-anywhere" }, 1 },
+    { { "/dev/null" }, 1 },
     { { "/bin/sh", "-c", "test \"$1\" = \"a b\" && test -z \"$2\" && test $# = 2", "zero", "a b", "" }, 0 },
   };
   for (size_t i = 0; i < sizeof real / sizeof real[0]; i++)
@@ -1274,7 +1296,10 @@ root_tests (void)
       reset_state ();
       root_route = 1;
       exec_real = 1;
-      CHECK (dispatchv (1, args) == real[i].rc);
+      int status = dispatchv (1, args);
+      if (status != real[i].rc)
+        fprintf (stderr, "real command %s returned %d, expected %d\n", args[2], status, real[i].rc);
+      CHECK (status == real[i].rc);
     }
 
   /* Root sudoedit runs the split editor on the files themselves. */

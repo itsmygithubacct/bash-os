@@ -101,6 +101,8 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `sudo` rejects `-i` and `-E` together for root, including bundled and long
+  forms. The check runs before starting a login shell.
 - `keyctl` rejects serials outside the signed 32-bit range before a syscall,
   checks key type and description lengths, and reports buffered write errors.
   Its help distinguishes `new_session`, `padd` and `pipe` from the interactive,

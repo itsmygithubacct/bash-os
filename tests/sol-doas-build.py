@@ -51,8 +51,8 @@ for directory in ['_bashauth', '_bashos_authcrypto', '_monocypher']:
 flags = ['-std=gnu11', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-D_GNU_SOURCE', '-O2', '-g', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-unused-parameter', '-I'+str(a.output.resolve()), '-Iloadables/common', '-Iloadables']
 if a.sanitize:
     flags += ['-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-fno-pie', '-no-pie']
-command = ['cc', *flags, '-DAUTH_SOURCE="'+str(a.auth_source.resolve())+'"', '-DDOAS_SOURCE="'+str(a.source.resolve())+'"', '-DSUDOEDIT_SOURCE="'+str(a.sudoedit.resolve())+'"', 'tests/sol-doas-fixture.c', 'loadables/_mbedtls/sha256.c', '-o', str(a.output/'fixture')]
-paths = [a.auth_source, a.source, a.sudoedit, Path('tests/sol-doas-fixture.c'), Path('loadables/common/bashcred_privdrop.h'), Path('loadables/_mbedtls/sha256.c'), Path('loadables/sudo.c')]
+command = ['cc', *flags, '-DAUTH_SOURCE="'+str(a.auth_source.resolve())+'"', '-DDOAS_SOURCE="'+str(a.source.resolve())+'"', '-DSUDOEDIT_SOURCE="'+str(a.sudoedit.resolve())+'"', 'tests/sol-doas-fixture.c', 'tests/sol-sudo-command.c', 'loadables/_mbedtls/sha256.c', '-o', str(a.output/'fixture')]
+paths = [a.auth_source, a.source, a.sudoedit, Path('tests/sol-doas-fixture.c'), Path('tests/sol-sudo-command.c'), Path('loadables/common/bashcred_privdrop.h'), Path('loadables/_mbedtls/sha256.c'), Path('loadables/sudo.c')]
 hashes = lambda: {str(f.resolve()): hashlib.sha256(f.read_bytes()).hexdigest() for f in paths}
 inputs = hashes()
 subprocess.run(command, check=True)

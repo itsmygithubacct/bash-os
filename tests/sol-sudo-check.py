@@ -162,7 +162,10 @@ sys.exit(int(os.environ.get('DELEGATE_EXIT', '0')))
                  f'rc={proc.returncode} err={proc.stderr!r}')
             # Output failures report and recover in the same shell.
             ok, proc, _ = run('sudo --version >/dev/full; a=$?; sudo -h >/dev/full; b=$?; sudo --version; echo "$a$b"')
-            case('native:output-failure-recovers', ok and proc.stdout == b'sudo 0.1\n11\n', repr(proc.stdout))
+            expected = (b'Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\n'
+                        b'Sudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\n'
+                        b'Sudoers audit plugin version 1.9.16p2\n11\n')
+            case('native:output-failure-recovers', ok and proc.stdout == expected, repr(proc.stdout))
             # Repeated translated calls on one CPU keep job statuses and the CHLD trap.
             cpu = min(os.sched_getaffinity(0))
             script = r'''trap ':' CHLD

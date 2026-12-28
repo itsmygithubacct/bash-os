@@ -61,10 +61,14 @@ print(json.dumps({'argv':sys.argv[1:], 'uid':os.getuid(), 'gid':os.getgid(), 'fd
         for command in ['doas','sudo','su']:
             shell_run(f'{command} --invalid-fixture-option',1 if command=='su' else 2)
         for command in ['doas','sudo']:
-            assert shell_run(f'{command} --version')==f'{command} 0.1\n'.encode()
+            version = (b'doas 0.1\n' if command == 'doas' else
+                       b'Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\n'
+                       b'Sudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\n'
+                       b'Sudoers audit plugin version 1.9.16p2\n')
+            assert shell_run(f'{command} --version') == version
             shell_run(f'{command} --version >/dev/full',1)
             shell_run(f'{command} --help >/dev/full',1)
-            assert shell_run(f'{command} --version >/dev/full; {command} --version')==f'{command} 0.1\n'.encode()
+            assert shell_run(f'{command} --version >/dev/full; {command} --version') == version
             # Real fallback, with owned external delegate: no setuid or accounts.
             rows=shell_run(f'exec 200</dev/null; {command} -n -- /bin/echo "literal ; $(printf no)" ""; {command} -n -- /bin/echo again; [[ -r /proc/$$/fd/200 ]]').splitlines()
             decoded=[json.loads(row) for row in rows]

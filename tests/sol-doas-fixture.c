@@ -34,16 +34,30 @@ static uid_t fake_uid;
 static gid_t fake_gid;
 static pid_t parent_pid;
 static int expected_group = 4343, check_exec, expected_exit = 37;
-static int auth_calls, handoff_calls, verify_calls, decision = BASHOS_AUTH_PRIVCMD_DECISION_ALLOW_EXEC;
+static int decision = BASHOS_AUTH_PRIVCMD_DECISION_ALLOW_EXEC;
 static int auth_error, handoff_error, approval = BASHOS_AUTH_EXEC_HANDOFF_APPROVAL_ALLOWED;
 static int missing_handle, bad_version, tty_mode, wait_error, fork_error, range_fallback;
-static int edit_case, copyback_calls, expected_mode = BASHOS_AUTH_PRIVCMD_MODE_EXEC;
+static int edit_case, expected_mode = BASHOS_AUTH_PRIVCMD_MODE_EXEC;
 static unsigned expected_flags;
-static char private_dir[PATH_MAX], temp_paths[2][PATH_MAX];
-static int copyback_fds[2];
+static char private_dir[PATH_MAX];
+/* sudo runs in its own process. Keep the observations visible to the
+   fixture parent, including the paths it must verify have been removed. */
+struct observations {
+  int auth, handoff, verify, copyback;
+  unsigned char digest[32];
+  int fds[2];
+  char paths[2][PATH_MAX];
+};
+static struct observations *events;
+#define auth_calls (events->auth)
+#define handoff_calls (events->handoff)
+#define verify_calls (events->verify)
+#define copyback_calls (events->copyback)
+#define copyback_fds (events->fds)
+#define temp_paths (events->paths)
 static char expected_argv[8192];
 static unsigned expected_argc, expected_bytes;
-static unsigned char first_digest[32];
+#define first_digest (events->digest)
 static int quiet;
 static int *verified;
 static int emit_digest;
@@ -295,7 +309,7 @@ static int fixture_nnp(char *err,size_t len) { if(fail_step==5){errno=EPERM;snpr
 #undef write
 #undef geteuid
 #undef bc_no_new_privs
-#include "../loadables/sudo.c"
+int sudo_builtin(WORD_LIST *);
 /* The real policy parser/renderer is linked; account lookups stay injected.
    Exact user entries and ALL need no NSS; group fixtures use a private row. */
 static struct group *fixture_policy_getgrnam (const char *name)
@@ -338,7 +352,7 @@ int bashos_auth_argon2id_raw (const unsigned char *pass, size_t plen,
 char **export_env;
 void maybe_make_export_env(void) { }
 /* The shell's note of a signal that ends it: there is no shell here. */
-volatile sig_atomic_t terminating_signal;
+volatile sig_atomic_t terminating_signal, interrupt_state;
 void builtin_error(const char *fmt,...) { if(quiet)return;va_list ap;va_start(ap,fmt);vfprintf(stderr,fmt,ap);va_end(ap);fputc('\n',stderr); }
 
 static int dispatch(int sudo,int n,char **args) {
@@ -509,6 +523,8 @@ static void status_tests(void) {
   {int st=0; errno=0; pid_t w=waitpid(-1,&st,WNOHANG); CHECK(w==-1 && errno==ECHILD);}
 }
 int main(int argc,char **argv) {
+  events=mmap(NULL,sizeof *events,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);
+  CHECK(events!=MAP_FAILED);
   parent_pid=getpid();verified=mmap(NULL,sizeof *verified,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(verified!=MAP_FAILED);
   interactive_calls=mmap(NULL,sizeof *interactive_calls,PROT_READ|PROT_WRITE,MAP_SHARED|MAP_ANONYMOUS,-1,0);CHECK(interactive_calls!=MAP_FAILED);
   snprintf(private_dir,sizeof private_dir,"%s/sol-doas-XXXXXX",getenv("SOL_DOAS_TMPDIR")?getenv("SOL_DOAS_TMPDIR"):"/tmp");CHECK(mkdtemp(private_dir));setenv("PATH","",1);unsetenv("SHELL");

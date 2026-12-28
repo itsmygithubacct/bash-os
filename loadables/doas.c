@@ -2827,6 +2827,11 @@ bda_parse_sudo (bda_opts *o, char **argv, int argc)
         }
       bda_sudo_value (o, opt, value);
     }
+  if (o->login_mode && o->preserve_env)
+    {
+      fprintf (stderr, "sudo: you may not specify both the -i and -E options\n");
+      return EXECUTION_FAILURE;
+    }
   if ((o->restricted || o->preserve_env || o->preserve_names || o->preserve_groups || o->background) &&
       (getuid () || geteuid () || o->authority_v2 || o->edit_mode || o->list_mode))
     return bda_refuse ("sudo", "requested mode");

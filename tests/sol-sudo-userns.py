@@ -89,9 +89,13 @@ with tempfile.TemporaryDirectory(prefix='sol-sudo-userns-', dir='/tmp') as tmp:
                   'nogroup:x:65534:\n'),
         'profile': '',
     }
+    # Supply an explicit path in the private policy when the image has
+    # sudoers. Without a policy the command uses the caller's path.
+    if Path('/etc/sudoers').exists():
+        files['sudoers'] = 'Defaults secure_path=/bin:/bash-os:/usr/bin\n'
     for name, text in files.items():
         (tmp / name).write_text(text)
-        os.chmod(tmp / name, 0o644)
+        os.chmod(tmp / name, 0o440 if name == 'sudoers' else 0o644)
         subprocess.run(['mount', '--bind', str(tmp / name), f'/etc/{name}'], check=True)
     assert Path('/etc/passwd').read_text() == files['passwd']
 
@@ -104,7 +108,8 @@ with tempfile.TemporaryDirectory(prefix='sol-sudo-userns-', dir='/tmp') as tmp:
     def run(script, extra=None, timeout=60):
         env = {'LC_ALL': 'C', 'HOME': '/root', 'USER': 'spoofed', 'TERM': 'dumb',
                'BASH_ENV': '/nonexistent/bash_env', 'LD_LIBRARY_PATH': '/nonexistent', **(extra or {})}
-        return subprocess.run([shell, '--noprofile', '--norc', '-c', 'PATH=\n' + script], env=env,
+        path = '' if 'sudoers' in files else '/bin:/bash-os:/usr/bin'
+        return subprocess.run([shell, '--noprofile', '--norc', '-c', f'PATH={path}\n' + script], env=env,
                               capture_output=True, timeout=timeout)
 
     def expect(name, script, stdout=None, rc=0, extra=None, check=None):
@@ -152,9 +157,12 @@ with tempfile.TemporaryDirectory(prefix='sol-sudo-userns-', dir='/tmp') as tmp:
     expect('status: exit, signal, not found, not executable',
            'sudo -u target /bin/sh -c "exit 23"; echo $?; sudo -u target /bin/sh -c "kill -TERM \\$\\$"; echo $?; '
            'sudo -u target /nonexistent/cmd 2>/dev/null; echo $?; sudo -u target /etc/passwd 2>/dev/null; echo $?; '
-           'sudo -u target nonexistent-anywhere 2>/dev/null; echo $?', '23\n143\n127\n126\n127\n')
+           'sudo -u target nonexistent-anywhere 2>/dev/null; echo $?', '23\n143\n1\n1\n1\n')
     expect('literal argv', 'sudo -u target /usr/bin/printf "[%s]" "a b" "" "\\$(no)" "\'"', "[a b][][$(no)][']")
     expect('secure path resolution of a relative command', 'sudo -u target id -u', '4242\n')
+    expect('doas retains shell exec failure statuses',
+           'doas -u target /nonexistent/cmd 2>/dev/null; echo $?; doas -u target /etc/passwd 2>/dev/null; echo $?; '
+           'doas -u target nonexistent-anywhere 2>/dev/null; echo $?', '127\n126\n127\n')
     expect('-i: login shell named -sh in the target home',
            "printf 'echo \"$0\"; pwd\\n' | sudo -iu target", f'-sh\n{home}\n')
     # $ reaches the login shell, so $0 is that shell's argv0 (-sh), not the
@@ -166,7 +174,13 @@ with tempfile.TemporaryDirectory(prefix='sol-sudo-userns-', dir='/tmp') as tmp:
     expect('-s runs the target shell in place', "cd /tmp; printf 'pwd; echo \"$0\"\\n' | sudo -su target", '/tmp\n/bin/sh\n')
     expect('-k/-K/-v need no credential as root', 'sudo -k && sudo -K && sudo -v && sudo -k -u target /usr/bin/id -u', '4242\n')
     expect('usage: exclusive modes and -K/-v with a command',
-           'sudo -s -i; a=$?; sudo -K /bin/true; b=$?; sudo -v /bin/true; c=$?; sudo -iE; d=$?; echo $a$b$c$d', '2222\n')
+           'sudo -s -i; a=$?; sudo -K /bin/true; b=$?; sudo -v /bin/true; c=$?; echo $a$b$c', '222\n')
+    for options in ('-iE', '-Ei', '-i --preserve-env', '--login -E'):
+        expect('login rejects full environment preservation ' + options,
+               f'sudo {options} /bin/true', '', 1,
+               check=lambda _, proc: b'both the -i and -E options' in proc.stderr)
+    expect('login permits a named environment selection',
+           'sudo -i --preserve-env=TERM /bin/true', '')
     expect('lookup failures stop before any child',
            'sudo -u missing /bin/true; a=$?; sudo -u "#4294967296" /bin/true; b=$?; sudo -u target -g nosuch /bin/true; c=$?; echo $a$b$c',
            '111\n')

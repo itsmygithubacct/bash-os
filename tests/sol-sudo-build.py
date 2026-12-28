@@ -55,8 +55,8 @@ if a.sanitize:
     flags += ['-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-fno-pie', '-no-pie']
 fixture = Path('tests/sol-sudo-fixture.c')
 command = ['cc', *flags, '-DAUTH_SOURCE="'+str(a.auth_source.resolve())+'"', '-DDOAS_SOURCE="'+str(a.source.resolve())+'"', '-DSUDOEDIT_SOURCE="'+str(a.sudoedit.resolve())+'"',
-           str(fixture), 'loadables/_mbedtls/sha256.c', '-o', str(a.output/'fixture')]
-paths = [Path('tests/astra-sudo-list-preload.c'), a.auth_source, a.source, a.sudoedit, fixture, Path('loadables/common/bashcred_privdrop.h'), Path('loadables/common/child-wait.h'),
+           str(fixture), 'tests/sol-sudo-command.c', 'loadables/_mbedtls/sha256.c', '-o', str(a.output/'fixture')]
+paths = [Path('tests/astra-sudo-list-preload.c'), a.auth_source, a.source, a.sudoedit, fixture, Path('tests/sol-sudo-command.c'), Path('loadables/common/bashcred_privdrop.h'), Path('loadables/common/child-wait.h'),
          Path('loadables/common/_bashos_auth_uapi.h'), Path('loadables/_bashauth/sudoedit.h'),
          Path('loadables/_mbedtls/sha256.c'), Path('loadables/sudo.c')]
 hashes = lambda: {str(f.resolve()): hashlib.sha256(f.read_bytes()).hexdigest() for f in paths}
