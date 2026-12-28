@@ -59,7 +59,7 @@ os._exit(p.returncode)
 LIVE = '''import ast, os, subprocess, sys, threading, time
 edits, victim, status = ast.literal_eval(open(sys.argv[1]).read()), sys.argv[2], sys.argv[3]
 p = subprocess.Popen(['/bin/sh', '-c', 'exec ' + ' '.join(sys.argv[5:])], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-last = [time.time()]
+last = [time.monotonic()]
 def pump(a, b, todo):
     at = 0
     todo = sorted(todo)
@@ -70,7 +70,7 @@ def pump(a, b, todo):
             break
         if not data:
             break
-        last[0] = time.time()
+        last[0] = time.monotonic()
         end, out, cut = at + len(data), bytearray(data), False
         for where, drop, add in reversed([e for e in todo if at <= e[0] < end]):
             if drop < 0:
@@ -82,18 +82,24 @@ def pump(a, b, todo):
         try:
             while out:
                 out = out[os.write(b, out):]
+                last[0] = time.monotonic()
         except OSError:
             break
         if cut:
             break
-    os.close(b)
+    if b == 1:
+        os.close(b)
+    else:
+        # The idle path below can close the same pipe. Close it through
+        # the file object on both paths so a second close is harmless.
+        p.stdin.close()
 to = pump, (0, p.stdin.fileno(), edits if victim == 'server' else [])
 back = pump, (p.stdout.fileno(), 1, edits if victim == 'client' else [])
 threads = [threading.Thread(target=f, args=a, daemon=True) for f, a in (to, back)]
 for t in threads:
     t.start()
 # two sides that wait for each other are no fault of theirs
-while p.poll() is None and time.time() < last[0] + 1.5:
+while p.poll() is None and time.monotonic() < last[0] + 1.5:
     time.sleep(.005)
 if p.poll() is None:
     for fd in 0, 1:
@@ -274,6 +280,8 @@ def main():
                 why = 'undamaged session failed'
             elif status == 'timeout':
                 why = 'timeout'
+            elif b'Exception in thread' in text:
+                why = 'relay thread failed'
             elif b'Sanitizer' in text or b'runtime error' in text:
                 why = 'sanitizer'
             elif status != 'none' and (status < 0 or status >= 128):
