@@ -149,6 +149,7 @@
 #include "_mbedtls_crypto.h"
 #include "_mbedtls_md.h"
 #include "byte-order.h"
+#include "dns-wire.h"
 
 #if defined(BASH_OS_DOQ)
 #  include <ngtcp2/ngtcp2.h>
@@ -785,7 +786,7 @@ bd_encode_qname (const char *name, unsigned char *out, size_t out_sz)
       const char *e = strchr (p, '.');
       size_t len = e ? (size_t) (e - p) : strlen (p);
       if (len == 0) { if (p == name && !p[1]) break; return -1; }
-      if (len > 63 || off + 1 + len + 1 > 255) return -1;
+      if (len > DN_LABEL || off + 1 + len + 1 > DN_NAME) return -1;
       if (off + 1 + len + 1 > out_sz) return -1;
       out[off++] = (unsigned char) len;
       memcpy (out + off, p, len);
@@ -796,50 +797,18 @@ bd_encode_qname (const char *name, unsigned char *out, size_t out_sz)
   return (int) off;
 }
 
-/* Decode a possibly-compressed DNS name starting at `pkt + *off`. Writes
-   ASCII into `out` (max out_sz). Updates *off to point past the name
-   (or past the first compression pointer encountered). Returns 0 on
-   success, -1 on error. Recursion limit defeats malicious loops. */
+/* Keep the original label bytes and commit the offset only on success.
+   Unlike the record tools, dns limits the number of pointer hops. */
 static int
 bd_decode_name (const unsigned char *pkt, size_t pkt_len, size_t *off,
                 char *out, size_t out_sz, int depth)
 {
   if (depth > 20) return -1;
   size_t pos = *off;
-  size_t out_off = 0;
-  int jumped = 0;
-  size_t after = 0;  /* return-to position when we follow a pointer */
-
-  for (;;)
-    {
-      if (pos >= pkt_len) return -1;
-      unsigned char b = pkt[pos];
-      if ((b & 0xc0) == 0xc0)
-        {
-          /* Compression pointer. */
-          if (pos + 1 >= pkt_len) return -1;
-          size_t target = ((b & 0x3f) << 8) | pkt[pos + 1];
-          if (!jumped) { after = pos + 2; jumped = 1; }
-          pos = target;
-          /* Defeat infinite loops via depth count instead. */
-          if (--depth < -10) return -1;
-          continue;
-        }
-      else if ((b & 0xc0) != 0)
-        {
-          return -1;  /* Reserved encodings are not ordinary labels. */
-        }
-      pos++;
-      if (b == 0) break;
-      if (pos + b > pkt_len) return -1;
-      if (out_off + b + 1 >= out_sz) return -1;
-      if (out_off > 0) out[out_off++] = '.';
-      memcpy (out + out_off, pkt + pos, b);
-      out_off += b;
-      pos += b;
-    }
-  out[out_off] = '\0';
-  *off = jumped ? after : pos;
+  if (bos_dns_unpack (pkt, pkt_len, &pos, (uint8_t *) out, out_sz,
+                      BOS_DNS_DOTTED, depth + 10))
+    return -1;
+  *off = pos;
   return 0;
 }
 
@@ -847,8 +816,7 @@ bd_decode_name (const unsigned char *pkt, size_t pkt_len, size_t *off,
 static int
 bd_skip_name (const unsigned char *pkt, size_t pkt_len, size_t *off)
 {
-  char tmp[256];
-  return bd_decode_name (pkt, pkt_len, off, tmp, sizeof tmp, 0);
+  return bd_decode_name (pkt, pkt_len, off, NULL, 256, 0);
 }
 
 /* Build dns query header + question. Returns total length, or -1. */

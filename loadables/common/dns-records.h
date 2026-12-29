@@ -21,26 +21,89 @@
 #include <strings.h>
 #include <time.h>
 
-#define DN_NAME 255                     /* the longest name on the wire */
-#define DN_NAME_TEXT 1025               /* and as text, with the NUL */
+#include "runtime.h"
+#include "dns-wire.h"
 
-static const char dn_short[] = "unexpected end of input", dn_form[] = "FORMERR";
-
-/* ---- text that grows ---- */
+#define DN_NAME_TEXT 1025               /* name as text, with the NUL */
 
 struct dn_text {
     char *s;
     size_t n, room;
 };
 
-static void
+enum {
+    DN_A = 1, DN_NS = 2, DN_CNAME = 5, DN_SOA = 6, DN_WKS = 11, DN_PTR = 12, DN_MX = 15, DN_TXT = 16, DN_X25 = 19,
+    DN_NSAP = 22, DN_SIG = 24, DN_KEY = 25, DN_AAAA = 28, DN_LOC = 29, DN_NXT = 30, DN_ATMA = 34,
+    DN_CERT = 37, DN_A6 = 38, DN_SINK = 40, DN_OPT = 41, DN_APL = 42, DN_DS = 43, DN_SSHFP = 44, DN_IPSECKEY = 45, DN_RRSIG = 46,
+    DN_NSEC = 47, DN_DNSKEY = 48, DN_DHCID = 49, DN_NSEC3 = 50, DN_NSEC3PARAM = 51, DN_HIP = 55,
+    DN_RKEY = 57, DN_CDS = 59, DN_CDNSKEY = 60, DN_ZONEMD = 63, DN_SVCB = 64, DN_HTTPS = 65, DN_DSYNC = 66, DN_HHIT = 67, DN_BRID = 68,
+    DN_NID = 104, DN_L32 = 105, DN_L64 = 106, DN_EUI48 = 108, DN_EUI64 = 109, DN_TKEY = 249, DN_TSIG = 250,
+    DN_IXFR = 251, DN_AXFR = 252, DN_ANY = 255, DN_CAA = 257, DN_DOA = 259, DN_AMTRELAY = 260
+};
+
+#define DN_COUNT(a) (sizeof (a) / sizeof *(a))
+
+struct dn_style {
+    int multi;                          /* on several lines */
+    int comments;                       /* about single records */
+    int nocrypto, unknown, wide6, yaml;
+    int noclass, nottl, units;
+    int split;                          /* the groups of hex and base64; -1: as usual, 0: none */
+};
+
+struct dn_record {
+    uint8_t *name, *data;
+    int type, class, section;
+    uint32_t ttl;
+    size_t size;
+};
+
+struct dn_message {
+    int id, flags, rcode, class;
+    int count[4];                       /* as the header says */
+    struct dn_record *records;          /* the question too, without data */
+    int n, room;
+    int opt, tsig;                      /* their places in RECORDS, or -1 */
+    size_t size, extra;                 /* how long it is, and what was not understood */
+    int damaged, only_name;             /* the question ended after its name */
+};
+
+enum { DN_QUESTION, DN_ANSWER, DN_AUTHORITY, DN_MORE };
+
+BOS_STATE const char *const dn_opcodes[16];
+BOS_SHARED void dn_no_memory (void);
+BOS_SHARED void *dn_alloc (size_t n);
+BOS_SHARED void dn_put (struct dn_text *t, const char *s, size_t n);
+BOS_SHARED void dn_puts (struct dn_text *t, const char *s);
+BOS_SHARED void dn_printf (struct dn_text *t, const char *format, ...) __attribute__ ((format (printf, 2, 3)));
+BOS_SHARED int dn_name_read (const char *s, uint8_t *wire, int *absolute, const char **why);
+BOS_SHARED void dn_name_text (struct dn_text *t, const uint8_t *name, int dot);
+BOS_SHARED int dn_name_size (const uint8_t *name);
+BOS_SHARED int dn_name_same (const uint8_t *a, const uint8_t *b);
+BOS_SHARED const char *dn_name_take (const uint8_t *msg, size_t limit, size_t *at, uint8_t *name, int pointers);
+BOS_SHARED const char *dn_type_name (int number, char *room);
+BOS_SHARED int dn_type_read (const char *s);
+BOS_SHARED const char *dn_class_name (int number, char *room);
+BOS_SHARED int dn_class_read (const char *s);
+BOS_SHARED const char *dn_status_name (int rcode, char *room);
+BOS_SHARED void dn_seconds (struct dn_text *t, uint32_t seconds, int words);
+BOS_SHARED const char *dn_data_text (struct dn_text *t, const struct dn_style *style, int type, int class, const uint8_t *data, size_t n);
+BOS_SHARED void dn_message_free (struct dn_message *m);
+BOS_SHARED const char *dn_message_read (struct dn_message *m, const uint8_t *msg, size_t n, int lenient);
+BOS_SHARED void dn_record_text (struct dn_text *t, const struct dn_style *style, const struct dn_record *r, int question);
+
+#ifdef BOS_BODIES
+
+/* ---- text that grows ---- */
+
+BOS_SHARED void
 dn_no_memory (void)
 {
     fputs ("out of memory\n", stderr);
     _exit (1);
 }
 
-static void *
+BOS_SHARED void *
 dn_alloc (size_t n)
 {
     void *p = malloc (n ? n : 1);
@@ -49,7 +112,7 @@ dn_alloc (size_t n)
     return p;
 }
 
-static void
+BOS_SHARED void
 dn_put (struct dn_text *t, const char *s, size_t n)
 {
     if (t->n + n + 1 > t->room) {
@@ -64,13 +127,13 @@ dn_put (struct dn_text *t, const char *s, size_t n)
     t->s[t->n += n] = 0;
 }
 
-static void
+BOS_SHARED void
 dn_puts (struct dn_text *t, const char *s)
 {
     dn_put (t, s, strlen (s));
 }
 
-static void __attribute__ ((format (printf, 2, 3)))
+BOS_SHARED void __attribute__ ((format (printf, 2, 3)))
 dn_printf (struct dn_text *t, const char *format, ...)
 {
     char line[1200];
@@ -87,7 +150,7 @@ dn_printf (struct dn_text *t, const char *format, ...)
 /* Read the text of a name into WIRE (DN_NAME bytes). The result is its
    length, or 0 with the reason in WHY. A name without a dot at its end is
    taken as complete too; ABSOLUTE tells the difference. */
-static int
+BOS_SHARED int
 dn_name_read (const char *s, uint8_t *wire, int *absolute, const char **why)
 {
     int n = 0, start = 0, dot = 0;
@@ -136,7 +199,7 @@ dn_name_read (const char *s, uint8_t *wire, int *absolute, const char **why)
                 return 0;
         }
         *why = "label too long";
-        if (wire[start] == 63)
+        if (wire[start] == DN_LABEL)
             return 0;
         if (n >= DN_NAME)
             goto full;
@@ -154,7 +217,7 @@ full:
 }
 
 /* Write a name; with DOT = 0 without the dot at its end. */
-static void
+BOS_SHARED void
 dn_name_text (struct dn_text *t, const uint8_t *name, int dot)
 {
     if (!*name)
@@ -177,7 +240,7 @@ dn_name_text (struct dn_text *t, const uint8_t *name, int dot)
     }
 }
 
-static int
+BOS_SHARED int
 dn_name_size (const uint8_t *name)
 {
     int n = 0;
@@ -186,7 +249,7 @@ dn_name_size (const uint8_t *name)
     return n + 1;
 }
 
-static int
+BOS_SHARED int
 dn_name_same (const uint8_t *a, const uint8_t *b)
 {
     int n = dn_name_size (a);
@@ -198,45 +261,12 @@ dn_name_same (const uint8_t *a, const uint8_t *b)
     return 1;
 }
 
-/* Take the name at *AT of a message into NAME. LIMIT is the end of what the
-   name itself may use. The result is a reason for refusing it, or NULL. */
-static const char *
+/* Take a name into DN_NAME bytes, expanding only backwards pointers. */
+BOS_SHARED const char *
 dn_name_take (const uint8_t *msg, size_t limit, size_t *at, uint8_t *name, int pointers)
 {
-    size_t p = *at, before = *at, end = limit;
-    int n = 0, jumped = 0;
-    for (;;) {
-        if (p >= end)
-            return dn_short;
-        int c = msg[p++];
-        if (c < 64) {
-            if (n + c + 1 > DN_NAME)
-                return dn_form;
-            if (p + c > end)
-                return dn_short;
-            name[n++] = (uint8_t) c;
-            memcpy (name + n, msg + p, c);
-            n += c;
-            p += c;
-            if (!jumped)
-                *at = p;
-            if (!c)
-                return NULL;
-        } else if (c >= 192) {
-            if (p >= end)
-                return dn_short;
-            if (!pointers)
-                return "disallowed (by application policy)";
-            size_t to = (size_t) (c & 63) << 8 | msg[p++];
-            if (!jumped)
-                *at = p;
-            jumped = 1;
-            if (to >= before)           /* only backwards: this ends */
-                return "bad compression pointer";
-            p = before = to;
-        } else
-            return "bad label type";
-    }
+    return bos_dns_unpack (msg, limit, at, name, DN_NAME,
+                           pointers ? BOS_DNS_EXPAND : BOS_DNS_LITERAL, 0);
 }
 
 /* ---- types, classes and other words ---- */
@@ -282,18 +312,6 @@ static const struct dn_type {
     { 260, "AMTRELAY", "X" }, { 261, "RESINFO", "S" }, { 262, "WALLET", "S" }, { 32768, "TA", "woo(CX)" }, { 32769, "DLV", "woo(CX)" }
 };
 
-enum {
-    DN_A = 1, DN_NS = 2, DN_CNAME = 5, DN_SOA = 6, DN_WKS = 11, DN_PTR = 12, DN_MX = 15, DN_TXT = 16, DN_X25 = 19,
-    DN_NSAP = 22, DN_SIG = 24, DN_KEY = 25, DN_AAAA = 28, DN_LOC = 29, DN_NXT = 30, DN_ATMA = 34,
-    DN_CERT = 37, DN_A6 = 38, DN_SINK = 40, DN_OPT = 41, DN_APL = 42, DN_DS = 43, DN_SSHFP = 44, DN_IPSECKEY = 45, DN_RRSIG = 46,
-    DN_NSEC = 47, DN_DNSKEY = 48, DN_DHCID = 49, DN_NSEC3 = 50, DN_NSEC3PARAM = 51, DN_HIP = 55,
-    DN_RKEY = 57, DN_CDS = 59, DN_CDNSKEY = 60, DN_ZONEMD = 63, DN_SVCB = 64, DN_HTTPS = 65, DN_DSYNC = 66, DN_HHIT = 67, DN_BRID = 68,
-    DN_NID = 104, DN_L32 = 105, DN_L64 = 106, DN_EUI48 = 108, DN_EUI64 = 109, DN_TKEY = 249, DN_TSIG = 250,
-    DN_IXFR = 251, DN_AXFR = 252, DN_ANY = 255, DN_CAA = 257, DN_DOA = 259, DN_AMTRELAY = 260
-};
-
-#define DN_COUNT(a) (sizeof (a) / sizeof *(a))
-
 static const struct dn_type *
 dn_type_find (int number)
 {
@@ -303,7 +321,7 @@ dn_type_find (int number)
     return NULL;
 }
 
-static const char *
+BOS_SHARED const char *
 dn_type_name (int number, char *room)
 {
     const struct dn_type *t = dn_type_find (number);
@@ -325,7 +343,7 @@ dn_word_number (const char *s, const char *word)
     return *end || value > 65535 ? -1 : (int) value;
 }
 
-static int
+BOS_SHARED int
 dn_type_read (const char *s)
 {
     for (size_t i = 0; i < DN_COUNT (dn_types); i++)
@@ -334,7 +352,7 @@ dn_type_read (const char *s)
     return dn_word_number (s, "TYPE");
 }
 
-static const char *
+BOS_SHARED const char *
 dn_class_name (int number, char *room)
 {
     switch (number) {
@@ -349,7 +367,7 @@ dn_class_name (int number, char *room)
     return room;
 }
 
-static int
+BOS_SHARED int
 dn_class_read (const char *s)
 {
     static const struct { const char *name; int number; } known[] = {
@@ -362,7 +380,7 @@ dn_class_read (const char *s)
     return dn_word_number (s, "CLASS");
 }
 
-static const char *const dn_opcodes[16] = {
+BOS_STATE const char *const dn_opcodes[16] = {
     "QUERY", "IQUERY", "STATUS", "RESERVED3", "NOTIFY", "UPDATE", "RESERVED6", "RESERVED7", "RESERVED8",
     "RESERVED9", "RESERVED10", "RESERVED11", "RESERVED12", "RESERVED13", "RESERVED14", "RESERVED15"
 };
@@ -372,7 +390,7 @@ static const char *const dn_statuses[] = {
     "NOTAUTH", "NOTZONE", "RESERVED11", "RESERVED12", "RESERVED13", "RESERVED14", "RESERVED15", "BADVERS"
 };
 
-static const char *
+BOS_SHARED const char *
 dn_status_name (int rcode, char *room)
 {
     if (rcode < (int) DN_COUNT (dn_statuses))
@@ -414,7 +432,7 @@ dn_algorithm (int number, char *room)
 }
 
 /* Seconds as 1h30m, or in words. */
-static void
+BOS_SHARED void
 dn_seconds (struct dn_text *t, uint32_t seconds, int words)
 {
     static const struct { uint32_t size; const char *word; } units[] = {
@@ -435,14 +453,6 @@ dn_seconds (struct dn_text *t, uint32_t seconds, int words)
 }
 
 /* ---- the data of a record as text ---- */
-
-struct dn_style {
-    int multi;                          /* on several lines */
-    int comments;                       /* about single records */
-    int nocrypto, unknown, wide6, yaml;
-    int noclass, nottl, units;
-    int split;                          /* the groups of hex and base64; -1: as usual, 0: none */
-};
 
 struct dn_data {
     struct dn_text *t;
@@ -1597,7 +1607,7 @@ dn_signature_wrong (const struct dn_data *d)
 
 /* Write the N bytes at DATA of a record. The result is what is wrong with
    them, or NULL. */
-static const char *
+BOS_SHARED const char *
 dn_data_text (struct dn_text *t, const struct dn_style *style, int type, int class, const uint8_t *data, size_t n)
 {
     const struct dn_type *known = dn_type_find (type);
@@ -1734,26 +1744,7 @@ dn_data_text (struct dn_text *t, const struct dn_style *style, int type, int cla
 
 /* ---- messages ---- */
 
-struct dn_record {
-    uint8_t *name, *data;
-    int type, class, section;
-    uint32_t ttl;
-    size_t size;
-};
-
-struct dn_message {
-    int id, flags, rcode, class;
-    int count[4];                       /* as the header says */
-    struct dn_record *records;          /* the question too, without data */
-    int n, room;
-    int opt, tsig;                      /* their places in RECORDS, or -1 */
-    size_t size, extra;                 /* how long it is, and what was not understood */
-    int damaged, only_name;             /* the question ended after its name */
-};
-
-enum { DN_QUESTION, DN_ANSWER, DN_AUTHORITY, DN_MORE };
-
-static void
+BOS_SHARED void
 dn_message_free (struct dn_message *m)
 {
     for (int i = 0; i < m->n; i++) {
@@ -1924,7 +1915,7 @@ dn_hash_label (const uint8_t *name)
 /* Take a message apart. With LENIENT, what can be read of a damaged one is
    kept, and it is marked as damaged; when it is 2, any option may stand in
    OPT. The result is why it was refused. */
-static const char *
+BOS_SHARED const char *
 dn_message_read (struct dn_message *m, const uint8_t *msg, size_t n, int lenient)
 {
     const char *bad = NULL, *why = NULL;
@@ -2078,7 +2069,7 @@ dn_column (struct dn_text *t, int at, int to)
 }
 
 /* A question (without data) or a record, as one line or more. */
-static void
+BOS_SHARED void
 dn_record_text (struct dn_text *t, const struct dn_style *style, const struct dn_record *r, int question)
 {
     int at;
@@ -2138,4 +2129,5 @@ dn_record_text (struct dn_text *t, const struct dn_style *style, const struct dn
     dn_data_text (t, style, r->type, r->class, r->data, r->size);
 }
 
+#endif /* BOS_BODIES */
 #endif
