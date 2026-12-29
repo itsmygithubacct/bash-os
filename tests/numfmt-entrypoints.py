@@ -30,6 +30,29 @@ for first, second in (commands, commands[::-1]):
     check(f"{first} --round=nearest --format='%.1f' -- -1.25 1.25; "
           f"{second} --to-unit=8 --format='%.3f' 3",
           b"-1.3\n1.3\n0.375\n")
+    # An omitted width, precision after the dot, or unit count is valid.
+    check(f"{first} --format=%f 1 1.25", b"1\n1.25\n")
+    check(f"{first} --format=%.3f 1", b"1.000\n")
+    check(f"{first} --format=%.f 1.25", b"2\n")
+    check(f"{first} --format=\"%'0.2f\" 1", b"1.00\n")
+    check(f"{first} --format='[%-5.1f]' 1", b"[1.0  ]\n")
+    check(f"{first} --from-unit=Ki 1", b"1024\n")
+    check(f"{first} --to-unit=K 1 1001", b"1\n2\n")
+    check(f"{first} --from-unit=1Ki --format=%1.3f 1", b"1024.000\n")
+
+    for fmt in ("%+f", "%.xf", "%2147483648f", "%-2147483648f"):
+        check(f"{first} --format={fmt}", b"",
+              f"numfmt: invalid format '{fmt}', directive must be %[0]['][-][N][.][N]f\n".encode(), 1)
+    for fmt in ("%.-1f", "%.+1f", "%.2147483648f", "%.18446744073709551616f"):
+        check(f"{first} --format={fmt}", b"",
+              f"numfmt: invalid precision in format '{fmt}'\n".encode(), 1)
+    for unit in ("", "0Ki", "-1", "+Ki", "i", "KiB", "18446744073709551616", "16Ei"):
+        check(f"{first} --from-unit={unit} 1", b"",
+              f"numfmt: invalid unit size: '{unit}'\n".encode(), 1)
+    check(f"{first} --to-unit=Kx 1", b"", b"numfmt: invalid unit size: 'Kx'\n", 1)
+    check(f"{first} --padding= 1", b"", b"numfmt: invalid padding value ''\n", 1)
+    check(f"{first} --header= 1", b"", b"numfmt: invalid header value ''\n", 1)
+
     # A newline inside an operand separates fields within the same record.
     check(f"{first} 'a\nb'", b"", b"numfmt: invalid number: 'a'\n", 2)
     check(f"{first} '1\n2' '3\n' '4\n5\n6'", b"1 2\n3 \n4 5 6\n")

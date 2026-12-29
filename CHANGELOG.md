@@ -172,6 +172,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `numfmt` rounds unit conversions on either side of zero, including a
   prefix change and a quotient with a remainder. Overlapping field
   ranges are converted once.
+  On 32-bit ARM, formats such as `%.3f` work without a width, and
+  unit prefixes such as `Ki` work without a leading number.
   Newlines separate fields within an argument or a NUL-terminated
   record when no delimiter is specified.
 - `opt` follows external `getopt` for long-name prefixes, ordering,

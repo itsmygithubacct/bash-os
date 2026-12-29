@@ -259,9 +259,11 @@ nf_format (struct nf_options *opt)
             ++p;
         }
         char *end;
+        /* Width and precision digits are optional. Some libraries set
+           EINVAL when strtol consumes nothing. */
         errno = 0;
         long width = strtol (p, &end, 10);
-        if (errno || width < -INT_MAX || width > INT_MAX)
+        if ((end != p && errno) || width < -INT_MAX || width > INT_MAX)
             goto invalid;
         p = end;
         if (width) {
@@ -275,8 +277,9 @@ nf_format (struct nf_options *opt)
         }
         if (*p == '.') {
             ++p;
+            errno = 0;
             long prec = strtol (p, &end, 10);
-            if (errno || *p == '-' || *p == '+' || prec < 0 || prec > INT_MAX) {
+            if ((end != p && errno) || *p == '-' || *p == '+' || prec < 0 || prec > INT_MAX) {
                 fprintf (stderr, "numfmt: invalid precision in format %s\n", bos_q (s));
                 return 0;
             }
@@ -316,7 +319,8 @@ nf_unit (const char *s)
     char *end;
     errno = 0;
     uintmax_t value = strtoumax (s, &end, 10);
-    if (errno || *s == '-')
+    /* A bare unit prefix has an implicit multiplier of one. */
+    if ((end != s && errno) || *s == '-')
         return 0;
     if (!*end)
         return value;

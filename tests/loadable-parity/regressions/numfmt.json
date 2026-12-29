@@ -10,6 +10,15 @@
   ],
   "cases": [
     {
+      "id": "numfmt-optional-numbers",
+      "kind": "parity",
+      "purpose": "Check omitted format widths and bare decimal and binary unit prefixes against explicit counts.",
+      "script": "numfmt --format=%f 1 1.25 && numfmt --format=%.3f 1 && numfmt --format=%1.3f 1 && numfmt --from-unit=Ki 1 && numfmt --from-unit=1Ki 1 && numfmt --to-unit=K 1 1001",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "numfmt-unit-ratios-and-carry",
       "kind": "parity",
       "purpose": "Check directed rounding on both sides of zero, including a prefix change and division with a remainder.",
