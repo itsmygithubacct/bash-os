@@ -146,6 +146,8 @@ All notable changes to bash-os are recorded here. Versions follow
   `-f`. Read errors and very large counts follow Debian's behaviour.
 - `sort -V` compares bytes after an embedded NUL. With `-z`, `sort -d`
   keeps embedded newlines and `sort -c` ends the offending record with NUL.
+- If `sort` runs out of memory while comparing long keys, it reports
+  the error and exits with status 2. It used to accept a different order.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

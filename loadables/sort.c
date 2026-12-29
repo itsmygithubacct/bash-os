@@ -79,6 +79,20 @@
 #include "text-collate.h"
 #include "utility-signal.h"
 
+/* Without memory for the copy of a key no order is right, and the comparison
+   cannot say so: it takes a note, and nothing more is written. */
+static void
+bs_no_copy (void)
+{
+    __atomic_store_n (&tc_no_memory, 1, __ATOMIC_RELAXED);
+}
+
+static int
+bs_order_lost (void)
+{
+    return __atomic_load_n (&tc_no_memory, __ATOMIC_RELAXED);
+}
+
 typedef struct {
     int field;            /* 1-based start field; 0 = the whole line */
     int start_char;       /* 1-based; 0 = field start */
@@ -1078,7 +1092,8 @@ bs_cmp_bytes (const char *a, size_t la, const char *b, size_t lb, int icase, int
             return tc_memcoll (a, la, b, lb);
         if ((la > sizeof sa && !(ca = malloc (la))) || (lb > sizeof sb && !(cb = malloc (lb)))) {
             if (ca != sa) free (ca);
-            return tc_memcoll (a, la, b, lb);
+            bs_no_copy ();
+            return 0;
         }
         for (int side = 0; side < 2; side++) {
             const char *src = side ? b : a;
@@ -1418,6 +1433,7 @@ bs_key_cstr (const bs_keyval *k, char *scratch, size_t sz, char **heap)
     if (k->len >= sz) {
         d = malloc (k->len + 1);
         if (!d) {
+            bs_no_copy ();
             scratch[0] = '\0';
             return scratch;
         }
@@ -1453,6 +1469,7 @@ bs_version_text (const bs_keyval *kv, const bs_keydef *k, char *scratch, size_t 
     if (n > sz) {
         d = malloc (n);
         if (!d) {
+            bs_no_copy ();
             *len = 0;
             return scratch;
         }
@@ -2369,6 +2386,10 @@ bs_ext_spill (bs_input *in, const bs_opts *o, unsigned long workers, const bs_ex
     }
     if (in->n > 1)
         bs_sort_elements (elems, in->n, workers);
+    if (bs_order_lost ()) {
+        builtin_error ("memory exhausted");
+        goto out;
+    }
     f = bs_ext_tempfile (x);
     if (!f)
         goto out;
@@ -2412,6 +2433,11 @@ bs_ext_spill (bs_input *in, const bs_opts *o, unsigned long workers, const bs_ex
             fclose (f);
             goto out;
         }
+    }
+    if (bs_order_lost ()) {
+        builtin_error ("memory exhausted");
+        fclose (f);
+        goto out;
     }
     rewind (f);
     r->f[r->n] = f;
@@ -2623,7 +2649,13 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim,
             break;
         }
         bs_line *ln = &cur[best].ln;
-        if (!(o->uflag && have_last && bs_compare_keys (&lastln, ln, o) == 0)) {
+        int again = o->uflag && have_last && bs_compare_keys (&lastln, ln, o) == 0;
+        if (bs_order_lost ()) {
+            builtin_error ("memory exhausted");
+            rc = -1;
+            break;
+        }
+        if (!again) {
             bs_out_write (&ob, ln->buf, ln->len);
             if (o->uflag) {
                 /* Keep a private copy: the cursor's buffer is reused. */
@@ -2734,6 +2766,10 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
             fatal = 1;
         } else if (in.n > 1)
             bs_sort_elements (elems, in.n, workers);
+        if (!fatal && bs_order_lost ()) {
+            builtin_error ("memory exhausted");
+            fatal = 1;
+        }
     } else {
         if (!fatal && in.n > 0 && bs_ext_spill (&in, o, workers, x, &runs) < 0)
             fatal = 1;
@@ -2766,6 +2802,10 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
             bs_out_total = 0;
             bs_emit_lines (&ob, elems, in.n, o);
             bs_out_flush (&ob);
+            if (bs_order_lost ()) {
+                builtin_error ("memory exhausted");
+                rc = BS_TROUBLE;
+            }
         } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim, x->compress) < 0)
             fatal = 1;
         if (fflush (outf) == EOF || ferror (outf)) {
@@ -3150,8 +3190,10 @@ bs_sort (bos_getopt *g, char **names)
     bs_input in = {0};
     bs_run *runs = calloc ((size_t) (n_files > 0 ? n_files : 1), sizeof *runs);
     size_t nruns = 0;
-    if (!runs)
+    if (!runs) {
+        builtin_error ("memory exhausted");
         return BS_TROUBLE;
+    }
     int record_delim = o.zflag ? '\0' : '\n';
 
     clearerr (stdin);
@@ -3225,6 +3267,11 @@ bs_sort (bos_getopt *g, char **names)
                 d = 1;
             else if (d == 0 && !o.sflag)
                 d = bs_last_resort (&lines[i - 1], &lines[i], &o);
+            if (bs_order_lost ()) {
+                builtin_error ("memory exhausted");
+                rc = BS_TROUBLE;
+                goto out;
+            }
             if (d > 0) {
                 if (!o.check_quiet) {
                     const char *fname = "-";
@@ -3248,6 +3295,11 @@ bs_sort (bos_getopt *g, char **names)
 
     if (!o.mergeflag && n > 1)
         bs_sort_elements (elems, n, workers);
+    if (bs_order_lost ()) {
+        builtin_error ("memory exhausted");
+        rc = BS_TROUBLE;
+        goto out;
+    }
 
     FILE *outf = stdout;
     /* What was read may not be all, and the output may be the input. */
@@ -3276,6 +3328,10 @@ bs_sort (bos_getopt *g, char **names)
         else
             bs_emit_lines (&ob, elems, n, &o);
         bs_out_flush (&ob);
+        if (bs_order_lost ()) {
+            builtin_error ("memory exhausted");
+            rc = BS_TROUBLE;
+        }
         if (fflush (outf) == EOF || ferror (outf)) {
             bs_write_error (outf == stdout ? NULL : output_file);
             rc = BS_TROUBLE;
@@ -3397,6 +3453,7 @@ sort_builtin (WORD_LIST *list)
     char *names = NULL;
 
     bos_getopt_init (&g, "sort", "bcCdfghik:mMno:rRsS:t:T:uVy::z", longopts, list);
+    tc_no_memory = 0;
     int rc = bs_sort (&g, &names);
     bs_debug = 0;
     bos_getopt_free (&g);

@@ -16,6 +16,10 @@
 
 static locale_t tc_locale;
 
+/* Set, by any thread, when a comparison had no memory for a copy and compared
+   the bytes: the order of the lines is then not that of the locale. */
+static int tc_no_memory __attribute__ ((unused));
+
 /* The locale name GNU would collate in, or NULL for C and POSIX. */
 static const char *
 tc_name (void)
@@ -64,10 +68,10 @@ tc_memcoll (const char *a, size_t la, const char *b, size_t lb)
 
     if (la == lb && memcmp (a, b, la) == 0)
         return 0;
-    if (la >= sizeof sa && !(ca = malloc (la + 1)))
+    if ((la >= sizeof sa && !(ca = malloc (la + 1))) || (lb >= sizeof sb && !(cb = malloc (lb + 1)))) {
+        __atomic_store_n (&tc_no_memory, 1, __ATOMIC_RELAXED);
         goto bytes;
-    if (lb >= sizeof sb && !(cb = malloc (lb + 1)))
-        goto bytes;
+    }
     memcpy (ca, a, la), ca[la] = 0;
     memcpy (cb, b, lb), cb[lb] = 0;
     {
