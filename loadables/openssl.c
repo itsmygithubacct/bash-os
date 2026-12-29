@@ -35,6 +35,7 @@
 #include "trap.h"
 #include "utility-signal.h"
 #include "child-wait.h"
+#include "command-run.h"
 #include "bos-gnu-help.h"
 #include "_mbedtls_bignum.h"
 #include "openssl-digest.h"
@@ -2386,6 +2387,50 @@ os_run (int argc, char **argv)
     return status;
 }
 
+/* HUP and TERM can be sent to the shell alone. Let the child end its
+   question and restore echo before the shell acts on either signal. Do
+   not reap it here: until the final wait its PID still belongs to it. */
+static void
+os_wait_for_cleanup (pid_t pid, const sigset_t *mask)
+{
+    sigset_t set;
+    sigemptyset (&set);
+    sigaddset (&set, SIGCHLD);
+    const int ends[] = { SIGHUP, SIGTERM };
+    for (int i = 0; i < 2; i++) {
+        struct sigaction old;
+        int sig = ends[i];
+        if (!sigismember (mask, sig) && !sigaction (sig, NULL, &old) && old.sa_handler != SIG_IGN)
+            sigaddset (&set, sig);
+    }
+    int chld = 0;
+    for (;;) {
+        siginfo_t info = {0};
+        if (waitid (P_PID, pid, &info, WEXITED | WNOHANG | WNOWAIT) < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (info.si_pid)
+            break;
+        int sig = sigwaitinfo (&set, NULL);
+        if (sig == SIGCHLD)
+            chld = 1;
+        else if (sig == SIGHUP || sig == SIGTERM) {
+            kill (pid, sig);
+            /* Leave it pending for the shell. A second signal of the
+               same kind must not be mistaken for another request. */
+            sigdelset (&set, sig);
+            raise (sig);
+        } else if (sig < 0 && errno != EINTR)
+            break;
+    }
+    /* A background job may have ended too. The guard keeps SIGCHLD
+       blocked until the shell's handler is back in place. */
+    if (chld)
+        raise (SIGCHLD);
+}
+
 int
 openssl_builtin (WORD_LIST *list)
 {
@@ -2399,8 +2444,22 @@ openssl_builtin (WORD_LIST *list)
         builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
+    /* The child may already be asking a question before fork returns
+       in the parent. Defer these signals until its wait is ready. */
+    sigset_t block, mask;
+    sigemptyset (&block);
+    sigaddset (&block, SIGINT);
+    sigaddset (&block, SIGQUIT);
+    sigaddset (&block, SIGHUP);
+    sigaddset (&block, SIGTERM);
+    if (sigprocmask (SIG_BLOCK, &block, &mask) < 0) {
+        builtin_error ("cannot defer terminal signals: %s", strerror (errno));
+        bos_child_wait_end (&guard);
+        return EXECUTION_FAILURE;
+    }
     pid_t pid = fork ();
     if (pid == 0) {
+        bos_prepare_child ();
         bos_child_wait_child (&guard);
         char **argv = xmalloc ((argc + 1) * sizeof *argv);
         argc = 0;
@@ -2429,9 +2488,13 @@ openssl_builtin (WORD_LIST *list)
     int status = 1 << 8;
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
-    else
-        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR)
-            ;
+    else {
+        os_wait_for_cleanup (pid, &mask);
+        /* Reap the child before a pending HUP or TERM can end us. */
+        sigaddset (&mask, SIGHUP);
+        sigaddset (&mask, SIGTERM);
+        bos_wait_program_masked (pid, &status, &mask);
+    }
     bos_child_wait_end (&guard);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
 }

@@ -178,6 +178,8 @@ All notable changes to bash-os are recorded here. Versions follow
   record when no delimiter is specified.
 - On 32-bit systems, `base32`, `base64` and `basenc` keep the final
   newline for wrap widths from 2³¹ through 2⁶³ − 1.
+- When a signal interrupts an `openssl` password prompt,
+  the shell waits for the command to restore terminal echo.
 - `opt` follows external `getopt` for long-name prefixes, ordering,
   quoting and quiet diagnostics. A prefix shared by two controls is a
   usage error.

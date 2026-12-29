@@ -81,11 +81,26 @@ with tempfile.TemporaryDirectory(prefix='openssl-ask-') as top:
                 os.mkdir(folder)
                 count += 1
                 echo, status, shown = ask(command, answers, end, folder)
-                check(echo and status is not None and not Path(folder, 'made').exists(), name, which, len(answers), echo, status, shown)
+                # Interrupt keys cancel the question. HUP and TERM reach
+                # the shell after the child has restored terminal echo.
+                expected = -end if isinstance(end, signal.Signals) else 1
+                code = os.waitstatus_to_exitcode(status) if status is not None else None
+                check(echo and code == expected and not Path(folder, 'made').exists(),
+                      name, which, len(answers), echo, code, shown)
     folder = f'{top}/trap'
     os.mkdir(folder)
     echo, status, shown = ask("trap 'echo trapped' INT; " + COMMANDS['passwd'] + '; echo "then $?"', [], b'\x03', folder)
     check(echo and b'trapped' in shown and b'then ' in shown, 'a trap', echo, status, shown)
     count += 1
+    # Send the signal to the shell alone. With a trap, the shell stays
+    # alive, so a hangup on shell exit cannot rescue a stranded prompt.
+    for which in ('TERM', 'HUP'):
+        folder = f'{top}/{which}'
+        os.mkdir(folder)
+        command = f"trap 'echo trapped' {which}; {COMMANDS['passwd']}; echo done"
+        echo, status, shown = ask(command, [], ENDS[which], folder)
+        check(echo and status == 0 and shown.count(b'trapped') == 1 and b'done' in shown,
+              'trap', which, echo, status, shown)
+        count += 1
 print(f'openssl-ask: {count - failed} of {count} checks passed')
 sys.exit(failed > 0)

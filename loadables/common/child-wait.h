@@ -51,6 +51,10 @@ BOS_SHARED void bos_note_quit (int signal);
 
 BOS_SHARED pid_t bos_wait_program (pid_t pid, int *status);
 
+/* For callers that block terminal signals across fork. Keep SIGCHLD
+   blocked in MASK until bos_child_wait_end restores the shell's mask. */
+BOS_SHARED pid_t bos_wait_program_masked (pid_t pid, int *status, const sigset_t *mask);
+
 /* The program PID has ended with STATUS: the shell learns of a signal. */
 BOS_SHARED void bos_program_ended (pid_t pid, int status);
 
@@ -153,6 +157,12 @@ bos_program_ended (pid_t pid, int status)
 BOS_SHARED pid_t
 bos_wait_program (pid_t pid, int *status)
 {
+    return bos_wait_program_masked (pid, status, NULL);
+}
+
+BOS_SHARED pid_t
+bos_wait_program_masked (pid_t pid, int *status, const sigset_t *mask)
+{
     extern int signal_is_trapped (int), signal_is_ignored (int);
     extern void trap_handler (int);
     struct sigaction note = { .sa_handler = bos_note_interrupt }, before, quit;
@@ -169,6 +179,8 @@ bos_wait_program (pid_t pid, int *status)
         && (quit.sa_handler != SIG_DFL || (&bashos_util_child && bashos_util_child));
     if (hold)
         signal (SIGQUIT, bos_note_quit);
+    if (mask)
+        sigprocmask (SIG_SETMASK, mask, NULL);
     pid_t got;
     while ((got = bos_waitpid (pid, status, 0)) < 0 && errno == EINTR)
         ;
