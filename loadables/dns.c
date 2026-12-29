@@ -7310,30 +7310,14 @@ sz_load_keys (const char *keydir, const char *apex,
 
 /* ---- signer: run crypto sign verb, capture raw signature -------
  * Mirrors bd_run_hash_bytes: pipe MSG to the child on stdin, read hex
- * signature from stdout. The verb + its args flow as positional params
- * via the `builtin "$@"` trampoline so no caller data is re-parsed as
- * shell. BASHDNS_SIGNER (test/override) swaps the builtin name;
- * BASHDNS_SIGNER_CMD, if set, replaces the entire `builtin "$@"` script
- * body (the verb+args still arrive as "$@") — mirrors the validator's
- * BASHDNS_VERIFIER_CMD hook for hermetic tests with an out-of-binary
- * signer. */
+ * signature from stdout. ARGV holds the private key, so the child runs the
+ * builtin itself. In the arguments of a new program every user could read
+ * the key. BASHDNS_SIGNER (test/override) swaps the builtin name. */
 static int
 sz_run_signer (char *const argv[], const unsigned char *msg, size_t msg_len,
                unsigned char *sig_out, size_t sig_sz, size_t *sig_len)
 {
-  const char *override = bd_env ("BASHDNS_SIGNER_CMD");
-  int argc = 0; while (argv[argc]) argc++;
-  /* assemble: bash -c <body> _ argv... */
-  const char *body = (override && *override) ? override : "builtin \"$@\"";
-  char *cargv[24];
-  int ci = 0;
-  cargv[ci++] = (char *) "bash";
-  cargv[ci++] = (char *) "-c";
-  cargv[ci++] = (char *) body;
-  cargv[ci++] = (char *) "_";
-  for (int i = 0; i < argc && ci < 22; i++) cargv[ci++] = argv[i];
-  cargv[ci] = NULL;
-
+  if (fflush (stdout) == EOF) return -1;
   int p[2], q[2];
   if (pipe (p) < 0) return -1;
   if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
@@ -7353,7 +7337,8 @@ sz_run_signer (char *const argv[], const unsigned char *msg, size_t msg_len,
       close (p[0]); close (q[1]);
       int dn = open ("/dev/null", O_WRONLY);
       if (dn >= 0) { dup2 (dn, 2); close (dn); }
-      execvp ("bash", cargv);
+      bos_prepare_child ();
+      bos_run_builtin (argv[0], (char **) argv, NULL);
       _exit (127);
     }
   close (p[0]); close (q[1]);
@@ -9752,84 +9737,15 @@ bd_tsig_digest_input (const unsigned char *msg, size_t msg_len,
 }
 
 static int
-bd_tsig_secret_hex (const bd_tsig_key_t *key, char *out, size_t out_sz)
-{
-  if (!key || key->secret_len * 2 + 1 > out_sz) return -1;
-  bos_hex_text (key->secret, key->secret_len, out);
-  return 0;
-}
-
-static int
 bd_tsig_hmac (const bd_tsig_key_t *key, const unsigned char *msg, size_t msg_len,
               unsigned char *mac, size_t mac_sz, size_t *mac_len)
 {
   if (!key || mac_sz < BD_TSIG_HMAC_SHA256_LEN) return -1;
-  char keyhex[BD_TSIG_SECRET_MAX * 2 + 1];
-  if (bd_tsig_secret_hex (key, keyhex, sizeof keyhex) < 0) return -1;
-  const char *override = bd_env ("BASHDNS_TSIG_HMAC_CMD");
-  if (!override || !*override)
-    {
-      if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA256), key->secret,
-                           key->secret_len, msg, msg_len, mac) != 0)
-        return -1;
-      *mac_len = BD_TSIG_HMAC_SHA256_LEN;
-      return 0;
-    }
-
-  int p[2], q[2];
-  if (pipe (p) < 0) return -1;
-  if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
-  pid_t pid = fork ();
-  if (pid < 0)
-    {
-      bos_child_wait_end (&guard);
-      close (p[0]); close (p[1]); close (q[0]); close (q[1]);
-      return -1;
-    }
-  if (pid == 0)
-    {
-      bd_child_start (&guard);
-      close (p[1]); close (q[0]);
-      if (dup2 (p[0], 0) < 0) _exit (127);
-      if (dup2 (q[1], 1) < 0) _exit (127);
-      close (p[0]); close (q[1]);
-      int dn = open ("/dev/null", O_WRONLY);
-      if (dn >= 0) { dup2 (dn, 2); close (dn); }
-      if (override && *override)
-        execlp ("bash", "bash", "-c", override, "_", keyhex, (char *) NULL);
-      else
-        execlp ("bash", "bash", "-c",
-                "builtin crypto hmac-sha256-mbedtls -k \"$1\" -x",
-                "_", keyhex, (char *) NULL);
-      _exit (127);
-    }
-  close (p[0]); close (q[1]);
-  if (bd_write_all (p[1], msg, msg_len) < 0)
-    {
-      close (p[1]); close (q[0]);
-      int st;
-      while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
-        ;
-      bos_child_wait_end (&guard);
-      return -1;
-    }
-  close (p[1]);
-
-  char hex[1024]; size_t hexlen = 0; ssize_t n;
-  while ((n = read (q[0], hex + hexlen, sizeof hex - 1 - hexlen)) > 0)
-    { hexlen += (size_t) n; if (hexlen >= sizeof hex - 1) break; }
-  close (q[0]);
-  hex[hexlen] = '\0';
-  int st = 0, wrc;
-  while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR)
-    ;
-  bos_child_wait_end (&guard);
-  if (wrc < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
-  if (bd_unhex (hex, mac, mac_sz, mac_len) < 0) return -1;
-  return (*mac_len == BD_TSIG_HMAC_SHA256_LEN) ? 0 : -1;
+  if (mbedtls_md_hmac (mbedtls_md_info_from_type (MBEDTLS_MD_SHA256), key->secret,
+                       key->secret_len, msg, msg_len, mac) != 0)
+    return -1;
+  *mac_len = BD_TSIG_HMAC_SHA256_LEN;
+  return 0;
 }
 
 static int

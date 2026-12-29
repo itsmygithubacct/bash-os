@@ -6,6 +6,15 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ## 0.1.13 — unreleased
 
+### Security
+
+- `totp generate`, `totp verify` and `dns signzone` handed the secret key to a
+  second process as an argument, where every user of the machine could read it
+  in the list of processes while that process ran. They now compute in a process
+  of their own and pass the key to no other program. All releases from 0.1.0 to
+  0.1.12.1 are affected. If you used them on a machine with other users, replace
+  those TOTP secrets and zone keys.
+
 ### New
 
 - Builds include the source notices in the executable and in
