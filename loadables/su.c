@@ -13,7 +13,6 @@
 #endif
 
 #include <errno.h>
-#include <dirent.h>
 #include <syslog.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -36,6 +35,7 @@
 #include "bashcred_privdrop.h"
 #include "account-service.h"
 #include "child-wait.h"
+#include "close-from.h"
 #include "loadables.h"
 #include "env.h"
 #include "command-run.h"
@@ -148,35 +148,6 @@ static const char *
 bsu_lock_dir (void)
 {
   return bos_env ("BPW_LOCK_DIR", "/run/login");
-}
-
-static int
-bsu_close_fds (void)
-{
-#ifdef SYS_close_range
-  if (syscall (SYS_close_range, 3U, ~0U, 0U) == 0) return 0;
-#endif
-  /* Enumerate actual descriptors, including ones above a lowered rlimit. */
-  DIR *d = opendir ("/proc/self/fd");
-  if (!d) return -1;
-  for (;;)
-    {
-      /* A read error is not end-of-directory: executing now could leak any
-         descriptors not yet visited. Ignore errno left by an earlier close. */
-      errno = 0;
-      struct dirent *ent = readdir (d);
-      if (!ent)
-        {
-          int saved = errno;
-          closedir (d);
-          if (saved) { errno = saved; return -1; }
-          return 0;
-        }
-      char *end;
-      long fd = strtol (ent->d_name, &end, 10);
-      if (*ent->d_name && !*end && fd >= 3 && fd != dirfd (d))
-        close ((int) fd);
-    }
 }
 
 /* Session options from the command line. Everything here is applied only

@@ -55,6 +55,9 @@
  * Copyright (c) 2026 bash_linux contributors
  * MIT License — full text in the repository's LICENSE file.
  */
+#ifndef _POSIX_C_SOURCE
+# define _POSIX_C_SOURCE 200809L
+#endif
 #include <config.h>
 #include <stdio.h>
 #include <stdlib.h>

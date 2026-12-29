@@ -114,6 +114,15 @@ class CronTests(unittest.TestCase):
             (self.etc / "cron.d" / name).chmod(0o644)
         self.assertEqual(self.step(now - 60, now), ["good"])
 
+    def test_job_closes_inherited_files(self):
+        self.table("* * * * * if test -e /proc/self/fd/9; then echo open; else echo closed; fi >>LOG\n")
+        parent = self.root / "parent"
+        result = self.shell('exec 9>"$1" || exit 1; cron run --once && echo parent >&9', parent,
+                            env={"BASHCRON_NOW_EPOCH": str(at("2027-06-01T05:00"))})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text(), "closed\n")
+        self.assertEqual(parent.read_text(), "parent\n")
+
     def test_environment_and_input(self):
         out = self.root / "out"
         out.mkdir()

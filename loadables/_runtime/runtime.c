@@ -19,6 +19,7 @@
 #include "dhcp.h"
 #include "file-mode-string.h"
 #include "child-wait.h"
+#include "close-from.h"
 #include "finish-output.h"
 #include "own-stdin.h"
 #include "run-apart.h"

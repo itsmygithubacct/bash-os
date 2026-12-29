@@ -39,6 +39,8 @@ run_group arrays-and-time "$d/bash-os" -e -c '
 run_group compression-nested "$d/bash-os" -e -o pipefail -c '
   PATH=
   [[ $(printf "compression fixture" | zstd -c - | zstd -dc -) == "compression fixture" ]]
+  version=$(zstd -vvV)
+  [[ $version == *"_POSIX_C_SOURCE defined: "*L* && $version == *"PLATFORM_POSIX_VERSION defined: "*L ]]
   "$BASH" -c "[[ 2+3 -eq 5 ]]"
 '
 run_group tac-parity python3 tests/tac-parity.py "$d/bash-os"

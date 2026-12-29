@@ -50,7 +50,6 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <syslog.h>
 #include <time.h>
@@ -60,6 +59,7 @@
 #include "make-dirs.h"
 #include "write-all.h"
 #include "child-wait.h"
+#include "close-from.h"
 #include "cron-table.h"
 
 static int bc_log_level = 1;
@@ -907,7 +907,7 @@ bc_exec_command (const char *user, const char *own, const char *input, char **en
         _exit (127);
     bc_job_input (input);
     signal (SIGPIPE, SIG_DFL);
-    close_range (3, ~0u, 0);
+    if (bos_close_from (3) < 0) _exit (127);
     openlog ("CRON", LOG_PID, LOG_CRON);
     if (bc_log_level & 1) {
         if (bc_log_level & 8) syslog (LOG_INFO, "(%s) CMD ([%ld] %s)", user, (long) getpid (), own);
@@ -1821,10 +1821,7 @@ cron_builtin (WORD_LIST *list)
         if (spool_fd != 3 && dup2 (spool_fd, 3) < 0) _exit (1);
         spool_fd = 3;
         fcntl (spool_fd, F_SETFD, FD_CLOEXEC);
-#ifdef SYS_close_range
-        if (syscall (SYS_close_range, 4u, ~0u, 0u) < 0)
-#endif
-            for (long fd = sysconf (_SC_OPEN_MAX) - 1; fd >= 4; fd--) close ((int) fd);
+        if (bos_close_from (4) < 0) _exit (1);
         signal (SIGCHLD, SIG_DFL);
     }
     bc_test = debug & (1 << 6);

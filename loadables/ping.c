@@ -84,6 +84,13 @@
 #include <sys/time.h>
 #include <linux/errqueue.h>
 #include <linux/in6.h>
+/* Linux socket options omitted by some pairs of libc and kernel headers. */
+#ifndef IPV6_FLOWLABEL_MGR
+# define IPV6_FLOWLABEL_MGR 32
+#endif
+#ifndef IPV6_FLOWINFO_SEND
+# define IPV6_FLOWINFO_SEND 33
+#endif
 #include "gai-text.h"
 
 #include "loadables.h"

@@ -84,6 +84,19 @@
 #include <sys/resource.h>
 #include <sys/utsname.h>
 #include <sys/ioctl.h>
+/* musl supplies the request constructors but not the field extractors.
+   Use the target kernel's layout for both when decoding a request. */
+#ifndef _IOC_DIR
+# undef _IOC
+# undef _IOC_NONE
+# undef _IOC_READ
+# undef _IOC_WRITE
+# undef _IO
+# undef _IOR
+# undef _IOW
+# undef _IOWR
+# include <linux/ioctl.h>
+#endif
 #include <sys/un.h>
 #include <arpa/inet.h>
 #include "loadables.h"

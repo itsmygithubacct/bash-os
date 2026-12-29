@@ -302,7 +302,7 @@ ses_exec (const ses_plan *p, const ses_start *s, char *strings, int cwd)
   char *zero;
   if (p->kind == SES_NEWGRP) zero = strdup (shell);
   else if (asprintf (&zero, "%s%s", login ? "-" : "", base ? base + 1 : shell) < 0) zero = NULL;
-  if (!zero || bsu_close_fds () < 0) _exit (1);
+  if (!zero || bos_close_from (3) < 0) _exit (1);
   char **arg = args;
   if (command) { *--arg = command; *--arg = (char *) "-c"; }
   if (s->flags & SES_FAST) *--arg = (char *) "-f";
