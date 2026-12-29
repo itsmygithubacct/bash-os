@@ -209,6 +209,12 @@
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/file.c",
       "source": "file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/curl.c",
+      "licence": "MIT AND curl",
+      "notice": "loadables/curl.c",
+      "source": "curl 8.14.1 (lib/urlapi.c, curl_range.c, http.c, parsedate.c, file.c, transfer.c, hostip.c, url.c and src/tool_urlglob.c, tool_getparam.c, tool_parsecfg.c, tool_writeout.c, tool_operate.c, tool_paramhlp.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

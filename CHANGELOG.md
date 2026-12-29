@@ -522,6 +522,14 @@ All notable changes to bash-os are recorded here. Versions follow
   WebAssembly, LUKS, RTF, MP4 and WebP. `-c`, `-C`, `-l`, `-d`, `-P` and every test
   of `-e` work, `-n -f` prints each name as it is read, and `-z` looks into the
   first member of a zip file. Parts are adapted from the source of file 5.46.
+- `curl` tells dots that are path segments from dots in a name, keeps the query and
+  the fragment apart from the path, and sends other than ASCII bytes escaped. URL
+  globs take every range and step of curl's, `#1` in an output name keeps long
+  matches, and errors have curl's column. Config files can include others and name
+  the line that is wrong. More dates, byte ranges, `--resolve` and `--connect-to`
+  entries and `-w` formats are understood, a redirect that turns POST into GET drops
+  the body also with `-X`, and `Retry-After` can be a date. Parts are adapted from
+  the source of curl 8.14.1.
 
 ### Changed
 

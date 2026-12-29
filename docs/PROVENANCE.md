@@ -133,6 +133,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/mesg.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD mesg.c 1.18; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/whereis.c` | MIT, project code with BSD-2-Clause parts adapted from FreeBSD whereis.c; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/file.c` | MIT, project code with BSD-2-Clause parts adapted from file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/curl.c` | MIT, project code with curl parts adapted from curl 8.14.1 (lib/urlapi.c, curl_range.c, http.c, parsedate.c, file.c, transfer.c, hostip.c, url.c and src/tool_urlglob.c, tool_getparam.c, tool_parsecfg.c, tool_writeout.c, tool_operate.c, tool_paramhlp.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

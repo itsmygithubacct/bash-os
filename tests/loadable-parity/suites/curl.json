@@ -41,7 +41,7 @@
       "purpose": "Bash short help publishes the documented synopsis registered by the curl loadable.",
       "script": "help -s curl",
       "expected_status": 0,
-      "stdout": "curl: curl\n",
+      "stdout": "curl: curl [opts] URL\n",
       "stderr": "empty"
     },
     {

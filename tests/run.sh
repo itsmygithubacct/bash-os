@@ -466,6 +466,7 @@ check 'expr end-list realloc' python3 tests/grok-expr-ends.py out/bash
 check network-smoke python3 tests/network-smoke.py out/bash
 check 'curl HTTPS and redirects' python3 tests/curl-https.py out/bash
 check 'curl request options against curl' python3 tests/curl-options.py out/bash
+check 'curl request paths, redirect bodies and retry limits' python3 tests/curl-transfer.py out/bash
 check 'curl --interface keeps to the interface' python3 tests/curl-interface.py out/bash
 check 'wget keeps what came before a connection broke' python3 tests/wget-retry.py out/bash
 check 'httpd refuses header names that are none' python3 tests/httpd-headers.py out/bash
