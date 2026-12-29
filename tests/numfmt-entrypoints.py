@@ -30,6 +30,22 @@ for first, second in (commands, commands[::-1]):
     check(f"{first} --round=nearest --format='%.1f' -- -1.25 1.25; "
           f"{second} --to-unit=8 --format='%.3f' 3",
           b"-1.3\n1.3\n0.375\n")
+    # A newline inside an operand separates fields within the same record.
+    check(f"{first} 'a\nb'", b"", b"numfmt: invalid number: 'a'\n", 2)
+    check(f"{first} '1\n2' '3\n' '4\n5\n6'", b"1 2\n3 \n4 5 6\n")
+    check(f"{first} --field=2 'a\n\t002\nb'", b"a    2 b\n")
+    check(f"{first} --field=2 '1\n'", b"1 ", b"numfmt: invalid number: ''\n", 2)
+    # Extra separators belong to the following field. Only spaces and tabs
+    # are removed from the value before conversion.
+    check(f"{first} '\n 1'", b"", b"numfmt: invalid number: '\\n 1'\n", 2)
+    check(f"{first} --field=2 '1\n\n2'", b"1 ", b"numfmt: invalid number: '\\n2'\n", 2)
+    check(f"{first} ' \t1\n\t2' '1 \n2'", b"  1 \t2\n1 \n2\n")
+    check(f"{first} '1\r\v\f2'", b"", b"numfmt: invalid suffix in input: '1\\r\\v\\f2'\n", 2)
+    check(f"{first} --delimiter=: '1\n2'", b"", b"numfmt: invalid suffix in input: '1\\n2'\n", 2)
+    check(f"{first} -z -d '\n' --field=2 --from=auto 'id\n2Ki'", b"id\n2048\x00")
+    check(f"{first} --field=2 --from=auto", b"id\n2Ki\nx 3000", data=b"id\n2Ki\nx 3K")
+    check(f"{first} -z --field=2 --from=auto", b"id 2048\x00x 3000", data=b"id\n2Ki\x00x\n3K")
+
     check(f"{first} -d: --from=auto --field=4,2-3,2 --invalid=fail",
           b"id:2048:bad:3000\nok:5:6:7",
           b"numfmt: invalid number: 'bad'\n", 2,

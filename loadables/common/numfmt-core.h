@@ -833,6 +833,14 @@ nf_blank (char c)
     return c == ' ' || c == '\t';
 }
 
+/* Default field separators also include a newline inside an operand or
+   a NUL-terminated record. Only spaces and tabs trim a selected value. */
+static int
+nf_separator (char c)
+{
+    return nf_blank (c) || c == '\n';
+}
+
 /* A single separator belongs to the record. Further blanks belong to the
    next field and count towards its automatic alignment. */
 static int
@@ -850,9 +858,9 @@ nf_record (const struct nf_options *opt, char *line, size_t length)
         }
         char *end = p;
         if (opt->delimiter < 0) {
-            while (end < limit && nf_blank (*end))
+            while (end < limit && nf_separator (*end))
                 ++end;
-            while (end < limit && !nf_blank (*end))
+            while (end < limit && !nf_separator (*end))
                 ++end;
         } else {
             end = memchr (p, opt->delimiter, limit - p);

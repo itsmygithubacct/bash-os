@@ -172,6 +172,8 @@ All notable changes to bash-os are recorded here. Versions follow
 - `numfmt` rounds unit conversions on either side of zero, including a
   prefix change and a quotient with a remainder. Overlapping field
   ranges are converted once.
+  Newlines separate fields within an argument or a NUL-terminated
+  record when no delimiter is specified.
 - `opt` follows external `getopt` for long-name prefixes, ordering,
   quoting and quiet diagnostics. A prefix shared by two controls is a
   usage error.

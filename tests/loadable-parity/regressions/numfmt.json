@@ -28,6 +28,15 @@
       "stderr": "empty"
     },
     {
+      "id": "numfmt-embedded-newlines",
+      "kind": "parity",
+      "purpose": "Check default field boundaries and alignment inside operands and NUL-terminated records.",
+      "script": "numfmt $'1\\n2' $'3\\n' $'4\\n\\n5' && numfmt --field=2 --from=auto $'id\\n\\t2Ki\\nend' && printf 'a\\n2Ki\\0b\\n3K' | numfmt -z --field=2 --from=auto",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "numfmt-overlapping-fields",
       "kind": "parity",
       "purpose": "Convert each selected field once, preserving the header, empty unselected fields and an unterminated last record.",
