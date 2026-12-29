@@ -491,6 +491,16 @@ All notable changes to bash-os are recorded here. Versions follow
   and refuses wrong TTL and type-of-service values in Debian's words.
   Parts of `ping` and `nc` are adapted from the BSD sources of iputils and
   OpenBSD netcat.
+- Added `xzdec`, which decompresses `.xz` files to standard output.
+- `xz` takes numbered filter chains and `--block-list`, `--flush-timeout`, writes
+  holes for zeros unless `--no-sparse` is given, and reports its progress with `-v`
+  or on SIGUSR1. `-l` reads what it needs of a file instead of mapping it, so that a
+  file that shrinks cannot end the shell, and keeps to the memory limit. The input is
+  removed only when it is still the same file and the output is on the disk.
+  Decompressing is about three times as fast.
+- `bzip2` orders its options, reports trailing garbage and sets modes and times as
+  Debian's does, and never writes over a file that appears while it works. Parts of
+  `xz` and `xzdec` are adapted from XZ Utils 5.8.1 (0BSD).
 
 ### Changed
 

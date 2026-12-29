@@ -155,6 +155,18 @@
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/nc-debian.h",
       "source": "OpenBSD netcat 1.229 (netcat.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/xz.c",
+      "licence": "MIT AND 0BSD",
+      "notice": "loadables/xz.c",
+      "source": "XZ Utils 5.8.1 (src/xz) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/xzdec.c",
+      "licence": "MIT AND 0BSD",
+      "notice": "loadables/xzdec.c",
+      "source": "XZ Utils 5.8.1 (src/xzdec/xzdec.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

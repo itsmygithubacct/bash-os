@@ -8,12 +8,14 @@
     "-f replaces an existing output.",
     "A missing file, an unknown option, a plain file passed to -d, a bad or truncated or corrupt .xz file, an existing output, a directory, a hard link, a symbolic link, a name that already ends in .xz, and an unknown suffix use Debian's messages and statuses.",
     "-l with -v, -vv and --robot, -t and -v reports, checks, .lzma and raw streams, block sizes, filter chains, --suffix, --files, --single-stream, XZ_OPT, links, and the time and mode of the result.",
-    "Messages and statuses for bad values of the options, a memory limit, and damaged input."
+    "Messages and statuses for bad values of the options, a memory limit, and damaged input.",
+    "Block boundaries, repeated lengths, resets, and filter changes in both encoders.",
+    "Name delimiters, a literal dash in a list, missing chain, and raw decoder limit.",
+    "Padded and mixed checks, empty streams and minimum decoder versions."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os.",
-    "Compressed bytes and progress on a terminal are not compared.",
-    "--block-list is refused."
+    "Compressed bytes and progress on a terminal are not compared."
   ],
   "cases": [
     {
@@ -110,6 +112,44 @@
       "timeout": 15,
       "script": "set +e; exec 2>&1; echo a > f; for o in \"-M 1 -9 -T2\" \"-M 1 --lzma2=dict=2MiB\" \"-M 20MiB --lzma2=dict=2MiB -T1\" \"-M 40MiB -vv -T4 --lzma2=dict=1MiB\" \"-M 40MiB -T4 --no-adjust --lzma2=dict=1MiB\" \"-M 100MiB -T1 -9 --no-adjust\"; do echo \"# $o\"; xz $o -kc f 2>&1 >/dev/null; done\n",
       "stdout": "# -M 1 -9 -T2\nxz: Switching to single-threaded mode to not exceed the memory usage limit of 1 MiB\nxz: Memory usage limit is too low for the given filter setup.\nxz: 13 MiB of memory is required. The limit is 1 B.\n# -M 1 --lzma2=dict=2MiB\nxz: Switching to single-threaded mode to not exceed the memory usage limit of 1 MiB\nxz: Memory usage limit is too low for the given filter setup.\nxz: 13 MiB of memory is required. The limit is 1 B.\n# -M 20MiB --lzma2=dict=2MiB -T1\nxz: Adjusted LZMA2 dictionary size from 2 MiB to 1 MiB to not exceed the memory usage limit of 20 MiB\n# -M 40MiB -vv -T4 --lzma2=dict=1MiB\nxz: Filter chain: --lzma2=dict=1MiB,lc=3,lp=0,pb=2,mode=normal,nice=64,mf=bt4,depth=0\nxz: Using up to 4 threads.\nxz: 87 MiB of memory is required. The limit is 40 MiB.\nxz: Decompression will need 2 MiB of memory.\nxz: Reduced the number of threads from 4 to 1 to not exceed the memory usage limit of 40 MiB\nf: 68 B / 2 B > 9.999\n# -M 40MiB -T4 --no-adjust --lzma2=dict=1MiB\n# -M 100MiB -T1 -9 --no-adjust\nxz: Memory usage limit is too low for the given filter setup.\nxz: 674 MiB of memory is required. The limit is 100 MiB.\n"
+    },
+    {
+      "id": "numbered-chains",
+      "kind": "parity",
+      "purpose": "Block boundaries, repeated lengths, resets, and filter changes in both encoders.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "xz",
+        "rm"
+      ],
+      "script": "export LC_ALL=C\nprintf '1234567890abcdefghijklmnopqrstuv' > data\nfor t in 1 2; do\n    xz -T$t -0 --block-size=7 --block-list=3,,1:9,2:0 --filters1=1 --filters2=delta--lzma2:preset=0 -c data > stream\n    xz --robot -lvv stream\n    xz -t stream\n    xz -dc stream\n    echo\ndone\nxz -T1 --filters=1 --lzma2=preset=0 -c data | xz -dc\necho\nrm stream\n"
+    },
+    {
+      "id": "names-and-errors",
+      "kind": "parity",
+      "purpose": "Name delimiters, a literal dash in a list, missing chain, and raw decoder limit.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "xz"
+      ],
+      "script": "export LC_ALL=C\nprintf 'ab' > a\nprintf 'cd' > ./-\nprintf 'a\\n-\\n' > list\nexport XZ_DEFAULTS='-T1 -0'\nXZ_OPT=--files=list xz -c | xz -dc\necho\nprintf 'a\\0-\\0' > list\nxz -c --files0=list | xz -dc\necho\nreport() { s=0; \"$@\" 2>&1 || s=$?; echo \"status $s\"; }\nprintf 'a\\0' | report xz --files -t\nprintf 'a' | report xz --files0 -t\nreport xz --block-list=4:9\nreport xz --block-list=0,2\nreport xz --robot -t\nreport xz -M1 -Fraw --lzma2=preset=0 -t\nreport xz -qq -Fbad\n"
+    },
+    {
+      "id": "list-details",
+      "kind": "parity",
+      "purpose": "Padded and mixed checks, empty streams and minimum decoder versions.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "xz",
+        "rm"
+      ],
+      "script": "export LC_ALL=C\nprintf '123456789' > d\nxz -T1 -0 -Cnone -c d > one\nprintf '\\0\\0\\0\\0' >>one\nxz -T1 --arm64 --lzma2=preset=0 -Ccrc32 -c d >>one\nxz -T1 --riscv --lzma2=preset=0 -Csha256 -c d > two\n: | xz -T1 -0 > empty\nfor o in -l -lv -lvv; do\n    xz \"$o\" one two empty\n    xz --robot \"$o\" one two empty\ndone\nrm one two empty\n"
     }
   ]
 }

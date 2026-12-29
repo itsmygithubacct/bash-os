@@ -20,5 +20,5 @@ char *unxz_doc[] = {
 
 struct builtin unxz_struct = {
     "unxz", unxz_builtin, BUILTIN_ENABLED, unxz_doc,
-    "unxz [-cfkqt0123456789] [FILE...]", 0
+    "unxz [OPTION]... [FILE]...", 0
 };

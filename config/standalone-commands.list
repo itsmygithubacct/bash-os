@@ -680,6 +680,7 @@ lzless
 lesspipe
 lessfile
 lzmainfo
+xzdec
 lzdiff
 lzcmp
 zcat

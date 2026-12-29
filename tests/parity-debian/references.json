@@ -2836,7 +2836,8 @@
         "lzmore",
         "xzless",
         "lzless",
-        "lzmainfo"
+        "lzmainfo",
+        "xzdec"
       ],
       "kind": "cli",
       "packages": [

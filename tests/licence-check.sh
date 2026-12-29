@@ -10,7 +10,7 @@ manifest=json.loads(Path('config/helpers.json').read_text())['helpers']
 vendored_doc=json.loads(Path('config/vendored-files.json').read_text())
 problems=[]
 allowed={'MIT','ISC','Public domain','Apache-2.0','LGPL-2.1','LGPL-2.1-or-later',
-         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','Zlib','MIT AND Unicode-DFS-2016'}
+         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','0BSD','Zlib','MIT AND Unicode-DFS-2016'}
 # A file may combine parts under several of these licences.
 def known(licence): return licence in allowed or set((licence or '').split(' AND ')) <= allowed
 for directory in Path('loadables').glob('_*'):
@@ -42,7 +42,9 @@ for entry in entries:
     if not known(entry.get('licence')): problems.append(f'unknown licence for {key}')
     if not notice.is_file() or not notice.read_text().strip():
         problems.append(f'missing licence notice: {notice}')
-    if not path.is_file() or 'Copyright' not in path.read_text(errors='replace'):
+    # Files under 0BSD name their authors and the licence, without a copyright line.
+    mark='(0BSD)' if '0BSD' in (entry.get('licence') or '') else 'Copyright'
+    if not path.is_file() or mark not in path.read_text(errors='replace'):
         problems.append(f'missing upstream copyright: {path}')
     vendored.add(key)
 count=0

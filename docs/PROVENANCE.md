@@ -124,6 +124,8 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/lessecho.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lessecho.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/ping.c` | MIT, project code with BSD-3-Clause parts adapted from ping of iputils 20240905 (ping.c, ping_common.c, ping6_common.c, node_info.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/nc-debian.h` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD netcat 1.229 (netcat.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/xz.c` | MIT, project code with 0BSD parts adapted from XZ Utils 5.8.1 (src/xz); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/xzdec.c` | MIT, project code with 0BSD parts adapted from XZ Utils 5.8.1 (src/xzdec/xzdec.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

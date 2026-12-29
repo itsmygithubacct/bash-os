@@ -7,7 +7,8 @@
     "A kept file decompresses with -dc, and a replaced file comes back with its mode.",
     "A missing file, a plain file passed to -d, an existing output, and a directory use Debian's messages and statuses.",
     "A file that holds several bzip2 streams is decompressed to its end.",
-    "Reports of -v and -vv, trailing garbage, a file that is cut short, -f on a plain file, -s, links, the BZIP2 variable, and the time and mode of the result."
+    "Reports of -v and -vv, trailing garbage, a file that is cut short, -f on a plain file, -s, links, the BZIP2 variable, and the time and mode of the result.",
+    "Long flags override short flags, a dash among files is ignored, and trailing garbage has its own verbose ending."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os.",
@@ -86,6 +87,20 @@
       "expected_status": 0,
       "stdout": "\nbzip2: I/O or other error, bailing out.  Possible reason follows.\nbzip2: File too large\n\tInput file = a, output file = a.bz2\nbzip2: Deleting output file a.bz2, if it exists.\nrc=1\n\nbunzip2: I/O or other error, bailing out.  Possible reason follows.\nbunzip2: File too large\n\tInput file = b.bz2, output file = b\nbunzip2: Deleting output file b, if it exists.\nrc=1\n\nbzip2: I/O or other error, bailing out.  Possible reason follows.\nbzip2: No space left on device\n\tInput file = a, output file = (stdout)\nrc=1\na\nb.bz2\nc.bz2\ninputs whole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "flag-order",
+      "kind": "parity",
+      "purpose": "Long flags override short flags, a dash among files is ignored, and trailing garbage has its own verbose ending.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "bzip2",
+        "head",
+        "rm"
+      ],
+      "script": "export LC_ALL=C\nprintf sample > a\nbzip2 --fast -9 -c a - > stream\nhead -c 4 stream\necho\nbzip2 --decompress -zc stream\necho\nprintf junk >> stream\nbzip2 -tvv stream 2>&1\nbzip2 -tq stream 2>&1\necho \"status $?\"\nrm stream\n"
     }
   ]
 }

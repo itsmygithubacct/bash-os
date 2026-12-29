@@ -5,7 +5,8 @@
   "coverage": [
     "unxz -c writes the original bytes of an xz stream to standard output.",
     "unxz FILE.xz replaces the compressed file with the original and removes FILE.xz.",
-    "unxz FILE.txz writes FILE.tar and removes FILE.txz."
+    "unxz FILE.txz writes FILE.tar and removes FILE.txz.",
+    "First stream only and forced copy of an unrecognized input."
   ],
   "exclusions": [
     "xzcat is not part of this case.",
@@ -24,6 +25,20 @@
         "xz",
         "rm"
       ]
+    },
+    {
+      "id": "single-stream",
+      "kind": "parity",
+      "purpose": "First stream only and forced copy of an unrecognized input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "unxz",
+        "xz",
+        "rm"
+      ],
+      "script": "export LC_ALL=C\nprintf first | xz -Fxz -0 -T1 > a\nprintf second | xz -Fxz -0 -T1 >> a\nunxz  -c --single-stream a\necho\nprintf plain | unxz  -cf\necho\nrm a\n"
     }
   ]
 }

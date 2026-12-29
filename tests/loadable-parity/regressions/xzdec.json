@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "loadable": "xzdec",
+  "reference": "Valid streams use Debian xz -dc as the byte oracle. Error handling follows XZ Utils 5.8.1 src/xzdec/xzdec.c.",
+  "coverage": [
+    "Decode concatenated streams and multiple files without removing inputs.",
+    "The decoder stops at the first error and two quiet flags silence it."
+  ],
+  "exclusions": [
+    "Help and version identify the builtin."
+  ],
+  "cases": [
+    {
+      "id": "concatenation",
+      "kind": "contract",
+      "purpose": "Decode concatenated streams and multiple files without removing inputs.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [],
+      "script": "export LC_ALL=C\nprintf first | xz -T1 -0 > a\nprintf second | xz -T1 -0 >> a\nxzdec -dcQk a a\necho\ntest -s a\nrm a\n",
+      "stdout": "firstsecondfirstsecond\n"
+    },
+    {
+      "id": "first-error",
+      "kind": "contract",
+      "purpose": "The decoder stops at the first error and two quiet flags silence it.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [],
+      "script": "export LC_ALL=C\ns=0\nxzdec missing other 2>&1 || s=$?\necho \"$s\"\ns=0\nprintf bad | xzdec -qq || s=$?\necho \"$s\"\n",
+      "stdout": "xzdec: missing: No such file or directory\n1\n1\n"
+    }
+  ]
+}

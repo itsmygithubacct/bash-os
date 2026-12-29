@@ -4,7 +4,8 @@
   "reference": "Parity cases run the same script under system Bash and Debian xz. xzcat writes the original bytes and leaves the compressed file in place.",
   "coverage": [
     "xzcat writes the original bytes of an xz file to standard output.",
-    "The compressed file is still there after xzcat."
+    "The compressed file is still there after xzcat.",
+    "First stream only and forced copy of an unrecognized input."
   ],
   "exclusions": [
     "Help text is not compared."
@@ -22,6 +23,20 @@
         "xz",
         "rm"
       ]
+    },
+    {
+      "id": "single-stream",
+      "kind": "parity",
+      "purpose": "First stream only and forced copy of an unrecognized input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "xzcat",
+        "xz",
+        "rm"
+      ],
+      "script": "export LC_ALL=C\nprintf first | xz -Fxz -0 -T1 > a\nprintf second | xz -Fxz -0 -T1 >> a\nxzcat  -c --single-stream a\necho\nprintf plain | xzcat  -cf\necho\nrm a\n"
     }
   ]
 }
