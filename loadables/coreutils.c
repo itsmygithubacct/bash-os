@@ -97,9 +97,6 @@ static char *bcu_strdup (const char *s)
   memcpy (p, s, n);
   return p;
 }
-#ifndef BUFSZ
-#  define BUFSZ 8192
-#endif
 
 /* ===================================================================
  * Shared helpers — file I/O, parsing.
@@ -4207,6 +4204,10 @@ bcu_nproc_cmd (WORD_LIST *list)
 
 enum { BCU_RM_NONE, BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
 
+/* What one write takes. A --random-source that ends too soon has filled whole
+   blocks of this size, as with Debian's shred. */
+#define BCU_SHRED_BLOCK 65536
+
 /* GNU wipename: rename PATH through ever shorter names made of '0' (the
    first free name of each length), then unlink it. */
 static int
@@ -4341,7 +4342,7 @@ bcu_shred_one (const char *path, long long passes, int zero_pass, int remove_how
             sz += add;
         }
     }
-  unsigned char *buf = xmalloc (BUFSZ);
+  unsigned char *buf = xmalloc (BCU_SHRED_BLOCK);
   if (!buf) { close (fd); return EXECUTION_FAILURE; }
 
   int error = 0;
@@ -4362,11 +4363,12 @@ bcu_shred_one (const char *path, long long passes, int zero_pass, int remove_how
         fprintf (stderr, "shred: %s: pass %lld/%lld (%s)...\n", bos_qf (path), pass + 1, total,
                  is_zero_pass ? "000000" : "random");
       off_t remaining = sz;
+      if (is_zero_pass)
+        memset (buf, 0, sz < BCU_SHRED_BLOCK ? (size_t) sz : BCU_SHRED_BLOCK);
       while (remaining > 0 && !error)
         {
-          size_t chunk = remaining < BUFSZ ? (size_t) remaining : (size_t) BUFSZ;
-          if (is_zero_pass) memset (buf, 0, chunk);
-          else if (errno = 0, fread (buf, 1, chunk, rnd) != chunk)
+          size_t chunk = remaining < BCU_SHRED_BLOCK ? (size_t) remaining : BCU_SHRED_BLOCK;
+          if (!is_zero_pass && (errno = 0, fread (buf, 1, chunk, rnd) != chunk))
             {
               if (source)
                 {
