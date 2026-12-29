@@ -172,6 +172,12 @@ describes the binary and text copies.
 | `loadables/host.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/host.c, usage lines); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/nslookup.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/nslookup.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/dns-lookup.h` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/zip.c` | MIT, project code with Info-ZIP parts adapted from Zip 3.0 (zip.c and fileio.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/zipsplit.c` | MIT, project code with Info-ZIP parts adapted from Zip 3.0 (zipsplit.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/unzip.c` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (unzip.c, zipinfo.c and process.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/zip-tool.h` | MIT, project code with Info-ZIP parts adapted from Zip 3.0 (zipcloak.c, zipnote.c, zipsplit.c and fileio.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/zip-show.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (zipinfo.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/zip-extract.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (extract.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

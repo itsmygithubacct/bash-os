@@ -1,9 +1,70 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND Info-ZIP */
+/* Option descriptions, debug messages and negation diagnostics adapted from Zip 3.0 (zip.c and fileio.c).
+   Changed for Bash OS. This is not an Info-ZIP release.
+
+   Copyright (c) 1990-2008 Info-ZIP.  All rights reserved.
+
+Copyright (c) 1990-2007 Info-ZIP.  All rights reserved.
+
+For the purposes of this copyright and license, "Info-ZIP" is defined as
+the following set of individuals:
+
+   Mark Adler, John Bush, Karl Davis, Harald Denker, Jean-Michel Dubois,
+   Jean-loup Gailly, Hunter Goatley, Ed Gordon, Ian Gorman, Chris Herborth,
+   Dirk Haase, Greg Hartwig, Robert Heath, Jonathan Hudson, Paul Kienitz,
+   David Kirschbaum, Johnny Lee, Onno van der Linden, Igor Mandrichenko,
+   Steve P. Miller, Sergio Monesi, Keith Owens, George Petrov, Greg Roelofs,
+   Kai Uwe Rommel, Steve Salisbury, Dave Smith, Steven M. Schweda,
+   Christian Spieler, Cosmin Truta, Antoine Verheijen, Paul von Behren,
+   Rich Wales, Mike White.
+
+This software is provided "as is," without warranty of any kind, express
+or implied.  In no event shall Info-ZIP or its contributors be held liable
+for any direct, indirect, incidental, special or consequential damages
+arising out of the use of or inability to use this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the above disclaimer and the following restrictions:
+
+    1. Redistributions of source code (in whole or in part) must retain
+       the above copyright notice, definition, disclaimer, and this list
+       of conditions.
+
+    2. Redistributions in binary form (compiled executables and libraries)
+       must reproduce the above copyright notice, definition, disclaimer,
+       and this list of conditions in documentation and/or other materials
+       provided with the distribution.  The sole exception to this condition
+       is redistribution of a standard UnZipSFX binary (including SFXWiz) as
+       part of a self-extracting archive; that is permitted without inclusion
+       of this license, as long as the normal SFX banner has not been removed
+       from the binary or disabled.
+
+    3. Altered versions--including, but not limited to, ports to new operating
+       systems, existing ports with new graphical interfaces, versions with
+       modified or added functionality, and dynamic, shared, or static library
+       versions not from Info-ZIP--must be plainly marked as such and must not
+       be misrepresented as being the original source or, if binaries,
+       compiled from the original source.  Such altered versions also must not
+       be misrepresented as being Info-ZIP releases--including, but not
+       limited to, labeling of the altered versions with the names "Info-ZIP"
+       (or any variation thereof, including, but not limited to, different
+       capitalizations), "Pocket UnZip," "WiZ" or "MacZip" without the
+       explicit permission of Info-ZIP.  Such altered versions are further
+       prohibited from misrepresentative use of the Zip-Bugs or Info-ZIP
+       e-mail addresses or the Info-ZIP URL(s), such as to imply Info-ZIP
+       will provide support for the altered versions.
+
+    4. Info-ZIP retains the right to use the names "Info-ZIP," "Zip," "UnZip,"
+       "UnZipSFX," "WiZ," "Pocket UnZip," "Pocket Zip," and "MacZip" for its
+       own source and binary releases.
+*/
 /* zip: put files into a zip archive. Written for bash-os from zip(1), PKWARE's APPNOTE.TXT and the observed behaviour of
    Zip 3.0 as in Debian 13. Packing is done by zlib and libbz2. */
 #include <config.h>
 #include "loadables.h"
 #include <dirent.h>
+#include <wchar.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <sys/random.h>
@@ -15,91 +76,91 @@
 /* The options: one or two letters, the long name, what follows (r a value, l a list), whether "-" behind it takes it back. */
 struct zp_option { const char *letters, *name; char value, negatable; const char *text; };
 static const struct zp_option zp_options[] = {
-    { "0", "store", 0, 0, "do not compress" },
-    { "1", "compress-1", 0, 0, "compress fastest" },
-    { "2", "compress-2", 0, 0, "level 2" },
-    { "3", "compress-3", 0, 0, "level 3" },
-    { "4", "compress-4", 0, 0, "level 4" },
-    { "5", "compress-5", 0, 0, "level 5" },
-    { "6", "compress-6", 0, 0, "level 6, the usual one" },
-    { "7", "compress-7", 0, 0, "level 7" },
-    { "8", "compress-8", 0, 0, "level 8" },
-    { "9", "compress-9", 0, 0, "compress best" },
-    { "A", "adjust-sfx", 0, 0, "correct the offsets behind a program put in front" },
-    { "b", "temp-path", 'r', 0, "folder for the unfinished archive" },
-    { "c", "entry-comments", 0, 0, "ask for a comment for each file" },
-    { "d", "delete", 0, 0, "take entries out of the archive" },
-    { "db", "display-bytes", 0, 1, "show the bytes done and left" },
-    { "dc", "display-counts", 0, 1, "show the files done and left" },
-    { "dd", "display-dots", 0, 1, "show dots while a file is packed" },
-    { "dg", "display-globaldots", 0, 1, "show dots for the archive as a whole" },
-    { "ds", "dot-size", 'r', 0, "bytes for each dot, 10m if not given" },
-    { "du", "display-usize", 0, 1, "show the size of each file" },
-    { "dv", "display-volume", 0, 1, "show the part of a split archive" },
-    { "D", "no-dir-entries", 0, 0, "no entries for folders" },
-    { "DF", "difference-archive", 0, 0, "only what is new or changed goes to the new archive" },
-    { "e", "encrypt", 0, 0, "ask for a password and encrypt" },
-    { "F", "fix", 0, 0, "repair an archive that is mostly whole" },
-    { "FF", "fixfix", 0, 0, "repair an archive by looking for its entries" },
-    { "FI", "fifo", 0, 1, "read named pipes" },
-    { "FS", "filesync", 0, 0, "make the archive the same as the files" },
-    { "f", "freshen", 0, 0, "only replace entries whose files are newer" },
-    { "fd", "force-descriptors", 0, 0, "write as if the output could not be changed" },
-    { "fz", "force-zip64", 0, 1, "always, or never, use 64-bit sizes" },
-    { "g", "grow", 0, 0, "add to the archive" },
-    { "h", "help", 0, 0, "short help" },
-    { "H", "", 0, 0, "short help" },
-    { "?", "", 0, 0, "short help" },
-    { "h2", "more-help", 0, 0, "longer help" },
-    { "i", "include", 'l', 0, "only files that a pattern fits" },
-    { "j", "junk-paths", 0, 0, "leave folders out of the names" },
-    { "J", "junk-sfx", 0, 0, "remove a program put in front" },
-    { "k", "DOS-names", 0, 0, "names of eight letters and three" },
-    { "l", "to-crlf", 0, 0, "end the lines of texts with CR LF" },
-    { "ll", "from-crlf", 0, 0, "end the lines of texts with LF" },
-    { "lf", "logfile-path", 'r', 0, "write a log to this file" },
-    { "la", "log-append", 0, 1, "add to the log" },
-    { "li", "log-info", 0, 1, "all messages go to the log, too" },
-    { "L", "license", 0, 0, "show the licence" },
-    { "m", "move", 0, 0, "delete the files after they are in the archive" },
+    { "0", "store", 0, 0, "store" },
+    { "1", "compress-1", 0, 0, "compress 1" },
+    { "2", "compress-2", 0, 0, "compress 2" },
+    { "3", "compress-3", 0, 0, "compress 3" },
+    { "4", "compress-4", 0, 0, "compress 4" },
+    { "5", "compress-5", 0, 0, "compress 5" },
+    { "6", "compress-6", 0, 0, "compress 6" },
+    { "7", "compress-7", 0, 0, "compress 7" },
+    { "8", "compress-8", 0, 0, "compress 8" },
+    { "9", "compress-9", 0, 0, "compress 9" },
+    { "A", "adjust-sfx", 0, 0, "adjust self extractor offsets" },
+    { "b", "temp-path", 'r', 0, "dir to use for temp archive" },
+    { "c", "entry-comments", 0, 0, "add comments for each entry" },
+    { "d", "delete", 0, 0, "delete entries from archive" },
+    { "db", "display-bytes", 0, 1, "display running bytes" },
+    { "dc", "display-counts", 0, 1, "display running file count" },
+    { "dd", "display-dots", 0, 1, "display dots as process each file" },
+    { "dg", "display-globaldots", 0, 1, "display dots for archive instead of files" },
+    { "ds", "dot-size", 'r', 0, "set progress dot size - default 10M bytes" },
+    { "du", "display-usize", 0, 1, "display uncompressed size in bytes" },
+    { "dv", "display-volume", 0, 1, "display volume (disk) number" },
+    { "D", "no-dir-entries", 0, 0, "no entries for dirs themselves (-x */)" },
+    { "DF", "difference-archive", 0, 0, "create diff archive with changed/new files" },
+    { "e", "encrypt", 0, 0, "encrypt entries, ask for password" },
+    { "F", "fix", 0, 0, "fix mostly intact archive (try first)" },
+    { "FF", "fixfix", 0, 0, "try harder to fix archive (not as reliable)" },
+    { "FI", "fifo", 0, 1, "read Unix FIFO (zip will wait on open pipe)" },
+    { "FS", "filesync", 0, 0, "add/delete entries to make archive match OS" },
+    { "f", "freshen", 0, 0, "freshen existing archive entries" },
+    { "fd", "force-descriptors", 0, 0, "force data descriptors as if streaming" },
+    { "fz", "force-zip64", 0, 1, "force use of Zip64 format, negate prevents" },
+    { "g", "grow", 0, 0, "grow existing archive instead of replace" },
+    { "h", "help", 0, 0, "help" },
+    { "H", "", 0, 0, "help" },
+    { "?", "", 0, 0, "help" },
+    { "h2", "more-help", 0, 0, "extended help" },
+    { "i", "include", 'l', 0, "include only files matching patterns" },
+    { "j", "junk-paths", 0, 0, "strip paths and just store file names" },
+    { "J", "junk-sfx", 0, 0, "strip self extractor from archive" },
+    { "k", "DOS-names", 0, 0, "force use of 8.3 DOS names" },
+    { "l", "to-crlf", 0, 0, "convert text file line ends - LF->CRLF" },
+    { "ll", "from-crlf", 0, 0, "convert text file line ends - CRLF->LF" },
+    { "lf", "logfile-path", 'r', 0, "log to log file at path (default overwrite)" },
+    { "la", "log-append", 0, 1, "append to existing log file" },
+    { "li", "log-info", 0, 1, "include informational messages in log" },
+    { "L", "license", 0, 0, "display license" },
+    { "m", "move", 0, 0, "add files to archive then delete files" },
     { "mm", "", 0, 0, "not used" },
-    { "MM", "must-match", 0, 0, "stop when a file is missing or cannot be read" },
-    { "n", "suffixes", 'r', 0, "do not compress names that end so, as .gz:.zip" },
-    { "nw", "no-wild", 0, 0, "no patterns" },
-    { "o", "latest-time", 0, 0, "the archive gets the time of its newest entry" },
-    { "O", "output-file", 'r', 0, "write another archive" },
-    { "p", "paths", 0, 0, "keep folders in the names" },
-    { "P", "password", 'r', 0, "encrypt with this password" },
-    { "q", "quiet", 0, 0, "fewer messages" },
-    { "r", "recurse-paths", 0, 0, "also what is in the folders" },
-    { "R", "recurse-patterns", 0, 0, "from here down all files that the patterns fit" },
-    { "RE", "regex", 0, 0, "patterns can have [lists], as they always can" },
-    { "s", "split-size", 'r', 1, "split the archive into files of this size" },
-    { "sp", "split-pause", 0, 0, "pause before the next part" },
-    { "sv", "split-verbose", 0, 0, "tell when a part of a split archive is done" },
-    { "sb", "split-bell", 0, 0, "ring when pausing between parts" },
-    { "sc", "show-command", 0, 0, "show the words of the command" },
-    { "sd", "show-debug", 0, 0, "as -v" },
-    { "sf", "show-files", 0, 1, "only list what would be done" },
-    { "so", "show-options", 0, 0, "list the options" },
-    { "su", "show-unicode", 0, 1, "as -sf" },
-    { "sU", "show-just-unicode", 0, 1, "as -sf" },
-    { "t", "from-date", 'r', 0, "only files of this date or later" },
-    { "tt", "before-date", 'r', 0, "only files before this date" },
-    { "T", "test", 0, 0, "test the archive before it gets its name" },
-    { "TT", "unzip-command", 'r', 0, "test with this command" },
-    { "u", "update", 0, 0, "add new files, and replace entries whose files are newer" },
-    { "U", "copy-entries", 0, 0, "take entries of the archive, not files" },
-    { "UN", "unicode", 'r', 0, "what to do about names in UTF-8" },
-    { "v", "verbose", 0, 0, "more messages" },
-    { "", "version", 0, 0, "show the version" },
-    { "ws", "wild-stop-dirs", 0, 0, "* does not go across a slash, ** does" },
-    { "x", "exclude", 'l', 0, "leave out files that a pattern fits" },
-    { "X", "strip-extra", 0, 1, "do not keep owners and exact times" },
-    { "y", "symlinks", 0, 0, "keep symbolic links as links" },
-    { "z", "archive-comment", 0, 0, "ask for a comment for the archive" },
-    { "Z", "compression-method", 'r', 0, "store, deflate or bzip2" },
-    { "@", "names-stdin", 0, 0, "read the names of files from standard input" },
+    { "MM", "must-match", 0, 0, "error if in file not matched/not readable" },
+    { "n", "suffixes", 'r', 0, "suffixes to not compress: .gz:.zip" },
+    { "nw", "no-wild", 0, 0, "no wildcards during add or update" },
+    { "o", "latest-time", 0, 0, "use latest entry time as archive time" },
+    { "O", "output-file", 'r', 0, "set out zipfile different than in zipfile" },
+    { "p", "paths", 0, 0, "store paths" },
+    { "P", "password", 'r', 0, "encrypt entries, option value is password" },
+    { "q", "quiet", 0, 0, "quiet" },
+    { "r", "recurse-paths", 0, 0, "recurse down listed paths" },
+    { "R", "recurse-patterns", 0, 0, "recurse current dir and match patterns" },
+    { "RE", "regex", 0, 0, "allow [list] matching (regex)" },
+    { "s", "split-size", 'r', 0, "do splits, set split size (-s=0 no splits)" },
+    { "sp", "split-pause", 0, 0, "pause while splitting to select destination" },
+    { "sv", "split-verbose", 0, 0, "be verbose about creating splits" },
+    { "sb", "split-bell", 0, 0, "when pause for next split ring bell" },
+    { "sc", "show-command", 0, 0, "show command line" },
+    { "sd", "show-debug", 0, 0, "show debug" },
+    { "sf", "show-files", 0, 1, "show files to operate on and exit" },
+    { "so", "show-options", 0, 0, "show options" },
+    { "su", "show-unicode", 0, 1, "as -sf but also show escaped Unicode" },
+    { "sU", "show-just-unicode", 0, 1, "as -sf but only show escaped Unicode" },
+    { "t", "from-date", 'r', 0, "exclude before date" },
+    { "tt", "before-date", 'r', 0, "include before date" },
+    { "T", "test", 0, 0, "test updates before replacing archive" },
+    { "TT", "unzip-command", 'r', 0, "unzip command to use, name is added to end" },
+    { "u", "update", 0, 0, "update existing entries and add new" },
+    { "U", "copy-entries", 0, 0, "select from archive instead of file system" },
+    { "UN", "unicode", 'r', 0, "UN=quit, warn, ignore, no, escape" },
+    { "v", "verbose", 0, 0, "display additional information" },
+    { "", "version", 0, 0, "(if no other args) show version information" },
+    { "ws", "wild-stop-dirs", 0, 0, "* stops at /, ** includes any /" },
+    { "x", "exclude", 'l', 0, "exclude files matching patterns" },
+    { "X", "strip-extra", 0, 1, "-X- keep all ef, -X strip but critical ef" },
+    { "y", "symlinks", 0, 0, "store symbolic links" },
+    { "z", "archive-comment", 0, 0, "ask for archive comment" },
+    { "Z", "compression-method", 'r', 0, "compression method" },
+    { "@", "names-stdin", 0, 0, "get file names from stdin, one per line" },
 };
 enum { ZP_OPTIONS = sizeof zp_options / sizeof *zp_options };
 
@@ -124,7 +185,7 @@ static struct {
         fifo, big, later, must, no_wild, stop, adjust, unprefix, fix, difference, comments, comment,
         show, bytes, counts, dots, all_dots, sizes, volumes, parts_told, version, help, show_command, stated_quiet;
     const char *temp, *output, *log, *test_command, *password, *suffixes;
-    int log_more;
+    int log_more, debug, escape;
     uint64_t dot, split;
     int split_none, split_pause, split_bell;
     unsigned from, before;      /* dates as in an archive; 0: none */
@@ -615,7 +676,7 @@ zp_read_raw (struct zp_reader *r, unsigned char *to, size_t n)
     }
     while (done < n) {
         ssize_t got = read (r->fd, to + done, n - done);
-        if (got < 0 && errno == EINTR) continue;
+        if (got < 0 && errno == EINTR && !bos_stopped ()) continue;
         if (got < 0) r->error = errno;
         if (got <= 0) break;
         done += (size_t) got;
@@ -706,7 +767,7 @@ zp_deflate_start (void)
         zp_deflate.data_type = Z_UNKNOWN;
         return;
     }
-    if (deflateInit2 (&zp_deflate, zp.level, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) zw_die (ZW_TEMP, ENOMEM, "deflate");
+    if (deflateInit2 (&zp_deflate, zp.level, Z_DEFLATED, -15, 9, Z_DEFAULT_STRATEGY) != Z_OK) zw_die (ZW_TEMP, ENOMEM, "deflate");
     zp_deflate_ready = 1;
 }
 
@@ -928,7 +989,7 @@ zp_line (void)
     do {
         clearerr (stdin);
         got = getline (&line, &room, stdin);
-    } while (got < 0 && errno == EINTR && !feof (stdin));
+    } while (got < 0 && errno == EINTR && !bos_stopped () && !feof (stdin));
     if (got < 0) {
         free (line);
         return NULL;
@@ -1053,10 +1114,7 @@ zp_whole (const char *path)
         uint64_t at = zw_local (&a.file, a.members[i].at, &local);
         if (!at) return 0;
         zip_entry_free (&local);
-        memset (&source, 0, sizeof source);
-        source.file = &a.file;
-        source.at = at;
-        source.left = e->packed;
+        zip_source_start (&source, &a.file, at, e->packed);
         if (!zip_method_known (e->method)) return 0;
         if (e->flags & ZIP_FLAG_SECRET) {
             unsigned char head[12];
@@ -1106,7 +1164,7 @@ zp_run_test (const char *path)
     }
     free (command);
     while (pid > 0 && waitpid (pid, &status, 0) < 0)
-        if (errno != EINTR) return 0;
+        if (errno != EINTR || bos_stopped ()) return 0;
     return pid > 0 && !status;
 }
 
@@ -1128,10 +1186,7 @@ zp_find_size (struct zip_file *f, uint64_t at, struct zip_entry *e, int big)
     if (!(e->flags & ZIP_FLAG_SECRET) && e->method && zip_method_known (e->method)) {
         static struct zip_source source;
         struct zp_check check = { 0 };
-        memset (&source, 0, sizeof source);
-        source.file = f;
-        source.at = at;
-        source.left = f->size - at;
+        zip_source_start (&source, f, at, f->size - at);
         if (zip_unpack (&source, e, zp_check_sink, &check) != ZIP_FINE) return 0;
         e->crc = check.crc;
         e->size = check.size;
@@ -1151,19 +1206,6 @@ zp_find_size (struct zip_file *f, uint64_t at, struct zip_entry *e, int big)
     return 0;
 }
 
-/* zip_find_end needs a complete fixed header. Recognize an end signature
-   in the last few bytes too, without interpreting the partial fields. */
-static int
-zp_short_end (struct zip_file *file)
-{
-    unsigned char tail[ZIP_END_SIZE - 1];
-    size_t n = file->size < sizeof tail ? (size_t) file->size : sizeof tail;
-    if (zip_read (file, file->size - n, tail, n) == n)
-        for (size_t i = 4; i <= n; i++)
-            if (zip_32 (tail + n - i) == ZIP_END) return (int) i - 4;
-    return -1;
-}
-
 /* -FF: look for the entries themselves. */
 static void
 zp_salvage (struct zw_archive *a)
@@ -1176,7 +1218,7 @@ zp_salvage (struct zw_archive *a)
     zw_say ("Fix archive (-FF) - salvage what can\n");
     if (zip_find_end (&a->file, &a->end)) {
         char *line;
-        int bytes = zp_short_end (&a->file);
+        int bytes = zw_short_end (&a->file);
         if (bytes >= 0) zw_warn ("End record (EOCDR) only %d bytes - assume truncated", bytes);
         else zw_warn ("Missing end (EOCDR) signature - either this archive\n"
                  "                     is not readable or the end is damaged");
@@ -1281,8 +1323,8 @@ static void
 zp_repair (struct zw_archive *a)
 {
     if (zip_find_end (&a->file, &a->end)) {
+        if (zw_short_end (&a->file) >= 0) zw_die (ZW_EOF, 0, "%s", a->path);
         if (!zp.fix) zw_not_an_archive (a->path);
-        if (zp_short_end (&a->file) >= 0) zw_die (ZW_EOF, 0, "%s", a->path);
         zw_warn ("bad archive - missing end signature");
         zw_warn ("(If downloaded, was binary mode used?  If not, the");
         zw_warn (" archive may be scrambled and not recoverable)");
@@ -1369,6 +1411,7 @@ zp_read_size_word (const char *s, const char *what)
     int shift = 20;
     if (!isdigit ((unsigned char) *s)) {
         zw_warn ("Unable to read number (must start with digit): %s", s);
+        if (!strcmp (what, "dot")) zw_die (ZW_USAGE, 0, "option -ds (--dot-size) has bad size:  '%s'", s);
         zw_die (ZW_USAGE, 0, "bad %s size:  '%s'", what, s);
     }
     errno = 0;
@@ -1481,7 +1524,7 @@ zp_option (const struct zp_option *o, const char *value, int off)
         case 'l' << 8 | 'f': zp.log = value; break;
         case 'l' << 8 | 'a': zp.log_more = !off; break;
         case 'l' << 8 | 'i': zw.log_all = !off; break;
-        case 'L': puts ("zip is part of bash-os and under the MIT licence."); zw_leave (0); break;
+        case 'L': puts ("Bash OS zip is distributed under the MIT and Info-ZIP licences."); zw_leave (0); break;
         case 'm': zp.move = 1; break;
         case 'm' << 8 | 'm': zw_die (ZW_USAGE, 0, "-mm not supported, Must_Match is -MM"); break;
         case 'M' << 8 | 'M': zp.must = 1; break;
@@ -1498,7 +1541,7 @@ zp_option (const struct zp_option *o, const char *value, int off)
             break;
         case 'R' << 8 | 'E': break;     /* they always can */
         case 's':
-            zp.split = off ? 0 : zp_read_size_word (value, "split");
+            zp.split = !strcmp (value, "-") ? 0 : zp_read_size_word (value, "split");
             if (zp.split && zp.split < 65536) zw_die (ZW_USAGE, 0, "minimum split size is 64 KB:  '%s'", value);
             break;
         case 's' << 8 | 'v': zp.parts_told = 1; break;
@@ -1510,7 +1553,7 @@ zp_option (const struct zp_option *o, const char *value, int off)
             zp.show = off ? -1 : 1;
             break;
         case 's' << 8 | 'o': zp_show_options (); break;
-        case 's' << 8 | 'd': zp.verbose = 1; break;
+        case 's' << 8 | 'd': zp.debug = 1; break;
         case 't': zp.from = zp_read_date (value, "t"); break;
         case 't' << 8 | 't': zp.before = zp_read_date (value, "tt"); break;
         case 'T': zp.test = 1; break;
@@ -1518,7 +1561,7 @@ zp_option (const struct zp_option *o, const char *value, int off)
         case 'u': zp_action (ZP_UPDATE); break;
         case 'U': zp_action (ZP_COPY); break;
         case 'U' << 8 | 'N':
-            /* Names are written as they are, so there is nothing to do about them. */
+            zp.escape = tolower ((unsigned char) *value) == 'e';
             if (!*value || !strchr ("qwineu", tolower ((unsigned char) *value))) {
                 zw_warn ("-UN must be Quit, Warn, Ignore, No, Escape, or UTF8: %s", value);
                 zw_die (ZW_USAGE, 0, "-UN (unicode) bad value");
@@ -1575,7 +1618,7 @@ zp_parse (char **words, int n)
                 int minus = size > 1 && w[size - 1] == '-';
                 for (size_t k = 0; k < ZP_OPTIONS; k++) {
                     const struct zp_option *c = &zp_options[k];
-                    size_t here = size - (size_t) (minus && c->negatable);
+                    size_t here = size - (size_t) minus;
                     if (!*c->name || strncmp (w, c->name, here)) continue;
                     o = c;
                     fits++;
@@ -1585,10 +1628,11 @@ zp_parse (char **words, int n)
                     }
                 }
                 if (fits != 1) zw_die (ZW_USAGE, 0, "long option '%.*s' %s", (int) size, w, fits ? "ambiguous" : "not supported");
-                off = minus && o->negatable;
+                if (minus && !o->negatable) zw_die (ZW_USAGE, 0, "option '%s' (%s) not negatable", o->name, o->text);
+                off = minus;
                 if (w[size] == '=') value = w + size + 1;
                 w += size;
-                if (value && !o->value) zw_die (ZW_USAGE, 0, "option '%s' does not allow a value", o->name);
+                if (value && !o->value) zw_die (ZW_USAGE, 0, "option '%s' (%s) does not allow a value", o->name, o->text);
             } else {
                 size_t size = 0;
                 for (size_t k = 0; k < ZP_OPTIONS; k++) {
@@ -1601,6 +1645,8 @@ zp_parse (char **words, int n)
                 }
                 if (!o) zw_die (ZW_USAGE, 0, "short option '%c' not supported", *w);
                 w += size;
+                if (*w == '-' && !o->negatable && !o->value)
+                    zw_die (ZW_USAGE, 0, "option '%s' (%s) not negatable", o->letters, o->text);
                 if (o->negatable && *w == '-') {
                     off = 1;
                     w++;
@@ -1611,7 +1657,7 @@ zp_parse (char **words, int n)
                 struct zp_list *l = o->letters[0] == 'i' ? &zp.include : &zp.exclude;
                 int listed = o->value == 'l', attached = value != NULL;
                 if (!value && i + 1 < n && (!listed || words[i + 1][0] != '-' || !words[i + 1][1])) value = words[++i];
-                if (!value) zw_die (ZW_USAGE, 0, "option '%s' (%s) requires a value", *o->letters ? o->letters : o->name, o->text);
+                if (!value) zw_die (ZW_USAGE, 0, "option '%s' (%s) requires a value", is_long ? o->name : o->letters, o->text);
                 if (!listed)
                     zp_option (o, value, 0);
                 else {
@@ -1677,7 +1723,11 @@ zp_part_done (unsigned part)
     }
     if (zp.split_pause) {
         if (zp.split_bell) fputc ('\a', zw.messages);
-        fprintf (zw.messages, "\n\nOpening disk %u\nHit ENTER to keep the output directory: ", part + 1);
+        const char *slash = strrchr (zp_new.name, '/');
+        fprintf (zw.messages, "\n\nOpening disk %u\nHit ENTER to write to default path of\n  ", part + 1);
+        if (slash) fprintf (zw.messages, "%.*s", (int) (slash + 1 - zp_new.name), zp_new.name);
+        else fputs ("(current directory)", zw.messages);
+        fputs ("\nor enter a new directory path (. for cur dir) and hit ENTER\n\nPath (or hit ENTER to continue): ", zw.messages);
         char *line = zp_line ();
         if (line && *line && strcmp (line, "."))
             zw_die (ZW_USAGE, 0, "cannot change directory between parts");
@@ -1699,7 +1749,7 @@ zp_open_new (const char *output)
     } else
         zw_create (&zp_new, output, zp.temp);
     if (zp.later) zp_new.stream = 1;
-    if (zp.split) {
+    if (zp.split || zp.split_pause) {
         zp_new.split = zp.split;
         zp_new.closed = zp_part_done;
         zw_new_part (&zp_new);
@@ -1792,13 +1842,17 @@ zp_delete_files (void)
 static int
 zp_write (const char *output)
 {
+    if (zp.debug) fputs ("sd: Open zip file and create temp file\n", zw.messages);
     zp_open_new (output);
+    zp_new.private_mode = zp.fix == 2 || zp.temp != NULL;
+    if (zp.debug) fputs ("sd: Creating new zip file\n", zw.messages);
     if (zp_old.front && !zp.unprefix && zp.fix != 2) {
         unsigned char mark[4];
         /* The mark of an archive that could have been split is no program. */
         if (zp_old.front != 4 || zip_read (&zp_old.file, 0, mark, 4) != 4 || zip_32 (mark) != 0x08074b50)
             if (zw_copy_bytes (&zp_new, &zp_old.file, 0, zp_old.front)) zw_die (ZW_READ, EIO, "%s", zp_old.path);
     }
+    if (zp.debug && zp_old.n) fputs ("sd: Going through old zip file\n", zw.messages);
     for (size_t i = 0; i < zp_old.n; i++) {
         struct zw_member *m = &zp_old.members[i];
         switch (m->action) {
@@ -1813,13 +1867,12 @@ zp_write (const char *output)
                 if (zp.sizes) zw_say (" (%s)", zp_short (m->e.size));
                 zw_say ("\n");
                 break;
-            case ZP_REPLACE:
+            case ZP_REPLACE: {
+                size_t last = zp_new.size;
                 if (zp_put (m->with, zp.mode == ZP_FRESHEN ? "freshening" : "updating")) zp_copy_one (m, 0);
                 else if (m->e.comment_size && !zp.comments) {
                     /* What was said about the file stays. */
-                    size_t at = 0, n, last = 0;
-                    for (; at < zp_new.size; at += 4 + zip_32 (zp_new.directory + at)) last = at;
-                    n = m->e.comment_size;
+                    size_t n = m->e.comment_size;
                     if (zp_new.room - zp_new.size < n) zp_new.directory = xrealloc (zp_new.directory, zp_new.room = zp_new.size + n + 4096);
                     zw_put_16 (zp_new.directory + last + 4 + 32, (unsigned) n);
                     zw_put_32 (zp_new.directory + last, zip_32 (zp_new.directory + last) + n);
@@ -1827,8 +1880,10 @@ zp_write (const char *output)
                     zp_new.size += n;
                 }
                 break;
+            }
         }
     }
+    if (zp.debug) fputs ("sd: Zipping up new entries\n", zw.messages);
     for (size_t i = 0; i < zp_nfiles; i++)
         if (zp_files[i].name && !zp_files[i].there) zp_put (&zp_files[i], "adding");
     if (zp.all_dots) zw_say ("\n");
@@ -1836,8 +1891,10 @@ zp_write (const char *output)
         zw_say ("\nzip warning: Not all files were readable\n  files/entries read:  %llu (%s bytes)  skipped:  %d (%s bytes)\n",
                 (unsigned long long) zp_read_files, zp_short (zp_read_size), zp_unread, zp_short (zp_unread_size));
     }
+    if (zp.debug) fputs ("sd: Get comment if any\n", zw.messages);
     zp_ask_comments ();
     if (zp.comment) zp_ask_comment ();
+    if (zp.debug) fputs ("sd: Writing central directory\n", zw.messages);
     if (!zp_new.entries) zw_warn ("zip file empty");
     zw_finish (&zp_new, zp_old.end.comment, zp_old.end.comment_size);
     if (zp.fix != 2 && (zp.verbose || (zw.log && zw.log_all))) {
@@ -1847,9 +1904,12 @@ zp_write (const char *output)
                 (unsigned long long) zp_total_packed, zp_percent (zp_total, zp_total_packed));
         zw.quiet = quiet;
     }
+    if (zp.debug) fputs ("sd: Writing end of central directory\n", zw.messages);
     if (strcmp (output, "-")) {
         if (zp.test) zp_test (zw.temp);
+        if (zp.debug) fputs ("sd: Replacing old zip file\n", zw.messages);
         zw_place (&zp_new, !zp.output && zp_old.there ? &zp_old.st : NULL);
+        if (zp.debug) fputs ("sd: Setting file type\n", zw.messages);
         time_t newest = zp.latest ? zp_newest () : 0;
         if (zp.latest && !zp_new.entries) zw_warn (ZP_NO_TIME);
         else if (zp.latest && !newest) zw_warn ("zip file has only directories, can't make it as old as latest entry");
@@ -1911,6 +1971,31 @@ zp_decide (void)
     return changes;
 }
 
+/* The escape option affects the preview, not the name stored in the archive. */
+static void
+zp_show_name (const char *name)
+{
+    mbstate_t state = { 0 };
+    fputs ("  ", stdout);
+    if (!zp.escape) {
+        puts (name);
+        return;
+    }
+    while (*name) {
+        wchar_t c;
+        size_t n = mbrtowc (&c, name, MB_CUR_MAX, &state);
+        if (n == (size_t) -1 || n == (size_t) -2) {
+            state = (mbstate_t) { 0 };
+            putchar ((unsigned char) *name++);
+            continue;
+        }
+        if (c < 128) putchar ((int) c);
+        else printf (c > 65535 ? "#L%06x" : "#U%04x", (unsigned) c);
+        name += n;
+    }
+    putchar ('\n');
+}
+
 /* -sf: only names. */
 static void
 zp_show (int contents)
@@ -1923,13 +2008,13 @@ zp_show (int contents)
         struct zw_member *m = &zp_old.members[i];
         if (!contents && m->action == ZP_KEEP) continue;
         if (!contents && m->action == ZP_LOST) continue;
-        if (names) printf ("  %s\n", m->e.name);
+        if (names) zp_show_name (m->e.name);
         n++;
         size += m->action == ZP_REPLACE ? ((struct zp_file *) m->with)->size : m->e.size;
     }
     for (size_t i = 0; i < zp_nfiles && !contents; i++) {
         if (!zp_files[i].name || zp_files[i].there) continue;
-        if (names) printf ("  %s\n", zp_files[i].name);
+        if (names) zp_show_name (zp_files[i].name);
         n++;
         size += zp_files[i].size;
     }
@@ -2026,11 +2111,13 @@ zp_main (int argc, char **argv)
     }
     output = zp.output ? zp.output : zp.archive;
     if (!strcmp (output, "-")) {
-        zw.messages = zw.errors = stderr;
+        zw.messages = stderr;
+        if (!zp.output) zw.errors = stderr;
         if (isatty (STDOUT_FILENO) && !zp.show) zw_die (ZW_USAGE, 0, "cannot write zip file to terminal");
         if (!zp.output && (zp.mode != ZP_ADD || zp.grow))
             zw_die (ZW_USAGE, 0, "can't use -d, -f, -u, -U, or -g on stdout\n");
     }
+    if (zp.debug) fprintf (zw.messages, "sd: Zipfile name '%s'\nsd: Command line read\n", zp.archive);
     /* Patterns lose what names lose, with -j the folders. */
     for (size_t i = 0; i < zp.include.n + zp.exclude.n; i++) {
         char **word = i < zp.include.n ? &zp.include.words[i] : &zp.exclude.words[i - zp.include.n], *name = zp_name (*word);
@@ -2064,6 +2151,8 @@ zp_main (int argc, char **argv)
     }
 
     if (zp.output && !zp.names.n && (zp.mode == ZP_ADD || zp.mode == ZP_UPDATE || zp.mode == ZP_FRESHEN)) zp.mode = ZP_COPY;
+    if (zp.difference && (zp.mode == ZP_COPY || zp.mode == ZP_DELETE))
+        zw_die (ZW_USAGE, 0, "can't use --diff (-DF) with -d or -U");
     if (zp.links && zp.dos) {
         zw_warn ("can't use -y with -k, -y ignored");
         zp.links = 0;
@@ -2077,6 +2166,7 @@ zp_main (int argc, char **argv)
     if (!zp.output && !zp.show && access (output, W_OK) < 0 && errno != ENOENT && errno != ENOTDIR && strcmp (output, "-"))
         zw_die (ZW_CREATE, errno, "%s", output);
 
+    if (zp.debug) fputs ("sd: Reading archive\n", zw.messages);
     /* The archive as it is. */
     if (zp.fix || (zp.adjust && !zp.names.n)) {
         if (zp.fix == 1) zw_say ("Fix archive (-F) - assume mostly intact archive\n");
@@ -2101,7 +2191,7 @@ zp_main (int argc, char **argv)
         if (!zp_old.n) zw_die (ZW_MISSING, 0, "%s", zp.archive);
         zw_leave (zp_write (output));
     }
-    if (zp.mode == ZP_ADD && !zp.names.n && (zp.include.n || zp.exclude.n)) zw_die (ZW_USAGE, 0, "nothing to select from");
+    if ((zp.mode == ZP_ADD || zp.mode == ZP_SYNC || zp.mode == ZP_DELETE) && !zp.names.n && (zp.include.n || zp.exclude.n)) zw_die (ZW_USAGE, 0, "nothing to select from");
     if (zp.show && !zp.names.n && zp.mode != ZP_FRESHEN && zp.mode != ZP_UPDATE) {
         if (!zp_old.there) zw_die (ZW_OPEN, ENOENT, "%s", zp.archive);
         zp_show (1);
@@ -2111,9 +2201,13 @@ zp_main (int argc, char **argv)
         zw_die (ZW_USAGE, 0, "%s", zp.archive);
     }
 
+    if (zp.debug) fputs (zp.mode == ZP_COPY ? "sd: Scanning archive entries\n" : "sd: Scanning files\n", zw.messages);
     /* What to do. */
     if (!zp.names.n && (zp.mode == ZP_COPY || zp.mode == ZP_UPDATE || zp.mode == ZP_FRESHEN))
-        for (size_t i = 0; i < zp_old.n; i++) zp_old.members[i].marked = 1;
+        for (size_t i = 0; i < zp_old.n; i++) {
+            struct zw_member *m = &zp_old.members[i];
+            m->marked = zp.mode != ZP_COPY || (zp_wanted (m->e.name) && zp_in_dates (zp_entry_dos (&m->e)));
+        }
     for (size_t i = 0; i < zp.names.n; i++) {
         const char *name = zp.names.words[i];
         if (zp.mode != ZP_DELETE && zp.mode != ZP_COPY) zp_find (name, 1);
@@ -2145,8 +2239,15 @@ zp_main (int argc, char **argv)
             zp.junk = junk;
             zp.dos = dos;
         }
+    if (zp.debug) fputs ("sd: Applying filters\nsd: Checking dups\n", zw.messages);
     zp_sort ();
+    if (zp.debug) fputs ("sd: Scanning files to update\n", zw.messages);
     size_t changes = zp_decide ();
+    if (zp.debug) {
+        size_t count = 0;
+        for (size_t i = 0; i < zp_nfiles; i++) count += zp_files[i].name && !zp_files[i].there;
+        fprintf (zw.messages, "sd: fcount = %zu\n", count);
+    }
     if (zp.show) zp_show (0);
     int other = zp.comment || zp.comments || zp.latest || zp.unprefix;
     if (zp.mode == ZP_SYNC && !zp_nfiles && (zp_old.n || !zp.include.n)) changes = 0;

@@ -48,6 +48,16 @@
       "timeout": 15,
       "script": "set +e\nexec 2>&1\nzipnote --quiet missing.zip; echo $?\nzipnote -b. missing.zip; echo $?\nzipnote missing.zip; echo $?\n",
       "stdout": "zipnote error: Invalid command arguments (unknown option)\n16\nzipnote error: Invalid command arguments (unknown option)\n16\n\nzipnote error: Interrupted (aborting)\n9\n"
+    },
+    {
+      "id": "pending-path",
+      "kind": "contract",
+      "purpose": "Take the temporary directory from the next operand.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\necho hello >a\nzip -q z a\nzipnote -b -q . z\nzipnote -bb z\necho $?\nzipnote -- z\necho $?\n",
+      "stdout": "@ a\n@ (comment above this line)\n@ (zip file comment below this line)\nzipnote error: Invalid command arguments (use -b before zip file name)\n16\nzipnote error: Invalid command arguments (unknown option)\n16\n"
     }
   ]
 }

@@ -53,7 +53,7 @@ zn_line (void)
     static size_t room;
     ssize_t n;
     do n = getline (&line, &room, stdin);
-    while (n < 0 && errno == EINTR && !feof (stdin));
+    while (n < 0 && errno == EINTR && !bos_stopped () && !feof (stdin));
     if (n < 0) return NULL;
     if (n && line[n - 1] == '\n') line[n - 1] = 0;
     return line;

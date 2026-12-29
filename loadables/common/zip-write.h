@@ -98,7 +98,7 @@ zw_warn (const char *format, ...)
     free (text);
 }
 
-static void
+static void __attribute__ ((noreturn))
 zw_leave (int rc)
 {
     if (zw.temp) unlink (zw.temp);
@@ -154,7 +154,6 @@ zw_die (int rc, int error, const char *format, ...)
         fprintf (to, "%s error: %s (%s)\n", zw.program, zw_reason (rc), text);
     }
     zw_leave (rc);
-    abort ();
 }
 
 static void
@@ -311,12 +310,28 @@ zw_read_directory (struct zw_archive *a, int64_t shift)
     if (a->file.n_parts) a->front = 0;
 }
 
+/* zip_find_end needs a complete fixed header. Recognize an end signature
+   in the last few bytes too, without interpreting the partial fields. */
+static int
+zw_short_end (struct zip_file *file)
+{
+    unsigned char tail[ZIP_END_SIZE - 1];
+    size_t n = file->size < sizeof tail ? (size_t) file->size : sizeof tail;
+    if (zip_read (file, file->size - n, tail, n) == n)
+        for (size_t i = 4; i <= n; i++)
+            if (zip_32 (tail + n - i) == ZIP_END) return (int) i - 4;
+    return -1;
+}
+
 /* Open an archive that is there, find its end and read it. */
 static void
 zw_load (struct zw_archive *a, const char *path)
 {
     if (zw_open (a, path) < 0) return;
-    if (zip_find_end (&a->file, &a->end)) zw_not_an_archive (path);
+    if (zip_find_end (&a->file, &a->end)) {
+        if (zw_short_end (&a->file) >= 0) zw_die (ZW_EOF, 0, "%s", path);
+        zw_not_an_archive (path);
+    }
     if (a->end.disk) zw_open_parts (a);
     zw_read_directory (a, 0);
 }
@@ -332,6 +347,7 @@ struct zw_out {
     size_t size, room;          /* of the directory */
     uint64_t entries, last_entries;
     int big;                    /* write the 64-bit end */
+    int private_mode;           /* keep the temporary file private on publication */
     int hide_offset;            /* and leave the offset to it */
     uint64_t split;             /* the size of each part, or 0 */
     uint64_t *starts;           /* of the parts */
@@ -345,8 +361,8 @@ zw_send (struct zw_out *o)
     size_t n = (size_t) (o->at - o->sent), done = 0;
     while (done < n) {
         ssize_t put = write (o->fd, o->space + done, n - done);
-        if (put < 0 && errno == EINTR) continue;
-        if (put < 0) zw_die (ZW_WRITE, errno, "write error on zip file");
+        if (put < 0 && errno == EINTR && !bos_stopped ()) continue;
+        if (put <= 0) zw_die (ZW_WRITE, errno, "write error on zip file");
         done += (size_t) put;
     }
     o->sent = o->at;
@@ -402,7 +418,7 @@ zw_change (struct zw_out *o, uint64_t at, const void *data, size_t n)
         const char *p = data;
         while (n) {
             ssize_t put = pwrite (o->fd, p, n, o->base + (off_t) at);
-            if (put < 0 && errno == EINTR) continue;
+            if (put < 0 && errno == EINTR && !bos_stopped ()) continue;
             if (put <= 0) zw_die (ZW_WRITE, errno, "write error on zip file");
             p += put;
             at += (uint64_t) put;
@@ -627,6 +643,7 @@ zw_local (struct zip_file *f, uint64_t at, struct zip_entry *local)
 static uint64_t
 zw_put_local (struct zw_out *o, const struct zip_entry *e, const unsigned char *more, size_t more_size, int big, int change, uint64_t at)
 {
+    if (e->name_size > 65535 || more_size > (big ? 65515u : 65535u)) zw_die (ZW_TOO_BIG, 0, "%s", e->name);
     size_t name = e->name_size, all = ZIP_LOCAL_SIZE + name + more_size + (big ? 20 : 0);
     unsigned char *h = xmalloc (all), *p = zw_put_32 (h, ZIP_LOCAL);
     *p++ = (unsigned char) e->need_version;
@@ -671,7 +688,7 @@ zw_copy_member (struct zw_out *o, struct zw_archive *a, struct zw_member *m)
     struct zip_entry local, new = m->e;
     uint64_t data = zw_local (&a->file, m->at, &local), at;
     size_t n;
-    if (!data || data + m->e.packed > a->file.size) {
+    if (!data || m->e.packed > a->file.size - data) {
         if (data) zip_entry_free (&local);
         return -1;
     }
@@ -716,11 +733,11 @@ zw_copy_file (int from, off_t at, uint64_t n, int to, const char *name)
     static char piece[1 << 16];
     while (n) {
         ssize_t got = pread (from, piece, n < sizeof piece ? (size_t) n : sizeof piece, at);
-        if (got < 0 && errno == EINTR) continue;
+        if (got < 0 && errno == EINTR && !bos_stopped ()) continue;
         if (got <= 0) zw_die (ZW_READ, got ? errno : EIO, "%s", name);
         for (ssize_t done = 0, put; done < got; done += put)
             if ((put = write (to, piece + done, (size_t) (got - done))) < 0) {
-                if (errno != EINTR) zw_die (ZW_WRITE, errno, "%s", name);
+                if (errno != EINTR || bos_stopped ()) zw_die (ZW_WRITE, errno, "%s", name);
                 put = 0;
             }
         at += got;
@@ -750,7 +767,7 @@ zw_place (struct zw_out *o, const struct stat *old)
     int whole = !from && (lstat (o->name, &st) < 0 || (S_ISREG (st.st_mode) && st.st_nlink == 1));
     if (whole) {
         if (old && fchown (o->fd, old->st_uid, old->st_gid) < 0 && errno != EPERM) zw_die (ZW_CREATE, errno, "%s", o->name);
-        fchmod (o->fd, old ? old->st_mode & 07777 : 0666 & ~mask);
+        fchmod (o->fd, old ? old->st_mode & 07777 : (o->private_mode ? 0600 : 0666) & ~mask);
         if (!rename (zw.temp, o->name)) {
             zw.temp = NULL;
             return;

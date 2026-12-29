@@ -32,7 +32,10 @@ static void
 zc_take (char letter, const char *value)
 {
     if (letter == 'd') zc_open = 1;
-    if (letter == 'b') zc_temp = value;
+    if (letter == 'b') {
+        if (zc_temp) zw_die (ZW_USAGE, 0, "more than one temp_path");
+        zc_temp = value;
+    }
     if (letter == 'O') zc_output = value;
 }
 
@@ -46,7 +49,7 @@ zc_change (struct zw_member *m, const char *password)
     unsigned char head[12];
     size_t n;
     uint64_t data = zw_local (&zc_old.file, m->at, &local), at, left = m->e.packed;
-    if (!data || data + left > zc_old.file.size) return -1;
+    if (!data || left > zc_old.file.size - data) return -1;
     int big = zip_field (local.more, local.more_size, 1, &n) != NULL || m->e.size >= 0xffffffff || left >= 0xfffffff0;
     zw_drop_64 (local.more, &local.more_size);
     if (zc_open) {
@@ -111,9 +114,9 @@ zc_main (int argc, char **argv)
     }
     for (size_t i = 0; i < zc_old.n; i++) todo += !(zc_old.members[i].e.flags & ZIP_FLAG_SECRET) == !zc_open;
     if (!todo) zw_die (ZW_NOTHING, 0, zc_open ? "no encrypted files" : "all files encrypted already");
+    zw_create (&zc_new, zc_output ? zc_output : path, zc_temp);
     if (!isatty (STDERR_FILENO))
         zw_die (ZW_USAGE, 0, "stderr is not a tty (you may never see this message!)");
-    zw_create (&zc_new, zc_output ? zc_output : path, zc_temp);
     if (zip_ask_password ("Enter password: ", password, sizeof password) < 0)
         zw_die (ZW_USAGE, 0, "no terminal to ask for the password");
     if (!*password) zw_die (ZW_USAGE, 0, "zero length password not allowed");

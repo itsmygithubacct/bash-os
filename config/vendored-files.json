@@ -510,6 +510,54 @@
       "source": "BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 17,
       "notice_sha256": "f77e92d2e9c32a0f3126a77cc4f806a14f207188bf3a741078e8bcf9117e2e79"
+    },
+    {
+      "path": "loadables/zip.c",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/zip.c",
+      "source": "Zip 3.0 (zip.c and fileio.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "12d75a4742caf7462045550133e96b126f4885f0d182bd0fca00d5e4c4a9226e"
+    },
+    {
+      "path": "loadables/zipsplit.c",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/zipsplit.c",
+      "source": "Zip 3.0 (zipsplit.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "4b8e9116361b1ddc547ec2e01eecbd7f04aa2faae0356bf2c3b4217499830954"
+    },
+    {
+      "path": "loadables/unzip.c",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/unzip.c",
+      "source": "UnZip 6.0 (unzip.c, zipinfo.c and process.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "c0f8607f78c47ce198a5da53b7227f57755361b67eb7825b12d2fbae507da6a9"
+    },
+    {
+      "path": "loadables/common/zip-tool.h",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/common/zip-tool.h",
+      "source": "Zip 3.0 (zipcloak.c, zipnote.c, zipsplit.c and fileio.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "0abbce85d5ae39fc7578996500a9f30863fd3149bbc02fa308e2435506100cdb"
+    },
+    {
+      "path": "loadables/common/zip-show.h",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/common/zip-show.h",
+      "source": "UnZip 6.0 (zipinfo.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "152f261f19a5e417fedbd5e7625557f8346a7fce32a6157d3cd66d1eb70337f2"
+    },
+    {
+      "path": "loadables/common/zip-extract.h",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/common/zip-extract.h",
+      "source": "UnZip 6.0 (extract.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "a89ad19d8f9d47380befc63b027a6c170ce659653d7acb3453fe8a1c8f2e9c56"
     }
   ]
 }

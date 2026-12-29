@@ -1,4 +1,64 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND Info-ZIP */
+/* Method labels, extra fields and ratio display adapted from UnZip 6.0 (zipinfo.c).
+   Changed for Bash OS. This is not an Info-ZIP release.
+
+Copyright (c) 1990-2009 Info-ZIP.  All rights reserved.
+
+For the purposes of this copyright and license, "Info-ZIP" is defined as
+the following set of individuals:
+
+   Mark Adler, John Bush, Karl Davis, Harald Denker, Jean-Michel Dubois,
+   Jean-loup Gailly, Hunter Goatley, Ed Gordon, Ian Gorman, Chris Herborth,
+   Dirk Haase, Greg Hartwig, Robert Heath, Jonathan Hudson, Paul Kienitz,
+   David Kirschbaum, Johnny Lee, Onno van der Linden, Igor Mandrichenko,
+   Steve P. Miller, Sergio Monesi, Keith Owens, George Petrov, Greg Roelofs,
+   Kai Uwe Rommel, Steve Salisbury, Dave Smith, Steven M. Schweda,
+   Christian Spieler, Cosmin Truta, Antoine Verheijen, Paul von Behren,
+   Rich Wales, Mike White.
+
+This software is provided "as is," without warranty of any kind, express
+or implied.  In no event shall Info-ZIP or its contributors be held liable
+for any direct, indirect, incidental, special or consequential damages
+arising out of the use of or inability to use this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the above disclaimer and the following restrictions:
+
+    1. Redistributions of source code (in whole or in part) must retain
+       the above copyright notice, definition, disclaimer, and this list
+       of conditions.
+
+    2. Redistributions in binary form (compiled executables and libraries)
+       must reproduce the above copyright notice, definition, disclaimer,
+       and this list of conditions in documentation and/or other materials
+       provided with the distribution.  Additional documentation is not needed
+       for executables where a command line license option provides these and
+       a note regarding this option is in the executable's startup banner.  The
+       sole exception to this condition is redistribution of a standard
+       UnZipSFX binary (including SFXWiz) as part of a self-extracting archive;
+       that is permitted without inclusion of this license, as long as the
+       normal SFX banner has not been removed from the binary or disabled.
+
+    3. Altered versions--including, but not limited to, ports to new operating
+       systems, existing ports with new graphical interfaces, versions with
+       modified or added functionality, and dynamic, shared, or static library
+       versions not from Info-ZIP--must be plainly marked as such and must not
+       be misrepresented as being the original source or, if binaries,
+       compiled from the original source.  Such altered versions also must not
+       be misrepresented as being Info-ZIP releases--including, but not
+       limited to, labeling of the altered versions with the names "Info-ZIP"
+       (or any variation thereof, including, but not limited to, different
+       capitalizations), "Pocket UnZip," "WiZ" or "MacZip" without the
+       explicit permission of Info-ZIP.  Such altered versions are further
+       prohibited from misrepresentative use of the Zip-Bugs or Info-ZIP
+       e-mail addresses or the Info-ZIP URL(s), such as to imply Info-ZIP
+       will provide support for the altered versions.
+
+    4. Info-ZIP retains the right to use the names "Info-ZIP," "Zip," "UnZip,"
+       "UnZipSFX," "WiZ," "Pocket UnZip," "Pocket Zip," and "MacZip" for its
+       own source and binary releases.
+*/
 /* zipinfo: what a zip archive says of itself and of each file. Part of unzip.c. */
 #ifndef BASHOS_ZIP_SHOW_H
 #define BASHOS_ZIP_SHOW_H
@@ -9,9 +69,9 @@ uz_info_head (void)
     if (uz.kind > 9) {
         const struct zip_end *z = &uz_end;
         uint64_t hoped = z->offset + z->size;
-        if (z->comment_size) {
+        if (z->declared_comment) {
             printf ("The zipfile comment is %zu bytes long and contains the following text:\n"
-                    "======================== zipfile comment begins ==========================\n", z->comment_size);
+                    "======================== zipfile comment begins ==========================\n", z->declared_comment);
             uz_put_text ((const char *) z->comment, z->comment_size);
             puts ("========================= zipfile comment ends ===========================");
         } else puts ("There is no zipfile comment.");
@@ -52,7 +112,7 @@ uz_method_short (const struct zip_entry *e)
         case 98: return "ppmd";
     }
     if (e->method < 15) return names[e->method];
-    snprintf (text, sizeof text, "u%03u", e->method % 1000);
+    snprintf (text, sizeof text, e->method > 999 ? "%04X" : "u%03u", e->method & 0xffff);
     return text;
 }
 
@@ -129,10 +189,7 @@ uz_info_line (const struct zip_entry *e, uint64_t packed)
             e->more_size ? e->flags & ZIP_FLAG_LATER ? 'X' : 'x' : e->flags & ZIP_FLAG_LATER ? 'l' : '-');
     if (uz.kind == 5) printf (" %8llu", (unsigned long long) e->packed);
     else if (uz.kind == 4) {
-        int saved = uz_saved (e->size, packed), minus = saved < 0;
-        saved = ((minus ? -saved : saved) + 5) / 10;
-        if (minus) printf ("%s-%d%%", saved > 9 ? "" : " ", saved);
-        else printf ("%3d%%", saved);
+        printf ("%3d%%", (uz_saved (e->size, packed) + 5) / 10);
     }
     uz_entry_date (e, d);
     if (uz.sortable) printf (" %s %04u%02u%02u.%02u%02u%02u", uz_method_short (e), d[0], d[1], d[2], d[3], d[4], d[5]);
@@ -145,9 +202,9 @@ uz_info_field (const unsigned char *p, size_t n)
 {
     static const struct { unsigned id; const char *name; } names[] = {
         { 0x0001, "PKWARE 64-bit sizes" }, { 0x0007, "PKWARE AV" }, { 0x0009, "OS/2" }, { 0x000a, "PKWARE Win32" },
-        { 0x000c, "PKWARE VMS" }, { 0x000d, "PKWARE Unix" }, { 0x4453, "Windows NT security descriptor" },
+        { 0x000c, "PKWARE VMS" }, { 0x000d, "PKWARE Unix" }, { 0x4453, "Security Descriptor" },
         { 0x5455, "universal time" }, { 0x5855, "old Info-ZIP Unix/OS2/NT" }, { 0x7075, "UTF8 path name" }, { 0x6375, "UTF8 entry comment" },
-        { 0x7855, "Unix UID/GID (16-bit)" }, { 0x7875, "Unix UID/GID (any size)" }, { 0xcafe, "Java" } };
+        { 0x7855, "Unix UID/GID (16-bit)" }, { 0x7875, "Unix UID/GID (any size)" } };
     puts ("\n  The central-directory extra field contains:");
     while (n >= 4) {
         unsigned id = zip_16 (p), size = zip_16 (p + 2);
@@ -161,12 +218,17 @@ uz_info_field (const unsigned char *p, size_t n)
             printf (";\n    only %zu bytes are left.\n", n);
             return;
         }
-        if (id == 0x5455 && size) {
+        if (id == 9 && size >= 4) {
+            printf (".\n    The local extra field has %u bytes of OS/2 extended attributes.\n"
+                    "    (May not match OS/2 \"dir\" amount due to storage method).\n", zip_32 (p));
+        } else if (id == 0x4453 && size >= 4) {
+            printf (".\n    The local extra field has %u bytes of NT security descriptor data.\n", zip_32 (p));
+        } else if (id == 0x5455 && size) {
             unsigned have = *p & 7;
             printf (".\n    The local extra field has UTC/GMT %s%s%s%s%s time%s.\n", have & 1 ? "modification" : "", have & 1 && have & 6 ? "/" : "",
                     have & 2 ? "access" : "", have & 4 && have & 2 ? "/" : "", have & 4 ? "creation" : "", have & (have - 1) ? "s" : "");
         } else if ((id == 0x7075 || id == 0x6375) && size > 5) {
-            printf (".\n    The UTF8 data of the extra field (V%u, ASCII %s CRC `%08lx') are:\n   ", p[0], id == 0x7075 ? "name" : "comment",
+            printf (".\n    The UTF8 data of the extra field (V%u, ASCII name CRC `%08lx') are:\n   ", p[0],
                     (unsigned long) zip_32 (p + 1));
             for (unsigned i = 5; i < size && i < 29; i++) printf (" %02x", p[i]);
             puts (size > 29 ? " ..." : ".");
@@ -209,7 +271,10 @@ uz_info_all (const struct zip_entry *e, uint64_t number, uint64_t packed, int64_
     printf ("  minimum file system compatibility required:     %s\n", UZ_HOST (e->need_host));
     printf ("  minimum software version required to extract:   %u.%u\n", e->need_version / 10, e->need_version % 10);
     snprintf (rights, sizeof rights, "unknown (%u)", e->method);
-    printf ("  compression method:                             %s\n", e->method < 15 ? methods[e->method] : rights);
+    const char *method = e->method < 15 ? methods[e->method] : e->method == 18 ? "tersed (IBM)" :
+                         e->method == 19 ? "LZ77-compressed (IBM)" : e->method == 97 ? "WavPacked" :
+                         e->method == 98 ? "PPMd-ed" : rights;
+    printf ("  compression method:                             %s\n", method);
     if (e->method == 6)
         printf ("  size of sliding dictionary (implosion):         %cK\n  number of Shannon-Fano trees (implosion):       %c\n",
                 e->flags & 2 ? '8' : '4', e->flags & 4 ? '3' : '2');

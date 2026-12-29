@@ -606,6 +606,14 @@ All notable changes to bash-os are recorded here. Versions follow
   connection, `+idnout` shows names in UTF-8, and `-f` reads lines as BIND does. An answer that
   cannot be written gives status 1, and a closed standard output no longer sends text to
   the server. Parts are adapted from BIND 9.10.8.
+- `zip` packs to the same size as Debian's, explains a wrong option with the texts of Zip 3.0, has `-sd`,
+  `-UN=escape` and `-DF` checks, and `-U` obeys `-i`, `-x` and `-t`. `zipsplit` keeps the order of the files
+  when that needs no more parts, and names the parts as Zip does. `zipinfo` and `unzip` report damaged ends,
+  multi-part archives and extra fields as UnZip 6.0 does. `unzip -t` on 30,000 small files takes a quarter of the time.
+  Parts are adapted from Zip and UnZip under the Info-ZIP licence.
+- `unzip` no longer leaves the target folder when a name turns into `..` only after its control characters are
+  removed, and does not make a link whose text is damaged. Ctrl-C, TERM and HUP end the password question of
+  `zip`, `unzip`, `funzip` and `zipcloak`, and the terminal shows typed text again.
 
 ### Changed
 
