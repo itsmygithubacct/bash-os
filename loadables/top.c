@@ -250,6 +250,15 @@ btop_add (long long a, long long b)
 }
 
 static long long
+btop_kib (long long pages, long page_kb)
+{
+    long long kib;
+    if (__builtin_mul_overflow (pages, page_kb, &kib))
+        return pages < 0 ? LLONG_MIN : LLONG_MAX;
+    return kib;
+}
+
+static long long
 btop_task_ticks (const btop_proc *p)
 {
     return btop_set.cumulative ? btop_add (p->cpu_total, p->ctime) : p->cpu_total;
@@ -622,9 +631,9 @@ btop_print_header (FILE *fp, const btop_sys *sys, int delay_sec, btop_sort sort,
 static void
 btop_print_row (FILE *fp, const btop_proc *p)
 {
-    long rss_kb = p->rss_pages * btop_page_size () / 1024;
+    long long rss_kb = btop_kib (p->rss_pages, btop_page_size () / 1024);
     const char *cmd = p->args[0] ? p->args : p->comm;
-    fprintf (fp, "%5d %-8.8s %5.1f %6ld %c %s\n",
+    fprintf (fp, "%5d %-8.8s %5.1f %6lld %c %s\n",
              p->pid, btop_user (p->uid), p->pcpu, rss_kb, p->state, cmd);
 }
 
@@ -992,8 +1001,8 @@ btop_field_key (btop_proc *p, int id)
         if (btop_proc_read (p, "statm", buf, sizeof buf) > 0)
             sscanf (buf, "%lld %lld %lld %lld %lld %lld %lld",
                     &m[0], &m[1], &m[2], &m[3], &m[4], &m[5], &m[6]);
-        p->skey = id == F_SHR ? m[2] * page_kb : id == F_CODE ? m[3] * page_kb
-                : id == F_DATA ? m[5] * page_kb : m[6];
+        p->skey = id == F_NDRT ? m[6]
+                : btop_kib (m[id == F_SHR ? 2 : id == F_CODE ? 3 : 5], page_kb);
         return;
     }
     case F_OOMA: case F_OOMS: case F_AGID: case F_AGNI: case F_LOGID: {
@@ -1264,9 +1273,13 @@ btop_value (btop_proc *p, int id, long mem_total_kb, int ncpu, char *out, size_t
         snprintf (out, n, "%.1f", mem_total_kb > 0 ? (double) p->rss_pages * page_kb * 100.0 / mem_total_kb : 0);
         break;
     case F_TIME: case F_TIMEP: {
-        unsigned long long cs = (unsigned long long) btop_task_ticks (p) * 100 / (unsigned long long) hz;
-        zero = !cs;
-        unsigned long long min = cs / 6000, hour = min / 60, day = hour / 24;
+        /* Only scale the subsecond remainder. A saturated total can still
+           represent more than a hundred billion hours. */
+        long long ticks = btop_task_ticks (p);
+        unsigned long long sec = ticks > 0 ? ticks / hz : 0;
+        unsigned long long cs = ticks > 0 ? (unsigned long long) (ticks % hz) * 100 / hz : 0;
+        zero = !sec && !cs;
+        unsigned long long min = sec / 60, hour = min / 60, day = hour / 24;
         switch (btop_time_scale) {
         case 2: snprintf (out, n, "%llu,%02llu", hour, min % 60); goto blank;
         case 3: snprintf (out, n, "%llud+%lluh", day, hour % 24); goto blank;
@@ -1275,10 +1288,10 @@ btop_value (btop_proc *p, int id, long mem_total_kb, int ncpu, char *out, size_t
         case 6: snprintf (out, n, "%lluw", day / 7); goto blank;
         }
         int w = id == F_TIMEP && !btop_time_scale
-                ? snprintf (out, n, "%llu:%02llu.%02llu", min, cs / 100 % 60, cs % 100) : 99;
-        if (w > btop_width[id]) w = snprintf (out, n, "%llu:%02llu", cs / 6000, cs / 100 % 60);
-        if (w > btop_width[id]) w = snprintf (out, n, "%llu,%02llu", cs / 360000, cs / 6000 % 60);
-        if (w > btop_width[id]) snprintf (out, n, "%lluh", cs / 360000);
+                ? snprintf (out, n, "%llu:%02llu.%02llu", min, sec % 60, cs) : 99;
+        if (w > btop_width[id]) w = snprintf (out, n, "%llu:%02llu", min, sec % 60);
+        if (w > btop_width[id]) w = snprintf (out, n, "%llu,%02llu", hour, min % 60);
+        if (w > btop_width[id]) snprintf (out, n, "%lluh", hour);
         break;
     }
     case F_COMMAND: {
@@ -1289,7 +1302,7 @@ btop_value (btop_proc *p, int id, long mem_total_kb, int ncpu, char *out, size_t
         return;
     }
     case F_RES:
-        p->skey = (long long) p->rss_pages * page_kb;
+        p->skey = btop_kib (p->rss_pages, page_kb);
         zero = !p->skey;
         btop_scale_kib (out, n, (unsigned long long) p->skey, btop_width[id]);
         break;

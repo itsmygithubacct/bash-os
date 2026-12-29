@@ -141,6 +141,27 @@ class Viewers(unittest.TestCase):
                 self.assertEqual((errors, [sorted(itertools.islice(found, len(group))) for group in order], list(found)), (b"", order, []), options)
                 self.assertRegex(out, rb"(?m)^ *11 .* 0:%s task *$" % (b"32.30" if "-S" in options else b"29.00"))
 
+                if sys.maxsize > 2**32:
+                    hours = str(most // os.sysconf("SC_CLK_TCK") // 3600).encode()
+                    self.assertRegex(out, rb"(?m)^ *12 .* " + hours[:8] + rb"\+ task *$")
+                    self.assertRegex(out, rb"(?m)^ *13 .* 0:00\.00 task *$")
+
+    @unittest.skipUnless(sys.maxsize > 2**32, "RSS in stat is a long")
+    def test_top_large_page_counts(self):
+        most = 2**63 - 1
+        with tempfile.TemporaryDirectory(prefix="proc-stat-", ignore_cleanup_errors=True) as directory:
+            tree = Tree(directory)
+            for pid, pages in ((11, most), (12, 4000)):
+                tree.process(pid, b"%d (task) S %s\n" % (pid, fields(f24=pages)))
+                (tree.root / str(pid) / "statm").write_text(f"1 {pages} {pages} {pages} 0 {pages} 0\n")
+            out, errors = self.run_on_tree("top --once", tree)
+            self.assertEqual(errors, b"")
+            self.assertRegex(out, rb"(?m)^ *11 .* %d S \[task\] *$" % most)
+            for column in ("RES", "SHR", "CODE", "DATA"):
+                out, errors = self.run_on_tree(f"top -b -n1 -w 200 -o {column}", tree)
+                self.assertEqual(errors, b"")
+                self.assertEqual(re.findall(rb"(?m)^ *(\d+) .* task *$", out), [b"11", b"12"], column)
+
     def test_procstat(self):
         for pid, name in NAMES.items():
             line = b"%d (%s) S %s\n" % (pid, name, fields())

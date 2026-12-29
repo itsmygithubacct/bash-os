@@ -349,9 +349,15 @@ static char *
 bl_safe (const char *s)
 {
     static const char special[] = "\\\b\f\n\r\t", letter[] = "\\bfnrt";
-    char *out = malloc (4 * strlen (s) + 1), *q = out;
+    size_t left = strlen (s);
+    char *out = malloc (4 * left + 1), *q = out;
     if (!out) return NULL;
-    for (size_t left = strlen (s); left;) {
+    while (left) {
+        if ((unsigned char) *s >= ' ' && (unsigned char) *s <= '~' && *s != '\\') {
+            *q++ = *s++;
+            left--;
+            continue;
+        }
         const char *at = strchr (special, *s);
         mbstate_t state = { 0 };
         wchar_t wide;
