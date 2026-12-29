@@ -530,6 +530,11 @@ All notable changes to bash-os are recorded here. Versions follow
   entries and `-w` formats are understood, a redirect that turns POST into GET drops
   the body also with `-X`, and `Retry-After` can be a date. Parts are adapted from
   the source of curl 8.14.1.
+- `jq` follows jq 1.7.1 in letters given twice, `--help`, scripts with a header of
+  three lines, trace options, `-a` with `--raw-output0` and the status after
+  `halt_error` with a negative number. A filter with very many results no longer
+  keeps them all in memory, and files for `--slurpfile` and `--rawfile` are read
+  outside the shell. Parts are adapted from the source of jq.
 
 ### Changed
 

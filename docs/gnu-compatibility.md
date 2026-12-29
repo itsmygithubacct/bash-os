@@ -432,7 +432,9 @@ string operations, numeric conversion, date arrays, nesting limits, diagnostics
 and colors. This also changes errors caught inside filters. Simple filters over
 short inputs use the same value library and printer directly. Ambiguous cases
 and errors go through the compiler. The bytecode shown by debugging options
-can differ. Help describes the shell extensions. Both `--build-configuration`
+can differ. `help jq` names the forms `-i NAME` and `-V NAME` that `--help` does
+not. A directory as input gives a message, and after the end of the input the last
+file and line stay known, where Debian's may forget them. Both `--build-configuration`
 and `$JQ_BUILD_CONFIGURATION` report the embedded library's options. The
 embedded library also rejects NUL bytes in strings passed to `tonumber` to
 avoid silently ignoring the rest of the string.

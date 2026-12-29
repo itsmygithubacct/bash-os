@@ -215,6 +215,12 @@
       "licence": "MIT AND curl",
       "notice": "loadables/curl.c",
       "source": "curl 8.14.1 (lib/urlapi.c, curl_range.c, http.c, parsedate.c, file.c, transfer.c, hostip.c, url.c and src/tool_urlglob.c, tool_getparam.c, tool_parsecfg.c, tool_writeout.c, tool_operate.c, tool_paramhlp.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/jq.c",
+      "licence": "MIT",
+      "notice": "loadables/jq.c",
+      "source": "jq 1.7.1 (src/main.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

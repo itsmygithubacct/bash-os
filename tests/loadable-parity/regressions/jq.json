@@ -12,10 +12,100 @@
     "Variables of the shell as input and output (-i, -V), compiled modules, --stream, and every option of the command line except colors on a terminal."
   ],
   "exclusions": [
-    "Help is written for the builtin and build configuration reports the embedded library options.",
+    "Build configuration reports the embedded library options. The shell help documents -i and -V.",
     "No system or hardware operations are required. Metadata is not counted as operation coverage."
   ],
   "cases": [
+    {
+      "id": "wrapper_location",
+      "kind": "contract",
+      "purpose": "Count source lines after the complete shell wrapper.",
+      "script": "printf '%s\\n' '#!jq' '# continued \\' 'exec jq -f \"$0\" \"$@\"' '$__loc__' > script.jq\njq -nc -f script.jq\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "{\"file\":\"<top-level>\",\"line\":1}\n"
+    },
+    {
+      "id": "halt_previous",
+      "kind": "contract",
+      "purpose": "The no-output code from halt_error uses the most recent result under -e.",
+      "script": "for f in . false empty; do\n  jq -e \"if .==2 then halt_error(-4) else $f end\" <<<'1 2' 2>&1 && rc=0 || rc=$?\n  echo \"status $rc\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "2\n1\nstatus 0\n2\nfalse\nstatus 1\n2\nstatus 4\n"
+    },
+    {
+      "id": "trace_flags",
+      "kind": "contract",
+      "purpose": "A second trace option preserves the request for a full stack trace.",
+      "script": "jq --debug-trace=all --debug-trace '.+1' <<<2\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "0000 TOP\t\n0001 PUSHK_UNDER 1\t2\n0003 DUP\t2 || 1\n0004 CALL_BUILTIN _plus\t2 | 2 | 1\n0007 RET\t3\n3\n0007 RET\t\t<backtracking>\n"
+    },
+    {
+      "id": "test_trace",
+      "kind": "contract",
+      "purpose": "Enable verbose test runner output with the trace option.",
+      "script": "printf '.\\n1\\n2\\n\\n' > one.test\njq --debug-trace --run-tests one.test 2>&1 || echo \"status $?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "Test #1: '.' at line number 1\nDisassembly:\n  0000 TOP\n  0001 RET\n\n0000 TOP\t\n0001 RET\t1\n*** Expected 2, but got 1 for test at line number 3: .\n0 of 1 tests passed (0 malformed, 0 skipped)\nstatus 1\n"
+    },
+    {
+      "id": "bundle_precedence",
+      "kind": "contract",
+      "purpose": "Reject duplicate letters in one bundle and check version precedence and Unix binary options.",
+      "script": "for flag in -cc -nn -rcr -XV -b --binary; do\n  jq \"$flag\" . <<<1 2>&1 || echo \"status $?\"\ndone\njq -c -c . <<<'[1,2]'\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "jq: Unknown option -cc\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.github.io/jq\nstatus 2\njq: Unknown option -nn\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.github.io/jq\nstatus 2\njq: Unknown option -rcr\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.github.io/jq\nstatus 2\njq-1.7\n1\njq: Unknown option --binary\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.github.io/jq\nstatus 2\n[1,2]\n"
+    },
+    {
+      "id": "escaped_raw_zero",
+      "kind": "contract",
+      "purpose": "ASCII escapes protect NUL in raw output. A literal NUL fails and a later value can change the final status.",
+      "script": "jq -a --raw-output0 . <<<'[\"x\"] \"a\\u0000b\" \"é\"'\njq --raw-output0 . <<<'1 \"a\\u0000b\"' 2>&1 || echo \"status $?\"\njq --raw-output0 . <<<'\"a\\u0000b\" 2' 2>&1\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "[\n  \"x\"\n]\u0000\"a\\u0000b\"\u0000\"\\u00e9\"\u0000jq: error (at <stdin>:1): Cannot dump a string containing NUL with --raw-output0 option\n1\u0000status 5\njq: error (at <stdin>:1): Cannot dump a string containing NUL with --raw-output0 option\n2\u0000"
+    },
+    {
+      "id": "script_wrapper",
+      "kind": "contract",
+      "purpose": "Recognize the three-line shell header only in a program file and retain ordinary comments.",
+      "script": "printf '%s\\n' '#!jq' '# next \\' 'exec jq -f \"$0\" \"$@\"' '. + 1' > script.jq\njq -f script.jq <<<2\nprintf '%s\\n' '#!jq' '# comment' '. + 2' > plain.jq\njq --from-file plain.jq <<<3\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "3\n5\n"
+    },
+    {
+      "id": "output_recovery",
+      "kind": "contract",
+      "purpose": "Report jq write errors on both paths, then successfully write another result.",
+      "script": "jq -n 1 2>&1 >&- || echo \"status $?\"\njq -n '{x:1}' 2>&1 >&- || echo \"status $?\"\njq -n 3\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "jq: error: writing output failed: Bad file descriptor\nstatus 2\njq: error: writing output failed: Bad file descriptor\nstatus 2\n3\n"
+    },
+    {
+      "id": "sequence_recovery",
+      "kind": "contract",
+      "purpose": "Continue across broken records and retain input names and positions when changing files.",
+      "script": "printf '\\0361\\n\\036bad\\n\\0362\\n' > seq\nprintf '\\0363\\n' > more\njq --seq -ce '[input_filename,input_line_number,.]' seq more 2>&1\njq -ne 'halt_error(-4)' || echo \"status $?\"\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "jq: ignoring parse error: Invalid numeric literal at line 3, column 0 (need RS to resync)\n\u001e[\"seq\",1,1]\n\u001e[\"seq\",3,2]\n\u001e[\"more\",1,3]\nstatus 4\n"
+    },
+    {
+      "id": "argument_modes",
+      "kind": "contract",
+      "purpose": "Ignore a duplicate file binding, switch positional modes and honor end of options.",
+      "script": "jq -nc --arg k a --slurpfile k missing '$ARGS' --jsonargs 1 --args 2 -- -r\njq -nc --argjson x false --argjson x broken '$ARGS.named'\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "stdout": "{\"positional\":[1,\"2\",\"-r\"],\"named\":{\"k\":\"a\"}}\n{\"x\":false}\n"
+    },
     {
       "id": "debian_module_search",
       "kind": "contract",
