@@ -830,41 +830,47 @@ option_tests (void)
   CHECK (SUDO ("-n", "-i", "-u", "relshell") == 1 && S->nreq == 0);
   CHECK (strstr (last_error, "no valid login shell"));
 
-  /* Usage errors: no authority request is made. */
+  /* Neither a wrong call (status 1, as sudo's) nor a mode that is not
+     supported here (status 2) makes an authority request or runs anything. */
   const char *usage[][6] = {
     { "-s", "-i", NULL }, { "-is", NULL }, { "--login", "--shell", NULL },
     { "-e", "-s", "/tmp/x", NULL }, { "-v", "-e", "/tmp/x", NULL }, { "-K", "-v", NULL },
     { "-l", "-s", NULL }, { "-e", "-i", "/tmp/x", NULL }, { "-K", "-e", "/tmp/x", NULL },
-    { "-K", "/bin/true", NULL }, { "-v", "/bin/true", NULL }, { "-v", "A=1", NULL },
-    { "-K", "A=1", NULL }, { "A=1", NULL }, { "-k", "A=1", NULL }, { "-n", "B=2", NULL },
+    { "-K", "/bin/true", NULL }, { "-v", "/bin/true", NULL }, { "-K", "-u", "fixture", NULL },
+    { "A=1", NULL }, { "-n", "B=2", NULL },
     { "-u", NULL }, { "-nu", NULL }, { "--user", NULL }, { "-g", NULL }, { "--group", NULL },
+    { "-nh", NULL }, { "-nV", NULL }, { "--login=x", NULL }, { "-l", "-u", "fixture", NULL },
+    { "--p", "/bin/true", NULL }, { "--invalid", "/bin/true", NULL },
+  };
+  const char *refused[][6] = {
+    { "-v", "A=1", NULL }, { "-K", "A=1", NULL }, { "-k", "A=1", NULL },
     { "-E", "/bin/true", NULL }, { "-nE", "/bin/true", NULL }, { "-S", "/bin/true", NULL },
     { "-A", "/bin/true", NULL }, { "-p", "x", "/bin/true", NULL }, { "-b", "/bin/true", NULL },
     { "-P", "/bin/true", NULL }, { "-C", "4", "/bin/true", NULL }, { "-U", "x", "-l", NULL },
-    { "-nh", NULL }, { "-nV", NULL }, { "--preserve-env", "/bin/true", NULL },
-    { "--preserve-env=PATH", "/bin/true", NULL }, { "--prompt=x", "/bin/true", NULL },
-    { "--non", "/bin/true", NULL }, { "--login=x", NULL }, { "--chdir=/", "/bin/true", NULL },
-    { "-l", "-u", "fixture", NULL }, { "-l", "/bin/true", NULL }, { "-l", "A=1", NULL },
+    { "--preserve-env", "/bin/true", NULL }, { "--preserve-env=PATH", "/bin/true", NULL },
+    { "--prompt=x", "/bin/true", NULL }, { "--chdir=/", "/bin/true", NULL },
+    { "-l", "/bin/true", NULL }, { "-l", "A=1", NULL },
   };
-  for (size_t u = 0; u < sizeof usage / sizeof usage[0]; u++)
+  size_t wrong = sizeof usage / sizeof usage[0], all = wrong + sizeof refused / sizeof refused[0];
+  for (size_t u = 0; u < all; u++)
     {
+      const char **words = u < wrong ? usage[u] : refused[u - wrong];
       char *args[8];
-      int n = 0;
-      for (; usage[u][n]; n++) args[n] = (char *) usage[u][n];
+      int n = 0, want = u < wrong ? 1 : 2;
+      for (; words[n]; n++) args[n] = (char *) words[n];
       args[n] = NULL;
       for (int route = 0; route < 2; route++)
         {
           reset_state ();
           root_route = route;
           int rc = dispatchv (1, args);
-          if (rc != 2) fprintf (stderr, "usage case %zu route %d rc %d\n", u, route, rc);
-          CHECK (rc == 2 && S->nreq == 0 && S->execs == 0 && S->spawns == 0);
+          if (rc != want) fprintf (stderr, "case %zu route %d rc %d, not %d\n", u, route, rc, want);
+          CHECK (rc == want && S->nreq == 0 && S->execs == 0 && S->spawns == 0);
         }
     }
+  /* An unambiguous part of a long option is that option. */
   reset_state ();
-  CHECK (SUDO ("-s", "-i") == 2 && strstr (last_error, "only one of"));
-  reset_state ();
-  CHECK (SUDO ("-K", "/bin/true") == 2 && strstr (last_error, "-K cannot be used with a command"));
+  CHECK (SUDO ("--non", "-u", "fixture", "/bin/true") == 37 && S->nreq == 2);
   reset_state ();
   CHECK (SUDO ("-nE", "/bin/true") == 2 && strstr (last_error, "-E is not supported"));
 
@@ -878,8 +884,11 @@ option_tests (void)
   CHECK (!blob_has (a->env, a->env_bytes, "BASHOS_INLINE_C=3"));
   CHECK (a->p.envc == 5);	/* three caller exports + two assignments */
   reset_state ();
-  CHECK (SUDO ("-u", "fixture", "A=1", "-n", "/bin/true") == 1 && S->nreq == 0);
-  CHECK (strstr (last_error, "sudo: -n: command not found"));
+  /* Options may follow an assignment. */
+  CHECK (SUDO ("-u", "fixture", "A=1", "-n", "/bin/true") == 37);
+  a = AUTHZ (0);
+  CHECK (blob_is (a->argv, a->argv_bytes, "/bin/true", NULL));
+  CHECK (blob_has (a->env, a->env_bytes, "BASHOS_INLINE_A=1"));
   reset_state ();
   CHECK (SUDO ("--", "-n") == 1 && S->nreq == 0);
   reset_state ();
@@ -921,7 +930,7 @@ lookup_tests (void)
         reset_state ();
         root_route = route;
         CHECK (SUDO ("-n", "-u", (char *) bad_users[i], "/bin/true") == 1);
-        CHECK (S->nreq == 0 && S->execs == 0 && strstr (last_error, "unknown user"));
+        CHECK (S->nreq == 0 && S->execs == 0 && (!*bad_users[i] || strstr (last_error, "unknown user")));
       }
   /* Names match whole rows; malformed earlier rows are skipped. */
   const char *groups[][2] = { { "chosen", "4545" }, { "#4545", "4545" }, { "extra", "4444" }, { "cho", "1" }, { "#0", "0" } };
@@ -944,7 +953,7 @@ lookup_tests (void)
         reset_state ();
         root_route = route;
         CHECK (SUDO ("-n", "-u", "fixture", "-g", (char *) bad_groups[i], "/bin/true") == 1);
-        CHECK (S->nreq == 0 && S->execs == 0 && strstr (last_error, "unknown group"));
+        CHECK (S->nreq == 0 && S->execs == 0 && (!*bad_groups[i] || strstr (last_error, "unknown group")));
       }
   /* -g without -u runs as the invoking user with the chosen group. */
   reset_state ();
@@ -1476,11 +1485,11 @@ edit_tests (void)
   reset_state ();
   CHECK (edit_n (17) == 2 && S->nreq == 0);
   reset_state ();
-  CHECK (edit_n (0) == 2 && S->nreq == 0);
+  CHECK (edit_n (0) == 1 && S->nreq == 0);
   reset_state ();
   CHECK (SUDO ("-e", "relative") == 2 && S->nreq == 0);
   reset_state ();
-  CHECK (SUDO ("-e", "A=1") == 2 && S->nreq == 0);	/* operands are files */
+  CHECK (SUDO ("-e", "A=1") == 1 && S->nreq == 0);	/* no environment with files */
   for (int i = 0; i < 17; i++) unlink (originals[i]);
 
   /* Editor selection: blank SUDO_EDITOR falls through to VISUAL. */
@@ -2025,16 +2034,14 @@ shell_tests (void)
   root_route = 1;
   CHECK (SUDO ("-s", "-u", "fixture", "printf", "$(id)") == 41);
   CHECK (!strcmp (S->argv[2], "printf $\\(id\\)"));
-  /* doas keeps the target shell and the single-quoted command string. */
+  /* doas keeps the target shell, and takes no command with -s. */
   reset_state ();
   root_route = 1;
   CHECK (DOAS ("-s", "-u", "fixture") == 41);
   CHECK (!strcmp (S->argv[0], "/bin/sh") && !strcmp (S->path, "/bin/sh"));
   reset_state ();
   root_route = 1;
-  CHECK (DOAS ("-s", "-u", "fixture", "echo", "it's") == 41);
-  CHECK (!strcmp (S->path, "/bin/sh") && S->argc == 3 && !strcmp (S->argv[1], "-c"));
-  CHECK (!strcmp (S->argv[2], "'echo' 'it'\\''s'"));
+  CHECK (DOAS ("-s", "-u", "fixture", "echo", "it's") == 1 && S->execs == 0);
 
   unsetenv ("SHELL");
   reset_state ();
@@ -2055,8 +2062,7 @@ shell_tests (void)
   CHECK (blob_is (AUTHZ (0)->argv, AUTHZ (0)->argv_bytes, "/bin/sh", "-c", "printf $\\(id\\)", NULL));
   unsetenv ("SHELL");
   reset_state ();
-  CHECK (DOAS ("-n", "-u", "fixture", "-s", "/bin/true") == 37);
-  CHECK (blob_is (AUTHZ (0)->argv, AUTHZ (0)->argv_bytes, "/bin/true", NULL));
+  CHECK (DOAS ("-n", "-u", "fixture", "-s", "/bin/true") == 1 && S->nreq == 0);
 
   /* The target shell is /bin/sh. $HOME expands. An empty word and a
      newline survive. A naive backslash would drop both. */

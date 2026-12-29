@@ -299,6 +299,36 @@
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/cap-text.h",
       "source": "libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/doas-check.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/doas-check.h",
+      "source": "OpenDoas 6.8.2 (parse.y and doas.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/sudo-cli.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/sudo-cli.h",
+      "source": "sudo 1.9.16p2 (src/parse_args.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/sudo-env.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/sudo-env.h",
+      "source": "sudo 1.9.16p2 (plugins/sudoers/env_pattern.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/sudo-list.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/sudo-list.h",
+      "source": "sudo 1.9.16p2 (plugins/sudoers/display.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/visudo-check.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/visudo-check.h",
+      "source": "sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers) (parts adapted; notice at the start of the file)"
     }
   ]
 }

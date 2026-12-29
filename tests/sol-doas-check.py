@@ -59,7 +59,7 @@ print(json.dumps({'argv':sys.argv[1:], 'uid':os.getuid(), 'gid':os.getgid(), 'fd
             assert proc.returncode==rc,(script,proc.returncode,proc.stdout,proc.stderr)
             return proc.stdout
         for command in ['doas','sudo','su']:
-            shell_run(f'{command} --invalid-fixture-option',1 if command=='su' else 2)
+            shell_run(f'{command} --invalid-fixture-option',2 if command=='doas' else 1)
         for command in ['doas','sudo']:
             version = (b'doas 0.1\n' if command == 'doas' else
                        b'Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\n'

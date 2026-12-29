@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "loadable": "doas",
+  "reference": "Debian 13 OpenDoas in the reference VM, with temporary configuration files.",
+  "coverage": [
+    "Read-only rule matching and option and grammar diagnostics."
+  ],
+  "cases": [
+    {
+      "id": "last-match",
+      "kind": "contract",
+      "purpose": "Last match.",
+      "script": "exec 2>&1\nprintf \"permit $UID\\ndeny $UID cmd x\\npermit nopass $UID cmd x args \\\"a b\\\"\\n\" > cfg\ndoas -nCcfg x 'a b'",
+      "expected_status": 0,
+      "stdout": "permit nopass\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "explicit-empty-args",
+      "kind": "contract",
+      "purpose": "Explicit empty args.",
+      "script": "exec 2>&1\nprintf \"permit $UID cmd x args\\n\" > cfg\ndoas -nCcfg x unexpected",
+      "expected_status": 1,
+      "stdout": "deny\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quoted-keyword",
+      "kind": "contract",
+      "purpose": "Quoted keyword.",
+      "script": "exec 2>&1\nprintf \"permit setenv { A=x -B } $UID cmd \\\"permit\\\" args \\\"\\\"\\n\" > cfg\ndoas -nCcfg permit ''",
+      "expected_status": 0,
+      "stdout": "permit\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "check-only",
+      "kind": "contract",
+      "purpose": "Check only.",
+      "script": "exec 2>&1\nprintf \"deny $UID\\n\" > cfg\ndoas -nCcfg",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
+    },
+    {
+      "id": "literal-wildcard",
+      "kind": "contract",
+      "purpose": "Literal wildcard.",
+      "script": "exec 2>&1\nprintf \"permit $UID cmd x args *\\n\" > cfg\ndoas -nCcfg x value",
+      "expected_status": 1,
+      "stdout": "deny\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-config",
+      "kind": "contract",
+      "purpose": "Missing config.",
+      "script": "exec 2>&1\ndoas -C missing",
+      "expected_status": 1,
+      "stdout": "doas: could not open config file missing: No such file or directory\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "incomplete-rule",
+      "kind": "contract",
+      "purpose": "Incomplete rule.",
+      "script": "exec 2>&1\nprintf 'permit\n' > cfg\ndoas -C cfg a",
+      "expected_status": 1,
+      "stdout": "doas: syntax error at line 2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "conflicting-options",
+      "kind": "contract",
+      "purpose": "Conflicting options.",
+      "script": "exec 2>&1\nprintf 'permit nopass persist 0\n' > cfg\ndoas -C cfg a",
+      "expected_status": 1,
+      "stdout": "doas: can't combine nopass and persist at line 1\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "two-environments",
+      "kind": "contract",
+      "purpose": "Two environments.",
+      "script": "exec 2>&1\nprintf 'permit setenv {} setenv {} 0\n' > cfg\ndoas -C cfg a",
+      "expected_status": 1,
+      "stdout": "doas: can't have two setenv sections at line 1\n",
+      "stderr": "empty"
+    }
+  ]
+}

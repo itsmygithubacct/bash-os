@@ -1,18 +1,15 @@
 {
   "version": 1,
   "loadable": "sudo",
-  "reference": "Independent metadata contracts: GNU Bash type -t reports a registered shell builtin as builtin; Bash help -d/-s render the builtin's documented description and short synopsis. The sudo-specific help strings are the public metadata declared for the sudo builtin in the pinned source. No executable GNU sudo oracle is run: real command behavior requires policy, credentials, a privilege route, or the bash-os authority, and this task prohibits invoking sudo.",
+  "reference": "Debian 13 sudo 1.9.16p2 in the reference VM for command-line diagnostics. Builtin metadata follows Bash OS help.",
   "coverage": [
     "Bash recognizes sudo as a loadable builtin without invoking it.",
     "Bash help -d exposes the documented sudo summary.",
     "Bash help -s exposes the sudo builtin's declared synopsis.",
-    "Deferred authority authorization, credential-drop, shell, timestamp, sudoedit, and policy-list operation routes with explicit disposable test dependencies."
+    "Mode conflicts, missing arguments, ticket options and invalid edit assignments."
   ],
   "exclusions": [
-    "No GNU sudo parity case is run because every executable sudo invocation is forbidden in this task and the relevant oracle requires configured policy and credentials.",
-    "Parser errors, explicit/default external-doas delegation, and fallback argument translation are not exercised. These paths do not inherently need privilege, but invoking the sudo frontend is expressly out of scope here; they are recorded as gaps rather than mislabeled privilege deferrals.",
-    "Bash metadata checks are contract checks only and do not count as command-operation coverage.",
-    "No host account, credential, policy, authority device, service, network, or protected filesystem is accessed."
+    "Authority requests, external delegation and credential changes require separate fixtures."
   ],
   "cases": [
     {
@@ -46,13 +43,13 @@
       "id": "authority-command-authorization",
       "kind": "deferred",
       "purpose": "Exercise an authorized command, a policy denial, non-interactive denial, verifier success/failure, and fail-closed reauthorization on the v2 authority route.",
-      "reason": "Requires a disposable bash-os VM with a provisioned v2 /dev/bashos-auth implementation, synthetic policy and identities, and a controlled verifier response. The live authority and sudo invocation are prohibited in this environment."
+      "reason": "Requires a disposable bash-os VM with a provisioned v2 /dev/bashos-auth implementation, synthetic policy and identities, and a controlled verifier response."
     },
     {
       "id": "root-credential-drop",
       "kind": "deferred",
       "purpose": "Check child uid/gid and supplementary groups, environment scrubbing and assignment replacement, descriptor and signal cleanup, literal argv, and child exit/signal statuses on the root route.",
-      "reason": "Requires a disposable privileged user namespace or VM with private passwd/group fixtures and an exec recorder so real credential transitions can be verified without host accounts or privileges. This suite cannot invoke sudo."
+      "reason": "Requires a disposable privileged user namespace or VM with private passwd/group fixtures and an exec recorder so real credential transitions can be verified without host accounts or privileges."
     },
     {
       "id": "login-shell-and-command-quoting",
@@ -76,7 +73,61 @@
       "id": "policy-list-projection",
       "kind": "deferred",
       "purpose": "Check -l, -ll, and --list against a caller-readable private policy snapshot, including digest binding and empty/no-match behavior, without treating listing as execution approval.",
-      "reason": "Requires a disposable authority mock that publishes a private fixture policy path, digest, and generation. No live authority metadata or host policy can be read here, and invoking sudo is prohibited."
+      "reason": "Requires a disposable authority mock that publishes a private fixture policy path, digest, and generation. The isolated runner has no live authority."
+    },
+    {
+      "id": "close-bound",
+      "kind": "contract",
+      "purpose": "Close bound.",
+      "script": "exec 2>&1\nsudo -C1",
+      "expected_status": 1,
+      "stdout": "sudo: the argument to -C must be a number greater than or equal to 3\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "prompt-conflict",
+      "kind": "contract",
+      "purpose": "Prompt conflict.",
+      "script": "exec 2>&1\nsudo -AS",
+      "expected_status": 1,
+      "stdout": "sudo: the -A and -S options may not be used together\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ticket-conflict",
+      "kind": "contract",
+      "purpose": "Ticket conflict.",
+      "script": "exec 2>&1\nsudo -Nk",
+      "expected_status": 1,
+      "stdout": "sudo: Only one of the -K, -k or -N options may be specified\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "version-with-flags",
+      "kind": "contract",
+      "purpose": "Version with flags.",
+      "script": "exec 2>&1\nsudo -nV",
+      "expected_status": 1,
+      "stdout": "usage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "duplicate-group",
+      "kind": "contract",
+      "purpose": "Duplicate group.",
+      "script": "exec 2>&1\nsudo -g0 -g0",
+      "expected_status": 1,
+      "stdout": "usage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "edit-assignment",
+      "kind": "contract",
+      "purpose": "Edit assignment.",
+      "script": "exec 2>&1\nsudo -e X=1",
+      "expected_status": 1,
+      "stdout": "sudo: you may not specify environment variables in edit mode\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
     }
   ]
 }

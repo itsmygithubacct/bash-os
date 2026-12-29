@@ -174,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix='sol-sudo-userns-', dir='/tmp') as tmp:
     expect('-s runs the target shell in place', "cd /tmp; printf 'pwd; echo \"$0\"\\n' | sudo -su target", '/tmp\n/bin/sh\n')
     expect('-k/-K/-v need no credential as root', 'sudo -k && sudo -K && sudo -v && sudo -k -u target /usr/bin/id -u', '4242\n')
     expect('usage: exclusive modes and -K/-v with a command',
-           'sudo -s -i; a=$?; sudo -K /bin/true; b=$?; sudo -v /bin/true; c=$?; echo $a$b$c', '222\n')
+           'sudo -s -i; a=$?; sudo -K /bin/true; b=$?; sudo -v /bin/true; c=$?; echo $a$b$c', '111\n')
     for options in ('-iE', '-Ei', '-i --preserve-env', '--login -E'):
         expect('login rejects full environment preservation ' + options,
                f'sudo {options} /bin/true', '', 1,

@@ -242,8 +242,8 @@ auth peruser reset fixture
 auth peruser check fixture
 ''', env={'BASHAUTH_PERUSER_MAX':'2'})
     # Parser rejection happens before any authentication or credential transition.
-    # util-linux su exits 1 for a malformed option; doas and sudo here exit 2.
-    for name, status in (('su', 1), ('doas', 2), ('sudo', 2)):
+    # Like Debian's su and sudo, all exit 1 for a malformed option; doas has no long ones and refuses with 2.
+    for name, status in (('su', 1), ('doas', 2), ('sudo', 1)):
         run(name, '--invalid-fixture-option', rc=status)
 
     # Root doas/sudo transitions run in a child. Dropping that child to the

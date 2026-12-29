@@ -12,16 +12,17 @@ Options now parse like sudo(8), which uses `getopt_long` with a leading `+`:
 
 - short options bundle (`-iu bob`, `-nk`), and `-u`/`-g` take an attached or
   following argument (`-ubob`, `-u bob`, `--user=bob`);
-- parsing stops at the first operand, and `VAR=value` words directly before
-  the command become its environment (a later `-n` is a command, as in sudo);
+- parsing stops at the command, and `VAR=value` words before it become its
+  environment. Options may follow such a word, as in sudo 1.9.16p2;
 - one-letter names such as `A=1` are assignments; before, they were run as the
   command;
 - only one of `-e`, `-i`, `-K`, `-l`, `-s` and `-v` may be given; before,
   combinations such as `-v -e FILE` silently did only one thing;
-- `-K` and `-v` refuse a command, and assignments without a command are a usage
-  error;
-- unlisted options, including inside a bundle (`-nE`) and abbreviated long
-  options, are still refused.
+- `-K` and `-v` refuse a command, `-K` also refuses `-u` and `-g`, and
+  assignments without a command are a usage error;
+- a wrong call prints sudo's usage text and ends with status 1. A mode that is
+  not supported on the chosen route, also inside a bundle (`-nE`), is refused with
+  status 2. An unambiguous part of a long option stands for it (`--non`).
 
 `sudo -k COMMAND` used to perform only the reset and return 0 without running
 the command. It now sends a `RESET_TIMESTAMP` request and then authorizes
@@ -64,8 +65,8 @@ On the root route:
   A `$` in a newline word is inside those quotes, so that word is not
   expanded. `$''` is not used, because the target shell may be a POSIX
   `sh` that does not support it. doas does not wrap an explicit command on
-  the authority route. doas root `-s` still single-quotes every word and
-  still uses the target shell.
+  the authority route. doas `-s` starts the target shell and takes
+  no command, as in OpenDoas.
 - `SUDO_USER` names the invoking account from the account database, not the
   caller's `$USER`.
 - `SUDO_COMMAND` is exported for sudo (not for doas). Its argument text is

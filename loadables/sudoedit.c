@@ -3,7 +3,7 @@
    an existing root caller, with no set-id or user-controlled policy route. */
 #include <config.h>
 #include "loadables.h"
-#include "gnu-longopt.h"
+#include "sudo-cli.h"
 #include "run-apart.h"
 #include "authority-route.h"
 #include <pwd.h>
@@ -12,13 +12,7 @@
 static const char *program="sudoedit";
 #include "sudo-edit-files.h"
 
-extern int bashdoas_dispatch(int,WORD_LIST *);
 static WORD_LIST *edit_args;
-static const char usage_line[]=
-    "usage: sudoedit -h | -V\n"
-    "usage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n"
-    "                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n"
-    "                [-u user] file ...";
 
 typedef struct {
     char *path,*temp,*base;
@@ -190,58 +184,44 @@ check_user_path(const char *path)
 static void
 edit_main(int argc,char **argv)
 {
-    (void)argc; (void)argv;
-    static const struct bos_longopt opts[]={
-        {"askpass",0,'A'},{"bell",0,'B'},{"close-from",1,'C'},{"chdir",1,'D'},
-        {"group",1,'g'},{"help",0,'h'},{"host",1,'H'},{"reset-timestamp",0,'k'},
-        {"no-update",0,'N'},{"non-interactive",0,'n'},{"prompt",1,'p'},{"chroot",1,'R'},
-        {"role",1,'r'},{"stdin",0,'S'},{"command-timeout",1,'T'},{"type",1,'t'},
-        {"user",1,'u'},{"version",0,'V'},{NULL,0,0}
-    };
-    bos_getopt g;
-    bos_getopt_init(&g,program,"ABC:D:g:hkNnp:R:r:ST:t:u:V",opts,edit_args);
-    g.no_hint=g.posix=1;
-    int c,noninteractive=0;
-    const char *user=NULL,*group=NULL;
-    while ((c=bos_getopt_next(&g))!=-1) switch(c) {
-        case 'V':
-            puts("Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\n"
-                 "Sudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\n"
-                 "Sudoers audit plugin version 1.9.16p2");
-            return;
-        case 'h':
-            puts("sudoedit - edit private copies of protected files\n");
-            puts(usage_line);
-            puts("\n-n, --non-interactive   Disable prompts\n-u, --user=USER   Select target user\n"
-                 "-g, --group=GROUP   Select target group\n-h, --help   Show options\n-V, --version   Show versions");
-            return;
-        case 'n': noninteractive=1; break;
-        case 'u': user=g.optarg; break;
-        case 'g': group=g.optarg; break;
-        case 'A': case 'B': case 'k': case 'N': case 'p': case 'S': break;
-        default: goto usage;
+    bos_sudo_cli cli={0};
+    if (sudo_options(&cli,edit_args,1)) _exit(1);
+    if (cli.mode=='V') {
+        sudo_version();
+        _exit(fflush(stdout)!=0 || ferror(stdout));
     }
-    if (!g.noperands) goto usage;
+    if (cli.mode=='h') {
+        puts("sudoedit - edit private copies of protected files\n");
+        puts(sudoedit_usage);
+        puts("\n-n, --non-interactive   Disable prompts\n-u, --user=USER   Select target user\n"
+             "-g, --group=GROUP   Select target group\n-h, --help   Show options\n-V, --version   Show versions");
+        _exit(fflush(stdout)!=0 || ferror(stdout));
+    }
+    if (cli.cmdc>256 || cli.value['C'] || cli.value['D'] || cli.value['R'] ||
+        cli.value['T'] || cli.value['r'] || cli.value['t'] || cli.value['h']) goto usage;
+    const char *user=cli.value['u'],*group=cli.value['g'];
+    char **paths=argv+argc-cli.cmdc;
     if (getuid()!=geteuid() || getgid()!=getegid()) _exit(1);
     if (getuid()!=0) {
         if (!bashos_route_present(BASHOS_ROUTE_PRIVCMD_NODE)) {
-            fprintf(stderr,"sudoedit: %s\n",noninteractive?"a password is required":"no privilege authority available");
+            fprintf(stderr,"sudoedit: %s\n",cli.seen['n']?"a password is required":"no privilege authority available");
             _exit(1);
         }
-        WORD_DESC edit={.word="-e"};
-        WORD_LIST head={.word=&edit,.next=edit_args};
-        for (int i=0;i<g.noperands;i++)
-            if (check_user_path(g.operands[i])<0) _exit(1);
-        WORD_DESC route={.word="--authority-v2"};
-        WORD_LIST request={.word=&route,.next=&head};
-        _exit(bashdoas_dispatch(1,&request));
+        for (int i=0;i<cli.cmdc;i++)
+            if (check_user_path(paths[i])<0) _exit(1);
+        cli.authority=1;
+        _exit(bashdoas_with_settings(&cli,edit_args,NULL));
     }
     struct passwd *pw=NULL;
     if (user && user[0]=='#' && user[1] && !user[1+strspn(user+1,"0123456789")]) {
         unsigned long n=strtoul(user+1,NULL,10);
         if (n<(uid_t)-1) pw=getpwuid((uid_t)n);
     } else if (user) pw=getpwnam(user);
-    struct group *gr=group?getgrnam(group):NULL;
+    struct group *gr=NULL;
+    if (group && group[0]=='#' && group[1] && !group[1+strspn(group+1,"0123456789")]) {
+        unsigned long n=strtoul(group+1,NULL,10);
+        if (n<(gid_t)-1) gr=getgrgid((gid_t)n);
+    } else if (group) gr=getgrnam(group);
     if ((user && !pw) || (group && !gr)) {
         fprintf(stderr,"sudoedit: unknown %s %s\nsudoedit: error initializing audit plugin sudoers_audit\n",
                 user&&!pw?"user":"group",user&&!pw?user:group);
@@ -251,13 +231,12 @@ edit_main(int argc,char **argv)
         fprintf(stderr,"sudoedit: unable to determine target groups\n");
         _exit(1);
     }
-    if (g.noperands>256) goto usage;
-    EditFile *files=calloc(g.noperands,sizeof *files);
-    char **temps=calloc(g.noperands,sizeof *temps);
+    EditFile *files=calloc(cli.cmdc,sizeof *files);
+    char **temps=calloc(cli.cmdc,sizeof *temps);
     if (!files || !temps) _exit(1);
     int n=0;
-    for (int i=0;i<g.noperands;i++) {
-        if (prepare_copy(&files[n],g.operands[i])==0) {
+    for (int i=0;i<cli.cmdc;i++) {
+        if (prepare_copy(&files[n],paths[i])==0) {
             temps[n]=files[n].temp;
             n++;
         } else memset(&files[n],0,sizeof *files);
@@ -272,10 +251,17 @@ edit_main(int argc,char **argv)
         if (install_copy(&files[i])) rc=1;
     _exit(rc);
 usage:
-    fprintf(stderr,"%s\n",usage_line);
+    fprintf(stderr,"%s\n",sudoedit_usage);
     _exit(1);
 }
 
-int sudoedit_builtin(WORD_LIST *list) { edit_args=list; return bos_run_apart(list,edit_main); }
+int
+sudoedit_builtin(WORD_LIST *list)
+{
+    edit_args=list;
+    int rc=bos_run_apart(list,edit_main);
+    edit_args=NULL;
+    return rc;
+}
 char *sudoedit_doc[]={"Edit protected files through private temporary copies.",NULL};
 struct builtin sudoedit_struct={"sudoedit",sudoedit_builtin,BUILTIN_ENABLED,sudoedit_doc,"sudoedit [options] file ...",0};

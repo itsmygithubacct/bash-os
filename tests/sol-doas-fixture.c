@@ -394,12 +394,13 @@ static void root_tests(void) {
   for(int i=0;bad_users[i];i++) CHECK(call(0,"-u",bad_users[i],"/usr/bin/true",NULL,NULL)==1);
   const char *bad_groups[]={"#4294967296","#-1","#+1","# 1","#4294967295","#18446744073709551616","#",NULL};
   for(int i=0;bad_groups[i];i++) CHECK(call(1,"-u","fixture","-g",bad_groups[i],"/bin/true")==1);
-  CHECK(call(0,"-u","fixture",NULL,NULL,NULL)==2);
-  CHECK(call(1,"-s","-i",NULL,NULL,NULL)==2);
-  for(int s=0;s<2;s++){CHECK(call(s,"--invalid-fixture-option",NULL,NULL,NULL,NULL)==2);CHECK(call(s,"-u",NULL,NULL,NULL,NULL)==2);}
+  CHECK(call(0,"-u","fixture",NULL,NULL,NULL)==1);
+  CHECK(call(1,"-s","-i",NULL,NULL,NULL)==1);
+  CHECK(call(0,"-s","/bin/true",NULL,NULL,NULL)==1);
+  for(int s=0;s<2;s++){CHECK(call(s,"--invalid-fixture-option",NULL,NULL,NULL,NULL)==2-s);CHECK(call(s,"-u",NULL,NULL,NULL,NULL)==1);}
   check_exec=0;
   char *shell_args[]={"-u","fixture","-s","/usr/bin/test","literal ' ; $(no)\n","=","literal ' ; $(no)\n"};
-  CHECK(dispatch(0,7,shell_args)==0);
+  CHECK(dispatch(1,7,shell_args)==0);
   char *empty_args[]={"-u","fixture","-s","/usr/bin/test","","=",""};CHECK(dispatch(1,7,empty_args)==0);
   CHECK(call(0,"-u4242","/bin/true",NULL,NULL,NULL)==0);
   CHECK(call(1,"--user=#4242","/bin/true",NULL,NULL,NULL)==0);
@@ -443,7 +444,7 @@ static void authority_tests(void) {
   defaults();expected_group=4545;expected_flags=BASHOS_AUTH_PRIVCMD_FLAG_EXPLICIT_GROUP;
   char *gargs[]={"-n","-u","fixture","-g","#4545","/bin/true","literal ' ; $(no)\n",""};CHECK(dispatch(1,8,gargs)==37);
   defaults();blob(0,NULL);expected_mode=BASHOS_AUTH_PRIVCMD_MODE_VALIDATE;decision=BASHOS_AUTH_PRIVCMD_DECISION_VALIDATE_OK;CHECK(call(1,"-u","fixture","-v",NULL,NULL)==0);
-  defaults();blob(0,NULL);expected_mode=BASHOS_AUTH_PRIVCMD_MODE_RESET_TIMESTAMP;expected_flags=BASHOS_AUTH_PRIVCMD_FLAG_RESET_ALL;decision=BASHOS_AUTH_PRIVCMD_DECISION_RESET_OK;CHECK(call(1,"-u","fixture","-K",NULL,NULL)==0);
+  defaults();blob(0,NULL);expected_mode=BASHOS_AUTH_PRIVCMD_MODE_RESET_TIMESTAMP;expected_flags=BASHOS_AUTH_PRIVCMD_FLAG_RESET_ALL;decision=BASHOS_AUTH_PRIVCMD_DECISION_RESET_OK;CHECK(call(1,"-u","fixture","-K",NULL,NULL)==1);
   defaults();blob(0,NULL);expected_mode=BASHOS_AUTH_PRIVCMD_MODE_VALIDATE;decision=BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED;tty_mode=1;
   CHECK(call(1,"-u","fixture","-v",NULL,NULL)==0);CHECK(auth_calls==2 && *verified);
   defaults();blob(0,NULL);expected_mode=BASHOS_AUTH_PRIVCMD_MODE_VALIDATE;decision=BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED;tty_mode=1;auth_error=2;

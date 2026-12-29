@@ -763,7 +763,7 @@ login|login [-p] [-h HOST] [-H] [[-f] USER] or login --bash-os VERB [ARG]...
 passwd|passwd
 auth|auth
 su|su
-doas|doas
+doas|doas [-Lns] [-C CONFIG] [-u USER] [-g GROUP] [command [args...]]
 cksum|cksum
 sum|sum [-rs] [--sysv] [FILE...]
 obj|obj cat|type|size|parse-tree|parse-commit|--batch|--batch-check|hash|blob|tree|commit|tag ARGS...

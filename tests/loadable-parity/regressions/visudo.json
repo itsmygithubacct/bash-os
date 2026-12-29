@@ -140,6 +140,96 @@
       "expected_status": 1,
       "stdout": "stdin:2:15: duplicate User_Alias \"A\", previously defined at stdin:1:12\nUser_Alias A=v\n              ^\n",
       "stderr": "empty"
+    },
+    {
+      "id": "continued-line",
+      "kind": "contract",
+      "purpose": "Continued line.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nALL ALL=/a, \\\n bad\nEOF\n",
+      "expected_status": 1,
+      "stdout": "stdin:2:2: expected a fully-qualified path name\n bad\n ^~~\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "relative-working-directory",
+      "kind": "contract",
+      "purpose": "Relative working directory.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nALL ALL=CWD=tmp /a\nEOF\n",
+      "expected_status": 1,
+      "stdout": "stdin:1:13: values for \"CWD\" must start with a '/', '~', or '*'\nALL ALL=CWD=tmp /a\n            ^~~\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-operator",
+      "kind": "contract",
+      "purpose": "Invalid operator.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nDefaults env_reset-=A\nEOF\n",
+      "expected_status": 1,
+      "stdout": "stdin:1:21: invalid operator \"-=\" for \"env_reset\"\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "quoted-tuple",
+      "kind": "contract",
+      "purpose": "Quoted tuple.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nDefaults lecture=\"once\"\nEOF\n",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-mode",
+      "kind": "contract",
+      "purpose": "Invalid mode.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nDefaults umask=bad\nEOF\n",
+      "expected_status": 1,
+      "stdout": "stdin:1:16: value \"bad\" is invalid for option \"umask\"\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "scoped-defaults",
+      "kind": "contract",
+      "purpose": "Scoped defaults.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nDefaults:ALL, !%g env_reset\nEOF\n",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "chroot-option",
+      "kind": "contract",
+      "purpose": "Chroot option.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nALL ALL=CHROOT=/tmp /a\nEOF\n",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "missing-expression-end",
+      "kind": "contract",
+      "purpose": "Missing expression end.",
+      "script": "exec 2>&1\nvisudo -cf - <<'EOF'\nALL ALL=^/a\nEOF\n",
+      "expected_status": 1,
+      "stdout": "stdin:1:9: expected a fully-qualified path name\nALL ALL=^/a\n        ^~~\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "include-escaped-space",
+      "kind": "contract",
+      "purpose": "Include escaped space.",
+      "script": "exec 2>&1\n: > 'two words'\nvisudo -cf - <<'EOF'\n@include two\\ words\nEOF\n",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\ntwo words: parsed OK\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "duration",
+      "kind": "contract",
+      "purpose": "Duration.",
+      "script": "exec 2>&1\nvisudo -cf - <<< 'ALL ALL=TIMEOUT=2h4m /bin/c'",
+      "expected_status": 0,
+      "stdout": "stdin: parsed OK\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -150,6 +150,11 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/getpcaps.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/getpcaps.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/capsh-doc.h` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/capshdoc.c and progs/capsh.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/cap-text.h` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/doas-check.h` | MIT, project code with ISC parts adapted from OpenDoas 6.8.2 (parse.y and doas.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sudo-cli.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (src/parse_args.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sudo-env.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (plugins/sudoers/env_pattern.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sudo-list.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (plugins/sudoers/display.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/visudo-check.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

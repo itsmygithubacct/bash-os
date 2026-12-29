@@ -116,7 +116,8 @@ sys.exit(int(os.environ.get('DELEGATE_EXIT', '0')))
             # Usage errors are decided before any delegate runs.
             for words in ['--invalid-fixture-option', '-nE /bin/true', '-K /bin/true', '-v /bin/true', '-s -i',
                           '-is', '-e -s /tmp/x', 'A=1', '-u', '--preserve-env=PATH /bin/true']:
-                ok, proc, rows = run(f'sudo {words}', 2, {'BASHSUDO_EXTERNAL': str(tmp / 'explicit')})
+                # 1 for a wrong call, 2 for what is not supported here.
+                ok, proc, rows = run(f'sudo {words}', 2 if 'E /' in words or 'env' in words else 1, {'BASHSUDO_EXTERNAL': str(tmp / 'explicit')})
                 case(f'native:usage:{words}', ok and not rows and proc.stderr and not proc.stdout,
                      f'rc={proc.returncode} rows={rows} err={proc.stderr!r}')
             for option in ['-l', '-ll', '--list']:

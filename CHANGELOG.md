@@ -567,6 +567,14 @@ All notable changes to bash-os are recorded here. Versions follow
   `getcap` takes options after file names, `getpcaps` goes on after a wrong PID, and
   `setcap` reads at most 2,048 bytes, refuses special files and uses CAP_SETFCAP when it is
   only permitted. Parts are adapted from libcap under its BSD licence.
+- `doas -C` checks a configuration, or says which rule would hold for a command without
+  running it. `visudo -c` checks more settings, options of commands and continued lines,
+  and names the line and column of an error. Both stop on Ctrl-C.
+- `sudo` and `sudoedit` check their options as sudo 1.9.16p2 does: a wrong call now ends
+  with status 1 and the usage text, no longer with 2. For root, `sudo -l` and `-ll` show
+  aliases and settings, and `env_keep`, `env_delete` and `--preserve-env` take patterns
+  for names and values. `doas -s` with a command is refused, as by Debian's. Parts are
+  adapted from the sources of sudo and OpenDoas.
 
 ### Changed
 

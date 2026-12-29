@@ -43,7 +43,8 @@ with tempfile.TemporaryDirectory(prefix='astra-sudo-list-') as tmp:
     policy.rename(saved_policy); policy.symlink_to(saved_policy)
     q = run('sudo -l', 1); assert not q.stdout
     policy.unlink(); saved_policy.rename(policy)
-    for args in ['-l -u root','-l /bin/true','-kl','-l A=1']:
+    run('sudo -l -u root',1)            # a wrong call
+    for args in ['-l /bin/true','-kl','-l A=1']:  # not supported here
         run('sudo '+args,2)
     policy.chmod(0o666); q=run('sudo -l',1); assert not q.stdout
     policy.chmod(0o644)
