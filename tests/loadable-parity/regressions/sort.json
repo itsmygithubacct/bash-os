@@ -533,6 +533,56 @@
       "script": "set +e\nr=1; next() { r=$(((r * 1103515245 + 12345) & 0x7fffffff)); v=$((r >> 8)); }\nwords() { local i j n w; for ((i = 0; i < $1; i++)); do w=; next; n=$((v % 12)); for ((j = 0; j < n; j++)); do next; case $((v % 3)) in 0) w+=a;; 1) w+=b;; 2) w+=$3;; esac; done; printf \"$2$w\\n\"; done; }\nnumbers() { local i a b; for ((i = 0; i < $1; i++)); do next; a=$((v % 4)); next; b=$((v % 4)); case $((v / 7 % 9)) in 0) echo $a;; 1) echo \"-$a.$b\";; 2) echo \"1234567890123$a$b\";; 3) echo \"12345678901234.$a$b\";; 4) echo \"0.1234567890123$a$b\";; 5) echo \"-1234567890123$a$b\";; 6) echo \"00$a.${b}0\";; 7) echo \"$a x\";; 8) echo;; esac; done; }\nfor n in 1 2 8 9 17 700; do\n  words $n '' c > w; words $n /usr/share/ c > s; words $n '' '\\0' > nul; words $n '' '\\xff' > high; numbers $n > n\n  for o in '' -r -s -u -ru -rs -f -fu; do for f in w s nul high; do echo \"$n $f $o: $(sort $o $f | cksum)\"; done; done\n  for o in -n -nr -ns -nu -nrs -nru '-n -k1,1' '-k1n -k1r' '-k1nr -s' -g; do echo \"$n n $o: $(sort $o n | cksum)\"; done\n  sort w s nul high n | cksum; cat w s | sort --parallel=3 | cksum; sort -m w s | cksum; sort w > sorted; sort sorted | cksum; sort -r sorted | cksum; sort -c sorted; echo $?\ndone\nseq 200000 | sort --parallel=3 | cksum; seq 200000 | sort -rn --parallel=3 | cksum; seq 50000 | sort -S 100K | cksum\nrm -f w s nul high n sorted\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "version-order-of-nul",
+      "kind": "contract",
+      "purpose": "-V: a NUL is a byte behind the letters and before every other one, not the end of the line, also for -u, -s, -r, keys and -f, -d, -i.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\np() { sort \"$@\" | tr '\\0\\n' '@ '; echo; }\nprintf 'a-\\n\\000\\n..\\000\\na1\\n.a\\na\\000\\n\\na~\\nab\\n..\\n.\\000\\na\\n.\\n' > a\np -V a; p -Vr a\nprintf 'a0\\na\\n1\\00002\\n1\\0002\\n12\\n\\0000\\n\\000\\n' > b\np -V b; p -Vs b; p -Vu b; p -Vru b\nprintf 'x:a\\000\\nw:a\\000b\\nz:ab\\ny:a\\n' | p -t: -k2,2V\nprintf 'A\\000\\nab\\na\\000\\nAB\\n' | p -Vfu\nprintf 'a\\000b\\nab\\nb\\000\\n' > c\np -Vdu c; p -Viu c; p -Vu c\nprintf 'a\\na\\000\\nab\\n' | sort -c -V 2>&1 | tr '\\0' @\nrm a b c\n",
+      "stdout": " . .. .a .@ ..@ a~ a a1 ab a@ a- @ \n@ a- a@ ab a1 a a~ ..@ .@ .a .. .  \n1@02 1@2 12 a a0 @ @0 \n1@02 1@2 12 a0 a @0 @ \n1@02 12 a0 @0 \n@0 a0 12 1@02 \ny:a z:ab x:a@ w:a@b \nab A@ \na@b b@ \na@b b@ \nab a@b b@ \nsort: -:3: disorder: ab\n"
+    },
+    {
+      "id": "check-message-ends-with-the-delimiter",
+      "kind": "contract",
+      "purpose": "-c shows the line with its delimiter, NUL under -z, and all bytes of it.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nshow() { od -An -c | tr -d ' \\n'; echo; }\nprintf 'b\\0a\\0' > z; sort -z -c z 2>&1 | show; printf 'b\\0a' > z; sort -z -c z 2>&1 | show; printf 'b\\na' > n; sort -c n 2>&1 | show; printf 'b\\n\\0a\\0\\n' > n; sort -c n 2>&1 | show; sort -z -C z; echo $?; printf 'a\\0\\0' | sort -z -c 2>&1 | show; printf 'a\\nb\\0a\\nb\\0' | sort -z -c -u 2>&1 | show\nrm z n\n",
+      "stdout": "sort:z:2:disorder:a\\0\nsort:z:2:disorder:a\\0\nsort:n:2:disorder:a\\n\nsort:n:2:disorder:\\0a\\0\\n\n1\nsort:-:2:disorder:\\0\nsort:-:2:disorder:a\\nb\\0\n"
+    },
+    {
+      "id": "version-order-of-all-short-lines",
+      "kind": "parity",
+      "purpose": "-V over every line of up to four bytes of small alphabets with NUL, and over single bytes, in several orders of the input, with -u, -s, -r, keys and folding.",
+      "requires": [
+        "cksum",
+        "rm",
+        "sort",
+        "tac"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nall() { local n=$1 p=$2 a; shift 2; printf -- \"$p\\\\n\"; ((n)) || return; for a; do all $((n - 1)) \"$p$a\" \"$@\"; done; }\nall 4 '' a 1 '\\0' . > w0; all 4 '' '~' 0 '\\0' - > w1; all 4 '' .a '\\0' 1 B > w2; all 3 '' .tar .gz '\\0' 2 / > w3\nfor ((i = 1; i < 256; i++)); do ((i == 10)) || { printf -v h '\\\\x%02x' $i; printf \"$h\\n$h\\\\0\\na$h\\na\\\\0$h\\n\"; }; done > w4\nfor w in w0 w1 w2 w3 w4; do tac $w > t; sort -R --random-source=$w $w > m\n  for o in -V -Vs -Vu -Vr -Vru -Vf -Vfu -Vd -Vdu -Vi -Viu '-k1.2V' '-k1.2V -u' '-t. -k2V -u' '-t. -k2,2V -s' '-ta -k2V' '-k1,1V -k1r' '-c -V' '-m -V'; do echo \"$w $o\"; for f in $w t m; do sort $o $f 2>&1 | cksum; done; done\ndone\nrm w0 w1 w2 w3 w4 t m\n"
+    },
+    {
+      "id": "every-byte-in-a-nul-ended-line",
+      "kind": "parity",
+      "purpose": "-z with each byte inside and at the end of a line, a newline among them, for the orders that leave out or fold bytes.",
+      "requires": [
+        "cksum",
+        "cat",
+        "rm",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nfor ((i = 1; i < 256; i++)); do printf -v h '\\\\x%02x' $i; printf \"a${h}b\\\\0ab\\\\0a$h\\\\0${h}b x\\\\0B${h}2 1\\\\0\"; done > all\nprintf 'a\\nb\\0a b\\0ab\\0a\\tb\\0a\\n\\0\\n\\0\\0' > few\nfor o in '' -d -i -f -df -b -V -Vd -Vi -M -n -g -h '-k2' '-k2d' '-k1.2d' '-k2b' '-k1.2bd'; do for u in '' -u -s -r; do echo \"[$o $u]\"; sort -z $o $u all | cksum; sort -z $o $u few | cksum; done; done\nrm all few\n"
     }
   ]
 }

@@ -366,15 +366,15 @@ bs_parse_keydef (const char *s, bs_keydef *key, const char **why, const char **a
 }
 
 
-/* In a version's nonnumeric segment, tilde precedes even end-of-string,
-   letters precede punctuation, and a digit starts the numeric segment. */
+/* In a version's nonnumeric segment, tilde precedes even the end, which counts
+   as a digit does; then come letters, then every other byte, also NUL. */
 static int
-bs_version_order (unsigned char c)
+bs_version_order (const unsigned char *p, const unsigned char *end)
 {
-    if (c == '~') return -1;
-    if (!c || (c >= '0' && c <= '9')) return 0;
-    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return c;
-    return c + 256;
+    if (p == end || (*p >= '0' && *p <= '9')) return 0;
+    if (*p == '~') return -1;
+    if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) return *p;
+    return *p + 256;
 }
 
 static int
@@ -384,8 +384,8 @@ bs_version_part (const char *a, size_t na, const char *b, size_t nb)
     const unsigned char *pb = (const unsigned char *) b, *eb = pb + nb;
     while (pa < ea || pb < eb) {
         while ((pa < ea && !isdigit (*pa)) || (pb < eb && !isdigit (*pb))) {
-            int order_a = bs_version_order (pa < ea ? *pa : 0);
-            int order_b = bs_version_order (pb < eb ? *pb : 0);
+            int order_a = bs_version_order (pa, ea);
+            int order_b = bs_version_order (pb, eb);
             if (order_a != order_b) return order_a < order_b ? -1 : 1;
             if (pa < ea) pa++;
             if (pb < eb) pb++;
@@ -431,20 +431,18 @@ bs_version_prefix (const char *s, size_t n)
 }
 
 static int
-bs_version_class (const char *s)
+bs_version_class (const char *s, size_t n)
 {
-    if (!*s) return 0;
-    if (!strcmp (s, ".")) return 1;
-    if (!strcmp (s, "..")) return 2;
-    return *s == '.' ? 3 : 4;
+    if (!n) return 0;
+    if (*s != '.') return 4;
+    return n == 1 ? 1 : n == 2 && s[1] == '.' ? 2 : 3;
 }
 
 static int
-bs_version_cmp (const char *a, const char *b)
+bs_version_cmp (const char *a, size_t na, const char *b, size_t nb)
 {
-    int ca = bs_version_class (a), cb = bs_version_class (b);
+    int ca = bs_version_class (a, na), cb = bs_version_class (b, nb);
     if (ca != cb) return ca < cb ? -1 : 1;
-    size_t na = strlen (a), nb = strlen (b);
     size_t pa = bs_version_prefix (a, na), pb = bs_version_prefix (b, nb);
     int cmp = bs_version_part (a, pa, b, pb);
     if (cmp || (pa == na && pb == nb)) return cmp;
@@ -1061,7 +1059,7 @@ bs_numeric_cmp (const bs_keyval *a, const bs_keyval *b)
 static int
 bs_dictionary_byte (unsigned char ch)
 {
-    return isalnum (ch) || ch == ' ' || ch == '\t';
+    return isalnum (ch) || ch == ' ' || ch == '\t' || ch == '\n';
 }
 
 static int
@@ -1409,8 +1407,8 @@ bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp,
     return 0;
 }
 
-/* -M, -V, -h and -g compare NUL-terminated text: a copy of the key, on the
-   stack when it fits, on the heap otherwise (*heap, for the caller to free). */
+/* -M and -g look at NUL-terminated text: a copy of the key, on the stack when
+   it fits, on the heap otherwise (*heap, for the caller to free). */
 static const char *
 bs_key_cstr (const bs_keyval *k, char *scratch, size_t sz, char **heap)
 {
@@ -1430,17 +1428,19 @@ bs_key_cstr (const bs_keyval *k, char *scratch, size_t sz, char **heap)
     return d;
 }
 
-/* -f/-d/-i applied to a -V key. The last-resort compare stays on the
-   original bytes, so equal folded keys still order by case. */
-static char *
-bs_version_text (const bs_keyval *kv, const bs_keydef *k, char *scratch, size_t sz, char **heap)
+/* A -V key, *LEN bytes of any value: in the line, or a copy with -f/-d/-i
+   applied, in SCRATCH or *HEAP. The last-resort compare stays on the original
+   bytes, so equal folded keys still order by case. */
+static const char *
+bs_version_text (const bs_keyval *kv, const bs_keydef *k, char *scratch, size_t sz, char **heap, size_t *len)
 {
     size_t n = 0, j = 0;
     char *d;
 
     *heap = NULL;
+    *len = kv->len;
     if (!k->ignore_case && !k->ignore_nonprinting && !k->dictionary_order)
-        return (char *) bs_key_cstr (kv, scratch, sz, heap);
+        return kv->s;
     for (size_t i = 0; i < kv->len; i++) {
         unsigned char c = (unsigned char) kv->s[i];
         if (k->ignore_nonprinting && !isprint (c))
@@ -1449,10 +1449,11 @@ bs_version_text (const bs_keyval *kv, const bs_keydef *k, char *scratch, size_t 
             continue;
         n++;
     }
-    if (n >= sz) {
-        d = malloc (n + 1);
+    *len = n;
+    if (n > sz) {
+        d = malloc (n);
         if (!d) {
-            scratch[0] = '\0';
+            *len = 0;
             return scratch;
         }
         *heap = d;
@@ -1468,7 +1469,6 @@ bs_version_text (const bs_keyval *kv, const bs_keydef *k, char *scratch, size_t 
             c = (unsigned char) toupper (c);
         d[j++] = (char) c;
     }
-    d[j] = '\0';
     return d;
 }
 
@@ -1492,19 +1492,17 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
         return bs_cmp_bytes (a->s, a->len, b->s, b->len,
                              k->ignore_case, k->ignore_nonprinting, k->dictionary_order);
     if (mode == BS_VERSION) {
-        ax = bs_version_text (a, k, sa, sizeof sa, &ha);
-        bx = bs_version_text (b, k, sb, sizeof sb, &hb);
-        cmp = bs_version_cmp (ax, bx);
+        size_t na, nb;
+        ax = bs_version_text (a, k, sa, sizeof sa, &ha, &na);
+        bx = bs_version_text (b, k, sb, sizeof sb, &hb, &nb);
+        cmp = bs_version_cmp (ax, na, bx, nb);
         free (ha);
         free (hb);
         return cmp;
     }
     ax = bs_key_cstr (a, sa, sizeof sa, &ha);
     bx = bs_key_cstr (b, sb, sizeof sb, &hb);
-    switch (mode) {
-        case BS_MONTH:   cmp = bs_month_value (ax) - bs_month_value (bx); break;
-        default:         cmp = bs_version_cmp (ax, bx); break;
-    }
+    cmp = bs_month_value (ax) - bs_month_value (bx);
     free (ha);
     free (hb);
     return cmp;
@@ -3220,7 +3218,7 @@ bs_sort (bos_getopt *g, char **names)
          *   "sort: <file>:<line>: disorder: <line-content>"
          * where <file> is the source file name ("-" for stdin), <line> is
          * the 1-based line number within that file, and <line-content> is
-         * the offending record with its trailing record delimiter stripped. */
+         * the offending record with its delimiter, which is NUL with -z. */
         for (size_t i = 1; i < n; i++) {
             int d = bs_compare_keys (&lines[i - 1], &lines[i], &o);
             if (d == 0 && o.uflag)
@@ -3238,13 +3236,8 @@ bs_sort (bos_getopt *g, char **names)
                             break;
                         }
                     }
-                    /* Strip the trailing record delimiter from the content. */
-                    size_t clen = lines[i].len;
-                    if (clen > 0 && lines[i].buf[clen - 1] == record_delim)
-                        clen--;
                     fprintf (stderr, "sort: %s:%zu: disorder: ", fname, rel_line);
-                    fwrite (lines[i].buf, 1, clen, stderr);
-                    fputc ('\n', stderr);
+                    fwrite (lines[i].buf, 1, lines[i].len, stderr);
                 }
                 rc = EXECUTION_FAILURE;
                 goto out;

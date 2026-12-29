@@ -363,6 +363,71 @@
       "script": "set +e\nseq 60000 > a; head -c 200000 /dev/zero | tr '\\0' '\\n' > blank; { cat a; printf 'end without newline'; } > open; head -c 200000 /dev/zero > one\nfor f in a blank open one; do\n  for n in 0 1 2 3 100 11000 12000 24000 59999 60000 60001 199999 200000 200001 9999999999 99999999999999999999; do cat $f | tail -n \"$n\" | cksum; done\n  for n in 0 1 2 32767 32768 32769 65535 65536 65537 131072 131073 199999 200000 200001 9999999999; do cat $f | tail -c \"$n\" | cksum; done\ndone\ntr '\\n' '\\0' < a | tail -z -n 12000 | cksum\nprintf 'a\\nb' | tail -n 1; echo; printf '\\n\\n' | tail -n 1 | cksum; printf '' | tail -n 1 | cksum\ntail -c 3 /proc/sys/kernel/ostype; tail -n 1 /proc/sys/kernel/ostype; tail -c +3 /proc/sys/kernel/ostype\nrm -f a blank open one\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "read-error-ends-the-copy",
+      "kind": "contract",
+      "purpose": "A read error while the wanted part is copied is the end of tail; one while its start is looked for only ends this file.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nmkdir d; printf '1\\n2\\n' > f\nfor o in '-c +1' '-c +0' '-n +1' '-n +0' '-n 1' '-n +2'; do echo \"[$o]\"; tail $o d f 2>&1; echo \"rc $?\"; done\ntail -c +1 < d 2>&1; echo \"rc $?\"\ntail -f -n +1 d 2>&1; echo \"rc $?\"\nrm -r d f\n",
+      "stdout": "[-c +1]\n==> d <==\ntail: error reading 'd': Is a directory\nrc 1\n[-c +0]\n==> d <==\ntail: error reading 'd': Is a directory\nrc 1\n[-n +1]\n==> d <==\ntail: error reading 'd': Is a directory\nrc 1\n[-n +0]\n==> d <==\ntail: error reading 'd': Is a directory\nrc 1\n[-n 1]\n==> d <==\ntail: error reading 'd': Is a directory\n\n==> f <==\n2\nrc 1\n[-n +2]\n==> d <==\ntail: error reading 'd': Is a directory\n\n==> f <==\n2\nrc 1\ntail: error reading 'standard input': Is a directory\nrc 1\ntail: error reading 'd': Is a directory\nrc 1\n"
+    },
+    {
+      "id": "position-behind-the-end",
+      "kind": "contract",
+      "purpose": "-c +N behind the end of a shared input leaves the position there, seen by what is written next; -n +N leaves it at the end.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nfor o in '-c +6' '-c +7' '-c +20' '-n +20' '-c 20' '-c +1' '-n 0'; do printf '1\\n2\\n3\\n' > f; exec 3<>f; tail $o <&3 > o; echo \"[$o] rc $? $(wc -c < o)\"; printf X >&3; exec 3>&-; wc -c < f; tr '\\0\\n' _/ < f | tail -c 1; echo; done\nprintf 123456 > f; exec 3<>f; read -r -n 2 x <&3; tail -c +20 - - <&3; echo \"rc $?\"; printf X >&3; exec 3>&-; wc -c < f\nrm f o\n",
+      "stdout": "[-c +6] rc 0 1\n7\nX\n[-c +7] rc 0 0\n7\nX\n[-c +20] rc 0 0\n20\nX\n[-n +20] rc 0 0\n7\nX\n[-c 20] rc 0 6\n7\nX\n[-c +1] rc 0 6\n7\nX\n[-n 0] rc 0 0\n6\n/\n==> standard input <==\n\n==> standard input <==\nrc 0\n41\n"
+    },
+    {
+      "id": "position-that-is-none",
+      "kind": "contract",
+      "purpose": "-c +N from a position, with a sum that no file has, ends tail; a larger N asks for nothing.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf '1\\n2\\n' > f\n{ read -r x; tail -c +9223372036854775807 - f; } < f 2>&1; echo \"rc $?\"\n{ read -r x; tail -c +9223372036854775807; } < f 2>&1; echo \"rc $?\"\ntail -c +18446744073709551616 f f 2>&1; echo \"rc $?\"\nprintf 'a\\n' | tail -c +9223372036854775807; echo \"rc $?\"\nrm f\n",
+      "stdout": "==> standard input <==\ntail: 'standard input': cannot seek to relative offset 9223372036854775806: Invalid argument\nrc 1\ntail: 'standard input': cannot seek to relative offset 9223372036854775806: Invalid argument\nrc 1\nrc 0\nrc 0\n"
+    },
+    {
+      "id": "nothing-asked-for",
+      "kind": "contract",
+      "purpose": "-n 0, -c 0 and a start that is too large do not open the files; +0 and -f do.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nmkdir d; printf '1\\n' > f\nfor o in '-n 0' '-c 0' '-n -0' '-v -c 0' '-n +18446744073709551616' '-c +18446744073709551615'; do tail $o none d f 2>&1; echo \"[$o] $?\"; done\ntail -0 none; echo \"rc $?\"\ntail -n +0 none 2>&1; echo \"rc $?\"\ntail -f -n 0 none 2>&1; echo \"rc $?\"\necho left | { tail -n 0; cat; }\ntail -n 0 -y none 2>/dev/null; echo \"rc $?\"\nrm -r d f\n",
+      "stdout": "[-n 0] 0\n[-c 0] 0\n[-n -0] 0\n[-v -c 0] 0\n[-n +18446744073709551616] 0\n[-c +18446744073709551615] 0\nrc 0\ntail: cannot open 'none' for reading: No such file or directory\nrc 1\ntail: cannot open 'none' for reading: No such file or directory\ntail: no files remaining\nrc 1\nleft\nrc 1\n"
+    },
+    {
+      "id": "folders-and-far-places",
+      "kind": "parity",
+      "purpose": "Folders of several file systems, whose end may be a place or not, and far places, with every form of -c and -n.",
+      "requires": [
+        "cat",
+        "mkdir",
+        "rm",
+        "tail",
+        "wc"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "set +e +o pipefail\nmkdir d; printf '1\\n2\\n3\\n' > f\nfor o in '-c 1' '-c 5' '-c 99999' '-c +0' '-c +1' '-c +2' '-c +99999' '-n 1' '-n 99999' '-n +0' '-n +1' '-n +2' '-z -n 1' '-z -n +1' '-z -n +2' '-z -c 2'; do\n  for d in d / /proc; do tail $o $d f; echo \"[$o $d] $?\"; done\n  tail $o - f < d; echo \"[$o -] $?\"; tail -v $o f - < f; echo \"rc $?\"\ndone 2>&1\nfor n in 0 1 5 6 7 8 4095 4096 4097 99999 4000000000 9000000000000000 9223372036854775807 9223372036854775808 9223372036854775809 18446744073709551615 18446744073709551616; do\n  for o in \"-c +$n\" \"-n +$n\" \"-c $n\" \"-n $n\"; do echo \"[$o]\"; tail $o f f; echo $?; tail $o - f < f; echo $?; cat f | tail $o; echo $?; tail $o /proc/version | wc -l; done\ndone 2>&1\nrm -r d f\n"
+    },
+    {
+      "id": "counts-that-no-file-can-have",
+      "kind": "contract",
+      "purpose": "-c N with an N that is no offset in a file: an error only ends the input that has it. Also when the count is given twice.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nmkdir d; printf '1\\n2\\n' > f\nfor n in 9223372036854775808 18446744073709551614 18446744073709551615 18446744073709551616 9007199254740992K; do for o in \"-c $n\" \"-c -$n\" \"-c 1 -c $n\" \"-n $n\"; do tail $o d none f 2>&1; echo \"rc $?\"; done; done\ntail -c 9223372036854775808 - f < d 2>&1; echo \"rc $?\"\nrm -r d f\n",
+      "stdout": "==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> d <==\ntail: error reading 'd': Is a directory\ntail: cannot open 'none' for reading: No such file or directory\n\n==> f <==\n1\n2\nrc 1\n==> standard input <==\ntail: error reading 'standard input': Is a directory\n\n==> f <==\n1\n2\nrc 1\n"
     }
   ]
 }

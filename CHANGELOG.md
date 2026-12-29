@@ -141,6 +141,11 @@ All notable changes to bash-os are recorded here. Versions follow
   used 6 MB of memory, down from 65 MB.
 - A full-screen program interrupted by an external `SIGINT` restores the
   cursor, screen and terminal settings before exiting.
+- `tail` keeps the file position for `-c +N` and for following a file.
+  It no longer opens inputs when the requested count is zero without
+  `-f`. Read errors and very large counts follow Debian's behaviour.
+- `sort -V` compares bytes after an embedded NUL. With `-z`, `sort -d`
+  keeps embedded newlines and `sort -c` ends the offending record with NUL.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

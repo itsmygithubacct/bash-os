@@ -70,6 +70,20 @@ def terminal():
     return hang_up
 
 
+def broken_input(args, part, goes_on):
+    """An input that fails after three lines: PART of it is written, and the next file only if the start was still looked for."""
+    ours, theirs = pty.openpty()
+    tty.setraw(theirs)
+    os.write(theirs, b"1\n2\n3\n")
+    os.close(theirs)
+    write("next", "" if os.path.exists("next") else "end\n")
+    t = Tail(*args, "-", "next", stdin=ours)
+    text = f"==> standard input <==\n{part}tail: error reading 'standard input': Input/output error\n"
+    t.expect(f"{args} of an input that fails", text + ("\n==> next <==\n" + ("" if "+9" in args else "nd\n" if "3" in args else "end\n") if goes_on else ""), 1)
+    t.end()
+    os.close(ours)
+
+
 def slow_pipe(*args):
     """The lines 2 and 3 are on the terminal while the writer still has the pipe open, then 4."""
     global checks, failed
@@ -173,6 +187,23 @@ with tempfile.TemporaryDirectory() as folder:
         if shared.tell() != 8:
             failed += 1
             print(f"FAIL the shared position is {shared.tell()}, not 8")
+
+    write("short", "0123456789")
+    for args in (["short"], ["-F", "short"], []):
+        with open("short", "rb") as shared:
+            t = Tail("-c", "+20", "-f", *args, stdin=shared)
+            name = "short" if args else "'standard input'"
+            text = f"tail: {name}: file truncated\n" + open("short").read()
+            t.expect(f"-c +20 -f {args} of a shorter file", text)
+            write("short", "abc")
+            t.expect("and what is added to it", text + "abc")
+            t.end()
+
+    broken_input(["-n", "1"], "", True)
+    broken_input(["-c", "3"], "", True)
+    broken_input(["-n", "+9"], "", True)
+    broken_input(["-n", "+2"], "2\n3\n", False)
+    broken_input(["-c", "+3"], "2\n3\n", False)
     os.chdir("/")
 
 print(f"tail-follow: {checks} checks, {failed} failed")
