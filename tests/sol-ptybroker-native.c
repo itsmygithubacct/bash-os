@@ -28,6 +28,53 @@ static void pair(struct pb_peer *peer, int *remote)
     *remote = fds[1];
 }
 
+/* Model a receive that observed shutdown before the final queued reply.
+ * Leave the packet on a real socket so the retry still has to read it. */
+static int early_eof_fd = -1;
+ssize_t __real_recv(int, void *, size_t, int);
+ssize_t __wrap_recv(int fd, void *data, size_t size, int flags)
+{
+    if (fd == early_eof_fd) {
+        early_eof_fd = -1;
+        return 0;
+    }
+    return __real_recv(fd, data, size, flags);
+}
+
+static void final_reply(void)
+{
+    struct pb_peer peer;
+    int remote;
+    struct pb_packet reply = {.magic=PB_MAGIC, .type=PB_INPUT+PB_REPLY};
+    struct pb_packet got;
+    pair(&peer, &remote);
+    assert(send(remote, &reply, PB_HEADER, 0) == (ssize_t)PB_HEADER);
+    close(remote);
+    early_eof_fd = peer.fd;
+    assert(pb_packet_recv(peer.fd, &got, pb_now()) == 0);
+    assert(early_eof_fd == -1 && got.type == reply.type && got.size == 0);
+    assert(pb_packet_recv(peer.fd, &got, pb_now()) == -1 && errno == ECONNRESET);
+    peer_close(&peer);
+
+    /* A short final reply still fails the normal packet checks. */
+    pair(&peer, &remote);
+    assert(send(remote, &reply, PB_HEADER-1, 0) == (ssize_t)PB_HEADER-1);
+    close(remote);
+    early_eof_fd = peer.fd;
+    assert(pb_packet_recv(peer.fd, &got, pb_now()) == -1 && errno == EPROTO);
+    peer_close(&peer);
+
+    /* An empty record from a live peer must not consume the next one. */
+    pair(&peer, &remote);
+    assert(send(remote, &reply, 0, 0) == 0);
+    assert(send(remote, &reply, PB_HEADER, 0) == (ssize_t)PB_HEADER);
+    assert(pb_packet_recv(peer.fd, &got, pb_now()) == -1 && errno == ECONNRESET);
+    assert(pb_packet_recv(peer.fd, &got, pb_now()) == 0 && got.type == reply.type);
+    peer_close(&peer);
+    close(remote);
+    puts("PASS final reply, disconnect, short packet and empty record");
+}
+
 static void input_queue(void)
 {
     struct pb_server s = {.master=-1};
@@ -112,6 +159,6 @@ static void authentication(void)
 
 int main(void)
 {
-    input_queue(); output_queue(); authentication();
+    input_queue(); output_queue(); authentication(); final_reply();
     return 0;
 }

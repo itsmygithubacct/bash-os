@@ -201,6 +201,9 @@ All notable changes to bash-os are recorded here. Versions follow
   service cannot get the lock in time, the client can retry the request.
 - `ptybroker` gives a client the full three seconds to send the first
   request and handles queued messages before closing idle connections.
+- When the broker closes a socket just after sending its reply, the client
+  checks for a final packet before reporting a disconnect. This keeps
+  `screen` from dropping a live session during input or status checks.
 - `blockdev` recognizes a dash-prefixed device after `--` and reports the
   unsupported marker in the same order as Debian.
 - `sudo` rejects `-i` and `-E` together for root, including bundled and long

@@ -117,6 +117,15 @@ int pb_packet_send(int fd, const struct pb_packet *p, int64_t until) {
 int pb_packet_recv(int fd, struct pb_packet *p, int64_t until) {
     for (;;) {
         ssize_t n=recv(fd,p,sizeof *p,MSG_TRUNC);
+        if (!n) {
+            /* The broker sends one reply and closes. A nonblocking
+             * SOCK_SEQPACKET receive can see the shutdown while the final
+             * packet is still queued. Check once without resending input. */
+            struct pollfd state={fd,POLLRDHUP,0};
+            if (poll(&state,1,0)<0) return -1;
+            if (state.revents & (POLLHUP|POLLRDHUP))
+                n=recv(fd,p,sizeof *p,MSG_TRUNC|MSG_DONTWAIT);
+        }
         if (n>=0) {
             if (!n) {errno=ECONNRESET;return -1;}
             if ((size_t)n<PB_HEADER || (size_t)n>sizeof *p || p->magic!=PB_MAGIC ||

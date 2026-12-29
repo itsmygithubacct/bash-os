@@ -46,6 +46,11 @@ path with real sockets and an injected foreign peer UID. Credential injection
 covers the production UID check without requiring another account or privilege;
 it does not replace the kernel's Unix-socket credential implementation.
 
+A receive wrapper simulates an early EOF after a reply and a close on a
+real packet socket. The client must read the queued reply exactly once,
+reject a short packet and report a genuine disconnect. The same test
+checks that an empty record from a live peer leaves the next record intact.
+
 Compile the sanitizer checks separately from running them. In the completion
 campaign, prefix every compilation with its build gate:
 
