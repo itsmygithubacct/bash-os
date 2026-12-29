@@ -479,7 +479,7 @@
         "env",
         "setsid"
       ],
-      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\ncp f g\nfor c in 'sort -o f f p' 'shuf -o f - < p' 'cp p f' 'tac f p > /dev/null'; do\n  [ \"$c\" = 'cp p f' ] && cp f o && c='cp p o'\n  \"$BASH\" quits \"$c; echo \\$?\"\n  cmp f g && echo same\ndone\nls\nrm -f ready said sig"
+      "script": "set +e\nmkfifo p; printf 'b 2\\na 1\\n' > f\ncat > quits <<'EOF'\n# quits SCRIPT: ^\\ for its whole group, again and again, from the time when it runs until it has ended\nrm -f ready\nenv --default-signal=QUIT setsid \"$BASH\" -c \"exec 9<>p; echo > ready; $1\" 2> said &\nuntil [ -s ready ]; do sleep .1; done\n# The shell announces readiness before cp has opened its output.\n# Wait for cp to truncate that file and block on the empty FIFO.\nif [ \"$2\" = cp ]; then\n  while [ -s o ]; do sleep .02; done\nfi\nwhile kill -QUIT -- -$! 2> /dev/null; do sleep .2; done\nwait $!; echo \"ended $?\"\nEOF\ncp f g\nfor c in 'sort -o f f p' 'shuf -o f - < p' 'cp p o' 'tac f p > /dev/null'; do\n  [ \"$c\" = 'cp p o' ] && cp f o\n  \"$BASH\" quits \"$c; echo \\$?\" \"${c%% *}\"\n  cmp f g && echo same\ndone\nls\nrm -f ready said sig"
     },
     {
       "id": "general_numeric_unique",
