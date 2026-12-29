@@ -39,6 +39,7 @@
 #include "hex.h"
 #include "write-all.h"
 #include "child-wait.h"
+#include "privcmd-legacy.h"
 #include "privcmd-v2-client.h"
 #include "authority-route.h"
 #include "sudo-settings.h"
@@ -516,19 +517,7 @@ bda_exec_verify_child (int fd, const bda_opts *o,
                        const struct bashos_auth_privcmd *r)
 {
   struct bashos_auth_exec_verify_req vr;
-  memset (&vr, 0, sizeof vr);
-  vr.size = sizeof vr;
-  vr.mode = r->mode;
-  vr.caller_uid = r->caller_uid;
-  vr.caller_gid = r->caller_gid;
-  vr.target_uid = r->target_uid;
-  vr.target_gid = r->target_gid;
-  vr.policy_generation = r->policy_generation;
-  vr.timeout_sec = r->timestamp_timeout;
-  vr.policy_status = r->policy_status;
-  memcpy (vr.request_digest, r->request_digest, sizeof vr.request_digest);
-  memcpy (vr.normalized_policy_digest, r->normalized_policy_digest,
-          sizeof vr.normalized_policy_digest);
+  bos_privcmd_verify_request (&vr, r);
   if (ioctl (fd, BASHOS_AUTH_IOC_EXEC_VERIFY, &vr) < 0)
     {
       fprintf (stderr, "%s: v2 verifier launch failed: %s\n",
@@ -552,25 +541,6 @@ bda_run_verify_once (int fd, const bda_opts *o,
   if (pid == 0)
     bda_exec_verify_child (fd, o, r);
   return bda_wait_owned (pid, &waiting);
-}
-
-static void
-bda_reset_authz_response (struct bashos_auth_privcmd *r)
-{
-  r->decision = 0;
-  r->env_policy = 0;
-  r->timestamp_timeout = 0;
-  r->policy_generation = 0;
-  r->policy_status = 0;
-  r->reserved0 = 0;
-  r->audit_id = 0;
-  memset (r->exec_token, 0, sizeof r->exec_token);
-  memset (r->policy_digest, 0, sizeof r->policy_digest);
-  memset (r->normalized_policy_digest, 0, sizeof r->normalized_policy_digest);
-  memset (r->reason, 0, sizeof r->reason);
-  r->handle_id = 0;
-  r->handle_expires_sec = 0;
-  memset (r->reserved, 0, sizeof r->reserved);
 }
 
 /* Resolve a sudo -g/--group GROUP spec to a numeric gid. "#NNN" is a literal
@@ -808,7 +778,7 @@ bda_run_sudoedit (int fd, const bda_opts *o, struct bashos_auth_privcmd *r,
    * open and the copyback — a policy reload denies here and aborts copyback).
    * argv is unchanged, so the digest (and the kernel OPEN session keyed by it)
    * is identical to Phase 1. */
-  bda_reset_authz_response (r);
+  bos_privcmd_reset_response (r);
   if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, r) < 0)
     {
       builtin_error ("v2 authority sudoedit re-authz: %s", strerror (errno));
@@ -826,7 +796,7 @@ bda_run_sudoedit (int fd, const bda_opts *o, struct bashos_auth_privcmd *r,
     {
       if (bda_run_verify_once (fd, o, r) == 0)
         {
-          bda_reset_authz_response (r);
+          bos_privcmd_reset_response (r);
           if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, r) < 0)
             {
               builtin_error ("v2 authority sudoedit re-authz after verify: %s",
@@ -1264,7 +1234,7 @@ bda_run_authority (const bda_opts *o)
           if (pid == 0)
             {
               close (pfd[0]);
-              bda_reset_authz_response (&r);
+              bos_privcmd_reset_response (&r);
               if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0)
                 { fprintf (stderr, "%s: v2 AUTHZ: %s\n", o->is_sudo ? "sudo" : "doas", strerror (errno)); _exit (125); }
               if (r.decision == BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED)
@@ -1341,7 +1311,7 @@ bda_run_authority (const bda_opts *o)
     }
 
   /* NON-INTERACTIVE: AUTHZ + UMH handoff in this process (no tty needed). */
-  bda_reset_authz_response (&r);
+  bos_privcmd_reset_response (&r);
   if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0)
     {
       builtin_error ("v2 authority ioctl: %s", strerror (errno));
@@ -1360,7 +1330,7 @@ bda_run_authority (const bda_opts *o)
       /* Successful verification is not authorization. Any retry failure or
          denial must retain failure until an explicit successful response. */
       rc = EXECUTION_FAILURE;
-      bda_reset_authz_response (&r);
+      bos_privcmd_reset_response (&r);
       if (ioctl (fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &r) < 0)
         {
           builtin_error ("v2 authority ioctl after verification: %s", strerror (errno));

@@ -79,6 +79,7 @@
 #include "_mbedtls_sha256.h"
 #include "_bashos_auth_uapi.h"
 #include "auth-v2-client.h"
+#include "privcmd-legacy.h"
 #include "privcmd-v2-client.h"
 #include "authority-route.h"
 #include "argon2-phc-record.h"
@@ -349,19 +350,7 @@ ba_privcmd_exec_verify_child (int fd, const struct bashos_auth_privcmd *r)
 {
 	struct bashos_auth_exec_verify_req vr;
 
-	memset (&vr, 0, sizeof vr);
-	vr.size = sizeof vr;
-	vr.mode = r->mode;
-	vr.caller_uid = r->caller_uid;
-	vr.caller_gid = r->caller_gid;
-	vr.target_uid = r->target_uid;
-	vr.target_gid = r->target_gid;
-	vr.policy_generation = r->policy_generation;
-	vr.timeout_sec = r->timestamp_timeout;
-	vr.policy_status = r->policy_status;
-	memcpy (vr.request_digest, r->request_digest, sizeof vr.request_digest);
-	memcpy (vr.normalized_policy_digest, r->normalized_policy_digest,
-	        sizeof vr.normalized_policy_digest);
+	bos_privcmd_verify_request (&vr, r);
 	if (ioctl (fd, BASHOS_AUTH_IOC_EXEC_VERIFY, &vr) < 0) {
 		fprintf (stderr, "privcmd-exec: verifier launch failed: %s\n",
 		         strerror (errno));
@@ -385,25 +374,6 @@ ba_privcmd_run_verify_once (int fd, const struct bashos_auth_privcmd *r)
 	/* A lost status is no permission. */
 	int status = bos_child_status (&guard, pid);
 	return status < 0 ? EXECUTION_FAILURE : status;
-}
-
-static void
-ba_privcmd_reset_response (struct bashos_auth_privcmd *r)
-{
-	r->decision = 0;
-	r->env_policy = 0;
-	r->timestamp_timeout = 0;
-	r->policy_generation = 0;
-	r->policy_status = 0;
-	r->reserved0 = 0;
-	r->audit_id = 0;
-	memset (r->exec_token, 0, sizeof r->exec_token);
-	memset (r->policy_digest, 0, sizeof r->policy_digest);
-	memset (r->normalized_policy_digest, 0, sizeof r->normalized_policy_digest);
-	memset (r->reason, 0, sizeof r->reason);
-	r->handle_id = 0;
-	r->handle_expires_sec = 0;
-	memset (r->reserved, 0, sizeof r->reserved);
 }
 
 static int
@@ -661,7 +631,7 @@ ba_privcmd_ask (struct ba_privcmd_call *c, int verify)
 	if (verify && c->r.decision == BASHOS_AUTH_PRIVCMD_DECISION_AUTH_REQUIRED) {
 		if (ba_privcmd_run_verify_once (c->fd, &c->r) != 0)
 			return 1;
-		ba_privcmd_reset_response (&c->r);
+		bos_privcmd_reset_response (&c->r);
 		if (ioctl (c->fd, BASHOS_AUTH_IOC_PRIVCMD_AUTHZ, &c->r) < 0) {
 			builtin_error ("ioctl PRIVCMD_AUTHZ after verification: %s", strerror (errno));
 			return -1;
