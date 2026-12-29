@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "file",
-  "reference": "Installed file(1) from the isolated reference PATH, compared byte-for-byte with the candidate; deterministic signatures are written by Bash printf. The metadata contract checks Bash type/help builtins against the loadable's documented short description. Custom classifier descriptions and implementation identity are independent contracts, not libmagic parity.",
+  "reference": "Debian file(1) in the isolated reference PATH. Compare descriptions, diagnostics, status and file contents. Bash registration and the builtin version remain independent contracts.",
   "coverage": [
     "Bash builtin registration and help metadata",
     "Empty, ASCII text, and opaque-data fallback classes",
@@ -10,7 +10,7 @@
     "DOS/MBR signature at byte offset 510",
     "stdin classification, brief output, path labels, --, and directories",
     "Missing-path status and diagnostic stream behavior",
-    "Independent concise classifier format contract",
+    "Installed database descriptions, extensions, Apple codes and MIME combinations",
     "Explicit -E, brief combinations, continuation, no-operand usage and ordinary ENOTDIR errors",
     "Guest pass 3 G51: -L/-h, -i/--mime, --mime-type, --mime-encoding, symlink targets, libmagic text encodings and line-terminator notes, PNG/GIF/gzip/bzip2/xz headers, scripts, HTML and XML.",
     "G71: -f NAMEFILE/--files-from and -s/--special-files.",
@@ -19,7 +19,7 @@
   "exclusions": [
     "The classifier's full curated signature catalog is not exhaustively enumerated; the suite samples broad fallback, document, and binary paths.",
     "No fixture uses a host path, real device, network, credentials, or privileged operation; no operation case needs deferral.",
-    "The installed reference rejects --error; only -E is supported as the filesystem error option. Full libmagic and detailed ELF output remain outside the custom classifier contract."
+    "The installed reference rejects --error. Only -E is supported as the filesystem error option."
   ],
   "cases": [
     {
@@ -187,12 +187,14 @@
     },
     {
       "id": "independent_description_contract",
-      "kind": "contract",
-      "purpose": "The classifier gives file 5.46's shebang and HTML descriptions with the text encoding (checked against GNU in regressions/file.json) and keeps its concise Netpbm description, which is not full libmagic output.",
+      "kind": "parity",
+      "purpose": "Check the detailed Netpbm dimensions and encoding alongside shebang and HTML descriptions.",
       "script": "printf '#!/bin/sh\\nprintf hello\\n' > sample.sh\nprintf '<!doctype html><html><body>hello</body></html>\\n' > page.html\nprintf 'P2\\n1 1\\n255\\n0\\n' > image.pgm\nfile -b sample.sh page.html image.pgm",
       "expected_status": 0,
-      "stdout": "POSIX shell script, ASCII text executable\nHTML document, ASCII text\nNetpbm image data\n",
-      "stderr": "empty"
+      "stderr": "empty",
+      "requires": [
+        "file"
+      ]
     },
     {
       "id": "custom_version_identity",
@@ -581,6 +583,128 @@
       "timeout": 15,
       "script": "set +e\necho hello | gzip -n > g; file -b - < g; cat g | file -b -; file -b g\n",
       "stdout": "gzip compressed data, from Unix, original size modulo 2^32 6\ngzip compressed data, from Unix\ngzip compressed data, from Unix, original size modulo 2^32 6\n"
+    },
+    {
+      "id": "short-and-limited",
+      "kind": "parity",
+      "purpose": "One byte bypasses text detection. Parameter prefixes, decimal values and option order apply before loading the rules.",
+      "script": "printf 'a' > one\nprintf 'ordinary text\\n' > note\nfile -b one\nfile -bi one\nfile -P b=1 note\nfile -P bytes=010 note\nfile -bPencoding=2 note\nprintf '0 string ordinary header\\n' > rules\nfile -bPbytes=1 -m rules note",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "brief-count-and-label-width",
+      "kind": "parity",
+      "purpose": "Repeated brief mode depends on operand count. Alignment counts escaped bytes, raw names and the original stdin operand.",
+      "script": "printf 'one\\n' > a\nprintf 'second\\n' > longer\nprintf 'tab\\n' > $'a\\tb'\nfile -bb a\nfile -bb a longer\nfile -bbb a longer\nfile -F '|' a $'a\\tb' longer - < a\nfile -r a $'a\\tb' longer\nfile ''",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "filename-list-stream",
+      "kind": "parity",
+      "purpose": "Unbuffered name lists emit a line immediately without padding. The first list selects the database and classification flags.",
+      "script": "printf 'hello\\n' > a\nprintf '{}\\n' > longer\nprintf 'a\\nlonger\\n' > list\nprintf '0 string hello greeting\\n' > magic\nfile -nf list\nfile -f list -i a\nfile -f list -m magic a\nfile -m magic -f list -b a\nprintf 'a\\nlonger' | file -n0f -",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "list-error-before-operands",
+      "kind": "parity",
+      "purpose": "A failure while reading a name list with -E stops ordinary operands after all lists.",
+      "script": "printf 'ok\\n' > good\nprintf 'missing\\ngood\\n' > list\nfile -E -f list good",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 1,
+      "stderr": "empty"
+    },
+    {
+      "id": "custom-magic-actions",
+      "kind": "parity",
+      "purpose": "Check and list only the requested database and defer loading until the final -m.",
+      "script": "printf '0 string hello greeting\\n!:mime text/greeting\\n' > magic\nprintf 'hello\\n' > a\nfile -c -m magic\nfile -l -m magic\nfile -m absent -m magic a",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "parameter-and-test-usage",
+      "kind": "parity",
+      "purpose": "Invalid exclusions and parameters have different diagnostics. Missing option values use the full usage text.",
+      "script": "file -e not-a-test sample || echo \"$?\"\nfile --exclude-quiet=not-a-test sample\nfile -P unknown=1 sample || echo \"$?\"\nfile --separator",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "mime-flags-and-annotations",
+      "kind": "parity",
+      "purpose": "Combine MIME flags and read creator codes and extensions for unrelated signatures.",
+      "script": "printf 'GIF89a\\1\\0\\1\\0' > gif\nprintf '\\312\\376\\272\\276\\0\\0\\0\\075' > class\nprintf '\\0asm\\1\\0\\0\\0' > module\nprintf '7z\\274\\257\\047\\034\\0\\004' > archive\nprintf 'P2\\n1 1\\n255\\n0\\n' > gray\nfile -i --mime-type gif class\nfile --mime --mime-encoding module\nfile --mime-encoding --mime-type gray\nfile --extension gif class module archive gray\nfile --apple gif\nfile -b class module archive gray",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "encoding-rules",
+      "kind": "parity",
+      "purpose": "Truncated UTF-8, overlong input, UTF-7, UTF-16 and UTF-32 with line endings, and a BOM alone.",
+      "script": "printf '\\357\\273\\277' > bom\nprintf '\\300\\200\\n' > invalid\nprintf '\\303\\251\\342\\202' > cut\nprintf '+/v8-abc\\n' > seven\nprintf '\\377\\376a\\0\\r\\0\\n\\0' > wide\nprintf '\\0\\0\\376\\377\\0\\0\\0a' > wider\nfile -b bom invalid cut seven wide wider\nfile -bi bom invalid cut seven wide wider",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "data-rules",
+      "kind": "parity",
+      "purpose": "Consistent and inconsistent columns, quoted commas, newline-delimited objects, scalar JSON, and classifiers excluded by name.",
+      "script": "printf 'a,b,c\\n\"d,e\",f,g\\n' > columns\nprintf 'a,b,c\\nd,e\\n' > ragged\nprintf '{}\\n{}\\n' > objects\nprintf 'false\\n' > scalar\nfile -b columns ragged objects scalar\nfile -i columns ragged objects scalar\nfile -e csv -e json columns objects",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "filesystem-and-zone-headers",
+      "kind": "parity",
+      "purpose": "Decode a truncated timezone header, LUKS version and a filesystem superblock.",
+      "script": "printf 'TZif2' > zone\nprintf 'LUKS\\272\\276\\0\\0' > volume\nprintf '\\0%.0s' {1..1080} > disk\nprintf '\\123\\357\\0\\0' >> disk\nfile -b zone volume disk\nfile --extension zone volume disk",
+      "requires": [
+        "file"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "deflated-member",
+      "kind": "parity",
+      "purpose": "A deflated ZIP with one regular member. Check the DOS date, inner type and container without extracting the member.",
+      "script": "printf '\\120\\113\\003\\004\\024\\000\\000\\000\\010\\000\\000\\000\\041\\000\\040\\060\\072\\066\\010\\000\\000\\000\\006\\000\\000\\000\\001\\000\\000\\000\\141\\313\\110\\315\\311\\311\\347\\002\\000\\120\\113\\001\\002\\024\\003\\024\\000\\000\\000\\010\\000\\000\\000\\041\\000\\040\\060\\072\\066\\010\\000\\000\\000\\006\\000\\000\\000\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\000\\200\\001\\000\\000\\000\\000\\141\\120\\113\\005\\006\\000\\000\\000\\000\\001\\000\\001\\000\\057\\000\\000\\000\\047\\000\\000\\000\\000\\000' > z\nfile -b z\nfile -bz z\nfile -bZi z\nfile -bzi z",
+      "requires": [
+        "file",
+        "gzip"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

@@ -1,7 +1,41 @@
-/* SPDX-License-Identifier: MIT */
-/* capsh: look at and change the capabilities of a process and what it starts.
-   Written for bash-os from capsh(1), capabilities(7), prctl(2) and the observed
-   behaviour of libcap 2.75; the descriptions are its own. */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* capsh: option handling, help, IAB and identity changes adapted from libcap 2.75
+   progs/capsh.c, libcap/cap_proc.c, libcap/cap_text.c.
+
+Copyright (c) 2008-11,16,19,2020 Andrew G. Morgan <morgan@kernel.org>
+Copyright (c) 1997-8,2007,11,19-21 Andrew G Morgan <morgan@kernel.org>
+Copyright (c) 1997-8,2007-8,2019,2021 Andrew G Morgan <morgan@kernel.org>
+Copyright (c) 1997 Andrew Main <zefram@dcs.warwick.ac.uk>
+
+Redistribution and use in source and binary forms of libcap, with
+or without modification, are permitted provided that the following
+conditions are met:
+
+1. Redistributions of source code must retain any existing copyright
+   notice, and this entire permission notice in its entirety,
+   including the disclaimer of warranties.
+
+2. Redistributions in binary form must reproduce all prior and current
+   copyright notices, this list of conditions, and the following
+   disclaimer in the documentation and/or other materials provided
+   with the distribution.
+
+3. The name of any author may not be used to endorse or promote
+   products derived from this software without their specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+*/
 #include <config.h>
 #include <errno.h>
 #include <grp.h>
@@ -23,51 +57,9 @@
 /* Every bit but that for keeping capabilities, all locked. */
 #define CS_PURE 0xef
 
-static const char *const cs_about[] = {
-    "change the owner and the group of any file",
-    "read, write and run files whatever their permissions say",
-    "read files and search folders whatever their permissions say",
-    "do what only the owner of a file may, as changing its\npermissions or times",
-    "keep the set-user-ID and set-group-ID bits when a file is\nchanged, and set the latter for any group",
-    "send signals to processes of other users",
-    "change its groups to any",
-    "change its users to any",
-    "pass on capabilities, take them out of the bounding set and\nchange the secure bits",
-    "change the immutable and append-only attributes of files",
-    "use network ports below 1024",
-    "send broadcasts and listen to multicasts",
-    "configure the network: interfaces, routes, firewalls",
-    "use raw and packet sockets, as ping does",
-    "lock memory, so that it is not swapped out",
-    "use System V IPC objects whatever their permissions say",
-    "load and unload kernel modules",
-    "use I/O ports, kernel memory and raw disk commands",
-    "use chroot",
-    "trace and read other processes",
-    "switch process accounting on and off",
-    "do much of what an administrator does: mount, name the host,\nset up swap and disks, and more",
-    "restart the machine and load another kernel",
-    "raise the priority of processes and choose their scheduling\nand processors",
-    "go over limits: quotas, reserved disk space, resource limits",
-    "set the clock",
-    "configure terminals and hang them up",
-    "make device files",
-    "take leases on files of others",
-    "write to the audit log",
-    "configure the audit log",
-    "give capabilities to files",
-    "override the rules of mandatory access control",
-    "configure mandatory access control",
-    "read and clear the kernel log and set what reaches the\nconsole",
-    "wake the system from sleep with a timer",
-    "keep the system from sleeping",
-    "read the audit log",
-    "watch performance",
-    "load BPF programs",
-    "save and restore processes",
-};
+#include "capsh-doc.h"
 
-static int cs_strict, cs_keep_environment;
+static int cs_strict, cs_keep_environment, cs_quiet, cs_count;
 static const char *cs_shell = "/bin/bash";
 static pid_t cs_child;
 
@@ -91,36 +83,53 @@ static void
 cs_usage (void)
 {
     fputs ("usage: capsh [args ...]\n"
-           "Each argument is done when it is read, in their order.\n"
-           "Show:\n"
-           "  --print, --current    all about this process, or only its capabilities\n"
-           "  --mode, --modes       the mode it is in, and those there are\n"
-           "  --decode=HEX          the names in a mask\n"
-           "  --explain=CAP         what a capability permits\n"
-           "  --suggest=TEXT        those whose description has TEXT\n"
-           "Check, and end with 1 when it is not so:\n"
-           "  --has-p=CAP, --has-i=CAP, --has-a=CAP, --has-b=CAP\n"
-           "                        permitted, inheritable, ambient, in the bounding set\n"
-           "  --supports=CAP, --has-ambient, --has-no-new-privs\n"
-           "  --is-uid=N, --is-gid=N, --inmode=MODE\n"
-           "Change:\n"
-           "  --caps=TEXT           all capabilities, as cap_from_text(3) has them\n"
-           "  --inh=CAP,...         the inheritable ones\n"
-           "  --addamb=CAP,..., --delamb=CAP,..., --noamb  the ambient ones\n"
-           "  --drop=CAP,...        out of the bounding set\n"
-           "  --iab=TEXT            these three, as !out, ^ambient and %inheritable\n"
-           "  --mode=MODE, --secbits=N, --keep=0|1, --no-new-privs\n"
-           "  --uid=N, --gid=N, --groups=GROUP,..., --cap-uid=N (keeps what is permitted)\n"
-           "  --user=NAME           user, groups, HOME and USER; --noenv leaves the last two\n"
-           "  --chroot=DIR\n"
-           "  --strict              do not take up capabilities that a change needs\n"
-           "Start:\n"
-           "  --shell=PROGRAM       instead of /bin/bash\n"
-           "  -- [ARG]...           the shell, with the rest as its arguments\n"
-           "  -+ [ARG]...           the same in a process of its own\n"
-           "  == [ARG]..., =+ [ARG]...  capsh anew, in the same two ways\n"
-           "  --forkfor=N, --killit=SIGNAL  a child that sleeps, and a signal to it\n"
-           "  --help, -h, --license, --quiet\n", stdout);
+           "  --addamb=xxx   add xxx,... capabilities to ambient set\n"
+           "  --cap-uid=<n>  use libcap cap_setuid() to change uid\n"
+           "  --caps=xxx     set caps as per cap_from_text()\n"
+           "  --chroot=path  chroot(2) to this path\n"
+           "  --current      show current caps and IAB vectors\n"
+           "  --decode=xxx   decode a hex string to a list of caps\n"
+           "  --delamb=xxx   remove xxx,... capabilities from ambient\n"
+           "  --drop=xxx     drop xxx,... caps from bounding set\n"
+           "  --explain=xxx  explain what capability xxx permits\n"
+           "  --forkfor=<n>  fork and make child sleep for <n> sec\n"
+           "  --gid=<n>      set gid to <n> (hint: id <username>)\n"
+           "  --groups=g,... set the supplemental groups\n"
+           "  --has-a=xxx    exit 1 if capability xxx not ambient\n"
+           "  --has-b=xxx    exit 1 if capability xxx not dropped\n"
+           "  --has-ambient  exit 1 unless ambient vector supported\n"
+           "  --has-i=xxx    exit 1 if capability xxx not inheritable\n"
+           "  --has-p=xxx    exit 1 if capability xxx not permitted\n"
+           "  --has-no-new-privs  exit 1 if privs not limited\n"
+           "  --help, -h     this message (or try 'man capsh')\n"
+           "  --iab=...      use cap_iab_from_text() to set iab\n"
+           "  --inh=xxx      set xxx,.. inheritable set\n"
+           "  --inmode=<xxx> exit 1 if current mode is not <xxx>\n"
+           "  --is-uid=<n>   exit 1 if uid != <n>\n"
+           "  --is-gid=<n>   exit 1 if gid != <n>\n"
+           "  --keep=<n>     set keep-capability bit to <n>\n"
+           "  --killit=<n>   send signal(n) to child\n"
+           "  --license      display license info\n"
+           "  --mode         display current libcap mode\n"
+           "  --mode=<xxx>   set libcap mode to <xxx>\n"
+           "  --modes        list libcap named modes\n"
+           "  --no-new-privs set sticky process privilege limiter\n"
+           "  --noamb        reset (drop) all ambient capabilities\n"
+           "  --noenv        no fixup of env vars (for --user)\n"
+           "  --print        display capability relevant state\n"
+           "  --quiet        if first argument skip max cap check\n"
+           "  --secbits=<n>  write a new value for securebits\n"
+           "  --shell=/xx/yy use /xx/yy instead of /bin/bash for --\n"
+           "  --strict       toggle --caps, --drop and --inh fixups\n"
+           "  --suggest=text search cap descriptions for text\n"
+           "  --supports=xxx exit 1 if capability xxx unsupported\n"
+           "  --uid=<n>      set uid to <n> (hint: id <username>)\n"
+           "  --user=<name>  set uid,gid and groups to that of user\n"
+           "  ==             re-exec(capsh) with args as for --\n"
+           "  =+             cap_launch capsh with args as for -+\n"
+           "  --             remaining arguments are for /bin/bash\n"
+           "  -+             cap_launch /bin/bash with remaining args\n"
+           "                 (without -- [capsh] will simply exit(0))\n", stdout);
 }
 
 static const char *
@@ -130,12 +139,15 @@ cs_after (const char *word, const char *option)
     return strncmp (word, option, n) ? NULL : word + n;
 }
 
-static unsigned long
+static unsigned
 cs_number (const char *text, const char *what)
 {
     char *end;
+    errno = 0;
     unsigned long n = strtoul (text, &end, 0);
-    if (!isdigit ((unsigned char) *text) || *end) cs_fail ("invalid %s value: want non-negative integer, got \"%s\"", what, text);
+    /* Narrowing a UID or GID can silently select a different identity. */
+    if (errno || n > UINT32_MAX || end == text || *end || text[strspn (text, " \t\n\r\f\v")] == '-')
+        cs_fail ("invalid %s value: want non-negative integer, got \"%s\"", what, text);
     return n;
 }
 
@@ -152,12 +164,12 @@ cs_put (const cap_state *c)
     return syscall (SYS_capset, &head, data);
 }
 
-/* Take up CAP, as it is permitted, unless --strict. OLD is for giving it back. */
+/* Save the old state for restoring the effective set after the operation. */
 static int
 cs_raise (int cap, cap_state *old)
 {
-    cap_of_process (0, old);
-    if (cs_strict) return 0;
+    if (cap_of_process (0, old) < 0) cs_fail ("Capabilities not available: %s", strerror (errno));
+    if (old->set[CAP_E] >> cap & 1) return 0;
     if (!(old->set[CAP_P] >> cap & 1)) {
         errno = EPERM;
         return -1;
@@ -167,21 +179,36 @@ cs_raise (int cap, cap_state *old)
     return cs_put (&now);
 }
 
-/* Do STEP for each name of LIST, or for all that there are. */
+/* Single-name options use libcap's token lookup. Set expressions must
+   consume the entire name, including any numeric suffix. */
+static int
+cs_lookup (const char *name)
+{
+    if (isdigit ((unsigned char) *name)) {
+        unsigned long n = strtoul (name, NULL, 0);
+        return n < 64 ? (int) n : -1;
+    }
+    size_t n = 0;
+    while (isalpha ((unsigned char) name[n]) || name[n] == '_') n++;
+    return cap_find (name, n);
+}
+
+/* Do STEP for each nonempty name of LIST, or for every kernel bit. */
 static void
 cs_each (const char *list, int (*step) (int), const char *one, const char *any)
 {
     if (!strcmp (list, "all")) {
-        for (int cap = 0; cap < cap_count (); cap++) if (step (cap) < 0) cs_fail ("%s [%s]", any, cap_name (cap));
+        char number[12];
+        for (int cap = 0; cap < cs_count; cap++)
+            if (step (cap) < 0) cs_fail ("%s [%s]", any, cap_name (cap, number));
         return;
     }
-    while (*list) {
+    while (*(list += strspn (list, ","))) {
         size_t n = strcspn (list, ",");
-        int cap = cap_find (list, n);
-        if (cap < 0 || cap >= cap_count ()) cs_fail ("capability [%.*s] is unknown to libcap", (int) n, list);
+        int cap = cs_lookup (list);
+        if (cap < 0) cs_fail ("capability [%.*s] is unknown to libcap", (int) n, list);
         if (step (cap) < 0) cs_fail ("%s [%.*s=%d]", one, (int) n, list, cap);
         list += n;
-        if (*list) list++;
     }
 }
 
@@ -193,35 +220,63 @@ static void
 cs_drop (const char *list)
 {
     cap_state old;
-    size_t first = strcspn (list, ",");
-    if (!*list) return;
-    if (strncmp (list, "all", 4) && cap_find (list, first) < 0)
-        cs_fail ("capability [%.*s] is unknown to libcap", (int) first, list);
-    if (cs_raise (CAP_SETPCAP, &old) < 0) cs_fail ("unable to raise CAP_SETPCAP for BSET changes: %s", strerror (errno));
+    const char *first = list + strspn (list, ",");
+    if (!*first) return;
+    if (strcmp (list, "all") && cs_lookup (first) < 0)
+        cs_fail ("capability [%.*s] is unknown to libcap", (int) strcspn (first, ","), first);
+    if (!cs_strict && cs_raise (CAP_SETPCAP, &old) < 0)
+        cs_fail ("unable to raise CAP_SETPCAP for BSET changes: %s", strerror (errno));
     cs_each (list, cs_drop_one, "failed to drop", "Unable to drop bounding capability");
-    if (!cs_strict) cs_put (&old);
+    if (!cs_strict && cs_put (&old) < 0)
+        cs_fail ("unable to lower CAP_SETPCAP post BSET change: %s", strerror (errno));
+}
+
+static void
+cs_install (cap_state *now, const char *option)
+{
+    cap_state old;
+    /* Raising SETPCAP is optional when all new inheritable bits are permitted. */
+    if (!cs_strict) cs_raise (CAP_SETPCAP, &old);
+    if (cs_put (now) == 0) return;
+    if (option) cs_fail ("Unable to set capabilities [%s]", option);
+    cs_fail ("Unable to set inheritable capabilities: %s", strerror (errno));
 }
 
 static void
 cs_inherit (const char *list)
 {
-    cap_state old, now;
-    uint64_t set = 0;
-    if (!strcmp (list, "all")) set = (1ULL << cap_count ()) - 1;
-    else while (*list) {
-        size_t n = strcspn (list, ",");
-        int cap = cap_find (list, n);
-        if (cap < 0) cs_fail ("Fatal error internalizing capabilities: %s", strerror (EINVAL));
-        set |= 1ULL << cap;
-        list += n;
-        if (*list) list++;
+    cap_state now;
+    if (cap_of_process (0, &now) < 0) cs_fail ("Capabilities not available: %s", strerror (errno));
+    now.set[CAP_I] = 0;
+    if (*list && strcmp (list, "none")) {
+        char *text = xmalloc (strlen (list) + 3);
+        sprintf (text, "%s+i", list);
+        int good = cap_apply_words (text, &now, cs_count);
+        free (text);
+        if (!good) cs_fail ("Fatal error internalizing capabilities: %s", strerror (EINVAL));
     }
-    cs_raise (CAP_SETPCAP, &old);
-    cap_of_process (0, &now);
-    now.set[CAP_I] = set;
-    if (cs_put (&now) < 0) cs_fail ("Unable to set inheritable capabilities: %s", strerror (errno));
-    now.set[CAP_E] = old.set[CAP_E];
-    cs_put (&now);
+    cs_install (&now, NULL);
+}
+
+static int
+cs_ambient (int cap)
+{
+    return prctl (PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, cap, 0, 0);
+}
+
+static int
+cs_bound (int cap)
+{
+    return prctl (PR_CAPBSET_READ, cap, 0, 0, 0);
+}
+
+static uint64_t
+cs_vector (int (*read_bit) (int))
+{
+    uint64_t result = 0;
+    for (int cap = 0; cap < cs_count; cap++)
+        if (read_bit (cap) > 0) result |= 1ULL << cap;
+    return result;
 }
 
 /* !cap out of the bounding set, ^cap ambient, %cap or cap inheritable. */
@@ -233,26 +288,28 @@ cs_passed (const char *text)
     for (const char *p = text; *p;) {
         int no = 0, a = 0, i = 0;
         for (; *p && strchr ("!^%", *p); p++) *p == '!' ? (no = 1) : *p == '^' ? (a = 1) : (i = 1);
+        if (!*p) break;
         size_t n = strcspn (p, ",");
         int cap = cap_find (p, n);
-        if (cap < 0 || (p[n] && !p[n + 1])) cs_fail ("iab: '%s' malformed", text);
+        if (cap < 0) cs_fail ("iab: '%s' malformed", text);
         if (no) out |= 1ULL << cap;
         if (a) ambient |= 1ULL << cap;
         if (a || i || !no) inherit |= 1ULL << cap;
         p += n;
         if (*p) p++;
     }
-    int bad = cs_raise (CAP_SETPCAP, &old) < 0 && (out || inherit & ~old.set[CAP_I]);
-    if (!bad) {
-        cap_of_process (0, &now);
-        now.set[CAP_I] = inherit;
-        bad = cs_put (&now) < 0 || (prctl (PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0 && ambient);
-        for (int cap = 0; !bad && cap < cap_count (); cap++)
-            bad = (ambient >> cap & 1 && cs_ambient_up (cap) < 0) || (out >> cap & 1 && cs_drop_one (cap) < 0);
-    }
-    if (bad) cs_fail ("unable to set IAB tuple: %s", strerror (errno));
+    if (cap_of_process (0, &old) < 0) cs_fail ("unable to set IAB tuple: %s", strerror (errno));
+    if (out) out &= cs_vector (cs_bound);
+    now = old;
+    now.set[CAP_I] = inherit;
+    if (out || (inherit & ~(old.set[CAP_I] | old.set[CAP_P]))) now.set[CAP_E] |= 1ULL << CAP_SETPCAP;
+    if (cs_put (&now) < 0 || prctl (PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0)
+        cs_fail ("unable to set IAB tuple: %s", strerror (errno));
+    for (int cap = cs_count; cap-- > 0; )
+        if ((ambient >> cap & 1 && cs_ambient_up (cap) < 0) || (out >> cap & 1 && cs_drop_one (cap) < 0))
+            cs_fail ("unable to set IAB tuple: %s", strerror (errno));
     now.set[CAP_E] = old.set[CAP_E];
-    cs_put (&now);
+    if (cs_put (&now) < 0) cs_fail ("unable to set IAB tuple: %s", strerror (errno));
 }
 
 /* ---- modes ---- */
@@ -265,10 +322,9 @@ cs_mode_now (void)
     cap_state c;
     int bits = prctl (PR_GET_SECUREBITS, 0, 0, 0, 0);
     if (!bits) return 4;
-    if (bits != CS_PURE || cap_status (0, "CapAmb:")) return 0;
-    cap_of_process (0, &c);
+    if (bits != CS_PURE || cs_vector (cs_ambient) || cap_of_process (0, &c) < 0) return 0;
     if (c.set[CAP_I]) return 3;
-    return c.set[CAP_P] || c.set[CAP_E] || cap_status (0, "CapBnd:") ? 2 : 1;
+    return c.set[CAP_P] || c.set[CAP_E] || cs_vector (cs_bound) ? 2 : 1;
 }
 
 static void
@@ -280,12 +336,11 @@ cs_mode_set (const char *name)
     for (mode = 1; mode < 5 && strcmp (cs_modes[mode], name); mode++)
         ;
     if (mode == 5) cs_fail ("unsupported mode: %s", name);
-    cs_strict = 0;
     int bad = cs_raise (CAP_SETPCAP, &c) < 0;
     if (!bad && mode != 4) bad = prctl (PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0;
     if (!bad) bad = prctl (PR_SET_SECUREBITS, mode == 4 ? 0 : CS_PURE, 0, 0, 0) < 0;
     if (!bad && mode == 1) {
-        for (int cap = 0; cap < cap_count (); cap++) bad |= cs_drop_one (cap) < 0;
+        for (int cap = 0; cap < cs_count; cap++) bad |= cs_drop_one (cap) < 0;
         bad |= prctl (PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0;
         c.set[CAP_P] = 0;
     }
@@ -301,28 +356,30 @@ cs_mode_set (const char *name)
 /* ---- showing ---- */
 
 static void
-cs_current (void)
+cs_names (uint64_t set, int count)
 {
-    cap_state c;
-    cap_of_process (0, &c);
-    char *text = cap_to_words (&c);
-    printf ("Current: %s\n", text ? text : "");
-    free (text);
-}
-
-static void
-cs_current_passed (void)
-{
-    fputs ("Current IAB: ", stdout);
-    cap_show_passed (0);
+    char number[12];
+    int some = 0;
+    for (int cap = 0; cap < count; cap++) if (set >> cap & 1) printf ("%s%s", some++ ? "," : "", cap_name (cap, number));
     putchar ('\n');
 }
 
 static void
-cs_names (uint64_t set, int count)
+cs_current (int full)
 {
-    int some = 0;
-    for (int cap = 0; cap < count; cap++) if (set >> cap & 1) printf ("%s%s", some++ ? "," : "", cap_name (cap));
+    cap_state c;
+    cap_text text;
+    if (cap_of_process (0, &c) < 0) cs_fail ("failed to get process capabilities: %s", strerror (errno));
+    printf ("Current: %s\n", cap_to_words (&c, &text, cs_count));
+    uint64_t bound = cs_vector (cs_bound), ambient = cs_vector (cs_ambient);
+    if (full) {
+        fputs ("Bounding set =", stdout);
+        cs_names (bound, cs_count);
+        fputs ("Ambient set =", stdout);
+        cs_names (ambient, cs_count);
+    }
+    fputs ("Current IAB: ", stdout);
+    cap_show_passed (c.set[CAP_I], ambient, bound, cs_count);
     putchar ('\n');
 }
 
@@ -345,14 +402,9 @@ cs_print (void)
 {
     static const char *const bits[] = { "secure-noroot", "secure-no-suid-fixup", "secure-keep-caps", "secure-no-ambient-raise" };
     unsigned set = (unsigned) prctl (PR_GET_SECUREBITS, 0, 0, 0, 0), width = 1;
-    gid_t groups[65536];
-    cs_current ();
-    fputs ("Bounding set =", stdout);
-    cs_names (cap_status (0, "CapBnd:"), cap_count ());
-    fputs ("Ambient set =", stdout);
-    cs_names (cap_status (0, "CapAmb:"), cap_count ());
-    cs_current_passed ();
-    while (set >> width) width++;
+    cs_current (1);
+    if (set == (unsigned) -1) cs_fail ("failed to get securebits: %s", strerror (errno));
+    while (width < 32 && set >> width) width++;
     printf ("Securebits: 0%o/0x%x/%u'b", set, set, width);
     while (width--) putchar ('0' + (set >> width & 1));
     printf (" (no-new-privs=%d)\n", prctl (PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0));
@@ -360,8 +412,11 @@ cs_print (void)
     printf ("uid=%u(%s) ", getuid (), cs_user (getuid ()));
     printf ("euid=%u(%s)\n", geteuid (), cs_user (geteuid ()));
     printf ("gid=%u(%s)\ngroups=", getgid (), cs_group (getgid ()));
-    int n = getgroups (sizeof groups / sizeof *groups, groups);
+    int n = getgroups (0, NULL);
+    gid_t *groups = n > 0 ? xmalloc ((size_t) n * sizeof *groups) : NULL;
+    if (n > 0) n = getgroups (n, groups);
     for (int i = 0; i < n; i++) printf ("%s%u(%s)", i ? "," : "", groups[i], cs_group (groups[i]));
+    free (groups);
     int mode = cs_mode_now ();
     printf ("\nGuessed mode: %s (%d)\n", cs_modes[mode], mode);
 }
@@ -370,13 +425,12 @@ static void
 cs_describe (int cap)
 {
     printf ("%s (%d) [/proc/self/status:CapXXX: 0x%016llx]\n", cap < CAP_NAMED ? cap_names[cap] : "<unsupported>", cap, 1ULL << cap);
-    if (cap >= (int) (sizeof cs_about / sizeof *cs_about)) return;
-    fputs ("\n    Allows a process to ", stdout);
+    if (cap >= CAP_NAMED) return;
+    putchar ('\n');
     for (const char *p = cs_about[cap]; *p; p++) {
+        if (p == cs_about[cap] || p[-1] == '\n') fputs ("    ", stdout);
         putchar (*p);
-        if (*p == '\n') fputs ("    ", stdout);
     }
-    puts (".");
 }
 
 /* ---- checks ---- */
@@ -384,17 +438,18 @@ cs_describe (int cap)
 static int
 cs_known (const char *name)
 {
-    int cap = cap_find (name, strlen (name));
-    if (cap < 0 || cap >= CAP_NAMED) cs_fail ("cap[%s] not recognized by library", name);
-    if (cap >= cap_count ()) cs_fail ("cap[%s=%d] not supported by kernel", name, cap);
+    int cap = cs_lookup (name);
+    if (cap < 0) cs_fail ("cap[%s] not recognized by library", name);
     return cap;
 }
 
 static void
-cs_check (const char *name, const char *key, const char *otherwise)
+cs_check (const char *name, int set, const char *otherwise)
 {
+    cap_state c;
     int cap = cs_known (name);
-    if (!(cap_status (0, key) >> cap & 1)) cs_fail ("cap[%s] not %s", name, otherwise);
+    if (cap_of_process (0, &c) < 0) cs_fail ("failed to get process capabilities: %s", strerror (errno));
+    if (!(c.set[set] >> cap & 1)) cs_fail ("cap[%s] not %s", name, otherwise);
 }
 
 /* ---- identities ---- */
@@ -404,11 +459,10 @@ static int
 cs_become (uid_t uid)
 {
     cap_state old;
-    int keep = prctl (PR_GET_KEEPCAPS, 0, 0, 0, 0);
-    if (cs_raise (CAP_SETUID, &old) < 0 && uid != getuid ()) return -1;
-    if (prctl (PR_SET_KEEPCAPS, 1, 0, 0, 0) < 0 || setuid (uid) < 0) return -1;
-    prctl (PR_SET_KEEPCAPS, keep, 0, 0, 0);
-    cap_of_process (0, &old);
+    prctl (PR_SET_KEEPCAPS, 1, 0, 0, 0);
+    if (cs_raise (CAP_SETUID, &old) < 0 || setuid (uid) < 0) return -1;
+    prctl (PR_SET_KEEPCAPS, 0, 0, 0, 0);
+    if (cap_of_process (0, &old) < 0) return -1;
     old.set[CAP_E] = 0;
     return cs_put (&old);
 }
@@ -416,54 +470,47 @@ cs_become (uid_t uid)
 static void
 cs_groups (const char *list)
 {
-    gid_t ids[65536];
-    size_t count = 0;
-    while (*list && count < sizeof ids / sizeof *ids) {
-        char name[256];
-        size_t n = strcspn (list, ",");
-        snprintf (name, sizeof name, "%.*s", (int) n, list);
+    size_t limit = 1, count = 0;
+    for (const char *p = list; *p && limit < 65536; p++) if (*p == ',') limit++;
+    gid_t *ids = xmalloc (limit * sizeof *ids);
+    char *names = savestring (list), *rest = names, *name;
+    while ((name = strsep (&rest, ","))) {
+        if (!*name) continue;
+        if (count >= limit) cs_fail ("Too many groups specified (%zu)", count);
         if (isdigit ((unsigned char) *name)) ids[count++] = cs_number (name, "--groups");
         else {
             struct group *g = getgrnam (name);
             if (!g) cs_fail ("Failed to identify gid for group [%s]", name);
             ids[count++] = g->gr_gid;
         }
-        list += n;
-        if (*list) list++;
     }
+    free (names);
     if (setgroups (count, ids) < 0) cs_fail ("Failed to setgroups.");
-}
-
-/* A new value for a variable that is there. For the program only: setenv would
-   set a variable of the shell. */
-static void
-cs_variable (const char *name, const char *value)
-{
-    extern char **environ;
-    size_t length = strlen (name);
-    for (char **e = environ; *e; e++)
-        if (!strncmp (*e, name, length) && (*e)[length] == '=') {
-            *e = xmalloc (length + strlen (value) + 2);
-            sprintf (*e, "%s=%s", name, value);
-        }
+    free (ids);
 }
 
 static void
 cs_as (const char *name)
 {
     struct passwd *p = getpwnam (name);
-    gid_t ids[65536];
-    int count = sizeof ids / sizeof *ids;
-    cap_state old;
     if (!p) cs_fail ("User [%s] not known", name);
-    if (!cs_keep_environment) {
-        cs_variable ("HOME", p->pw_dir);
-        cs_variable ("USER", name);
+    int count = 16;
+    gid_t *ids = xmalloc (count * sizeof *ids);
+    cap_state old;
+    if (getgrouplist (name, p->pw_gid, ids, &count) < 1) {
+        if (count < 1 || count > 65536) cs_fail ("Unable to get group list for user: %s", strerror (EINVAL));
+        ids = xrealloc (ids, count * sizeof *ids);
+        if (getgrouplist (name, p->pw_gid, ids, &count) < 1)
+            cs_fail ("Unable to get group list for user: %s", strerror (errno));
     }
-    getgrouplist (name, p->pw_gid, ids, &count);
     if (cs_raise (CAP_SETGID, &old) < 0 || setgid (p->pw_gid) < 0 || setgroups (count, ids) < 0)
         cs_fail ("Unable to set group list for user: %s", strerror (errno));
+    free (ids);
     if (cs_become (p->pw_uid) < 0) cs_fail ("Failed to set uid=%u(user=%s): %s", p->pw_uid, name, strerror (errno));
+    if (!cs_keep_environment) {
+        if (setenv ("HOME", p->pw_dir, 1)) cs_fail ("unable to set HOME: %s", strerror (errno));
+        if (setenv ("USER", name, 1)) cs_fail ("unable to set USER: %s", strerror (errno));
+    }
 }
 
 /* ---- programs ---- */
@@ -483,6 +530,7 @@ cs_start (int argc, char **argv, int again, int apart)
         words[n++] = "-c";
         words[n++] = "capsh \"$@\"";
         words[n++] = "capsh";
+        if (cs_quiet) words[n++] = "--quiet";
     } else words[n++] = (char *) cs_shell;
     for (int i = 0; i < argc; i++) words[n++] = argv[i];
     words[n] = NULL;
@@ -491,10 +539,11 @@ cs_start (int argc, char **argv, int again, int apart)
     if (!pid) {
         extern char **environ;
         execve (program, words, environ);
+        if (apart) cs_fail ("child failed to start: %s", strerror (errno));
         cs_fail ("execve '%s' failed!", again ? "capsh" : cs_shell);
     }
-    while (waitpid (pid, &status, 0) < 0 && errno == EINTR)
-        ;
+    while (waitpid (pid, &status, 0) < 0)
+        if (errno != EINTR) cs_fail ("failed to wait for PID=%d: %s", (int) pid, strerror (errno));
     if (WIFSIGNALED (status)) cs_fail ("child PID=%d terminated by signo=%d", (int) pid, WTERMSIG (status));
     _exit (WEXITSTATUS (status));
 }
@@ -514,24 +563,28 @@ cs_main (int argc, char **argv)
     const char *v;
     cs_errors = stderr;
     bos_pipe_as_given ();
+    cs_count = cap_count ();
     for (int i = 1; i < argc; i++) {
         const char *w = argv[i];
-        if (!strcmp (w, "--quiet")) continue;
+        if (!strcmp (w, "--quiet")) { cs_quiet = 1; continue; }
+        if (i == 1 && cs_count > CAP_NAMED)
+            printf ("WARNING: libcap needs an update (cap=%d should have a name).\n", cs_count - 1);
         if (!strcmp (w, "--")) cs_start (argc - i - 1, argv + i + 1, 0, 0);
         else if (!strcmp (w, "-+")) cs_start (argc - i - 1, argv + i + 1, 0, 1);
         else if (!strcmp (w, "==")) cs_start (argc - i - 1, argv + i + 1, 1, 0);
         else if (!strcmp (w, "=+")) cs_start (argc - i - 1, argv + i + 1, 1, 1);
         else if (!strcmp (w, "--print")) cs_print ();
-        else if (!strcmp (w, "--current")) {
-            cs_current ();
-            cs_current_passed ();
-        } else if (!strcmp (w, "--mode")) printf ("Mode: %s\n", cs_modes[cs_mode_now ()]);
+        else if (!strcmp (w, "--current")) cs_current (0);
+        else if (!strcmp (w, "--mode")) printf ("Mode: %s\n", cs_modes[cs_mode_now ()]);
         else if (!strcmp (w, "--modes")) {
             fputs ("Supported modes:", stdout);
             for (int k = 1; k < 5; k++) printf (" %s", cs_modes[k]);
             putchar ('\n');
         } else if ((v = cs_after (w, "--mode="))) cs_mode_set (v);
-        else if ((v = cs_after (w, "--inmode="))) {
+        else if (cs_after (w, "--mode")) {
+            printf ("unrecognized command [%s]\n", w);
+            cs_wrong ();
+        } else if ((v = cs_after (w, "--inmode="))) {
             const char *now = cs_modes[cs_mode_now ()];
             cs_errors = stdout;
             if (strcmp (v, now)) cs_fail ("mismatched mode got=%s want=%s", now, v);
@@ -541,21 +594,28 @@ cs_main (int argc, char **argv)
             printf ("0x%016llx=", set);
             cs_names (set, 64);
         } else if ((v = cs_after (w, "--explain="))) {
-            int cap = cap_find (v, strlen (v));
+            int cap = cs_lookup (v);
             if (cap < 0) cs_fail ("unrecognised value '%s'", v);
             cs_describe (cap);
         } else if ((v = cs_after (w, "--suggest="))) {
+            int hits = 0;
             for (int cap = 0; cap < CAP_NAMED; cap++)
-                if (strcasestr (cap_names[cap], v) || strcasestr (cs_about[cap], v)) {
+                if (strcasestr (cap_names[cap], v) || (!strchr (v, '\n') && strcasestr (cs_about[cap], v))) {
+                    if (hits++) putchar ('\n');
                     cs_describe (cap);
-                    putchar ('\n');
                 }
-        } else if ((v = cs_after (w, "--supports="))) cs_known (v);
-        else if ((v = cs_after (w, "--has-p="))) cs_check (v, "CapPrm:", "permitted");
-        else if ((v = cs_after (w, "--has-i="))) cs_check (v, "CapInh:", "inheritable");
-        else if ((v = cs_after (w, "--has-a="))) cs_check (v, "CapAmb:", "in ambient vector");
-        else if ((v = cs_after (w, "--has-b="))) cs_check (v, "CapBnd:", "in bounding vector");
-        else if (!strcmp (w, "--has-ambient")) {
+        } else if ((v = cs_after (w, "--supports="))) {
+            int cap = cs_known (v);
+            if (cap >= cs_count) cs_fail ("cap[%s=%d] not supported by kernel", v, cap);
+        } else if ((v = cs_after (w, "--has-p="))) cs_check (v, CAP_P, "permitted");
+        else if ((v = cs_after (w, "--has-i="))) cs_check (v, CAP_I, "inheritable");
+        else if ((v = cs_after (w, "--has-a="))) {
+            if (cs_ambient (cs_known (v)) != 1) cs_fail ("cap[%s] not in ambient vector", v);
+        } else if ((v = cs_after (w, "--has-b="))) {
+            if (cs_bound (cs_known (v)) != 1) cs_fail ("cap[%s] not in bounding vector", v);
+        } else if ((v = cs_after (w, "--dropped="))) {
+            if (cs_bound (cs_known (v)) > 0) cs_fail ("cap[%s] raised in bounding vector", v);
+        } else if (!strcmp (w, "--has-ambient")) {
             if (prctl (PR_CAP_AMBIENT, PR_CAP_AMBIENT_IS_SET, 0, 0, 0) < 0) cs_fail ("ambient set not supported");
         } else if (!strcmp (w, "--has-no-new-privs")) {
             if (prctl (PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1) cs_fail ("no-new-privs not set");
@@ -566,19 +626,18 @@ cs_main (int argc, char **argv)
             unsigned want = cs_number (v, "--is-gid");
             if (want != getgid ()) cs_fail ("gid: got=%d, want=%d", getgid (), want);
         } else if ((v = cs_after (w, "--caps="))) {
-            if (!cap_from_words (v, &c)) cs_fail ("unable to interpret [%s]", w);
-            if (cs_put (&c) < 0) cs_fail ("Unable to set capabilities [%s]", w);
+            if (!cap_from_words (v, &c, cs_count)) cs_fail ("unable to interpret [%s]", w);
+            cs_install (&c, w);
         } else if ((v = cs_after (w, "--inh="))) cs_inherit (v);
         else if ((v = cs_after (w, "--drop="))) cs_drop (v);
         else if ((v = cs_after (w, "--addamb="))) cs_each (v, cs_ambient_up, "failed to raise ambient", "Unable to raise ambient capability");
-        else if ((v = cs_after (w, "--delamb="))) cs_each (v, cs_ambient_down, "failed to lower ambient", "Unable to lower ambient capability");
+        else if ((v = cs_after (w, "--delamb="))) cs_each (v, cs_ambient_down, "failed to clear ambient", "Unable to clear ambient capability");
         else if (!strcmp (w, "--noamb")) {
             if (prctl (PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) < 0) cs_fail ("failed to reset ambient set");
         } else if ((v = cs_after (w, "--iab="))) cs_passed (v);
         else if ((v = cs_after (w, "--secbits="))) {
             unsigned bits = cs_number (v, "--secbits");
-            if (cs_raise (CAP_SETPCAP, &c) < 0 || prctl (PR_SET_SECUREBITS, bits, 0, 0, 0) < 0) cs_fail ("failed to set securebits to 0%o/0x%x", bits, bits);
-            cs_put (&c);
+            if (prctl (PR_SET_SECUREBITS, bits, 0, 0, 0) < 0) cs_fail ("failed to set securebits to 0%o/0x%x", bits, bits);
         } else if ((v = cs_after (w, "--keep="))) {
             unsigned keep = cs_number (v, "--keep");
             if (prctl (PR_SET_KEEPCAPS, keep, 0, 0, 0) < 0) cs_fail ("prctl(PR_SET_KEEPCAPS, %u) failed: %s", keep, strerror (errno));
@@ -599,31 +658,41 @@ cs_main (int argc, char **argv)
         else if ((v = cs_after (w, "--user="))) cs_as (v);
         else if ((v = cs_after (w, "--chroot="))) {
             if (cs_raise (CAP_SYS_CHROOT, &c) < 0) cs_fail ("unable to raise CAP_SYS_CHROOT: %s", strerror (errno));
-            if (chroot (v) < 0 || chdir ("/") < 0) cs_fail ("Unable to chroot/chdir to [%s]", v);
-            if (!cs_strict) cs_put (&c);
+            int result = chroot (v);
+            if (cs_put (&c) < 0) cs_fail ("unable to lower CAP_SYS_CHROOT: %s", strerror (errno));
+            if (result < 0 || chdir ("/") < 0) {
+                fprintf (stderr, "Unable to chroot/chdir to [%s]", v);
+                fflush (stderr);
+                fflush (stdout);
+                _exit (1);
+            }
         } else if ((v = cs_after (w, "--shell="))) cs_shell = v;
         else if ((v = cs_after (w, "--forkfor="))) {
+            if (cs_child) cs_fail ("already forked");
             unsigned seconds = cs_number (v, "--forkfor");
             if (!seconds) {
                 fputs ("require non-zero --forkfor value\n", stderr);
                 cs_wrong ();
             }
-            if (cs_child) cs_fail ("already forked");
             fflush (stdout);
+            pid_t parent = getpid ();
             if ((cs_child = fork ()) < 0) cs_fail ("unable to fork()");
             if (!cs_child) {
+                if (prctl (PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid () != parent) _exit (1);
                 sleep (seconds);
                 _exit (0);
             }
         } else if ((v = cs_after (w, "--killit="))) {
-            int status, number = cs_number (v, "--killit signo");
+            int status = 0, number = cs_number (v, "--killit signo");
             if (!cs_child) cs_fail ("no forked process to kill");
             if (kill (cs_child, number) < 0) cs_fail ("Unable to kill child process: %s", strerror (errno));
             if (waitpid (cs_child, &status, 0) < 0 || (number && (!WIFSIGNALED (status) || WTERMSIG (status) != number)))
                 cs_fail ("child terminated with odd signal (%d != %d)", number, WIFSIGNALED (status) ? WTERMSIG (status) : 0);
             cs_child = 0;
-        } else if (!strcmp (w, "--license")) puts ("capsh: part of bash-os, MIT licence");
-        else if (i == 1 && (!strcmp (w, "--help") || !strcmp (w, "-h"))) {
+        } else if (!strcmp (w, "--license")) {
+            puts ("capsh: part of bash-os, MIT licence, with parts from libcap under BSD-3-Clause");
+            break;
+        } else if (i == 1 && (!strcmp (w, "--help") || !strcmp (w, "-h"))) {
             cs_usage ();
             break;
         } else cs_wrong ();
@@ -649,6 +718,7 @@ char *capsh_doc[] = {
     "  --explain=CAP, --suggest=TEXT  what capabilities are for",
     "  --has-p=CAP, --has-i, --has-a, --has-b, --is-uid=N, ...  check, and end",
     "                      with 1 when it is not so",
+    "  --dropped=CAP       check that CAP is out of the bounding set",
     "  --caps=TEXT, --inh=CAPS, --addamb=CAPS, --drop=CAPS, --iab=TEXT, --mode=MODE",
     "                      change capabilities",
     "  --user=NAME, --uid=N, --gid=N, --groups=LIST, --chroot=DIR  change the rest",

@@ -382,6 +382,10 @@ check 'tar --anchored applies to the --exclude patterns after it, as GNU tar' ba
 check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
 check 'tar leaves nothing behind in the shell after ^C, wherever it waited' python3 tests/tar-interrupt.py out/bash
 check 'gzip, bzip2, xz, zstd and patch ended by a signal leave no unfinished file' python3 tests/compress-interrupt.py out/bash
+check 'gzip, pigz, zcat and zlib stop on Ctrl-C while they wait for input' python3 tests/gzip-interrupt.py out/bash
+check 'visudo and doas stop on Ctrl-C while they read a policy' python3 tests/visudo-interrupt.py out/bash
+check 'keys of entr, and its terminal afterwards' python3 tests/entr-terminal.py out/bash
+check 'lsb_release says on a terminal that there are no modules' python3 tests/lsb_release-terminal.py out/bash
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
 check 'ps accepts the wname format code (r100-a1-005)' bash tests/r100-a1-005.sh out/bash
@@ -428,6 +432,7 @@ check 'sed reports a failed final flush of stdout (r99-a3-004)' bash tests/r99-a
 check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'ssh tools beside those of Debian' python3 tests/ssh-tools-smoke.py out/bash
 check 'DNS tools beside those of Debian' python3 tests/dns-tools-smoke.py out/bash
+check 'questions of dig, host and nslookup at a local server' python3 tests/dig-queries.py out/bash
 check 'bashkmod modprobe with modules that are loaded or in use' python3 tests/bashkmod-loaded.py out/bash
 check 'kernel module tools beside those of Debian' python3 tests/kmod-tools-smoke.py out/bash
 check 'ext2, ext3 and ext4 tools beside those of Debian' python3 tests/ext-tools-smoke.py out/bash
@@ -466,6 +471,7 @@ check 'expr end-list realloc' python3 tests/grok-expr-ends.py out/bash
 check network-smoke python3 tests/network-smoke.py out/bash
 check 'curl HTTPS and redirects' python3 tests/curl-https.py out/bash
 check 'curl request options against curl' python3 tests/curl-options.py out/bash
+check 'curl request paths, redirect bodies and retry limits' python3 tests/curl-transfer.py out/bash
 check 'curl --interface keeps to the interface' python3 tests/curl-interface.py out/bash
 check 'wget keeps what came before a connection broke' python3 tests/wget-retry.py out/bash
 check 'httpd refuses header names that are none' python3 tests/httpd-headers.py out/bash
@@ -485,6 +491,8 @@ check 'shell descriptor cycles' python3 tests/secreview-shell-fds.py out/bash
 check screen-broker python3 tests/screen-broker.py --bash out/bash
 check pty-primitives python3 tests/pty-primitives.py out/bash
 check large-smoke python3 tests/large-smoke.py out/bash
+check 'strace of a terminal, a socket pair and poll' python3 tests/strace-terminal.py out/bash
+check 'jq colors on a terminal and Ctrl-C' python3 tests/jq-terminal.py out/bash
 check 'uclampset setters and validation' python3 tests/sol-uclampset.py out/bash
 check 'bsdgames byte and stream contracts' python3 tests/sol-bsdgames-contracts.py out/bash
 check 'a game with a screen and the signals of the shell' python3 tests/bsdgames-signals.py out/bash
@@ -854,6 +862,14 @@ check 'the stop key at a prompt' python3 tests/interactive-stop-key.py out/bash
 check 'the browser of ncdu' python3 tests/ncdu-browser.py out/bash
 check 'the screen of fdupes' python3 tests/fdupes-screen.py out/bash
 check 'terminal setup, tab stops and clearing' python3 tests/terminal-setup.py out/bash
+check 'nc under back pressure in both directions' python3 tests/nc-duplex.py out/bash
+check 'less with large files, prompts, colours, history and live pipes' python3 tests/less-index-prompts.py out/bash
+check 'sftp batch files against the read-only server' python3 tests/sftp-batch.py out/bash
+check 'colours of hexdump on a terminal' python3 tests/hexdump-colors.py out/bash
+check 'mesg and write on a private terminal' python3 tests/mesg-pty.py out/bash
+check 'logger datagrams with structured data' python3 tests/logger-socket.py out/bash
+check 'scriptreplay restores the terminal' python3 tests/scriptreplay-pty.py out/bash
+check 'xz flushes, progress, interrupts and sparse output' python3 tests/xz-stream.py out/bash
 check 'uv builtin' python3 tests/uv-builtin.py out/bash
 check 'tiv block tables' python3 tests/tiv-block-tables.py
 check 'escaped bytes in mount and swap tables' python3 tests/mount-escapes.py out/bash

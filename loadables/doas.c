@@ -2,8 +2,8 @@
 /* doas.c - conservative doas/sudo front-end for bash-os.
  *
  * Security boundary:
- *   - This loadable is not setuid and does not implement doas.conf or
- *     sudoers policy.
+ *   - This loadable is not setuid and does not grant access based on
+ *     doas.conf or sudoers. The -C check is read-only.
  *   - Non-root callers use /dev/bashos-auth when the v2 authority is
  *     advertised, otherwise they delegate to an external setuid doas binary.
  *   - Root callers may use the loadable to drop to a target user and exec a
@@ -43,12 +43,11 @@
 #include "privcmd-v2-client.h"
 #include "authority-route.h"
 #include "sudo-settings.h"
-#include <fnmatch.h>
+#include "sudo-env.h"
 
 extern char **export_env;
 extern void maybe_make_export_env (void);
 extern char *doas_doc[];
-extern char *sudo_doc[];
 /* auth is a required companion of sudo. The renderer owns its input stream. */
 extern int bashos_auth_policy_list (FILE *, const char *, int, FILE *, unsigned int *);
 
@@ -72,6 +71,7 @@ extern int bashos_auth_policy_list (FILE *, const char *, int, FILE *, unsigned 
 
 typedef struct {
   int is_sudo;
+  const char *config;
   const bos_sudo_settings *settings;
   int preserve_env, preserve_groups, background;
   const char *preserve_names;
@@ -116,7 +116,6 @@ typedef struct {
 static int bda_wait_status (pid_t pid);
 static void bda_child_reset_signals (void);
 static void bda_child_close_fds (void);
-static char *bda_quote_join_cmd (char **cmd, int cmdc);
 static char *bda_sudo_shell_join (char **cmd, int cmdc);
 
 /* Bash refreshes the C environ (its export_env) only when it next runs an
@@ -1489,26 +1488,6 @@ bda_free_env (char **env)
   free (env);
 }
 
-static int
-bda_keep_matches (const char *patterns, const char *name)
-{
-  if (!patterns) return 0;
-  while (*patterns)
-    {
-      patterns += strspn (patterns, ", \t");
-      size_t len = strcspn (patterns, ", \t");
-      if (len && len < 256)
-        {
-          char pattern[256];
-          memcpy (pattern, patterns, len);
-          pattern[len] = 0;
-          if (fnmatch (pattern, name, 0) == 0) return 1;
-        }
-      patterns += len;
-    }
-  return 0;
-}
-
 static char **
 bda_build_env (const bc_user_info *u, const bda_opts *o)
 {
@@ -1542,10 +1521,12 @@ bda_build_env (const bc_user_info *u, const bda_opts *o)
           memcpy (name, *p, len);
           name[len] = 0;
           if (strncmp (name, "SUDO_", 5) == 0 || !strcmp (name, "_")) continue;
+          if (bda_env_matches (o->settings->remove, *p, 0) &&
+              !bda_env_matches (o->preserve_names, *p, 1)) continue;
           if (!o->preserve_env && o->settings->reset &&
-              !bda_keep_matches (o->settings->keep, name) &&
-              !bda_keep_matches (o->preserve_names, name) &&
-              !bda_keep_matches ("LC_* COLORTERM DISPLAY XAUTHORITY", name)) continue;
+              !bda_env_matches (o->settings->keep, *p, 0) &&
+              !bda_env_matches (o->preserve_names, *p, 1) &&
+              !bda_env_matches ("LC_* COLORTERM DISPLAY XAUTHORITY", *p, 0)) continue;
           size_t k = 0;
           while (k < used && (strncmp (env[k], name, len) || env[k][len] != '=')) k++;
           if (k == used && bda_append_env (&env, &used, &cap, strdup (*p)) < 0) goto fail;
@@ -1682,29 +1663,6 @@ bda_quote_append (char *out, size_t cap, size_t *pos, const char *s)
   out[(*pos)++] = '\'';
   out[*pos] = '\0';
   return 0;
-}
-
-static char *
-bda_quote_join_cmd (char **cmd, int cmdc)
-{
-  size_t n = 1;
-  for (int i = 0; i < cmdc; i++) n += (strlen (cmd[i]) * 4) + 4;
-  char *out = malloc (n);
-  if (!out) return NULL;
-  out[0] = '\0';
-  size_t pos = 0;
-  for (int i = 0; i < cmdc; i++)
-    {
-      if (i)
-        {
-          if (pos + 1 >= n) { free (out); return NULL; }
-          out[pos++] = ' ';
-          out[pos] = '\0';
-        }
-      if (bda_quote_append (out, n, &pos, cmd[i]) < 0)
-        { free (out); return NULL; }
-    }
-  return out;
 }
 
 /* sudo 1.9.16p2 -i/-s: escape every byte except ASCII letters, digits,
@@ -2151,8 +2109,22 @@ bda_run_root (const bda_opts *o)
                          BDA_SUDOEDIT_MAX_TARGETS, o->cmdc);
           return EX_USAGE;
         }
-      return bda_spawn_editor (o->cmd, o->cmdc) == 0 ? EXECUTION_SUCCESS
-                                                     : EXECUTION_FAILURE;
+      struct stat before[BDA_SUDOEDIT_MAX_TARGETS] = {0}, after;
+      for (int i = 0; i < o->cmdc; i++)
+        if (stat (o->cmd[i], &before[i]) < 0) before[i].st_mode = 0;
+      if (bda_spawn_editor (o->cmd, o->cmdc) != 0) return EXECUTION_FAILURE;
+      for (int i = 0; i < o->cmdc; i++)
+        {
+          const struct stat *old = &before[i];
+          if (!S_ISREG (old->st_mode) || stat (o->cmd[i], &after) < 0 ||
+              old->st_dev != after.st_dev || old->st_ino != after.st_ino ||
+              old->st_size != after.st_size || old->st_mtim.tv_sec != after.st_mtim.tv_sec ||
+              old->st_mtim.tv_nsec != after.st_mtim.tv_nsec) continue;
+          char *path = realpath (o->cmd[i], NULL);
+          fprintf (stderr, "sudo: %s unchanged\n", path ? path : o->cmd[i]);
+          free (path);
+        }
+      return EXECUTION_SUCCESS;
     }
   if (o->cmdc == 0 && !o->shell_mode && !o->login_mode)
     {
@@ -2235,12 +2207,9 @@ bda_run_root (const bda_opts *o)
         {
           /* sudo -s runs the invoking shell. -i and doas keep the target shell. */
           const char *shell_path = sudo_s_shell ? sudo_s_shell : u.shell;
-          /* doas keeps the single-quoted command string. sudo uses the
-             sudo(8) -i/-s escape class. */
-          char *cmdstr = NULL;
-          if (o->cmdc)
-            cmdstr = o->is_sudo ? bda_sudo_shell_join (o->cmd, o->cmdc)
-                                : bda_quote_join_cmd (o->cmd, o->cmdc);
+          /* Only sudo takes a command here, joined with the escapes of its
+             -i and -s. doas -s has none. */
+          char *cmdstr = o->cmdc ? bda_sudo_shell_join (o->cmd, o->cmdc) : NULL;
           if (o->cmdc && !cmdstr)
             {
               fprintf (stderr, "%s: shell command build: out of memory\n",
@@ -2323,7 +2292,7 @@ bda_refuse (const char *prog, const char *flag)
 
 /* Explicit new protocol. These flags never change the legacy ABI route and
  * never fall back to an external program or the historical root shortcut.
- * Without them bashdoas_dispatch applies authority-route.h rule 2. */
+ * Without them bashdoas_with_settings applies authority-route.h rule 2. */
 static int
 bda_versioned_option (bda_opts *o, const char *option)
 {
@@ -2628,6 +2597,13 @@ done:
 }
 
 static int
+bda_doas_usage (void)
+{
+  fputs ("usage: doas [-Lns] [-C config] [-u user] command [args]\n", stderr);
+  return EXECUTION_FAILURE;
+}
+
+static int
 bda_parse_doas (bda_opts *o, char **argv, int argc)
 {
   int i = 0;
@@ -2636,195 +2612,101 @@ bda_parse_doas (bda_opts *o, char **argv, int argc)
       char *a = argv[i];
       if (strcmp (a, "--") == 0) { i++; break; }
       if (bda_versioned_option (o, a)) continue;
-      if (strcmp (a, "-n") == 0) o->non_interactive = 1;
-      else if (strcmp (a, "-s") == 0) o->shell_mode = 1;
-      else if (strcmp (a, "-L") == 0) o->reset = 1;
-      else if (strcmp (a, "-u") == 0)
+      if (strncmp (a, "--group=", 8) == 0)
+        { o->target_group = a + 8; continue; }
+      if (strcmp (a, "--group") == 0)
         {
-          if (++i >= argc) { builtin_error ("-u needs USER"); return EX_USAGE; }
-          o->target = argv[i];
-        }
-      else if (strncmp (a, "-u", 2) == 0 && a[2])
-        o->target = a + 2;
-      else if (strcmp (a, "-g") == 0 || strcmp (a, "--group") == 0)
-        {
-          if (++i >= argc) { builtin_error ("%s needs GROUP", a); return EX_USAGE; }
+          if (++i == argc) return bda_doas_usage ();
           o->target_group = argv[i];
-        }
-      else if (strncmp (a, "--group=", 8) == 0)
-        o->target_group = a + 8;
-      else if (strncmp (a, "-g", 2) == 0 && a[2])
-        o->target_group = a + 2;
-      else if (a[0] == '-')
-        return bda_refuse ("doas", a);
-      else break;
-    }
-  o->cmd = argv + i;
-  o->cmdc = argc - i;
-  return EXECUTION_SUCCESS;
-}
-
-/* Only one of -e, -i, -K, -l, -s and -v may be given; repeating one is fine. */
-static int
-bda_sudo_mode (bda_opts *o, char *excl, char opt)
-{
-  if (*excl && *excl != opt)
-    {
-      builtin_error ("only one of the -e, -i, -K, -l, -s or -v options may be specified");
-      return EX_USAGE;
-    }
-  *excl = opt;
-  switch (opt)
-    {
-    case 'e': o->edit_mode = 1; break;
-    case 'i': o->login_mode = 1; break;
-    case 'K': o->reset = o->reset_all = 1; break;
-    case 'l': o->list_mode = o->list_mode ? 2 : 1; break;
-    case 's': o->shell_mode = 1; break;
-    case 'v': o->validate = 1; break;
-    }
-  return EXECUTION_SUCCESS;
-}
-
-static int
-bda_sudo_flag (bda_opts *o, char *excl, char opt)
-{
-  char flag[3] = { '-', opt, '\0' };
-  switch (opt)
-    {
-    case 'n': o->non_interactive = 1; return EXECUTION_SUCCESS;
-    case 'k': o->reset = 1; return EXECUTION_SUCCESS;
-    case 'H': case 'B': return EXECUTION_SUCCESS;
-    case 'E': case 'P': case 'b': case 'S': case 'A':
-      if (getuid () || geteuid () || o->authority_v2) return bda_refuse ("sudo", flag);
-      if (opt == 'E') o->preserve_env = 1;
-      if (opt == 'P') o->preserve_groups = 1;
-      if (opt == 'b') o->background = 1;
-      return EXECUTION_SUCCESS;
-    case 'e': case 'i': case 'K': case 'l': case 's': case 'v':
-      return bda_sudo_mode (o, excl, opt);
-    default: return bda_refuse ("sudo", flag);
-    }
-}
-
-static void
-bda_sudo_value (bda_opts *o, char opt, const char *value)
-{
-  if (strchr ("CDRT", opt))
-    {
-      o->restricted = opt;
-      return;
-    }
-  if (opt == 'u')
-    {
-      o->target = value[0] == '#' ? value + 1 : value;
-      o->target_set = 1;
-    }
-  else
-    o->target_group = value;
-}
-
-static const struct { const char *name; char opt; int arg; } bda_sudo_long[] = {
-  { "non-interactive", 'n', 0 }, { "shell", 's', 0 }, { "login", 'i', 0 },
-  { "reset-timestamp", 'k', 0 }, { "remove-timestamp", 'K', 0 },
-  { "validate", 'v', 0 }, { "list", 'l', 0 }, { "edit", 'e', 0 },
-  { "preserve-env", 'E', 0 }, { "preserve-groups", 'P', 0 },
-  { "background", 'b', 0 }, { "stdin", 'S', 0 }, { "askpass", 'A', 0 },
-  { "close-from", 'C', 1 }, { "chdir", 'D', 1 }, { "chroot", 'R', 1 },
-  { "command-timeout", 'T', 1 },
-  { "set-home", 'H', 0 }, { "bell", 'B', 0 },
-  { "user", 'u', 1 }, { "group", 'g', 1 },
-  { NULL, 0, 0 }
-};
-
-/* sudo(8) parses with getopt_long and a leading '+': short options bundle
-   (-iu bob), an option argument is attached (-ubob) or the next word, parsing
-   stops at the first operand, and VAR=value operands that precede the command
-   become its environment. Unlisted options are refused, never ignored. */
-static int
-bda_parse_sudo (bda_opts *o, char **argv, int argc)
-{
-  char excl = 0;
-  int i = 0, rc;
-  for (; i < argc; i++)
-    {
-      char *a = argv[i];
-      const char *value;
-      char opt;
-      if (a[0] != '-' || a[1] == '\0') break;
-      if (strcmp (a, "--") == 0) { i++; break; }
-      if (bda_versioned_option (o, a)) continue;
-      if (!strncmp (a, "--preserve-env=", 15) && getuid () == 0 && geteuid () == 0)
-        {
-          o->preserve_names = a + 15;
           continue;
         }
-      if (a[1] == '-')
+      if (*a != '-' || !a[1]) break;
+      if (a[1] == '-') return bda_refuse ("doas", a);
+      for (char *p = a + 1; *p; p++)
         {
-          const char *eq = strchr (a + 2, '=');
-          size_t len = eq ? (size_t) (eq - (a + 2)) : strlen (a + 2);
-          int k;
-          for (k = 0; bda_sudo_long[k].name; k++)
-            if (strlen (bda_sudo_long[k].name) == len &&
-                strncmp (a + 2, bda_sudo_long[k].name, len) == 0)
-              break;
-          if (!bda_sudo_long[k].name || (eq && !bda_sudo_long[k].arg))
-            return bda_refuse ("sudo", a);
-          opt = bda_sudo_long[k].opt;
-          if (!bda_sudo_long[k].arg)
+          if (*p == 'n') o->non_interactive = 1;
+          else if (*p == 's') o->shell_mode = 1;
+          else if (*p == 'L') o->reset = 1;
+          else if (strchr ("Cug", *p))
             {
-              if ((rc = bda_sudo_flag (o, &excl, opt)) != EXECUTION_SUCCESS)
-                return rc;
-              continue;
+              const char *value = p[1] ? p + 1 : ++i < argc ? argv[i] : NULL;
+              if (!value)
+                {
+                  fprintf (stderr, "doas: option requires an argument -- '%c'\n", *p);
+                  return bda_doas_usage ();
+                }
+              if (*p == 'C') o->config = value;
+              else if (*p == 'u') { o->target = value; o->target_set = 1; }
+              else o->target_group = value;
+              break;
             }
-          value = eq ? eq + 1 : (i + 1 < argc ? argv[++i] : NULL);
+          else
+            {
+              fprintf (stderr, "doas: invalid option -- '%c'\n", *p);
+              return bda_doas_usage ();
+            }
         }
-      else
-        {
-          char *p = a + 1;
-          for (; *p && !strchr ("ugCDRT", *p); p++)
-            if ((rc = bda_sudo_flag (o, &excl, *p)) != EXECUTION_SUCCESS)
-              return rc;
-          if (!*p)
-            continue;
-          opt = *p;
-          value = p[1] ? p + 1 : (i + 1 < argc ? argv[++i] : NULL);
-        }
-      if (!value)
-        {
-          builtin_error ("%s needs %s", a, opt == 'u' ? "USER" : "GROUP");
-          return EX_USAGE;
-        }
-      bda_sudo_value (o, opt, value);
-    }
-  if (o->login_mode && o->preserve_env)
-    {
-      fprintf (stderr, "sudo: you may not specify both the -i and -E options\n");
-      return EXECUTION_FAILURE;
-    }
-  if ((o->restricted || o->preserve_env || o->preserve_names || o->preserve_groups || o->background) &&
-      (getuid () || geteuid () || o->authority_v2 || o->edit_mode || o->list_mode))
-    return bda_refuse ("sudo", "requested mode");
-  /* sudoedit operands are files, never environment. */
-  for (; !o->edit_mode && i < argc && bda_is_env_assign (argv[i]); i++)
-    {
-      char **nv = realloc (o->env_assign, (size_t) (o->envc + 1) * sizeof *nv);
-      if (!nv) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
-      o->env_assign = nv;
-      o->env_assign[o->envc++] = argv[i];
     }
   o->cmd = argv + i;
   o->cmdc = argc - i;
-  if ((o->reset_all || o->validate) && (o->cmdc || o->envc))
+  if (o->config ? (o->shell_mode || o->reset || o->target_group || o->authority_v2)
+                : (!o->reset && o->shell_mode == (o->cmdc != 0)))
+    return bda_doas_usage ();
+  return EXECUTION_SUCCESS;
+}
+
+/* Translate the validated CLI to the subset that each route can represent.
+   Unsupported password or timestamp controls must not silently disappear. */
+static int
+bda_sudo_options (bda_opts *o, const bos_sudo_cli *cli, char **argv, int argc)
+{
+  const unsigned char *flags = cli->seen;
+  o->authority_v2 = cli->authority;
+  o->authority_v2_qualification = cli->qualification;
+  o->authority_v2_legacy = cli->legacy;
+  o->non_interactive = flags['n'] != 0;
+  o->edit_mode = cli->mode == 'e';
+  o->list_mode = flags['l'];
+  o->validate = cli->mode == 'v';
+  o->reset_all = cli->mode == 'K';
+  o->reset = flags['k'] || o->reset_all;
+  o->login_mode = flags['i'] != 0;
+  o->shell_mode = flags['s'] != 0;
+  o->preserve_env = flags['E'] != 0;
+  o->preserve_names = cli->value['E'];
+  o->preserve_groups = flags['P'] != 0;
+  o->background = flags['b'] != 0;
+  o->target_group = cli->value['g'];
+  if (cli->value['u'])
     {
-      builtin_error ("%s cannot be used with a command", o->reset_all ? "-K" : "-v");
-      return EX_USAGE;
+      const char *u = cli->value['u'];
+      o->target = *u == '#' ? u + 1 : u;
+      o->target_set = 1;
     }
+  for (const char *p = "CDRT"; *p; p++)
+    if (flags[(unsigned char)*p]) o->restricted = *p;
+  if (cli->value['h'] || flags['U'] || flags['r'] || flags['t'])
+    return bda_refuse ("sudo", "requested mode");
+  if (getuid () || geteuid () || o->authority_v2)
+    {
+      for (const char *p = "EPbSApNCDRT"; *p; p++)
+        if (flags[(unsigned char)*p] || cli->value[(unsigned char)*p])
+          {
+            char option[] = { '-', *p, 0 };
+            return bda_refuse ("sudo", option);
+          }
+    }
+  if (o->restricted && (o->edit_mode || o->list_mode || o->validate || o->reset_all))
+    return bda_refuse ("sudo", "requested mode");
+  o->cmdc = cli->cmdc;
+  o->cmd = argv + argc - cli->cmdc;
+  o->env_assign = cli->env;
+  o->envc = cli->envc;
+  for (int i = 0; i < o->envc; i++)
+    if (!bda_is_env_assign (o->env_assign[i]))
+      return bda_refuse ("sudo", "invalid environment assignment");
   if (o->envc && !o->cmdc && !o->shell_mode && !o->login_mode)
-    {
-      builtin_error ("environment assignments require a command");
-      return EX_USAGE;
-    }
+    return bda_refuse ("sudo", "environment without command");
   /* -k with something to do resets the cached credential and then does it. */
   if (o->reset && !o->reset_all &&
       (o->cmdc || o->shell_mode || o->login_mode || o->edit_mode || o->validate))
@@ -2843,11 +2725,11 @@ bda_parse_sudo (bda_opts *o, char **argv, int argc)
 }
 
 int
-bashdoas_with_settings (int is_sudo, WORD_LIST *list, const bos_sudo_settings *settings)
+bashdoas_with_settings (const bos_sudo_cli *cli, WORD_LIST *list, const bos_sudo_settings *settings)
 {
+  int is_sudo = cli != NULL;
   clearerr (stdout);
-  /* Debian's sudo looks the caller up before anything else, even -V and
-     -h, and its doas after reading the options. */
+  /* Execution and listing require a known invoking identity. */
   errno = 0;
   int known = getpwuid (getuid ()) != NULL;
   if (is_sudo && !known)
@@ -2857,25 +2739,16 @@ bashdoas_with_settings (int is_sudo, WORD_LIST *list, const bos_sudo_settings *s
     }
   int argc = 0;
   char **argv = bda_words_to_argv (list, &argc);
-  if (!argv && argc) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
+  if (!argv) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
 
-  if (argc == 0)
+  if (!is_sudo && argc == 0) { free (argv); return bda_doas_usage (); }
+  if (!is_sudo && (!strcmp (argv[0], "-h") || !strcmp (argv[0], "--help") ||
+                   !strcmp (argv[0], "--version") || !strcmp (argv[0], "-V")))
     {
-      char **doc = is_sudo ? sudo_doc : doas_doc;
-      for (char **d = doc; *d; d++) puts (*d);
-      free (argv);
-      return EX_USAGE;
-    }
-  if (strcmp (argv[0], "-h") == 0 || strcmp (argv[0], "--help") == 0)
-    {
-      char **doc = is_sudo ? sudo_doc : doas_doc;
-      for (char **d = doc; *d; d++) puts (*d);
-      free (argv);
-      return fflush (stdout) == 0 && !ferror (stdout) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-    }
-  if (strcmp (argv[0], "--version") == 0 || strcmp (argv[0], "-V") == 0)
-    {
-      puts (is_sudo ? "sudo 0.1" : "doas 0.1");
+      if (!strcmp (argv[0], "-V") || !strcmp (argv[0], "--version"))
+        puts ("doas 0.1");
+      else
+        for (char **d = doas_doc; *d; d++) puts (*d);
       free (argv);
       return fflush (stdout) == 0 && !ferror (stdout) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
     }
@@ -2883,13 +2756,18 @@ bashdoas_with_settings (int is_sudo, WORD_LIST *list, const bos_sudo_settings *s
   bda_opts o;
   bda_init_opts (&o, is_sudo);
   o.settings = settings;
-  int rc = is_sudo ? bda_parse_sudo (&o, argv, argc) : bda_parse_doas (&o, argv, argc);
+  int rc = is_sudo ? bda_sudo_options (&o, cli, argv, argc) : bda_parse_doas (&o, argv, argc);
   if (rc == EXECUTION_SUCCESS && !is_sudo && !known && !o.reset)
     {
       builtin_error ("no passwd entry for self");
       rc = EXECUTION_FAILURE;
     }
-  if (rc == EXECUTION_SUCCESS)
+  if (rc == EXECUTION_SUCCESS && o.config)
+    {
+      for (int i = 0; i < argc - o.cmdc; i++) list = list->next;
+      rc = bos_doas_check (o.config, o.target_set ? o.target : "0", list);
+    }
+  else if (rc == EXECUTION_SUCCESS)
     {
       /* authority-route.h rule 2. A caller other than uid 0 is committed to
          the versioned protocol whenever its production node is present; the
@@ -2915,27 +2793,22 @@ bashdoas_with_settings (int is_sudo, WORD_LIST *list, const bos_sudo_settings *s
             rc = bda_run_external (&o, argv, argc);
         }
     }
-  free (o.env_assign);
   free (argv);
   return rc;
 }
 
 int
-bashdoas_dispatch (int is_sudo, WORD_LIST *list)
-{
-  return bashdoas_with_settings (is_sudo, list, NULL);
-}
-
-int
 doas_builtin (WORD_LIST *list)
 {
-  return bashdoas_dispatch (0, list);
+  return bashdoas_with_settings (NULL, list, NULL);
 }
 
 char *doas_doc[] = {
   "doas - conservative doas front-end",
   "usage: doas [-n] [-u USER] [-g GROUP] [-s] [--] command [args...]",
   "       doas -L",
+  "       doas -C CONFIG [-u USER] [command [args...]]",
+  "Check syntax or report the last matching rule without executing the command.",
   "Use --authority-v2 for the separately configured native protocol.",
   "--authority-v2-qualification selects its disposable guest endpoint.",
   "--authority-v2-legacy-hex explicitly selects a trusted legacy PHC record.",
@@ -2953,6 +2826,6 @@ struct builtin doas_struct = {
   doas_builtin,
   BUILTIN_ENABLED,
   doas_doc,
-  "doas [-n] [-u USER] [-g GROUP] command [args...]",
+  "doas [-Lns] [-C CONFIG] [-u USER] [-g GROUP] [command [args...]]",
   0
 };

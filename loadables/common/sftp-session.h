@@ -1,4 +1,20 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Batch argument limits, prefixes and option handling adapted from OpenSSH 10.0p1 sftp.c. */
+/*
+ * Copyright (c) 2001-2004 Damien Miller <djm@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* The sftp command: its options, and the session with its commands, as the
    sftp of Debian 13 has them. The protocol is in sftp-client.h. */
 #ifndef BASHOS_SFTP_SESSION_H
@@ -27,7 +43,7 @@ static const struct sx_command { const char *name, *options; enum sx_what what; 
     { "df", "hi", SX_DF, 'r' }, { "dir", "1afhlnrSt", SX_LS, 'r' }, { "exit", "", SX_QUIT, 0 }, { "get", "afpPrR", SX_GET, 'r' },
     { "help", "", SX_HELP, 0 }, { "lcd", "", SX_LCD, 'l' }, { "lchdir", "", SX_LCD, 'l' }, { "lls", NULL, SX_LLS, 'l' },
     { "lmkdir", "", SX_LMKDIR, 'l' }, { "ln", "s", SX_LINK, 'r' }, { "lpwd", "", SX_LPWD, 'l' }, { "ls", "1afhlnrSt", SX_LS, 'r' },
-    { "lumask", "", SX_LUMASK, 0 }, { "mget", "afpPrR", SX_GET, 'r' }, { "mkdir", "", SX_MKDIR, 'r' }, { "mput", "afpPrR", SX_PUT, 'l' },
+    { "lumask", "h", SX_LUMASK, 0 }, { "mget", "afpPrR", SX_GET, 'r' }, { "mkdir", "", SX_MKDIR, 'r' }, { "mput", "afpPrR", SX_PUT, 'l' },
     { "progress", "", SX_PROGRESS, 0 }, { "put", "afpPrR", SX_PUT, 'l' }, { "pwd", "", SX_PWD, 'r' }, { "quit", "", SX_QUIT, 0 },
     { "reget", "afpPrR", SX_REGET, 'r' }, { "rename", "l", SX_RENAME, 'r' }, { "reput", "afpPrR", SX_REPUT, 'l' }, { "rm", "", SX_RM, 'r' },
     { "rmdir", "", SX_RMDIR, 'r' }, { "symlink", "", SX_SYMLINK, 'r' }, { "version", "", SX_VERSION, 0 }, { "?", "", SX_HELP, 0 },
@@ -82,11 +98,22 @@ sx_words (const char *line)
     for (int i = 0; i < words.n; i++)
         free (words.v[i]);
     words.n = 0;
+    if (strlen (line) >= 8192) {
+        sf_say ("string too long");
+        return NULL;
+    }
     char *word = xmalloc (3 * strlen (line) + 1), *to = word;
+    size_t used = 0;
     int quote = 0, inside = 0;
     for (const char *p = line;; p++) {
         if (!quote && (!*p || *p == '#' || isspace ((unsigned char) *p))) {
             if (inside) {
+                used += (size_t) (to - word) + 1;
+                if (words.n >= 128 || used > 8192) {
+                    sf_say ("%s", words.n >= 128 ? "Too many arguments." : "string too long");
+                    free (word);
+                    return NULL;
+                }
                 *to = 0;
                 sf_arg (&words, "%s", word);
             }
@@ -695,13 +722,15 @@ sx_do (const char *line, int stop, int tell)
 {
     const char *p = line;
     int bad = -1;
+    p += strspn (p, " \t\r\n");
     for (;; p++)
         if (*p == '-')
             stop = 0;
         else if (*p == '@')
             tell = 0;
-        else if (!isspace ((unsigned char) *p))
+        else
             break;
+    p += strspn (p, " \t\r\n");
     if (*p == '!') {
         for (p++; isspace ((unsigned char) *p); p++)
             ;
@@ -1214,8 +1243,7 @@ sx_session (const char *path, const char *to, FILE *in, int batch, int meter)
     setvbuf (stdout, NULL, _IOLBF, 0);
     sf_how.meter = meter && tty;
     struct sigaction act = { .sa_handler = sx_interrupt };
-    char *line = NULL;
-    size_t room = 0;
+    char buffer[8192], *line = NULL;
     for (;;) {
         if (tty) {
             sf_interrupted = 0;
@@ -1227,11 +1255,20 @@ sx_session (const char *path, const char *to, FILE *in, int batch, int meter)
                 break;
             }
         } else {
-            ssize_t n = getline (&line, &room, in);
-            if (n < 0)
+            /* Never execute the suffix of an oversized line as a new command. */
+            size_t n = 0;
+            int ch;
+            while ((ch = getc (in)) != EOF && ch != '\n') {
+                if (!ch || n == sizeof buffer - 1) {
+                    sf_say ("%s", ch ? "string too long" : "Invalid command.");
+                    return -1;
+                }
+                buffer[n++] = ch;
+            }
+            if (ch == EOF && !n)
                 break;
-            if (n && line[n - 1] == '\n')
-                line[n - 1] = 0;
+            buffer[n] = 0;
+            line = buffer;
         }
         sigaction (SIGINT, &act, NULL);
         result = sx_do (line, batch, !tty);
@@ -1261,6 +1298,8 @@ sx_main (int argc, char **argv)
     sf_arg (&ssh, "-oControlMaster no");
     while ((ch = sf_option (&o, "1246AafhNpqrvCc:D:i:l:o:s:S:b:B:F:J:P:R:X:", &value)))
         switch (ch) {
+        case '1': sf_die ("SSH protocol v.1 is no longer supported");
+        case '2': break;
         case '4': case '6': case 'A': case 'C':
             sf_arg (&ssh, "-%c", ch);
             break;
@@ -1273,11 +1312,11 @@ sx_main (int argc, char **argv)
             sf_arg (&ssh, "-q");
             break;
         case 'v':
-            sf_how.verbose++;
-            sf_arg (&ssh, "-v");
+            if (sf_how.verbose++ < 3)
+                sf_arg (&ssh, "-v");
             break;
         case 'P':
-            if ((port = sf_number (value, 1, 65535)) < 1 || sf_number (value, 1, 65535) < 0)
+            if (!(port = ssh_option_port (value)))
                 sf_die ("Bad port \"%s\"\n", value);
             break;
         case 'a': sx.resume = 1; break;
@@ -1313,19 +1352,19 @@ sx_main (int argc, char **argv)
         case 'X': sf_special (value); break;
         default: sx_show_usage ();
         }
-    sx.quiet = quiet || (batch && !noisy);
+    sx.quiet = (quiet || batch) && !noisy;
     signal (SIGTERM, sf_killed);
     signal (SIGHUP, sf_killed);
     setvbuf (stdout, NULL, _IOFBF, BUFSIZ);
     if (direct) {
-        struct sf_args server = { 0 };
-        char *word, *rest = savestring (direct);
-        while ((word = strsep (&rest, " \t")))
-            if (*word)
-                sf_arg (&server, "%s", word);
-        if (!server.n)
-            sf_die ("Failed to parse -D arguments");
-        sf_start (&c, server.v, "exec: ", 1);
+        int count;
+        char **server = ssh_option_words (direct, &count);
+        if (!server)
+            sf_die ("Parse -D arguments: invalid format");
+        if (!count)
+            sf_die ("No sftp server specified via -D");
+        sf_start (&c, server, "exec: ", 1);
+        free (server);
     } else {
         if (o.at == argc || argc > o.at + 2)
             sx_show_usage ();

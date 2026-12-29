@@ -18,5 +18,5 @@ char *xzcat_doc[] = {
 
 struct builtin xzcat_struct = {
     "xzcat", xzcat_builtin, BUILTIN_ENABLED, xzcat_doc,
-    "xzcat [FILE...]", 0
+    "xzcat [OPTION]... [FILE]...", 0
 };

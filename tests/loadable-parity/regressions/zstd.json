@@ -38,11 +38,20 @@
     "Reject unknown option letters after a compression level, also in decoder groups.",
     "Report CPU-dependent default worker counts and handle ZSTD_NBTHREADS in test mode.",
     "Parse decoder switches after counts with or without a size suffix.",
-    "Honor the single-byte completion prompt selected by a bare -p."
+    "Honor the single-byte completion prompt selected by a bare -p.",
+    "Count skippable frames and omit a single checksum value for several data frames.",
+    "Report an incomplete checksum and show available statistics.",
+    "Reject too few dictionary samples before creating an output.",
+    "Train a fixed dictionary from blocks and decode its output independently.",
+    "Compare worker, adaptive and rsyncable compression with a known input size.",
+    "Require the stream size when compressing a patch on stdin.",
+    "Skip compressed media and office documents, leaving plaintext eligible.",
+    "Benchmark two frames together and separately without printing speeds.",
+    "Reject empty benchmark data with the codec-specific status."
   ],
   "exclusions": [
-    "Full zstd CLI conformance is not claimed: legacy frames, dictionaries, decoder windows above 128 MiB and options beyond the explicitly compared subset remain unqualified. --no-content-size is explicitly compared.",
-    "Encoder bytes differ from the CLI; interoperability checks compare decoded bytes.",
+    "The fixtures cover selected dictionary and frame cases. Very large windows, costly compression levels and every permutation of the options are outside this suite.",
+    "Some encoder cases check interoperability by decoding with the installed program. Others compare compressed bytes directly.",
     "No large allocations, stress/crash cases, interactive sessions outside a private pseudo-terminal, injected I/O failures or dynamic override library ABI fixtures.",
     "The compared subset places options before file operands. GNU option permutation after operands remains unqualified; the first private header-check fixture attempt used that unsupported ordering and is retained as evidence."
   ],
@@ -486,12 +495,16 @@
     },
     {
       "id": "r135-a2-033",
-      "kind": "contract",
+      "kind": "parity",
       "purpose": "Benchmark two compression levels without producing an archive.",
-      "script": "printf data >sample\nzstd -b1 -e2 -i0 sample 2>bench\ngrep -q 'MB/s.*1#' bench\ngrep -q 'MB/s.*2#' bench\n[[ ! -e sample.zst ]]",
+      "script": "printf data >sample\nzstd -b1 -e2 -i0 sample >bench\ngrep -q 'MB/s.*1#' bench\ngrep -q 'MB/s.*2#' bench\nrm bench\n[[ ! -e sample.zst ]]\n",
       "expected_status": 0,
-      "stdout": "",
-      "stderr": "empty"
+      "stderr": "empty",
+      "requires": [
+        "zstd",
+        "grep",
+        "rm"
+      ]
     },
     {
       "id": "command-name-defaults",
@@ -709,7 +722,11 @@
       "id": "lz4-frame-buffer-boundaries",
       "kind": "parity",
       "purpose": "Cross-decode LZ4 frames with Debian zstd in both directions around the streaming buffer size, including empty input.",
-      "requires": ["zstd", "head", "cmp"],
+      "requires": [
+        "zstd",
+        "head",
+        "cmp"
+      ],
       "script": "for n in 0 131071 131072 131073 262145; do\n  /usr/bin/head -c \"$n\" /dev/zero >input\n  zstd -qc --format=lz4 input | /usr/bin/zstd -qdc | cmp - input\n  /usr/bin/zstd -qc --format=lz4 input | zstd -qdc | cmp - input\n  echo \"$n\"\ndone",
       "expected_status": 0,
       "stderr": "empty"
@@ -915,6 +932,107 @@
       "expected_status": 0,
       "stdout": "rc=1\nrc=1\ninputs whole\n",
       "stderr": "empty"
+    },
+    {
+      "id": "list-skips-and-mixed-checks",
+      "kind": "parity",
+      "purpose": "Count skippable frames and omit a single checksum value for several data frames.",
+      "script": "printf a > a\nprintf longer > b\nprintf '%b' '\\x50\\x2a\\x4d\\x18\\x03\\0\\0\\0abc' > skip\ncat skip > many\n/usr/bin/zstd -qc a >> many\n/usr/bin/zstd --no-check -qc b >> many\nzstd -l many skip\nzstd -lv many\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "zstd",
+        "cat"
+      ]
+    },
+    {
+      "id": "list-short-checksum",
+      "kind": "parity",
+      "purpose": "Report an incomplete checksum and show available statistics.",
+      "script": "printf '%b' '\\x28\\xb5\\x2f\\xfd\\x24\\x01\\x09\\x00\\x00x' > cut\nzstd -l cut\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "zstd"
+      ]
+    },
+    {
+      "id": "train-short-set",
+      "kind": "parity",
+      "purpose": "Reject too few dictionary samples before creating an output.",
+      "script": "printf one > sample\nzstd -q --train-fastcover=k=64,d=8 sample\n",
+      "expected_status": 14,
+      "stderr": "exact",
+      "requires": [
+        "zstd"
+      ]
+    },
+    {
+      "id": "train-blocks-and-id",
+      "kind": "parity",
+      "purpose": "Train a fixed dictionary from blocks and decode its output independently.",
+      "script": "for ((i=0; i<512; i++)); do printf 'record %04d training data with shared phrases\\n' \"$i\"; done > samples\nzstd -T1 -q --train-cover=k=64,d=8 --dictID=555 -B256 --maxdict=1K samples\nzstd -q -D=dictionary -o=packed samples\n/usr/bin/zstd -qdc -D dictionary packed | /usr/bin/cmp samples -\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstd",
+        "cmp"
+      ]
+    },
+    {
+      "id": "worker-encoders",
+      "kind": "parity",
+      "purpose": "Compare worker, adaptive and rsyncable compression with a known input size.",
+      "script": "printf 'abcabcabcabc' > data\nzstd --adapt=min=4,max=6 -T2 -c data\nzstd --rsyncable -B1M -T1 -c data\nzstd --size-hint 2K --stream-size 12 -c < data\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstd"
+      ]
+    },
+    {
+      "id": "patch-without-stream-size",
+      "kind": "parity",
+      "purpose": "Require the stream size when compressing a patch on stdin.",
+      "script": "printf source > base\nprintf changed | zstd -c --patch-from base\n",
+      "expected_status": 42,
+      "stderr": "exact",
+      "requires": [
+        "zstd"
+      ]
+    },
+    {
+      "id": "exclude-media",
+      "kind": "parity",
+      "purpose": "Skip compressed media and office documents, leaving plaintext eligible.",
+      "script": "printf data > a.png\nprintf data > b.docx\nprintf data > text\nzstd -q --exclude-compressed a.png b.docx text\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstd"
+      ]
+    },
+    {
+      "id": "benchmark-decode",
+      "kind": "parity",
+      "purpose": "Benchmark two frames together and separately without printing speeds.",
+      "script": "printf first > a\nprintf second > b\n/usr/bin/zstd -qc a > first\n/usr/bin/zstd -qc b > second\nzstd -qqdb1i0 first second\nzstd -qqdb1i0 -S first second\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "zstd"
+      ]
+    },
+    {
+      "id": "benchmark-empty",
+      "kind": "parity",
+      "purpose": "Reject empty benchmark data with the codec-specific status.",
+      "script": ": > empty\nzstd -b1i0 empty\n",
+      "expected_status": 20,
+      "stderr": "exact",
+      "requires": [
+        "zstd"
+      ]
     }
   ]
 }

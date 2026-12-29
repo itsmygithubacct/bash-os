@@ -1,6 +1,23 @@
-/* SPDX-License-Identifier: MIT */
-/* entr: run a command again when files change. Written for bash-os from the
-   manual page and the observed behaviour of entr 5.7. */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* entr: run a command again when files change. Watch identity, input
+   bounds, utility substitution and filter file modes adapted from
+   entr.c and status.c in entr 5.7.
+
+ * Copyright (c) 2012 Eric Radman <ericshane@eradman.com>
+ * Copyright (c) 2024 Eric Radman <ericshane@eradman.com>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 #include <config.h>
 #include <sys/inotify.h>
 #include <sys/stat.h>
@@ -27,6 +44,8 @@ struct en_file {
     char *name;
     int wd, folder;
     mode_t mode;
+    ino_t ino;
+    dev_t dev;
     size_t entries;                     /* of a folder, at the start */
     uint32_t seen;                      /* what happened to it */
     unsigned long order;                /* and when it happened first */
@@ -42,6 +61,7 @@ static pid_t en_child, en_reporter;
 static int en_report = -1, en_code;
 static volatile sig_atomic_t en_signal;
 static sigset_t en_open;                /* the signals while it waits */
+static void en_stop_child (void);
 
 static void
 en_note (int number)
@@ -62,6 +82,7 @@ static void __attribute__ ((noreturn))
 en_end (int status)
 {
     en_cooked ();
+    en_stop_child ();
     fflush (stdout);
     if (en_report >= 0) {
         close (en_report);
@@ -100,7 +121,7 @@ en_stop_child (void)
 {
     if (!en_child)
         return;
-    kill (-en_child, SIGTERM);
+    kill (en_restart ? -en_child : en_child, SIGTERM);
     while (waitpid (en_child, NULL, 0) < 0 && errno == EINTR)
         ;
     en_child = 0;
@@ -154,7 +175,8 @@ en_reap (void)
         close (en_report);
         en_report = -1;
         en_cooked ();
-        fputs ("entr: status process terminated\n", stderr);
+        fputs (WIFSIGNALED (status) ? "entr: status process killed by signal\n"
+                                  : "entr: status process terminated\n", stderr);
         en_end (0);
     }
     if (!en_child || waitpid (en_child, &status, WNOHANG) != en_child)
@@ -180,15 +202,27 @@ en_start (const char *program, char **argv, int input, int group)
     }
     if (group)
         setpgid (0, 0);
-    if (input >= 0)
-        dup2 (input, 0);
+    /* A builtin never calls exec, so CLOEXEC alone cannot deliver EOF to
+       the status filter. Neither it nor the utility may keep a writer. */
+    if (en_report >= 0) close (en_report);
+    close (en_queue);
+    if (input >= 0) {
+        if (dup2 (input, 0) < 0) _exit (1);
+        if (input != 0) close (input);
+        clearerr (stdin);
+    }
     static const int all[] = { SIGINT, SIGTERM, SIGHUP, SIGCHLD };
     for (int i = 0; i < 4; i++)
         signal (all[i], SIG_DFL);
     bos_pipe_as_given ();
     sigprocmask (SIG_SETMASK, &en_open, NULL);
     bos_run_program (program, argv, NULL);
-    bos_exec_program (program, argv, environ, 1);
+    for (int tries = 0; ; tries++) {
+        bos_exec_program (program, argv, environ, 1);
+        if (errno != ETXTBSY || tries == 9) break;
+        struct timespec delay = { .tv_nsec = 1000000 };
+        nanosleep (&delay, NULL);
+    }
     fprintf (stderr, "entr: exec %s: %s\n", program, strerror (errno));
     _exit (1);
 }
@@ -219,12 +253,16 @@ en_run (void)
         en_child = en_start (program, argv, input, en_restart);
     } else
         en_child = en_start (en_command[0], en_command, input, en_restart);
-    if (en_restart || en_once)
+    if (en_restart)
         return;
-    while (!en_reap ()) {
+    for (;;) {
+        /* An interrupt and child exit can wake the same wait. Handle
+           the interrupt before returning to an indefinite event wait. */
         en_obey ();
+        if (en_reap ()) break;
         sigsuspend (&en_open);
     }
+    if (en_once) en_end (en_code);
 }
 
 /* ---- the files ---- */
@@ -264,17 +302,40 @@ en_watch (struct en_file *f)
         en_pause ();
     }
     close (fd);
+    struct stat st;
+    if (stat (f->name, &st) == 0) {
+        f->ino = st.st_ino;
+        f->dev = st.st_dev;
+        f->mode = st.st_mode;
+    }
     f->wd = inotify_add_watch (en_queue, f->name, EN_EVENTS);
     if (f->wd < 0)
         en_fail ("cannot watch '%s': %s", f->name, strerror (errno));
 }
 
+/* inotify shares one watch between names of the same inode. A replaced
+   file can stay alive indefinitely through another hard link. */
+static void
+en_rewatch (struct en_file *f)
+{
+    int old = f->wd;
+    en_watch (f);
+    for (size_t i = 0; i < en_nfiles; i++)
+        if (en_files[i].wd == old) return;
+    inotify_rm_watch (en_queue, old);
+}
+
 static void
 en_add (const char *name, const struct stat *st)
 {
-    for (size_t i = 0; i < en_nfiles; i++)
-        if (S_ISDIR (st->st_mode) && !strcmp (en_files[i].name, name))
-            return;
+    if (S_ISDIR (st->st_mode))
+        for (size_t i = 0; i < en_nfiles; i++)
+            if (!strcmp (en_files[i].name, name)) return;
+    /* Bound both the number of watches and storage for long path names. */
+    static size_t stored;
+    stored += strlen (name) + 1;
+    if (en_nfiles >= 1048576 || stored > (64u << 20))
+        en_fail ("Too many files listed");
     if (en_nfiles % 64 == 0)
         en_files = xrealloc (en_files, (en_nfiles + 64) * sizeof *en_files);
     struct en_file *f = en_files + en_nfiles++;
@@ -289,13 +350,19 @@ en_add (const char *name, const struct stat *st)
 static void
 en_read_names (void)
 {
-    char *line = NULL;
-    size_t size = 0;
+    char line[PATH_MAX];
+    sigset_t blocked;
     struct stat st;
 
-    for (ssize_t n; (n = getline (&line, &size, stdin)) > 0;) {
-        if (line[n - 1] == '\n')
-            line[--n] = '\0';
+    if (isatty (STDIN_FILENO)) en_usage ();
+    sigprocmask (SIG_SETMASK, &en_open, &blocked);
+    while (!en_signal && fgets (line, sizeof line, stdin)) {
+        size_t n = strcspn (line, "\n");
+        if (n == sizeof line - 1) {
+            int c = getc (stdin);
+            if (c != EOF && c != '\n') en_fail ("File name too long");
+        }
+        line[n] = '\0';
         if (!n)
             continue;
         if (stat (line, &st)) {
@@ -313,7 +380,8 @@ en_read_names (void)
                 en_add (folder, &st);
         }
     }
-    free (line);
+    sigprocmask (SIG_SETMASK, &blocked, NULL);
+    en_obey ();
     if (!en_nfiles)
         en_fail ("No regular files to watch");
 }
@@ -402,19 +470,21 @@ en_judge (int *altered)
         if (f->folder || !seen)
             continue;
         if (seen & (IN_DELETE_SELF | IN_MOVE_SELF)) {
-            inotify_rm_watch (en_queue, f->wd);
-            en_watch (f);
+            en_rewatch (f);
             changed = 1;
         }
         if (seen & IN_CLOSE_WRITE)
             changed = 1;
         if (!stat (f->name, &st)) {
-            /* A file that was replaced says so only by its links. */
+            /* An old inode with another hard link may only report ATTRIB. */
+            if (st.st_ino != f->ino || st.st_dev != f->dev) {
+                en_rewatch (f);
+                changed = 1;
+            }
             changed |= st.st_mode != f->mode;
             f->mode = st.st_mode;
         } else if (!changed) {
-            inotify_rm_watch (en_queue, f->wd);
-            en_watch (f);
+            en_rewatch (f);
             changed = 1;
         }
         if (changed) {
@@ -426,6 +496,7 @@ en_judge (int *altered)
     if (first) {
         free (en_file_name);
         en_file_name = en_full_name (first->name);
+        if (en_slot) *en_slot = en_file_name;
     }
     return run;
 }
@@ -456,11 +527,11 @@ en_start_reporter (int free_hand)
         char *slash = strrchr (script, '/');
         if (slash && slash > script) {
             *slash = '\0';
-            if (mkdir (script, 0755) && errno != EEXIST)
+            if (mkdir (script, 0750) && errno != EEXIST)
                 en_fail ("mkdir '%s': %s", script, strerror (errno));
             *slash = '/';
         }
-        int fd = open (script, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        int fd = open (script, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0640);
         if (fd < 0 || write (fd, text, sizeof text - 1) != sizeof text - 1)
             en_fail ("cannot write '%s': %s", script, strerror (errno));
         close (fd);
@@ -470,9 +541,9 @@ en_start_reporter (int free_hand)
     if (pipe2 (ends, O_CLOEXEC))
         en_fail ("pipe: %s", strerror (errno));
     char *argv[] = { "awk", "-F", "|", "-f", script, free_hand ? NULL : "-S", NULL };
+    en_report = ends[1];
     en_reporter = en_start ("awk", argv, ends[0], 0);
     close (ends[0]);
-    en_report = ends[1];
 }
 
 /* ---- the program ---- */
@@ -507,11 +578,11 @@ en_main (int argc, char **argv)
     en_command = argv + i;
     if (!*en_command)
         en_usage ();
-    if (en_shell && en_command[1])
-        en_fail ("-s requires commands to be formatted as a single argument");
     if (en_restart && en_status)
         en_fail ("-r and -x may not be combined");
-    for (char **a = en_command + 1; !en_shell && *a && !en_slot; a++)
+    if (en_shell && en_command[1])
+        en_fail ("-s requires commands to be formatted as a single argument");
+    for (char **a = en_command; !en_shell && *a && !en_slot; a++)
         if (!strcmp (*a, "/_"))
             en_slot = a;
 
@@ -539,6 +610,7 @@ en_main (int argc, char **argv)
             en_fail ("unable to get terminal attributes, use '-n' to run non-interactively");
     }
     setenv ("PAGER", "/bin/cat", 0);
+    setenv ("SHELL", "/bin/sh", 0);
     array_needs_making = 1;             /* setenv is the one of the shell */
     maybe_make_export_env ();
     environ = export_env;
@@ -556,10 +628,8 @@ en_main (int argc, char **argv)
         int ended = en_reap (), got = ended && en_once ? 0 : en_listen (-1, &key);
         if ((ended || en_reap ()) && en_once)
             en_end (en_code);
-        if (got == 2 && key == 'q') {
-            en_stop_child ();
+        if (got == 2 && key == 'q')
             en_end (0);
-        }
         if (got == 2 && key == ' ') {
             en_run ();
             fresh = 1;
@@ -574,7 +644,6 @@ en_main (int argc, char **argv)
             en_run ();
         fresh = 1;
         if (altered) {
-            en_stop_child ();
             en_cooked ();
             fputs ("entr: directory altered\n", stderr);
             en_end (2);
@@ -594,7 +663,7 @@ entr_builtin (WORD_LIST *list)
 
 char *entr_doc[] = {
     "Run COMMAND, and again each time one of the files changes whose names are on",
-    "stdin. The first argument \"/_\" stands for the full name of the file that",
+    "stdin. The first \"/_\" (even as COMMAND) stands for the name of the file that",
     "changed.",
     "",
     "Options:",

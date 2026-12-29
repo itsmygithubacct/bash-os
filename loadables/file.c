@@ -1,52 +1,99 @@
-/* SPDX-License-Identifier: MIT */
-/* file.c — file(1)-style magic-byte file-type detection.
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Option handling, filename display, name lists and database selection
+   adapted from file 5.46 src/file.c and src/file_opts.h. Short inputs and
+   encoding checks follow src/funcs.c and src/encoding.c. Header fields
+   adapted from magic/Magdir/gnu, timezone, compress, archive, luks, ssl,
+   webassembly, animation, rtf and riff.
+   Interpreter and module rules from Magdir/commands, perl, python, ruby,
+   tcl, javascript and lua. */
+/*
+ * Copyright (c) Ian F. Darwin 1986-1995.
+ * Software written by Ian F. Darwin and others;
+ * maintained 1995-present by Christos Zoulas and others.
  *
- *   file [-bEhiLs] [-f NAMEFILE] [--mime-type] [--mime-encoding]
- *        [--help|--version] [FILE...]
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice immediately at the beginning of the file, without modification,
+ *    this list of conditions, and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
  *
- * Reads up to 7 MiB of each FILE (libmagic's bytes_max). Text is classified
- * with libmagic's character classes and line scan (encoding, line
- * terminators, very long lines, escapes); #! scripts, HTML, XML, PNG, GIF,
- * JPEG, gzip, bzip2, xz, PDF and PostScript get the detailed descriptions
- * file 5.46 prints; the first 512 bytes are matched against a curated table
- * of magic-byte signatures. -i/--mime, --mime-type and --mime-encoding
- * print MIME types; -L follows symbolic links, which are otherwise shown
- * as "symbolic link to TARGET". -f NAMEFILE / --files-from=NAMEFILE reads
- * names one per line ("-" for stdin) when the option is reached, with the
- * options and database a direct path would already be using; options may
- * follow operands, as getopt permutes; -s /
- * --special-files reads block and character devices like regular files.
- * When -m is omitted, the MAGIC environment variable names the database
- * for every output mode, including descriptions. Output mirrors file(1):
- *   FILE: TYPE-DESCRIPTION
- *
- * Coverage: ELF (32/64, exec/dyn), MS-DOS executable, gzip, zlib, Unix compress,
- * xz, LZMA-alone, zstd, lzop, lrzip, Snappy framed, LZFSE, ZPAQ, bzip2, zip, jar,
- * 7z, tar (POSIX ustar), Debian package, Cabinet, WIM (Windows imaging), ZIM (offline-wiki container), CROMFS, Android bootimg, Android sparse image, U-Boot uImage, Chrome extension (CRX), XAR, Squashfs, cpio, cpio crc, ar archive, shell
- * script (#!/...), Python script, Perl script, JPEG, PNG, GIF, BMP,
- * TIFF, BigTIFF, PSD, PCX, XCF, JP2, JPEG XL, BPG, FLIF, Netpbm/PAM, WebP, Khronos KTX/KTX2 texture, PowerVR 3.0 texture, X11 PCF font, Sun rasterfile, DirectDraw Surface (DDS), Windows shortcut (.lnk), Windows registry hive, Zstandard dictionary, SQLite WAL, Git pack index, Group Policy registry policy, TZif timezone data, PEF executable, ALZip archive, KGB archive, VHDX disk image, NumPy array, MATLAB v5 mat-file, Vim swap file, AppleScript compiled, Java KeyStore (JKS/JCEKS), Redis RDB, ESRI Shapefile, OpenPGP public key, PDF, RIFF, AIFF/AIFF-C, AU, OGG/Opus/Vorbis, MP3, FLAC, WavPack, FLV, SWF (Shockwave Flash), MPEG, WebM, Matroska, MP4, AVIF, ISO9660,
- * SQLite3, Microsoft Access, GDBM (GNU dbm 2.x database), FITS, HDF5 (Hierarchical Data Format v5), Parquet, Avro, ORC, NetCDF, GRIB, WARC, BitTorrent, RealMedia, Doom IWAD/PWAD, Cineon, DPX, OpenPGP public/secret key, Git pack, Git index, ICO, icns, AppleSingle/AppleDouble, ICC, WOFF/WOFF2, TrueType, TrueType collection (ttcf), OpenType, age encrypted file, OpenSSH private key, CBOR data, DjVu document, Erlang BEAM, Python bytecode, Java class, Java serialization, Mach-O, Mach-O universal/fat binary,
- * LLVM bitcode, RPM, GNU message catalog, DICOM, OLE2 compound document, LUKS encrypted file, DOS/MBR boot sector, PEM certificate, PEM certificate request, PEM RSA private key, PEM EC private key, PEM DSA private key, PEM RSA public key, PGP armor (message/signature/public key block/private key block),
- * Dalvik DEX, Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, pcap/pcapng
- * including nanosecond-resolution pcap, WebAssembly, PostScript, HTML,
- * OpenDocument, EPUB and Office Open XML documents, Android packages and
- * JARs in Zip archives,
- * file 5.46's header fields for BMP, WAVE, Java class and MIDI files,
- * MPEG audio and AAC ADTS frame headers, FLAC and Ogg Vorbis stream fields,
- * JSON (heuristic), XML, XHTML, XML sitemap, UTF-8/UTF-16/UTF-32 BOM text, file 5.46's text
- * rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
- * TeX and LaTeX, SVG, gettext catalogues, mail and news, Python, PHP,
- * DOS batch files, M3U playlists, m4 macro files, JavaScript, FORTRAN,
- * Lisp, assembler, SubRip, WebVTT and BibTeX, Windows and WINE registry
- * text, plus a generic "ASCII text" / "data" fallback.
- *
- * --- LICENSE --- MIT, same boilerplate as binhex.c.
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
  */
 
+/*
+ * Copyright (c) Christos Zoulas 2003.
+ * All Rights Reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice immediately at the beginning of the file, without modification,
+ *    this list of conditions, and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+/*
+Copyright (c) Ian F. Darwin 1986, 1987, 1989, 1990, 1991, 1992, 1994, 1995.
+Software written by Ian F. Darwin and others;
+maintained 1994- Christos Zoulas.
+
+This software is not subject to any export provision of the United States
+Department of Commerce, and may be exported to any country or planet.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice immediately at the beginning of the file, without modification,
+   this list of conditions, and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+SUCH DAMAGE.
+ */
+
+/* Use the installed magic database for all output modes. Small systems
+   without a database use the built-in signatures and bounded decoders. */
 #include <config.h>
-#if defined (HAVE_UNISTD_H)
-#  include <unistd.h>
-#endif
 
 #include <wchar.h>
 #include <wctype.h>
@@ -71,8 +118,12 @@
 #include "loadables.h"
 #include "shim-prog-name.h"
 #include "utility-signal.h"
-#include "own-stdin.h"
+#include "run-apart.h"
+#include "stdout-block.h"
+
 #include "uuid-text.h"
+
+extern char *file_doc[];
 
 #define BF_PROBE_LEN 512
 #define BF_BYTES_MAX (7 * 1024 * 1024)   /* libmagic's default bytes_max */
@@ -95,7 +146,6 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("\x7f""ELF"), "ELF executable" },
     { 0, 2, M ("MZ"),                    "MS-DOS executable" },
     /* Compressed archives */
-    { 0, 3, M ("\x1f\x8b\x08"),         "gzip compressed data" },
     { 0, 2, M ("\x1f\x9d"),             "compress'd data" },
     { 0, 6, M ("\xfd""7zXZ\x00"),       "XZ compressed data" },
     { 0, 4, M ("\x28\xb5\x2f\xfd"),     "Zstandard compressed data" },
@@ -122,7 +172,6 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("RNC\x01"),              "PRO-PACK archive data" },
     { 0, 4, M ("PK\x03\x04"),           "Zip archive (or jar/odt/xlsx)" },
     { 0, 4, M ("PK\x05\x06"),           "Zip archive data (empty)" },
-    { 0, 6, M ("7z\xbc\xaf\x27\x1c"),   "7-zip archive" },
     { 0, 8, M ("Rar!\x1a\x07\x01\x00"), "RAR archive (v5)" },
     { 0, 7, M ("Rar!\x1a\x07\x00"),     "RAR archive (v1.5)" },
     { 0, 8, M ("MSCF\x00\x00\x00\x00"), "Microsoft Cabinet archive data" },
@@ -206,8 +255,6 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("\xa1\xb2\x3c\x4d"),     "pcap capture file (nanosecond)" },
     { 0, 4, M ("\x4d\x3c\xb2\xa1"),     "pcap capture file (nanosecond)" },
     { 0, 4, M ("\x0a\x0d\x0d\x0a"),     "pcapng capture file" },
-    { 0, 8, M ("\x00""asm\x01\x00\x00\x00"), "WebAssembly binary module" },
-    { 0, 4, M ("\xde\x12\x04\x95"),     "GNU message catalog (little endian)" },
     { 0, 4, M ("\x95\x04\x12\xde"),     "GNU message catalog (big endian)" },
     { 0, 7, M ("BLENDER"),              "Blender3D data" },
     { 0, 4, M ("NES\x1a"),               "NES ROM image" },
@@ -225,7 +272,6 @@ static const bf_sig bf_table[] = {
        signature `vhdxfile` at offset 0. Host file(1) >= 5.40 returns
        "Microsoft Disk Image Extended, ..."; file emits the stem. */
     { 0, 8, M ("vhdxfile"),             "Microsoft Disk Image Extended" },
-    { 0, 6, M ("LUKS\xba\xbe"),          "LUKS encrypted file" },
     /* KeePass KDBX — both v3 (sig2=0xB54BFB66) and v4 (sig2=0xB54BFB67)
        share the 4-byte primary signature 0x9AA2D903 LE. The 8-byte magic
        below covers v4 specifically (`Keepass password database, 2.x KDBX`
@@ -421,10 +467,6 @@ static const bf_sig bf_table[] = {
        Host file(1) >= 5.40 returns "Group Policy Registry Policy, Version=N";
        file emits the stem. */
     { 0, 4, M ("PReg"),                 "Group Policy Registry Policy" },
-    /* tzfile / TZif — IANA compiled timezone data. 4-byte magic `TZif` at
-       offset 0 (RFC 8536). Host file(1) >= 5.40 returns "timezone data ...";
-       file emits the stem. */
-    { 0, 4, M ("TZif"),                 "timezone data" },
     /* PEF — classic Mac OS / PowerPC Preferred Executable Format. 8-byte
        container tag `Joy!peff` at offset 0. Host file(1) >= 5.40 returns
        "header for PowerPC PEF executable"; file emits the "PEF
@@ -448,7 +490,8 @@ static const bf_sig bf_table[] = {
        "fcp" reversed, with a leading 0x01). Host file(1) >= 5.40 returns "X11
        Portable Compiled Font data, ..."; file emits the terse stem. */
     { 0, 4, M ("\x01""fcp"),            "X11 Portable Compiled Font" },
-    { 4, 8, M ("ftypisom"),             "MP4 (ISO base media)" },
+    { 4, 8, M ("ftypisom"),             "ISO Media, MP4 Base Media v1 [ISO 14496-12:2003]" },
+    { 4, 8, M ("ftypiso2"),             "ISO Media, MP4 Base Media v2 [ISO 14496-12:2005]" },
     { 4, 8, M ("ftypMSNV"),             "MP4 (movie)" },
     { 4, 8, M ("ftypavif"),             "AVIF image" },
     /* HEIF/HEIC ftyp brands — file(1) distinguishes the HEVC profile per
@@ -523,19 +566,7 @@ static const bf_sig bf_table[] = {
        file(1) 5.46 misclassifies it as "OpenSSH public key", so no clean
        counterpart oracle exists for it (same situation as PKCS#8 private). */
     { 0, 30, M ("-----BEGIN RSA PUBLIC KEY-----"), "PEM RSA public key" },
-    /* PEM CERTIFICATE REQUEST (PKCS#10 CSR) — RFC 7468 textual encoding of a
-       certification request. 35-byte text prefix
-       `-----BEGIN CERTIFICATE REQUEST-----`. Emitted by `openssl req -new`
-       and ACME / CA enrollment tooling. Host file(1) >= 5.40 returns
-       "PEM certificate request" verbatim from Magdir/pgp; file mirrors.
-       Distinct from the CERTIFICATE / key entries above (different BEGIN
-       body, no ambiguity). The older `-----BEGIN NEW CERTIFICATE REQUEST-----`
-       (Netscape/IIS) spelling is deliberately NOT added: host file(1) 5.46
-       returns "data" for it (magdir lacks the entry), so no clean counterpart
- * Private-key armour prefixes are recognized by the magic table below.
-       added — host file(1) 5.46 misclassifies it as "OpenSSH private key
-       (with password)". */
-    { 0, 35, M ("-----BEGIN CERTIFICATE REQUEST-----"), "PEM certificate request" },
+    { 0, 26, M ("-----BEGIN CERTIFICATE REQ"), "PEM certificate request" },
     /* PGP ASCII-armor cluster — RFC 4880 §6.2 textual armor headers. Each is
        an `-----BEGIN PGP <kind>-----` text prefix at offset 0. Emitted by
        GnuPG (`gpg --armor`) and any OpenPGP tooling. Host file(1) >= 5.40
@@ -588,7 +619,6 @@ static const bf_sig bf_table[] = {
     { 0, 4, M ("\x00\x00\xfe\xff"),     "Unicode text, UTF-32, big-endian" },
     { 0, 2, M ("\xff\xfe"),             "Unicode text, UTF-16, little-endian text" },
     { 0, 2, M ("\xfe\xff"),             "Unicode text, UTF-16, big-endian text" },
-    { 0, 16, M ("SQLite format 3\x00"), "SQLite 3.x database" },
     /* SQLite Write-Ahead Log — the `-wal` sidecar of a SQLite database in WAL
        journal mode. 4-byte big-endian magic 0x377F0682 (or 0x377F0683 for the
        checksum variant; both share the first three bytes). Host file(1) >= 5.40
@@ -845,17 +875,7 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
        form-type tag at offset 8. Checked before the generic RIFF
        table entry so WebP/WAVE/AVI get specific labels. */
     if (n >= 12 && memcmp (probe, "RIFF", 4) == 0) {
-        if (memcmp (probe + 8, "WEBP", 4) == 0) {
-            /* WebP chunk at offset 12 selects the codec subtype:
-               "VP8 " (trailing space) = lossy, "VP8L" = lossless,
-               "VP8X" = extended (alpha/animation). Mirrors file(1) which
-               appends ", lossless" / ", with alpha" past the base label. */
-            if (n >= 16 && memcmp (probe + 12, "VP8L", 4) == 0)
-                return "WebP image (lossless)";
-            if (n >= 16 && memcmp (probe + 12, "VP8X", 4) == 0)
-                return "WebP image (extended)";
-            return "WebP image";
-        }
+        if (memcmp (probe + 8, "WEBP", 4) == 0) return "WebP image";
         if (memcmp (probe + 8, "WAVE", 4) == 0) return "WAVE audio";
         if (memcmp (probe + 8, "AVI ", 4) == 0) return "AVI video";
         if (memcmp (probe + 8, "sfbk", 4) == 0)
@@ -1076,17 +1096,6 @@ bf_classify (const unsigned char *probe, size_t n, int looks_text)
     return "data";
 }
 
-static int
-bf_is_iso9660 (int fd)
-{
-    unsigned char magic[5];
-
-    if (lseek (fd, BF_ISO9660_MAGIC_OFFSET, SEEK_SET) < 0)
-        return 0;
-    return read (fd, magic, sizeof magic) == (ssize_t) sizeof magic &&
-           memcmp (magic, "CD001", sizeof magic) == 0;
-}
-
 /* libmagic's text_chars classes: F never in text, T plain ASCII text,
    I ISO-8859 text, X non-ISO extended ASCII (0x80-0x9f, NEL is T). */
 enum { BF_F, BF_T, BF_I, BF_X };
@@ -1112,50 +1121,90 @@ typedef struct {
 static int
 bf_text_info (const unsigned char *p, size_t n, bf_text *t)
 {
-    size_t start = 0;
+    size_t start = 0, unit = 1;
+    int big = 0, is_utf8 = 0;
+    if (n >= 4 && (!memcmp (p, "\xff\xfe\0\0", 4) || !memcmp (p, "\0\0\xfe\xff", 4))) {
+        start = unit = 4;
+        big = p[0] == 0;
+        t->name = big ? "Unicode text, UTF-32, big-endian" : "Unicode text, UTF-32, little-endian";
+        t->charset = big ? "utf-32be" : "utf-32le";
+    } else if (n >= 2 && (bf_be16 (p) == 0xfeff || bf_le16 (p) == 0xfeff)) {
+        start = unit = 2;
+        big = p[0] == 0xfe;
+        t->name = big ? "Unicode text, UTF-16, big-endian" : "Unicode text, UTF-16, little-endian";
+        t->charset = big ? "utf-16be" : "utf-16le";
+    }
     int ascii = 1, latin = 1, ext = 1, utf8 = 1, multibyte = 0;
-    for (size_t i = 0; i < n; i++) {
-        int k = bf_char_class (p[i]);
-        if (k != BF_T) ascii = 0;
-        if (k == BF_F) latin = ext = 0;
-        else if (k == BF_X) latin = 0;
-    }
-    /* UTF-8 as libmagic's looks_utf8: well-formed sequences (one cut off
-       by the end of the buffer is accepted) and ASCII bytes that are text. */
-    if (n >= 3 && !memcmp (p, "\xef\xbb\xbf", 3)) start = 3;
-    for (size_t i = start; utf8 && i < n; ) {
-        unsigned char c = p[i];
-        if (c < 0x80) {
-            if (bf_char_class (c) != BF_T) utf8 = 0;
-            i++;
-            continue;
+    if (unit == 1) {
+        for (size_t i = 0; i < n; i++) {
+            int k = bf_char_class (p[i]);
+            if (k != BF_T) ascii = 0;
+            if (k == BF_F) latin = ext = 0;
+            else if (k == BF_X) latin = 0;
         }
-        size_t need = (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 0;
-        if (!need) { utf8 = 0; break; }
-        size_t k = 1;
-        for (; k <= need && i + k < n; k++)
-            if ((p[i + k] & 0xc0) != 0x80) { utf8 = 0; break; }
-        if (!utf8 || k <= need) break;
-        multibyte = 1;
-        i += need + 1;
+        /* UTF-8 as libmagic's looks_utf8: well-formed sequences (one cut off
+           by the end of the buffer is accepted) and ASCII bytes that are text. */
+        if (n > 3 && !memcmp (p, "\xef\xbb\xbf", 3)) start = 3;
+        for (size_t i = start; utf8 && i < n; ) {
+            unsigned char c = p[i];
+            if (c < 0x80) {
+                if (bf_char_class (c) != BF_T) utf8 = 0;
+                i++;
+                continue;
+            }
+            size_t need = (c & 0xe0) == 0xc0 ? 1 : (c & 0xf0) == 0xe0 ? 2 : (c & 0xf8) == 0xf0 ? 3 : 0;
+            if (!need || c < 0xc2 || c > 0xf4) { utf8 = 0; break; }
+            if (i + 1 < n) {
+                unsigned char next = p[i + 1];
+                if ((c == 0xe0 && next < 0xa0) || (c == 0xed && next >= 0xa0) ||
+                    (c == 0xf0 && next < 0x90) || (c == 0xf4 && next >= 0x90)) {
+                    utf8 = 0;
+                    break;
+                }
+            }
+            size_t k = 1;
+            for (; k <= need && i + k < n; k++)
+                if ((p[i + k] & 0xc0) != 0x80) { utf8 = 0; break; }
+            if (!utf8 || k <= need) break;
+            multibyte = 1;
+            i += need + 1;
+        }
+        if (ascii && n > 4 && !memcmp (p, "+/v", 3) && strchr ("89+/", p[3])) {
+            t->name = "Unicode text, UTF-7";
+            t->charset = "utf-7";
+            t->notes[0] = '\0';
+            return 1;
+        }
+        if (ascii) { t->name = "ASCII"; t->charset = "us-ascii"; }
+        else if (utf8 && start) { t->name = "Unicode text, UTF-8 (with BOM)"; t->charset = "utf-8"; is_utf8 = 1; }
+        else if (utf8 && multibyte) { t->name = "Unicode text, UTF-8"; t->charset = "utf-8"; is_utf8 = 1; }
+        else if (latin) { t->name = "ISO-8859"; t->charset = "iso-8859-1"; }
+        else if (ext) { t->name = "Non-ISO extended-ASCII"; t->charset = "unknown-8bit"; }
+        else return 0;
     }
-    int is_utf8 = 0;
-    if (ascii) { t->name = "ASCII"; t->charset = "us-ascii"; }
-    else if (utf8 && start) { t->name = "Unicode text, UTF-8 (with BOM)"; t->charset = "utf-8"; is_utf8 = 1; }
-    else if (utf8 && multibyte) { t->name = "Unicode text, UTF-8"; t->charset = "utf-8"; is_utf8 = 1; }
-    else if (latin) { t->name = "ISO-8859"; t->charset = "iso-8859-1"; }
-    else if (ext) { t->name = "Non-ISO extended-ASCII"; t->charset = "unknown-8bit"; }
-    else return 0;
 
     /* libmagic's ascmagic line scan, over characters (code points for
-       UTF-8, bytes otherwise). */
+       Unicode text, bytes otherwise). */
     size_t n_crlf = 0, n_cr = 0, n_lf = 0, n_nel = 0, longest = 0, ci = 0;
     size_t last = (size_t) -1;
     int seen_cr = 0, escapes = 0, backspace = 0;
-    for (size_t i = is_utf8 ? start : 0; i < n; ci++) {
+    for (size_t i = is_utf8 || unit > 1 ? start : 0; i + unit <= n; ci++) {
         unsigned long u = p[i];
-        size_t len = 1;
-        if (is_utf8 && u >= 0x80) {
+        size_t len = unit;
+        if (unit > 1) {
+            u = unit == 4 ? (big ? bf_be32 (p + i) : bf_le32 (p + i))
+                          : (big ? bf_be16 (p + i) : bf_le16 (p + i));
+            if (u == 0xfffe || (u < 128 && bf_char_class ((unsigned char) u) != BF_T)) return 0;
+            if (unit == 2) {
+                if (u == 0xffff || (u >= 0xfdd0 && u <= 0xfdef) || (u >= 0xdc00 && u <= 0xdfff))
+                    return 0;
+                if (u >= 0xd800 && u <= 0xdbff && i + 4 <= n) {
+                    unsigned low = big ? bf_be16 (p + i + 2) : bf_le16 (p + i + 2);
+                    if (low < 0xdc00 || low > 0xdfff) return 0;
+                    len = 4;
+                }
+            }
+        } else if (is_utf8 && u >= 0x80) {
             if (i + ((u & 0xe0) == 0xc0 ? 2 : (u & 0xf0) == 0xe0 ? 3 : 4) > n) break;
             len = (u & 0xe0) == 0xc0 ? 2 : (u & 0xf0) == 0xe0 ? 3 : 4;
             u &= len == 2 ? 0x1f : len == 3 ? 0x0f : 0x07;
@@ -1207,8 +1256,9 @@ typedef struct {
 
 /* Output and decompression switches: -0, -F, -N, -z and -Z. */
 static int bf_print0, bf_nopad, bf_uncompress, bf_preserve;
-/* -k, -r, -n and -P bytes= (a6-076). */
-static int bf_keep_going, bf_raw, bf_no_buffer;
+/* Text rendering and scan limits for the built-in rules. */
+static int bf_raw, bf_no_buffer;
+static size_t bf_regex = 8192, bf_encoding = 65536;
 static size_t bf_bytes = BF_BYTES_MAX;
 static const char *bf_sep = ":";
 static int bf_excluded;
@@ -1385,7 +1435,7 @@ bf_tm_regex_n (const unsigned char *b, size_t n, size_t off, size_t lines, size_
     if (off > n || id < 0 || id >= BF_TM_REGIONS || !pat) return 0;
     size_t bytecnt = lines ? lines * 80 : bytes;
     if (bytecnt == 0 || bytecnt > n - off) bytecnt = n - off;
-    if (bytecnt > 8192) bytecnt = 8192;
+    if (bytecnt > bf_regex) bytecnt = bf_regex;
     const unsigned char *buf = b + off, *e = buf + bytecnt, *last = e, *p = buf;
     size_t left = lines;
     for (; left && p < e; left--, p++) {
@@ -1724,6 +1774,11 @@ bf_text_magic (const unsigned char *b, size_t n, char *out, size_t cap, const ch
         return d;
     if ((d = bf_tm_mail_rule (b, n, 140, 1000, mime)))
         return snprintf (out, cap, "%s", d), out;
+    if (bf_tm_rule (b, n, "package", 59,
+                    "^package[[:space:]]+[0-9A-Za-z_:]+[[:space:]]*([[:space:]]v?[0-9][0-9.]*)?[[:space:]]*;", NULL)) {
+        *mime = "text/plain";
+        return snprintf (out, cap, "Perl5 module source text"), out;
+    }
     /* gnu: "\nmsgid", then "\nmsgstr" within 1024 bytes of it. */
     if ((e = bf_tm_search (b, n, 0, 1024, "\nmsgid")) != (size_t) -1 &&
         bf_tm_search (b, n, e, 1024, "\nmsgstr") != (size_t) -1) {
@@ -2090,7 +2145,8 @@ bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, si
               bf_text_rules *fn)
 {
     enum { BF_TM_MAX = 16384 };
-    if (n <= 1) return NULL;
+    if (n <= 1 || !strcmp (tx->charset, "utf-7")) return NULL;
+    if (n > bf_encoding) n = bf_encoding;
     if (!strcmp (tx->charset, "utf-8")) {
         if (n >= 3 && !memcmp (p, "\xef\xbb\xbf", 3)) { p += 3; n -= 3; }
         return fn (p, n < BF_TM_MAX ? n : BF_TM_MAX, out, cap, mime);
@@ -2112,25 +2168,30 @@ bf_text_soft (const unsigned char *p, size_t n, const bf_text *tx, char *out, si
 #define BF_ADD(r, ...) do { size_t used_ = strlen ((r)->desc); \
     snprintf ((r)->desc + used_, sizeof (r)->desc - used_, __VA_ARGS__); } while (0)
 
-/* #! interpreters libmagic names, by base name: description, MIME type
-   and whether the encoding follows (perl's entry already says "text"). */
-static const struct { const char *name, *desc, *mime; int style; } bf_interp[] = {
-    { "bash", "Bourne-Again shell script", "text/x-shellscript", 0 },
-    { "zsh", "Paul Falstad's zsh script", "text/x-shellscript", 0 },
-    { "dash", "Dash shell script", "text/x-shellscript", 0 },
-    { "ksh", "Korn shell script", "text/x-shellscript", 0 },
-    { "tcsh", "Tenex C shell script", "text/x-shellscript", 0 },
-    { "csh", "C shell script", "text/x-shellscript", 0 },
-    { "python", "Python script", "text/x-script.python", 0 },
-    { "perl", "Perl script text executable", "text/x-perl", 1 },
-    { "ruby", "Ruby script", "text/x-ruby", 0 },
-    { "node", "Node.js script executable", "application/javascript", 2 },
-    { "lua", "Lua script", "text/x-lua", 0 },
-    { "tclsh", "Tcl/Tk script", "text/x-tcl", 0 },
-    { "wish", "Tcl/Tk script", "text/x-tcl", 0 },
-    { "php", "PHP script", "text/x-php", 0 },
-    { "awk", "awk script", "text/x-awk", 0 },
-    { "gawk", "GNU awk script", "text/x-gawk", 0 },
+/* A name alone is insufficient: the rules distinguish /bin, /usr/bin,
+   /usr/local/bin and the argument of /usr/bin/env. */
+enum { BF_BIN = 1, BF_USR = 2, BF_LOCAL = 4, BF_ENV = 8 };
+static const struct { const char *name, *desc, *mime; int style, dirs; } bf_interp[] = {
+    { "fish", "fish shell script", "text/x-shellscript", 0, BF_USR | BF_LOCAL | BF_ENV },
+    { "nawk", "new awk script", "text/x-nawk", 0, BF_BIN | BF_USR | BF_LOCAL },
+    { "tcl", "Tcl script", "text/x-tcl", 0, BF_USR | BF_LOCAL | BF_ENV },
+    { "tclsh", "Tcl script", "text/x-tcl", 0, BF_LOCAL | BF_ENV },
+    { "bash", "Bourne-Again shell script", "text/x-shellscript", 0, BF_BIN | BF_USR | BF_LOCAL | BF_ENV },
+    { "zsh", "Paul Falstad's zsh script", "text/x-shellscript", 0, BF_BIN | BF_USR | BF_LOCAL | BF_ENV },
+    { "dash", "Dash shell script", "text/x-shellscript", 0, BF_BIN | BF_USR },
+    { "ksh", "Korn shell script", "text/x-shellscript", 0, BF_BIN },
+    { "tcsh", "Tenex C shell script", "text/x-shellscript", 0, BF_BIN | BF_USR | BF_LOCAL },
+    { "csh", "C shell script", "text/x-shellscript", 0, BF_BIN },
+    { "python", "Python script", "text/x-script.python", 0, BF_USR | BF_LOCAL | BF_ENV },
+    { "perl", "Perl script text executable", "text/x-perl", 1, BF_BIN | BF_USR | BF_LOCAL | BF_ENV },
+    { "ruby", "Ruby script", "text/x-ruby", 0, BF_USR | BF_LOCAL | BF_ENV },
+    { "node", "Node.js script executable", "application/javascript", 2, BF_BIN | BF_USR | BF_ENV },
+    { "lua", "Lua script", "text/x-lua", 0, BF_USR | BF_LOCAL | BF_ENV },
+    { "tclsh", "Tcl/Tk script", "text/x-tcl", 0, BF_USR },
+    { "wish", "Tcl/Tk script", "text/x-tcl", 0, BF_USR | BF_LOCAL | BF_ENV },
+    { "php", "PHP script", "text/x-php", 0, BF_BIN | BF_USR | BF_LOCAL | BF_ENV },
+    { "awk", "awk script", "text/x-awk", 0, BF_BIN | BF_USR },
+    { "gawk", "GNU awk script", "text/x-gawk", 0, BF_BIN | BF_USR | BF_LOCAL },
 };
 
 /* A "#!" script. Returns 1 with R filled in. */
@@ -2154,8 +2215,10 @@ bf_script (const unsigned char *p, size_t n, const bf_text *tx, int text, bf_res
     while (len && (line[len - 1] == ' ' || line[len - 1] == '\t')) line[--len] = '\0';
     char prog[256];
     const char *word = line, *generic = line;
+    int dir = 0;
     size_t wl = strcspn (line, " \t");
     if (wl == 12 && !strncmp (line, "/usr/bin/env", 12)) {
+        dir = BF_ENV;
         word = line + 12;
         while (*word == ' ' || *word == '\t') word++;
         generic = word;
@@ -2170,8 +2233,11 @@ bf_script (const unsigned char *p, size_t n, const bf_text *tx, int text, bf_res
         int usual = base && ((dl == 4 && !strncmp (line, "/bin", 4)) ||
                              (dl == 8 && !strncmp (line, "/usr/bin", 8)) ||
                              (dl == 14 && !strncmp (line, "/usr/local/bin", 14)));
-        if (usual) { memcpy (prog, base + 1, wl - dl - 1); prog[wl - dl - 1] = '\0'; }
-        else prog[0] = '\0';
+        if (usual) {
+            dir = dl == 4 ? BF_BIN : dl == 8 ? BF_USR : BF_LOCAL;
+            memcpy (prog, base + 1, wl - dl - 1);
+            prog[wl - dl - 1] = '\0';
+        } else prog[0] = '\0';
     }
     const char *desc = NULL, *mime = "text/plain";
     int style = 0;
@@ -2179,6 +2245,8 @@ bf_script (const unsigned char *p, size_t n, const bf_text *tx, int text, bf_res
         desc = "POSIX shell script"; mime = "text/x-shellscript";
     } else if (prog[0]) {
         for (size_t k = 0; k < sizeof bf_interp / sizeof bf_interp[0]; k++) {
+            if (!(dir & bf_interp[k].dirs)) continue;
+            if (i != 2 && !strcmp (bf_interp[k].name, "node")) continue;
             size_t nl = strlen (bf_interp[k].name);
             int match = !strcmp (prog, bf_interp[k].name);
             /* python3, python3.11, perl5.36 ... */
@@ -2559,12 +2627,99 @@ bf_id3 (const unsigned char *p, size_t n, bf_result *r)
     r->mime = in.mime;
 }
 
+/* TZif's second header describes the 64-bit transitions in slim files. */
+static void
+bf_timezone (const unsigned char *p, size_t n, bf_result *r)
+{
+    static const char *const fields[] = {
+        "gmt time flag", "std time flag", "leap second",
+        "transition time", "local time type", "abbreviation char"
+    };
+    size_t off = n >= 55 && !memcmp (p + 51, "TZif", 4) ? 51 : 0;
+    snprintf (r->desc, sizeof r->desc, "timezone data (%s)", off ? "slim" : "fat");
+    if (n <= off + 4 || n <= 51) return;
+    if (!p[off + 4]) BF_ADD (r, ", old version");
+    else if (p[off + 4] < 128) {
+        BF_ADD (r, ", version ");
+        bf_add_string (r, p, n, off + 4, 1);
+    }
+    for (size_t i = 0; i < 6 && off + 24 + i * 4 <= n; i++) {
+        long count = (int32_t) bf_be32 (p + off + 20 + i * 4);
+        if (!count) BF_ADD (r, ", no %ss", fields[i]);
+        else if (count > 0) BF_ADD (r, ", %ld %s%s", count, fields[i], count == 1 ? "" : "s");
+    }
+}
+
+/* The first two translation records in a message catalog usually give
+   the project version and a sample message. Offsets are file-relative. */
+static void
+bf_catalog (const unsigned char *p, size_t n, bf_result *r)
+{
+    strcpy (r->desc, "GNU message catalog (little endian),");
+    if (n < 8) return;
+    r->mime = "application/x-gettext-translation";
+    unsigned long revision = bf_le32 (p + 4), minor = revision & 65535;
+    BF_ADD (r, " revision %lu.%lu", revision / 65535, minor);
+    if (n < 12) return;
+    unsigned long count = bf_le32 (p + 8);
+    BF_ADD (r, ", %lu message%s", count, count > 1 ? "s" : "");
+    if (n < 16) return;
+    unsigned long table = bf_le32 (p + 12);
+    if (table != (minor ? 48U : 28U)) BF_ADD (r, ", at %#lx string table", table);
+    if (minor && n >= 40) {
+        count = bf_le32 (p + 36);
+        BF_ADD (r, ", %lu sysdep message%s", count, count > 1 ? "s" : "");
+    }
+    if (n < 20) return;
+    size_t pos = bf_le32 (p + 16);
+    for (unsigned i = 0; i < 2 && pos <= n - 8; i++, pos += 8) {
+        size_t at = bf_le32 (p + pos + 4);
+        if (bf_le32 (p + pos) <= i || at >= n) continue;
+        if (i)
+            for (int j = 0; j < 2 && at < n && p[at] == '\n'; j++) at++;
+        char line[512];
+        bf_tm_line (p, n, at, line, sizeof line);
+        BF_ADD (r, "%s%s%s", i ? " '" : ", ", line, i ? "'" : "");
+    }
+}
+
 static int
 bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_result *r)
 {
     static const char *const png_color[] = { "grayscale", NULL, "/color RGB", "colormap",
                                              "gray+alpha", NULL, "/color RGBA" };
     r->charset = "binary";
+    if (n >= 4 && !memcmp (p, "TZif", 4)) {
+        bf_timezone (p, n, r);
+        r->charset = NULL;
+        return 1;
+    }
+    if (n >= 4 && !memcmp (p, "\xde\x12\x04\x95", 4)) {
+        bf_catalog (p, n, r);
+        return 1;
+    }
+    if (n >= 4 && !memcmp (p, "\0asm", 4)) {
+        strcpy (r->desc, "WebAssembly (wasm) binary module");
+        if (n >= 8 && bf_le32 (p + 4) == 1) {
+            BF_ADD (r, " version 0x1 (MVP)");
+            r->mime = "application/wasm";
+        } else if (n >= 8 && (int32_t) bf_le32 (p + 4) > 1)
+            BF_ADD (r, " version %#lx", bf_le32 (p + 4));
+        return 1;
+    }
+    if (n >= 6 && !memcmp (p, "7z\xbc\xaf\x27\x1c", 6)) {
+        strcpy (r->desc, "7-zip archive data,");
+        if (n >= 7) BF_ADD (r, " version %u", p[6]);
+        if (n >= 8) BF_ADD (r, ".%u", p[7]);
+        r->mime = "application/x-7z-compressed";
+        return 1;
+    }
+    if (n >= 6 && !memcmp (p, "LUKS\xba\xbe", 6)) {
+        strcpy (r->desc, "LUKS encrypted file,");
+        if (n >= 8) BF_ADD (r, " ver %u", bf_be16 (p + 6));
+        r->mime = "application/x-raw-disk-image";
+        return 1;
+    }
     if (n >= 29 && !memcmp (p, "\x89PNG\r\n\x1a\n", 8) && !memcmp (p + 12, "IHDR", 4)) {
         snprintf (r->desc, sizeof r->desc, "PNG image data, %lu x %lu,", bf_be32 (p + 16), bf_be32 (p + 20));
         unsigned depth = p[24], color = p[25];
@@ -2577,8 +2732,8 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
         return 1;
     }
     if (n >= 10 && (!memcmp (p, "GIF87a", 6) || !memcmp (p, "GIF89a", 6))) {
-        snprintf (r->desc, sizeof r->desc, "GIF image data, version %.3s, %u x %u", p + 3,
-                  bf_le16 (p + 6), bf_le16 (p + 8));
+        snprintf (r->desc, sizeof r->desc, "GIF image data, version %.3s,", p + 3);
+        if (bf_le16 (p + 6)) BF_ADD (r, " %u x %u", bf_le16 (p + 6), bf_le16 (p + 8));
         r->mime = "image/gif";
         return 1;
     }
@@ -2657,6 +2812,7 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
     if (n >= 4 && !memcmp (p, "BZh", 3) && p[3] >= '1' && p[3] <= '9') {
         snprintf (r->desc, sizeof r->desc, "bzip2 compressed data, block size = %c00k", p[3]);
         r->mime = "application/x-bzip2";
+        r->charset = NULL;
         return 1;
     }
     if (n >= 8 && !memcmp (p, "\xfd" "7zXZ\0", 6)) {
@@ -2703,6 +2859,7 @@ bf_detailed (const unsigned char *p, size_t n, const unsigned char *tail, bf_res
 static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "ELF relocatable", "application/x-object" }, { "ELF shared object", "application/x-sharedlib" },
     { "ELF core", "application/x-coredump" }, { "ELF", "application/x-executable" },
+    { "zlib compressed", "application/zlib" },
     { "MS-DOS executable", "application/x-dosexec" }, { "gzip", "application/gzip" },
     { "XZ", "application/x-xz" }, { "LZMA", "application/x-lzma" }, { "Zstandard", "application/zstd" },
     { "bzip2", "application/x-bzip2" }, { "lzip", "application/x-lzip" },
@@ -2711,23 +2868,24 @@ static const struct { const char *prefix, *mime; } bf_mimes[] = {
     { "Apache ORC", "text/plain" }, { "farbfeld", "text/plain" },
     { "PlaySID", "text/plain" }, { "GPT", "text/plain" },
     { "RIFF (little-endian) data, SoundFont", "audio/x-sfbk" },
-    { "7-zip", "application/x-7z-compressed" }, { "RAR archive", "application/x-rar" },
+    { "RAR archive", "application/x-rar" },
     { "POSIX tar", "application/x-tar" }, { "Debian binary package", "application/vnd.debian.binary-package" },
     { "ar archive", "application/x-archive" }, { "ASCII cpio", "application/x-cpio" },
     { "RPM", "application/x-rpm" }, { "Java class", "application/x-java-applet" },
     { "PNG", "image/png" }, { "JPEG image", "image/jpeg" }, { "GIF", "image/gif" },
-    { "BMP", "image/bmp" }, { "TIFF", "image/tiff" }, { "WebP", "image/webp" },
+    { "BMP", "image/bmp" }, { "TIFF", "image/tiff" },
     { "Windows ICO", "image/vnd.microsoft.icon" }, { "PDF", "application/pdf" },
     { "PostScript", "application/postscript" }, { "WAVE", "audio/x-wav" },
     { "FLAC", "audio/flac" }, { "Ogg", "audio/ogg" }, { "MP3", "audio/mpeg" },
+    { "ISO Media, MP4", "video/mp4" },
     { "Matroska", "video/x-matroska" }, { "WebM", "video/webm" }, { "MP4", "video/mp4" },
     { "ISO 9660", "application/x-iso9660-image" }, { "SQLite 3", "application/vnd.sqlite3" },
     { "JSON", "application/json" }, { "HTML", "text/html" }, { "XML", "text/xml" },
-{ "OpenSSH private key", "application/x-pem-file" },
+    { "OpenSSH private key", "application/x-pem-file" },
     { "OpenSSH", "text/x-ssh-public-key" },     { "PEM", "application/x-pem-file" }, { "PGP message", "application/pgp-encrypted" },
     { "PGP signature", "application/pgp-signature" }, { "PGP public key", "application/pgp-keys" },
     { "vCard", "text/vcard" }, { "iCalendar", "text/calendar" }, { "Rich Text", "text/rtf" },
-    { "WebAssembly", "application/wasm" }, { "Squashfs", "application/octet-stream" },
+    { "Squashfs", "application/octet-stream" },
 };
 
 static void
@@ -2887,15 +3045,20 @@ bf_elf_full (const unsigned char *buf, size_t n, int fd, bf_result *r)
     char tmp[32];
     if (n >= 20) BF_ADD (r, ", %s", bf_elf_machine (mach, tmp, sizeof tmp));
     BF_ADD (r, ",");
-    if (n >= 24) BF_ADD (r, " version %llu", bf_elf_num (&s, buf + 20, 4));
+    if (n >= 24) {
+        unsigned long long version = bf_elf_num (&s, buf + 20, 4);
+        if (version) BF_ADD (r, " version %llu", version);
+        else BF_ADD (r, " invalid version");
+    }
     static const char *const abi[] = { "SYSV", "HP-UX", "NetBSD", "GNU/Linux", "GNU/Hurd", "86Open",
                                        "Solaris", "Monterey", "IRIX", "FreeBSD", "Tru64", "Novell Modesto",
                                        "OpenBSD" };
     BF_ADD (r, " (%s)", buf[7] < 13 ? abi[buf[7]] : buf[7] == 97 ? "ARM" : buf[7] == 255 ? "embedded" : "unknown");
-    r->mime = type == 1 ? "application/x-object" : type == 4 ? "application/x-coredump"
+    r->mime = type == 0 ? "application/octet-stream"
+              : type == 1 ? "application/x-object" : type == 4 ? "application/x-coredump"
               : pie ? "application/x-pie-executable" : type == 3 ? "application/x-sharedlib"
               : "application/x-executable";
-    if (!detail || type == 4)
+    if (!detail || n < ehsz || type == 0 || type == 4)
         return 1;
 
     if (have_ph && (type == 2 || type == 3)) {
@@ -3217,7 +3380,7 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
                                            "PKWARE DCL implode", NULL, "bzip2", NULL, "lzma" };
     unsigned char ce[46];
     unsigned long long cdoff = eocd >= 0 ? bf_le32 (t + eocd + 16) : 0;
-    int detailed = eocd >= 0 && eocd == (long) span - 22
+    int detailed = n >= 50 && eocd >= 0 && eocd == (long) span - 22
                    && (cdoff + 46 <= n ? (memcpy (ce, buf + cdoff, 46), 1)
                        : fd >= 0 && pread (fd, ce, 46, (off_t) cdoff) == 46)
                    && !memcmp (ce, "PK\x01\x02", 4);
@@ -3225,7 +3388,7 @@ bf_archive_db (const unsigned char *buf, size_t n, int fd, bf_result *r)
     /* Without the details, the summary reads the local header's version
        (offset 4) and method (offset 8), and file 5.46 gives it only from
        50 bytes on: a shorter read, as with -P bytes=4, is "data". */
-    if (!detailed && n < 50) {
+    if (n < 50) {
         snprintf (r->desc, sizeof r->desc, "data");
         r->mime = "application/octet-stream";
         return 1;
@@ -3687,6 +3850,29 @@ bf_media_details (const unsigned char *p, size_t n, const char *desc, bf_result 
         BF_ADD (r, ", bits offset %lu", bf_le32 (p + 10));
         return 1;
     }
+    if (!strcmp (desc, "WebP image")) {
+        strcpy (r->desc, "RIFF (little-endian) data, Web/P image");
+        r->mime = "image/webp";
+        if (n >= 21 && !memcmp (p + 12, "VP8L", 4) && p[20] == 0x2f) {
+            BF_ADD (r, ", lossless");
+            if (n >= 24 && (p[23] & 1)) BF_ADD (r, ", with alpha");
+        } else if (n >= 21 && !memcmp (p + 12, "VP8X", 4) && bf_le32 (p + 16) == 10) {
+            static const char *const features[] = {
+                "animated", "XMP metadata", "EXIF metadata", "with alpha", "ICC profile"
+            };
+            for (unsigned i = 0; i < 5; i++)
+                if (p[20] & (2U << i)) BF_ADD (r, ", %s", features[i]);
+            if (n >= 28) BF_ADD (r, ", %lu+1", bf_le32 (p + 24) & 0xffffffUL);
+            if (n >= 31) BF_ADD (r, "x%lu+1", bf_le32 (p + 27) & 0xffffffUL);
+        }
+        return 1;
+    }
+    if (!strcmp (desc, "Rich Text Format data") && n >= 6 && p[5] >= '0' && p[5] <= '9') {
+        snprintf (r->desc, sizeof r->desc, "%s, version %c", desc, p[5]);
+        r->mime = "text/rtf";
+        if (bf_tm_search (p, n, 6, 502, "\\ansi") != (size_t) -1) BF_ADD (r, ", ANSI");
+        return 1;
+    }
     if (!strcmp (desc, "WAVE audio")) {
         snprintf (r->desc, sizeof r->desc, "RIFF (little-endian) data, WAVE audio");
         r->mime = "audio/x-wav";
@@ -3782,7 +3968,7 @@ static void
 bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int fd, bf_result *r)
 {
     bf_text tx;
-    int text = n && bf_text_info (buf, n, &tx);
+    int text = n > 1 && bf_text_info (buf, n < bf_encoding ? n : bf_encoding, &tx);
     r->mime = NULL;
     r->charset = NULL;
     r->zmime = NULL;
@@ -3795,12 +3981,25 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         r->charset = "binary";
         return;
     }
+    if (n == 1) {
+        strcpy (r->desc, "very short file (no magic)");
+        r->mime = "application/octet-stream";
+        r->charset = "binary";
+        return;
+    }
+    if (n >= 4 && n < 18 && !memcmp (buf, "\177ELF", 4)) {
+        strcpy (r->desc, "ELF");
+        if (n >= 5 && (buf[4] == 1 || buf[4] == 2)) BF_ADD (r, " %d-bit", 32 * buf[4]);
+        if (n >= 6 && (buf[5] == 1 || buf[5] == 2)) BF_ADD (r, " %s", buf[5] == 1 ? "LSB" : "MSB");
+        if (n >= 8 && !buf[7]) BF_ADD (r, " (SYSV)");
+        r->mime = n == 4 ? "text/plain" : "application/octet-stream";
+        r->charset = n == 4 ? "ebcdic" : "binary";
+        return;
+    }
     if (bf_elf_full (buf, n, fd, r) || bf_archive_db (buf, n, fd, r) || bf_pyc (buf, n, r)) {
         r->charset = "binary";
         return;
     }
-    /* ELF header signatures are soft tests. The detailed ELF reader
-       controlled by MAGIC_NO_CHECK_ELF is used by the libmagic path. */
     if (bf_detailed (buf, n, tail, r)) {
         if (!r->mime) r->mime = text ? "text/plain" : "application/octet-stream";
         if (!r->charset) r->charset = text ? tx.charset : "binary";
@@ -3825,7 +4024,8 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     size_t probe = n < BF_PROBE_LEN ? n : BF_PROBE_LEN;
     const char *desc = bf_classify (buf, probe, text);
     if (bf_media_unnamed (buf, n, desc)) desc = "data";
-    if (!strcmp (desc, "data") && fd >= 0 && bf_is_iso9660 (fd))
+    if (!strcmp (desc, "data") && n >= BF_ISO9660_MAGIC_OFFSET + 5
+        && !memcmp (buf + BF_ISO9660_MAGIC_OFFSET, "CD001", 5))
         desc = "ISO 9660 CD-ROM filesystem data";
     r->charset = text ? tx.charset : "binary";
     if (text && (!strcmp (desc, "HTML document") || !strcmp (desc, "XML document"))) {
@@ -3851,11 +4051,16 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         r->mime = desc[0] == 'H' ? "text/html" : "text/xml";
         return;
     }
-    if (!strncmp (desc, "Unicode text, UTF-16, ", 22)) {
-        snprintf (r->desc, sizeof r->desc, "%s", desc);
-        r->mode_sep = " , ";
-        r->mime = "text/plain";
-        r->charset = desc[22] == 'l' ? "utf-16le" : "utf-16be";
+    if (!strncmp (desc, "Unicode text, UTF-16", 20) || !strncmp (desc, "Unicode text, UTF-32", 20)) {
+        if (text && !(bf_excluded & MAGIC_NO_CHECK_TEXT)) {
+            if (!strncmp (tx.charset, "utf-32", 6)) strcpy (r->desc, tx.name);
+            else snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
+            r->mode_sep = " , ";
+            r->mime = "text/plain";
+        } else {
+            strcpy (r->desc, "data");
+            r->mime = "application/octet-stream";
+        }
         return;
     }
     if (!strcmp (desc, "data") && n >= 1084 && memcmp (buf + 1080, "M.K.", 4) == 0) {
@@ -3896,7 +4101,8 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
                 r->mime = mime;
                 return;
             }
-            snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
+            if (!strcmp (tx.charset, "utf-7")) strcpy (r->desc, tx.name);
+            else snprintf (r->desc, sizeof r->desc, "%s text%s", tx.name, tx.notes);
             /* libmagic's text test adds ", " after anything already printed. */
             r->mode_sep = " , ";
             r->mime = "text/plain";
@@ -3906,6 +4112,11 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
         }
         return;
     }
+    if (!strcmp (desc, "Netpbm image data")) {
+        static const char *const types[] = { "image/x-portable-bitmap", "image/x-portable-graymap",
+                                             "image/x-portable-pixmap" };
+        r->mime = types[(buf[1] - '1') % 3];
+    }
     if (bf_media_details (buf, n, desc, r)) {
         if (!r->mime) r->mime = text ? "text/plain" : "application/octet-stream";
         return;
@@ -3914,48 +4125,54 @@ bf_describe (const unsigned char *buf, size_t n, const unsigned char *tail, int 
     bf_set_mime (r);
 }
 
-/* Width comes from operand spellings (including the literal "-"), not from
-   the substituted stdin label. Brief output also suppresses error labels. */
-/* A name as file(1) prints it: unprintable characters as \ooo, unless -r. */
-static void
-bf_put_name (const char *s)
+/* Measure and emit with the same multibyte decoder. Invalid bytes
+   occupy four columns even in raw mode, as in file_mbswidth. */
+static size_t
+bf_name (const char *s, int emit)
 {
-    if (bf_raw) { fputs (s, stdout); return; }
-    mbstate_t st;
-    memset (&st, 0, sizeof st);
-    size_t len = strlen (s);
-    for (size_t i = 0; i < len; ) {
+    mbstate_t state = {0};
+    size_t width = 0, left = strlen (s);
+    while (left) {
         wchar_t wc;
-        size_t n = mbrtowc (&wc, s + i, len - i, &st);
-        if (n == (size_t) -1 || n == (size_t) -2 || n == 0 || !iswprint ((wint_t) wc)) {
-            memset (&st, 0, sizeof st);
-            printf ("\\%03o", (unsigned char) s[i]);
-            i++;
-            continue;
+        size_t n = mbrtowc (&wc, s, left, &state);
+        int invalid = n == (size_t) -1 || n == (size_t) -2 || n == 0;
+        if (invalid) {
+            memset (&state, 0, sizeof state);
+            n = 1;
+            wc = (unsigned char) *s;
         }
-        fwrite (s + i, 1, n, stdout);
-        i += n;
+        int escape = invalid || (!bf_raw && !iswprint (wc));
+        int columns = escape ? 4 : wcwidth (wc);
+        width += columns > 0 ? (size_t) columns : 1;
+        if (emit) {
+            if (!bf_raw && escape) printf ("\\%03o", (unsigned char) wc);
+            else fwrite (s, 1, n, stdout);
+        }
+        left -= n;
+        s += n;
     }
+    return width;
 }
 
 static void
-bf_prefix (const char *label, int brief, size_t width)
+bf_prefix (const char *path, int brief, size_t width)
 {
-    if (brief) return;
-    bf_put_name (label);
+    if (brief || !width) return;
+    int stream = !strcmp (path, "-");
+    size_t used = bf_name (stream ? "/dev/stdin" : path, 1);
+    if (stream) used = 1;
     if (bf_print0) putchar ('\0');
     if (bf_print0 > 1) return;
     fputs (bf_sep, stdout);
     if (!bf_nopad)
-        for (size_t i = strlen (label); i < width; i++) putchar (' ');
+        while (used++ < width) putchar (' ');
     putchar (' ');
 }
 
 static void
-bf_error (const char *path, int brief, size_t width, int error_mode,
+bf_error (const char *path, int error_mode,
           const char *operation, int error_number)
 {
-    bf_prefix (path, brief, width);
     printf ("%s%s `%s' (%s)%c", error_mode ? "ERROR: " : "",
             operation, path, strerror (error_number), bf_print0 > 1 ? '\0' : '\n');
 }
@@ -3980,20 +4197,36 @@ enum { BF_OUT_DESC, BF_OUT_MIME, BF_OUT_TYPE, BF_OUT_ENC, BF_OUT_EXT, BF_OUT_APP
 /* Extension annotations for the built-in signatures. Custom databases
    supply their own !:ext annotations through libmagic. */
 static const char *
-bf_extension (const char *mime)
+bf_extension (const bf_result *r)
 {
+    const char *mime = r->mime;
+    if (!strcmp (mime, "application/zip"))
+        return !strcmp (r->desc, "Zip archive data (empty)") ? "zip/cbz" : "???";
     static const struct { const char *mime, *ext; } types[] = {
+        { "image/x-portable-bitmap", "pbm" }, { "image/x-portable-graymap", "pgm" },
+        { "image/x-portable-pixmap", "ppm/pnm" },
         { "image/gif", "gif" }, { "image/png", "png" },
         { "image/jpeg", "jpeg/jpg/jpe/jfif" }, { "image/tiff", "tif/tiff" },
         { "image/webp", "webp" }, { "image/bmp", "bmp" },
         { "image/vnd.microsoft.icon", "ico" }, { "application/pdf", "pdf" },
-        { "application/wasm", "wasm" }, { "application/zip", "zip/cbz" },
+        { "application/wasm", "wasm" },
         { "application/x-7z-compressed", "7z/cb7" }, { "application/x-xz", "xz" },
         { "application/x-lzma", "lzma" },
         { "application/x-bzip2", "bz2" }, { "application/zstd", "zst" },
         { "application/gzip", "gz/tgz/tpz/ipk/vbox-extpack/svgz/blend/dia/gnucash/rdata/xoj" },
         { "application/x-compress", "Z" },
-        { "text/rtf", "rtf" }
+        { "text/rtf", "rtf" }, { "application/x-gettext-translation", "gmo/mo" },
+        { "application/x-java-applet", "class" }, { "audio/x-wav", "wav/wave" },
+        { "application/x-archive", "a/lib/ar" }, { "application/x-cpio", "cpio" },
+        { "application/x-iso9660-image", "iso/iso9660" }, { "application/x-tar", "tar/ustar" },
+        { "application/x-raw-disk-image", "/luks/img/luksVolumeHeaderBackUp" },
+        { "application/x-dosexec", "exe/com/vlm/drv" }, { "video/mp4", "mp4" },
+        { "application/pgp-encrypted", "asc" }, { "image/svg+xml", "svg" },
+        { "application/vnd.android.package-archive", "apk" },
+        { "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx" },
+        { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "xlsx" },
+        { "application/vnd.openxmlformats-officedocument.presentationml.presentation", "pptx" },
+        { "application/vnd.sqlite3", "/sqlite/sqlite3/db/db3/dbe/sdb/help/ide/localstorage/sqlar/xowa/mbtiles" }
     };
     for (size_t i = 0; i < sizeof types / sizeof types[0]; i++)
         if (!strcmp (mime, types[i].mime)) return types[i].ext;
@@ -4001,15 +4234,19 @@ bf_extension (const char *mime)
 }
 
 static void
-bf_emit (const char *label, int brief, size_t width, int out, const bf_result *r)
+bf_emit (int out, const bf_result *r)
 {
-    bf_prefix (label, brief, width);
     if (out == BF_OUT_DESC) {
         if (r->mode[0]) printf ("%s%s", r->mode, r->mode_sep);
         fputs (r->desc, stdout);
-    } else if (out == BF_OUT_EXT) fputs (bf_extension (r->mime), stdout);
-    /* No Apple creator/type codes are known here; file prints UNKNUNKN. */
-    else if (out == BF_OUT_APPLE) fputs ("UNKNUNKN", stdout);
+    } else if (out == BF_OUT_EXT) fputs (bf_extension (r), stdout);
+    else if (out == BF_OUT_APPLE) {
+        const char *code = !strcmp (r->mime, "image/gif") ? "8BIMGIFf"
+                         : !strcmp (r->mime, "image/jpeg") ? "8BIMJPEG"
+                         : !strcmp (r->mime, "text/rtf") ? "????RTF"
+                         : !strcmp (r->mime, "application/postscript") ? "ASPSTEXT" : "UNKNUNKN";
+        fputs (code, stdout);
+    }
     else if (out == BF_OUT_TYPE) fputs (r->mime, stdout);
     else if (out == BF_OUT_ENC) fputs (r->charset ? r->charset : "ERROR: (null)", stdout);
     else if (!r->charset) fputs (r->mime, stdout);
@@ -4045,9 +4282,8 @@ bf_set_mode (bf_result *r, mode_t mode)
 /* A file that stat finds but open refuses: file(1) says what it can, in
    every output mode, and does not count it as an error. */
 static void
-bf_unreadable (const char *path, int brief, size_t width, int out, mode_t mode, const bf_result *r)
+bf_unreadable (const char *path, int out, mode_t mode, const bf_result *r)
 {
-    bf_prefix (path, brief, width);
     if (out == BF_OUT_DESC && r->mode[0]) printf ("%s ", r->mode);
     if (access (path, W_OK) == 0) fputs ("writable, ", stdout);
     if (access (path, X_OK) == 0) fputs ("executable, ", stdout);
@@ -4056,12 +4292,40 @@ bf_unreadable (const char *path, int brief, size_t width, int out, mode_t mode, 
     putchar (bf_print0 > 1 ? '\0' : '\n');
 }
 
+/* Inspect the first ZIP member without spawning a helper or extracting
+   files. Only accept complete, unencrypted stored or deflated records
+   with sizes in the local header and a matching CRC. */
+static ssize_t
+bf_zip_member (const unsigned char *p, size_t n, unsigned char *dst)
+{
+    if (n < 30 || memcmp (p, "PK\003\004", 4) || (bf_le16 (p + 6) & 9)) return -1;
+    size_t at = 30U + bf_le16 (p + 26) + bf_le16 (p + 28);
+    size_t packed = bf_le32 (p + 18), len = bf_le32 (p + 22);
+    if (at > n || packed > n - at || len > bf_bytes) return -1;
+    unsigned method = bf_le16 (p + 8);
+    if (method == 0 && packed == len)
+        memcpy (dst, p + at, len);
+    else if (method == 8) {
+        z_stream z = {0};
+        if (inflateInit2 (&z, -MAX_WBITS) != Z_OK) return -1;
+        z.next_in = (unsigned char *) p + at;
+        z.avail_in = (uInt) packed;
+        z.next_out = dst;
+        z.avail_out = (uInt) bf_bytes;
+        int rc = inflate (&z, Z_FINISH);
+        inflateEnd (&z);
+        if (rc != Z_STREAM_END || z.total_out != len || z.total_in != packed) return -1;
+    } else return -1;
+    return crc32 (0, dst, (uInt) len) == bf_le32 (p + 14) ? (ssize_t) len : -1;
+}
+
 /* Decode at most the prefix the classifier can inspect. A large compressed
    file may supply only the first BF_BYTES_MAX bytes of its input. */
 static ssize_t
 bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
                   const char *mime)
 {
+    if (n >= 4 && !memcmp (buf, "PK\003\004", 4)) return bf_zip_member (buf, n, inner);
     if (!strcmp (mime, "application/x-xz") || !strcmp (mime, "application/x-lzma")) {
         lzma_stream xz = LZMA_STREAM_INIT;
         lzma_ret init = !strcmp (mime, "application/x-xz") ? lzma_stream_decoder (&xz, 128ULL << 20, 0)
@@ -4070,9 +4334,9 @@ bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
         xz.next_in = buf;
         xz.avail_in = n;
         xz.next_out = inner;
-        xz.avail_out = BF_BYTES_MAX;
+        xz.avail_out = bf_bytes;
         lzma_ret rc = lzma_code (&xz, LZMA_RUN);
-        size_t got = BF_BYTES_MAX - xz.avail_out;
+        size_t got = bf_bytes - xz.avail_out;
         lzma_end (&xz);
         return rc == LZMA_STREAM_END || (rc == LZMA_OK && got) ? (ssize_t) got : -1;
     }
@@ -4082,20 +4346,20 @@ bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
         bz.next_in = (char *) buf;
         bz.avail_in = (unsigned int) n;
         bz.next_out = (char *) inner;
-        bz.avail_out = BF_BYTES_MAX;
+        bz.avail_out = bf_bytes;
         int rc = BZ2_bzDecompress (&bz);
-        size_t got = BF_BYTES_MAX - bz.avail_out;
+        size_t got = bf_bytes - bz.avail_out;
         BZ2_bzDecompressEnd (&bz);
         return rc == BZ_STREAM_END || (rc == BZ_OK && got) ? (ssize_t) got : -1;
     }
     z_stream z = {0};
-    if (inflateInit2 (&z, MAX_WBITS + 16) != Z_OK) return -1;
+    if (inflateInit2 (&z, MAX_WBITS + 32) != Z_OK) return -1;
     z.next_in = (unsigned char *) buf;
     z.avail_in = (uInt) n;
     z.next_out = inner;
-    z.avail_out = BF_BYTES_MAX;
+    z.avail_out = bf_bytes;
     int rc = inflate (&z, Z_FINISH);
-    size_t got = BF_BYTES_MAX - z.avail_out;
+    size_t got = bf_bytes - z.avail_out;
     inflateEnd (&z);
     return rc == Z_STREAM_END || rc == Z_BUF_ERROR || rc == Z_OK ? (ssize_t) got : -1;
 }
@@ -4104,11 +4368,13 @@ bf_decode_prefix (const unsigned char *buf, size_t n, unsigned char *inner,
 static void
 bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
 {
-    if (!bf_uncompress || (bf_excluded & MAGIC_NO_CHECK_COMPRESS) || (strcmp (r->mime, "application/x-xz") &&
+    if (!bf_uncompress || (bf_excluded & MAGIC_NO_CHECK_COMPRESS)) return;
+    if (!(n >= 4 && !memcmp (buf, "PK\003\004", 4)) && strcmp (r->mime, "application/zlib") &&
+        strcmp (r->mime, "application/x-xz") &&
         strcmp (r->mime, "application/x-lzma") &&
         strcmp (r->mime, "application/x-bzip2") &&
-        (n < 18 || strcmp (r->mime, "application/gzip")))) return;
-    unsigned char *inner = malloc (BF_BYTES_MAX);
+        (n < 18 || strcmp (r->mime, "application/gzip"))) return;
+    unsigned char *inner = malloc (bf_bytes);
     if (!inner) return;
     ssize_t got = bf_decode_prefix (buf, n, inner, r->mime);
     if (got < 0) { free (inner); return; }
@@ -4120,7 +4386,11 @@ bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
     char *note = strstr (outer, ", original size modulo");
     if (note) *note = '\0';
     if (bf_uncompress == 2) snprintf (r->desc, sizeof r->desc, "%s", in.desc);
-    else snprintf (r->desc, sizeof r->desc, "%s (%s)", in.desc, outer);
+    else {
+        snprintf (r->desc, sizeof r->desc, "%s", in.desc);
+        size_t space = sizeof r->desc - strlen (r->desc);
+        if (space > 3) BF_ADD (r, " (%.*s)", (int) space - 4, outer);
+    }
     if (got) r->mode_sep = in.mode_sep;
     r->zmime = bf_uncompress == 1 ? r->mime : NULL;
     r->mime = in.mime;
@@ -4128,35 +4398,9 @@ bf_describe_compressed (const unsigned char *buf, size_t n, bf_result *r)
 }
 
 static int
-bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
-         int error_mode, int deref, int special, magic_t magic)
+bf_file (const char *path, unsigned char *buf, int out, int error_mode, int deref, int special)
 {
     bf_result res = {0};
-    if (magic) {
-        int flags = out == BF_OUT_MIME ? MAGIC_MIME : out == BF_OUT_TYPE ? MAGIC_MIME_TYPE
-                  : out == BF_OUT_ENC ? MAGIC_MIME_ENCODING : out == BF_OUT_EXT ? MAGIC_EXTENSION
-                  : out == BF_OUT_APPLE ? MAGIC_APPLE : 0;
-        if (bf_keep_going) flags |= MAGIC_CONTINUE;
-        if (bf_raw) flags |= MAGIC_RAW;
-        if (deref) flags |= MAGIC_SYMLINK;
-        if (error_mode) flags |= MAGIC_ERROR;
-        if (special) flags |= MAGIC_DEVICES;
-        if (bf_preserve) flags |= MAGIC_PRESERVE_ATIME;
-        if (bf_uncompress) flags |= MAGIC_COMPRESS | MAGIC_NO_COMPRESS_FORK;
-        if (bf_uncompress == 2) flags |= MAGIC_COMPRESS_TRANSP;
-        if (magic_setflags (magic, flags | bf_excluded) < 0) {
-            builtin_error ("cannot set magic flags");
-            return 1;
-        }
-        int stream = !strcmp (path, "-");
-        const char *result = stream ? magic_descriptor (magic, STDIN_FILENO) : magic_file (magic, path);
-        bf_prefix (stream ? "/dev/stdin" : path, brief, width);
-        if (result) fputs (result, stdout);
-        else printf ("ERROR: %s", magic_error (magic));
-        putchar (bf_print0 > 1 ? '\0' : '\n');
-        return result == NULL;
-    }
-
     /* "-" reads standard input; file(1) labels it "/dev/stdin". */
     if (strcmp (path, "-") == 0) {
         ssize_t n = bf_read (STDIN_FILENO, buf, bf_bytes);
@@ -4169,13 +4413,13 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         bf_describe (buf, (size_t) n, ended ? tail : NULL, -1, &res);
         bf_describe_compressed (buf, (size_t) n, &res);
         if (bf_excluded & MAGIC_NO_CHECK_ENCODING) res.charset = "binary";
-        bf_emit ("/dev/stdin", brief, width, out, &res);
+        bf_emit (out, &res);
         return 0;
     }
 
     struct stat st;
     if ((deref ? stat (path, &st) : lstat (path, &st)) < 0) {
-        bf_error (path, brief, width, error_mode,
+        bf_error (path, error_mode,
                   error_mode ? "cannot stat" : "cannot open", errno);
         return error_mode;
     }
@@ -4185,12 +4429,13 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         target[tl < 0 ? 0 : tl] = '\0';
         struct stat ts;
         int broken = stat (path, &ts) < 0;
-        snprintf (res.desc, sizeof res.desc, "%ssymbolic link to %s", broken ? "broken " : "", target);
+        snprintf (res.desc, sizeof res.desc, "%ssymbolic link to %.*s", broken ? "broken " : "",
+                  (int) sizeof res.desc - 26, target);
         res.mime = "inode/symlink";
         /* file 5.46 gives a broken link no charset ("ERROR: (null)"
            for --mime-encoding); mirror it. */
         res.charset = broken ? NULL : "binary";
-        bf_emit (path, brief, width, out, &res);
+        bf_emit (out, &res);
         return 0;
     }
     bf_set_mode (&res, st.st_mode);
@@ -4214,16 +4459,16 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
             /* An empty file is known from stat alone. */
             if (S_ISREG (st.st_mode) && st.st_size == 0) {
                 bf_describe (buf, 0, NULL, -1, &res);
-                bf_emit (path, brief, width, out, &res);
+                bf_emit (out, &res);
             } else
-                bf_unreadable (path, brief, width, out, st.st_mode, &res);
+                bf_unreadable (path, out, st.st_mode, &res);
             return 0;
         }
         ssize_t n = bf_read (fd, buf, bf_bytes);
         if (n < 0) {
             int saved_errno = errno;
             close (fd);
-            bf_error (path, brief, width, error_mode, "read error", saved_errno);
+            bf_error (path, error_mode, "read error", saved_errno);
             return error_mode;
         }
         unsigned char tail[4];
@@ -4235,101 +4480,50 @@ bf_file (const char *path, unsigned char *buf, int brief, size_t width, int out,
         if (bf_excluded & MAGIC_NO_CHECK_ENCODING) res.charset = "binary";
         close (fd);
     }
-    bf_emit (path, brief, width, out, &res);
+    bf_emit (out, &res);
     return 0;
 }
 
-/* -f NAMEFILE: the names in NAMEFILE, one per line ("-" is standard input),
-   aligned among themselves as file(1) does. Returns -1 when NAMEFILE cannot
-   be opened, else the -E failure count. */
-static int
-bf_namefile (const char *namefile, unsigned char *buf, int brief, int out,
-             int error_mode, int deref, int special, magic_t magic)
-{
-    int from_stdin = strcmp (namefile, "-") == 0;
-    FILE *f = from_stdin ? bos_own_stdin () : fopen (namefile, "r");
-    if (!f) {
-        builtin_error ("Cannot open `%s' (%s)", namefile, strerror (errno));
-        return -1;
-    }
-    char **names = NULL, *line = NULL;
-    size_t n = 0, cap = 0, lcap = 0, width = 0;
-    ssize_t len;
-    while ((len = getline (&line, &lcap, f)) != -1) {
-        if (len > 0 && line[len - 1] == '\n') line[--len] = '\0';
-        if (n == cap) {
-            size_t ncap = cap ? cap * 2 : 16;
-            char **grown = realloc (names, ncap * sizeof *grown);
-            if (!grown) break;
-            names = grown;
-            cap = ncap;
-        }
-        names[n] = strdup (line);
-        if (!names[n]) break;
-        if ((size_t) len > width) width = (size_t) len;
-        n++;
-    }
-    free (line);
-    fclose (f);
-    int failed = 0;
-    for (size_t i = 0; i < n; i++) {
-        failed += bf_file (names[i], buf, brief, width, out, error_mode, deref, special, magic);
-        if (bf_no_buffer) fflush (stdout);
-        free (names[i]);
-    }
-    free (names);
-    return failed;
-}
+/* The shell's include path shadows the system getopt.h, as for ls. */
+struct option { const char *name; int has_arg; int *flag; int val; };
+extern int getopt_long (int, char *const *, const char *, const struct option *, int *);
 
-/* Run one -f NAMEFILE now, with the flags parsed so far, as file(1)'s
-   getopt loop does. Load the database a direct path would use, so a MIME
-   query or a set MAGIC does not stay on the curated table. Returns 0, or
-   1 for -E failures, or -1 to stop. */
-#define BF_NAMEFILE(v) \
-    do { \
-        int failed_; \
-        if (bf_ensure_magic (magic, out) < 0) { \
-            free (buf); free (operands); return EXECUTION_FAILURE; \
-        } \
-        failed_ = bf_namefile ((v), buf, brief, out, error_mode, deref, special, *magic); \
-        if (failed_ < 0) { free (buf); free (operands); return EXECUTION_FAILURE; } \
-        if (failed_) rc = EXECUTION_FAILURE; \
-    } while (0)
-
-/* file(1)'s usage error: the diagnostic, then "Usage: file" and the
-   synopsis (whatever name the builtin's own synopsis starts with). */
-static void
-bf_usage_line (void)
-{
-    const char *doc = current_builtin && current_builtin->short_doc ? current_builtin->short_doc : "";
-    const char *rest = strchr (doc, ' ');
-    fflush (stdout);
-    fprintf (stderr, "Usage: %s%s\n", bos_shim_prog_name ("file"), rest ? rest : "");
-}
-
-#define BF_FAIL_USAGE(...) \
-    do { \
-        fflush (stdout); \
-        builtin_error (__VA_ARGS__); \
-        bf_usage_line (); \
-        free (buf); \
-        free (operands); \
-        return EXECUTION_FAILURE; \
-    } while (0)
+enum { BF_HELP = 256, BF_QUIET, BF_APPLE, BF_EXT, BF_TYPE, BF_ENCODING };
+static const struct option bf_options[] = {
+    { "help", 0, NULL, BF_HELP }, { "version", 0, NULL, 'v' },
+    { "magic-file", 1, NULL, 'm' }, { "uncompress", 0, NULL, 'z' },
+    { "uncompress-noreport", 0, NULL, 'Z' }, { "brief", 0, NULL, 'b' },
+    { "checking-printout", 0, NULL, 'c' }, { "exclude", 1, NULL, 'e' },
+    { "exclude-quiet", 1, NULL, BF_QUIET }, { "files-from", 1, NULL, 'f' },
+    { "separator", 1, NULL, 'F' }, { "mime", 0, NULL, 'i' },
+    { "apple", 0, NULL, BF_APPLE }, { "extension", 0, NULL, BF_EXT },
+    { "mime-type", 0, NULL, BF_TYPE }, { "mime-encoding", 0, NULL, BF_ENCODING },
+    { "keep-going", 0, NULL, 'k' }, { "list", 0, NULL, 'l' },
+    { "dereference", 0, NULL, 'L' }, { "no-dereference", 0, NULL, 'h' },
+    { "no-buffer", 0, NULL, 'n' }, { "no-pad", 0, NULL, 'N' },
+    { "print0", 0, NULL, '0' }, { "preserve-date", 0, NULL, 'p' },
+    { "parameter", 1, NULL, 'P' }, { "raw", 0, NULL, 'r' },
+    { "special-files", 0, NULL, 's' }, { "no-sandbox", 0, NULL, 'S' },
+    { "compile", 0, NULL, 'C' }, { "debug", 0, NULL, 'd' },
+    { NULL, 0, NULL, 0 }
+};
 
 static int
-bf_load_magic (magic_t *magic, const char *path)
+bf_usage (void)
 {
-    if (!*magic) *magic = magic_open (MAGIC_NONE);
-    if (!*magic || magic_load (*magic, path) < 0) {
-        builtin_error ("%s: %s", path, *magic ? magic_error (*magic) : strerror (errno));
-        return -1;
-    }
-    return 0;
+    const char *prog = bos_shim_prog_name ("file");
+    fprintf (stderr,
+        "Usage: %s [-bcCdEhikLlNnprsSvzZ0] [--apple] [--extension] [--mime-encoding]\n"
+        "            [--mime-type] [-e <testname>] [-F <separator>]  [-f <namefile>]\n"
+        "            [-m <magicfiles>] [-P <parameter=value>] [--exclude-quiet]\n"
+        "            <file> ...\n"
+        "       %s -C [-m <magicfiles>]\n"
+        "       %s [--help]\n", prog, prog, prog);
+    return 1;
 }
 
 static int
-bf_exclude (magic_t *magic, const char *name)
+bf_exclude (const char *name)
 {
     static const struct { const char *name; int flag; } tests[] = {
         { "apptype", MAGIC_NO_CHECK_APPTYPE }, { "ascii", MAGIC_NO_CHECK_TEXT },
@@ -4341,435 +4535,376 @@ bf_exclude (magic_t *magic, const char *name)
         { "tokens", MAGIC_NO_CHECK_TOKENS }
     };
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++)
-        if (!strcmp (name, tests[i].name)) {
-            bf_excluded |= tests[i].flag;
-            /* Without soft signatures libmagic can run its own tests with
-               an empty rule file, even in an image without magic.mgc. */
-            if (tests[i].flag == MAGIC_NO_CHECK_SOFT && !*magic)
-                return bf_load_magic (magic, "/dev/null");
-            return 0;
-        }
+        if (!strcmp (name, tests[i].name)) return tests[i].flag;
     return -1;
 }
 
-/* -P NAME=VALUE: libmagic's limits. bytes also caps what this builtin
-   reads; the others matter only with a magic file. */
+/* The order matters for abbreviated parameter names. Keep the prefix and
+   recursion limits bounded even on overflow or a negative argument. */
+static const struct { const char *name; int id; size_t limit; } bf_params[] = {
+    { "bytes", MAGIC_PARAM_BYTES_MAX, BF_BYTES_MAX },
+    { "elf_notes", MAGIC_PARAM_ELF_NOTES_MAX, UINT16_MAX },
+    { "elf_phnum", MAGIC_PARAM_ELF_PHNUM_MAX, UINT16_MAX },
+    { "elf_shnum", MAGIC_PARAM_ELF_SHNUM_MAX, UINT16_MAX },
+    { "elf_shsize", MAGIC_PARAM_ELF_SHSIZE_MAX, 128U << 20 },
+    { "encoding", MAGIC_PARAM_ENCODING_MAX, BF_BYTES_MAX },
+    { "indir", MAGIC_PARAM_INDIR_MAX, 100 },
+    { "name", MAGIC_PARAM_NAME_MAX, 256 },
+    { "regex", MAGIC_PARAM_REGEX_MAX, UINT16_MAX },
+    { "magwarn", MAGIC_PARAM_MAGWARN_MAX, UINT16_MAX }
+};
+#define BF_NPARAMS (sizeof bf_params / sizeof bf_params[0])
+
+typedef struct {
+    magic_t magic;
+    unsigned char *buf;          /* Only allocated without a database. */
+    int flags, brief, out, custom;
+    size_t values[BF_NPARAMS];
+    int set[BF_NPARAMS];
+} bf_engine;
+
 static int
-bf_param (magic_t *magic, const char *spec)
+bf_param (bf_engine *e, const char *spec)
 {
-    static const struct { const char *name; int param; } params[] = {
-        { "indir", MAGIC_PARAM_INDIR_MAX }, { "name", MAGIC_PARAM_NAME_MAX },
-        { "elf_phnum", MAGIC_PARAM_ELF_PHNUM_MAX }, { "elf_shnum", MAGIC_PARAM_ELF_SHNUM_MAX },
-        { "elf_shsize", MAGIC_PARAM_ELF_SHSIZE_MAX }, { "elf_notes", MAGIC_PARAM_ELF_NOTES_MAX },
-        { "regex", MAGIC_PARAM_REGEX_MAX }, { "bytes", MAGIC_PARAM_BYTES_MAX },
-#ifdef MAGIC_PARAM_ENCODING_MAX
-        { "encoding", MAGIC_PARAM_ENCODING_MAX },
-#endif
-#ifdef MAGIC_PARAM_MAGWARN_MAX
-        { "magwarn", MAGIC_PARAM_MAGWARN_MAX },
-#endif
-    };
     const char *eq = strchr (spec, '=');
-    for (size_t i = 0; eq && i < sizeof params / sizeof params[0]; i++)
-        if (strlen (params[i].name) == (size_t) (eq - spec) && !strncmp (spec, params[i].name, eq - spec)) {
-            size_t value = (size_t) strtoull (eq + 1, NULL, 0);
-            if (params[i].param == MAGIC_PARAM_BYTES_MAX)
-                bf_bytes = value < BF_BYTES_MAX ? value : BF_BYTES_MAX;
-            if (*magic) magic_setparam (*magic, params[i].param, &value);
+    for (size_t i = 0; eq && i < BF_NPARAMS; i++)
+        if (!strncmp (spec, bf_params[i].name, (size_t) (eq - spec))) {
+            unsigned long long v = strtoull (eq + 1, NULL, 10);
+            e->values[i] = v > bf_params[i].limit ? bf_params[i].limit : (size_t) v;
+            e->set[i] = 1;
             return 0;
         }
-    builtin_error ("Unknown param %s", spec);
-    return -1;
+    fprintf (stderr, "%s: Unknown param %s\n", bos_shim_prog_name ("file"), spec);
+    return 1;
 }
 
-/* A readable compiled database. A missing path is not a successful load.
-   magic_load returns 0 for an empty file, which would hide a later one. */
-static int
-bf_load_present (magic_t m, const char *path)
-{
-    struct stat st;
-    if (stat (path, &st) != 0 || !S_ISREG (st.st_mode) || st.st_size < 8)
-        return -1;
-    if (magic_load (m, path) == 0 && magic_error (m) == NULL)
-        return 0;
-    return -1;
-}
-
-/* Load libmagic's default database, or Debian's compiled one. */
-static int
-bf_default_magic (magic_t m)
+static const char *
+bf_database (void)
 {
     static const char *const paths[] = {
-        "/usr/lib/file/magic.mgc",
-        "/usr/share/misc/magic.mgc",
+        "/etc/magic:/usr/lib/file/magic.mgc", "/etc/magic:/usr/share/misc/magic.mgc"
     };
-    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++)
-        if (bf_load_present (m, paths[i]) == 0)
-            return 0;
-    if (magic_load (m, NULL) == 0 && magic_error (m) == NULL)
-        return 0;
-    return -1;
-}
-
-/* MAGIC names the database when -m was not given. A prefix assignment is
-   in the shell's temporary environment while this builtin runs; it is not
-   always copied into the process environment that getenv reads. An
-   unexported shell variable is not the environment file(1) would see. */
-static const char *
-bf_magic_env (void)
-{
-    SHELL_VAR *v = find_variable ("MAGIC");
-    if (v) {
-        if (exported_p (v) && !invisible_p (v) && !array_p (v) && !assoc_p (v)) {
-            char *value = value_cell (v);
-            return value ? value : "";
-        }
-        return NULL;
+    struct stat st;
+    int local = !stat ("/etc/magic", &st) && S_ISREG (st.st_mode) && !access ("/etc/magic", R_OK);
+    for (size_t i = 0; i < sizeof paths / sizeof paths[0]; i++) {
+        const char *db = strchr (paths[i], ':') + 1;
+        if (!stat (db, &st) && S_ISREG (st.st_mode) && st.st_size >= 8 && !access (db, R_OK))
+            return local ? paths[i] : db;
     }
-    return getenv ("MAGIC");
+    return NULL;
 }
 
-/* -C / --compile is present before "--". An argument of -m, -f, -e, -F
-   or -P is not itself an option, so `file -m -C` does not compile. */
 static int
-bf_wants_compile (WORD_LIST *list)
+bf_magic_error (magic_t m, int err)
 {
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        size_t n;
-        const char *eq;
-        if (w[0] != '-' || !w[1])
-            continue;
-        if (strcmp (w, "--") == 0)
-            break;
-        if (strcmp (w, "--compile") == 0)
-            return 1;
-        if (w[1] == '-') {
-            eq = strchr (w, '=');
-            n = eq ? (size_t) (eq - w) : strlen (w);
-            if ((n == 12 && !strncmp (w, "--magic-file", 12)) ||
-                (n == 9 && !strncmp (w, "--exclude", 9)) ||
-                (n == 15 && !strncmp (w, "--exclude-quiet", 15)) ||
-                (n == 11 && !strncmp (w, "--parameter", 11)) ||
-                (n == 11 && !strncmp (w, "--separator", 11)) ||
-                (n == 12 && !strncmp (w, "--files-from", 12))) {
-                if (!eq && list->next)
-                    list = list->next;
+    const char *msg = m ? magic_error (m) : "Can't create magic";
+    fprintf (stderr, "%s: %s", bos_shim_prog_name ("file"), msg ? msg : "could not find any valid magic files!");
+    if (err) fprintf (stderr, " (%s)", strerror (err));
+    putc ('\n', stderr);
+    return 1;
+}
+
+/* The first -f fixes the database and its flags. Later -P changes still
+   apply, as do output options such as -b and -F. */
+static int
+bf_prepare (bf_engine *e, const char *path, int flags)
+{
+    if (!e->magic && !e->buf) {
+        if (!path) path = getenv ("MAGIC");
+        e->custom = path != NULL;
+        if (!path) path = bf_database ();
+        e->flags = flags;
+        bf_raw = flags & MAGIC_RAW;
+        if (path || (flags & MAGIC_NO_CHECK_SOFT)) {
+            e->magic = magic_open (flags);
+            if (!e->magic) return bf_magic_error (NULL, errno);
+            if (magic_load (e->magic, path ? path : "/dev/null") < 0) {
+                if (e->custom) return bf_magic_error (e->magic, errno);
+                magic_close (e->magic);
+                e->magic = NULL;
             }
-            continue;
         }
-        for (const char *p = w + 1; *p; p++) {
-            if (*p == 'C')
+        if (!e->magic) {
+            e->buf = malloc (BF_BYTES_MAX);
+            if (!e->buf) {
+                fputs ("file: out of memory\n", stderr);
                 return 1;
-            if (strchr ("efmFP", *p)) {
-                if (!p[1] && list->next)
-                    list = list->next;
-                break;
             }
+            bf_excluded = flags;
+            bf_preserve = flags & MAGIC_PRESERVE_ATIME;
+            bf_uncompress = flags & MAGIC_COMPRESS_TRANSP ? 2 : !!(flags & MAGIC_COMPRESS);
+            e->out = flags & MAGIC_EXTENSION ? BF_OUT_EXT : flags & MAGIC_APPLE ? BF_OUT_APPLE
+                   : (flags & MAGIC_MIME) == MAGIC_MIME ? BF_OUT_MIME
+                   : flags & MAGIC_MIME_TYPE ? BF_OUT_TYPE
+                   : flags & MAGIC_MIME_ENCODING ? BF_OUT_ENC : BF_OUT_DESC;
+        }
+    }
+    for (size_t i = 0; i < BF_NPARAMS; i++) {
+        if (!e->set[i]) continue;
+        int id = bf_params[i].id;
+        if (id == MAGIC_PARAM_BYTES_MAX) bf_bytes = e->values[i];
+        if (id == MAGIC_PARAM_ENCODING_MAX) bf_encoding = e->values[i];
+        if (id == MAGIC_PARAM_REGEX_MAX) bf_regex = e->values[i];
+        if (e->magic && magic_setparam (e->magic, id, &e->values[i]) < 0) {
+            fprintf (stderr, "file: Can't set %s (%s)\n", bf_params[i].name, strerror (errno));
+            return 1;
         }
     }
     return 0;
 }
 
-/* 0: *magic is ready, or descriptions stay on the curated table.
-   -1: MAGIC was set and its database did not load. The diagnostic is printed. */
+/* libmagic delegates ZIP to an external gzip. For a seekable ZIP we
+   can give the same database the member and the container as buffers.
+   A buffer has no central directory lookup, just as in file_zmagic. */
 static int
-bf_ensure_magic (magic_t *magic, int out)
+bf_zip_contents (bf_engine *e, const char *path)
 {
-    const char *env;
-    if (*magic)
+    int stream = !strcmp (path, "-");
+    struct stat st;
+    if (stream ? fstat (0, &st) : e->flags & MAGIC_SYMLINK ? stat (path, &st) : lstat (path, &st))
         return 0;
-    env = bf_magic_env ();
-    if (env == NULL && !bf_keep_going && out != BF_OUT_MIME && out != BF_OUT_TYPE
-        && out != BF_OUT_ENC)
+    if (!S_ISREG (st.st_mode) || (st.st_mode & (S_ISUID | S_ISGID | S_ISVTX)) || bf_bytes < 30)
         return 0;
-    if (env != NULL) {
-        if (bf_load_magic (magic, env) < 0)
-            return -1;
-    } else {
-        magic_t m = magic_open (MAGIC_NONE);
-        if (m && bf_default_magic (m) == 0)
-            *magic = m;
-        else if (m)
-            magic_close (m);
+    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+    if (!(e->flags & MAGIC_SYMLINK)) flags |= O_NOFOLLOW;
+    if (e->flags & MAGIC_PRESERVE_ATIME) flags |= O_NOATIME;
+    int fd = stream ? STDIN_FILENO : open (path, flags);
+    if (fd < 0) return 0;
+    off_t pos = stream ? lseek (fd, 0, SEEK_CUR) : 0;
+    unsigned char sig[4];
+    unsigned char *buf = NULL, *inner = NULL;
+    int done = 0;
+    if (pos < 0 || pread (fd, sig, 4, pos) != 4 || memcmp (sig, "PK\003\004", 4))
+        goto out;
+    buf = malloc (bf_bytes);
+    inner = malloc (bf_bytes);
+    if (!buf || !inner) goto out;
+    ssize_t n = pread (fd, buf, bf_bytes, pos);
+    if (n < 0) goto out;
+    ssize_t len = bf_zip_member (buf, (size_t) n, inner);
+    if (len < 0) goto out;
+    magic_setflags (e->magic, e->flags & ~(MAGIC_COMPRESS | MAGIC_COMPRESS_TRANSP));
+    const char *s = magic_buffer (e->magic, inner, (size_t) len);
+    if (s) {
+        int mime = e->flags & MAGIC_MIME;
+        fputs (s, stdout);
+        if (!(e->flags & MAGIC_COMPRESS_TRANSP) && (!mime || mime == MAGIC_MIME)) {
+            const char *outer = magic_buffer (e->magic, buf, (size_t) n);
+            if (outer) printf (mime ? " compressed-encoding=%s" : " (%s)", outer);
+        }
+        done = 1;
     }
-    if (*magic && bf_bytes != BF_BYTES_MAX)
-        magic_setparam (*magic, MAGIC_PARAM_BYTES_MAX, &bf_bytes);
-    return 0;
+    magic_setflags (e->magic, e->flags);
+out:
+    if (!stream) close (fd);
+    free (buf);
+    free (inner);
+    return done;
 }
 
-/* -l: the strength of each pattern in the magic database.
-   An explicit -m keeps the installed-database listing. MAGIC, when it is
-   the database in use, is listed instead. */
-static int
-bf_list (magic_t *magic, int explicit)
+/* Upstream's DOS date formatter supplies a weekday without computing
+   one. Debian omits it. Restrict the fix to the standard ZIP rule. */
+static void
+bf_print_magic (const char *s)
 {
-    static const char *const paths[] = { "/usr/lib/file/magic.mgc", "/usr/share/misc/magic.mgc" };
-    const char *env = explicit ? NULL : bf_magic_env ();
+    const char *zip = strstr (s, "Zip archive data, made by v");
+    const char *date = zip ? strstr (zip, ", last modified ") : NULL;
+    if (date) {
+        date += sizeof ", last modified " - 1;
+        if (!strncmp (date, "Sun, ", 5)) {
+            fwrite (s, 1, (size_t) (date - s), stdout);
+            s = date + 5;
+        }
+    }
+    fputs (s, stdout);
+}
+
+static int
+bf_process (bf_engine *e, const char *path, size_t width)
+{
+    int failed = 0;
+    bf_prefix (path, e->brief, width);
+    if (e->magic) {
+        int zip = (e->flags & MAGIC_COMPRESS) && !(e->flags & MAGIC_NO_CHECK_COMPRESS)
+                  && bf_zip_contents (e, path);
+        const char *s = zip ? "" : magic_file (e->magic, !strcmp (path, "-") ? NULL : path);
+        if (s && e->custom) fputs (s, stdout);
+        else if (s) bf_print_magic (s);
+        else {
+            const char *error = magic_error (e->magic);
+            printf ("ERROR: %s", error ? error : "(null)");
+            failed = 1;
+        }
+        putchar (bf_print0 > 1 ? '\0' : '\n');
+    } else
+        failed = bf_file (path, e->buf, e->out, !!(e->flags & MAGIC_ERROR),
+                          e->flags & MAGIC_SYMLINK, e->flags & MAGIC_DEVICES);
+    if (bf_no_buffer && fflush (stdout)) failed = 1;
+    return failed || ferror (stdout);
+}
+
+/* Store names together for alignment. With -n, emit each complete line
+   before waiting for another and reuse the same storage. */
+static int
+bf_namefile (bf_engine *e, const char *path)
+{
+    FILE *f = !strcmp (path, "-") ? stdin : fopen (path, "r");
+    if (!f) {
+        fprintf (stderr, "%s: Cannot open `%s' (%s)\n", bos_shim_prog_name ("file"), path, strerror (errno));
+        return 1;
+    }
+    char *names = NULL;
+    size_t len = 0, start = 0, cap = 0, width = 0;
+    int failed = 0;
+    for (;;) {
+        int c = getc_unlocked (f);
+        if (c == EOF && start == len) break;
+        if (len == cap) {
+            size_t next = cap ? cap * 2 : 4096;
+            char *p = next <= (16U << 20) ? realloc (names, next) : NULL;
+            if (!p) {
+                fputs ("file: Cannot allocate memory for file list\n", stderr);
+                failed = 1;
+                break;
+            }
+            cap = next;
+            names = p;
+        }
+        if (c != '\n' && c != EOF) {
+            names[len++] = (char) c;
+            continue;
+        }
+        names[len] = '\0';
+        char *name = names + start;
+        size_t w = bf_name (name, 0);
+        if (bf_no_buffer) {
+            failed |= bf_process (e, name, w);
+            len = 0;
+            if (ferror (stdout)) break;
+        } else {
+            if (w > width) width = w;
+            start = len = start + strlen (name) + 1;
+        }
+        if (c == EOF) break;
+    }
+    if (ferror (f)) {
+        fprintf (stderr, "%s: Cannot read `%s' (%s)\n", bos_shim_prog_name ("file"), path, strerror (errno));
+        failed = 1;
+    }
+    if (f != stdin) fclose (f);
+    for (size_t off = 0; off < start && !ferror (stdout); off += strlen (names + off) + 1)
+        failed |= bf_process (e, names + off, width);
+    free (names);
+    return failed;
+}
+
+static int
+bf_action (int action, const char *path, int flags)
+{
+    if (!path) path = getenv ("MAGIC");
+    if (path || action == 'C') flags |= MAGIC_CHECK;
+    if (!path && action != 'C') path = bf_database ();
+    magic_t m = magic_open (flags);
+    if (!m) return bf_magic_error (NULL, errno);
+    int rc = action == 'C' ? magic_compile (m, path)
+           : action == 'c' ? magic_check (m, path) : magic_list (m, path);
+    if (rc < 0) bf_magic_error (m, 0);
+    magic_close (m);
+    return rc < 0;
+}
+
+static int
+bf_run (int argc, char **argv, bf_engine *e)
+{
+    int flags = MAGIC_NO_COMPRESS_FORK, action = 0, listed = 0, failed = 0, bad = 0;
     const char *path = NULL;
-    if (env != NULL)
-        path = env;
-    else
-        for (size_t i = 0; !path && i < sizeof paths / sizeof paths[0]; i++)
-            if (access (paths[i], R_OK) == 0) path = paths[i];
-    if (!*magic) *magic = magic_open (MAGIC_NONE);
-    fflush (stdout);
-    if (!*magic || magic_list (*magic, path) < 0) {
-        builtin_error ("could not find any valid magic files!");
-        return EXECUTION_FAILURE;
-    }
-    return sh_chkwrite (EXECUTION_SUCCESS);
-}
-
-static int
-bf_run (WORD_LIST *list, magic_t *magic)
-{
-    int brief = 0, error_mode = 0, deref = 0, out = BF_OUT_DESC, special = 0;
-    int did_namefile = 0, rc = EXECUTION_SUCCESS;
-    SHELL_VAR *v = find_variable ("POSIXLY_CORRECT");
-    int posix = v && exported_p (v) && !invisible_p (v);
-    deref = posix;
-    size_t n_operands = 0;
-    const char **operands = malloc ((size_t) (list_length ((GENERIC_LIST *) list) + 1) * sizeof *operands);
-    bf_excluded = bf_print0 = bf_nopad = bf_uncompress = bf_preserve = 0;
-    bf_keep_going = bf_raw = bf_no_buffer = 0;
-    bf_bytes = BF_BYTES_MAX;
-    int do_list = 0, explicit_magic = 0, do_compile = 0, have_compile_path = 0;
-    const char *compile_path = NULL;
-    bf_sep = ":";
-    unsigned char *buf = malloc (BF_BYTES_MAX);
-
-    if (!buf || !operands) {
-        free (buf);
-        free (operands);
-        builtin_error ("out of memory");
-        return EXECUTION_FAILURE;
-    }
-
-    /* Options anywhere, as getopt permutes them (not under
-       POSIXLY_CORRECT); "--" ends them. -C is known first so -m that
-       only names a source to compile is not loaded as a database. */
-    do_compile = bf_wants_compile (list);
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        if (w[0] != '-' || !w[1]) {
-            if (posix)
-                break;
-            operands[n_operands++] = w;
-            continue;
+    if (getenv ("POSIXLY_CORRECT")) flags |= MAGIC_SYMLINK;
+    optind = 0;
+    opterr = 1;
+    int c;
+    while ((c = getopt_long (argc, argv, "bcCde:Ef:F:hiklLm:nNpP:rsSvzZ0", bf_options, NULL)) != -1) {
+        switch (c) {
+        case BF_HELP:
+            for (size_t i = 0; file_doc[i]; i++) puts (file_doc[i]);
+            return 0;
+        case 'v': puts ("file 1.0 (bash-loadable)"); return 0;
+        case BF_APPLE: flags |= MAGIC_APPLE; break;
+        case BF_EXT: flags |= MAGIC_EXTENSION; break;
+        case BF_TYPE: flags |= MAGIC_MIME_TYPE; break;
+        case BF_ENCODING: flags |= MAGIC_MIME_ENCODING; break;
+        case 'i': flags |= MAGIC_MIME; break;
+        case '0': bf_print0++; break;
+        case 'b': e->brief++; break;
+        case 'c': case 'C': case 'l': action = c; break;
+        case 'd': flags |= MAGIC_DEBUG | MAGIC_CHECK; break;
+        case 'E': flags |= MAGIC_ERROR; break;
+        case 'e': case BF_QUIET: {
+            int bit = bf_exclude (optarg);
+            if (bit >= 0) flags |= bit;
+            else if (c == 'e') bad = 1;
+            break;
         }
-        if (strcmp (w, "--") == 0) { list = list->next; break; }
-        if (strcmp (w, "--help") == 0) {
-            builtin_usage ();
-            free (buf);
-            free (operands);
-            return EXECUTION_SUCCESS;
-        }
-        if (strcmp (w, "--version") == 0 || strcmp (w, "-v") == 0) {
-            puts ("file 1.0 (bash-loadable)");
-            free (buf);
-            free (operands);
-            return EXECUTION_SUCCESS;
-        }
-        if (w[1] == '-') {
-            if (!strcmp (w, "--brief")) brief = 1;
-            else if (!strcmp (w, "--mime")) out = BF_OUT_MIME;
-            else if (!strcmp (w, "--mime-type")) out = out == BF_OUT_ENC ? BF_OUT_MIME : BF_OUT_TYPE;
-            else if (!strcmp (w, "--mime-encoding")) out = out == BF_OUT_TYPE ? BF_OUT_MIME : BF_OUT_ENC;
-            else if (!strcmp (w, "--dereference")) deref = 1;
-            else if (!strcmp (w, "--no-dereference")) deref = 0;
-            else if (!strcmp (w, "--special-files")) special = 1;
-            else if (!strcmp (w, "--extension")) out = BF_OUT_EXT;
-            else if (!strcmp (w, "--preserve-date")) bf_preserve = 1;
-            else if (!strcmp (w, "--compile"))
-                ;
-            else if (!strcmp (w, "--magic-file") || !strncmp (w, "--magic-file=", 13)) {
-                const char *v = w[12] == '=' ? w + 13
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v) BF_FAIL_USAGE ("option '--magic-file' requires an argument");
-                if (do_compile) {
-                    compile_path = v;
-                    have_compile_path = 1;
-                } else if (bf_load_magic (magic, v) < 0) {
-                    free (operands); free (buf); return EXECUTION_FAILURE;
-                } else
-                    explicit_magic = 1;
-            }
-            else if (!strcmp (w, "--exclude") || !strncmp (w, "--exclude=", 10) ||
-                     !strcmp (w, "--exclude-quiet") || !strncmp (w, "--exclude-quiet=", 16)) {
-                const char *eq = strchr (w, '=');
-                const char *name = eq ? eq + 1 : (list->next ? (list = list->next)->word->word : NULL);
-                if (!name) BF_FAIL_USAGE ("option '%s' requires an argument", w);
-                if (bf_exclude (magic, name) < 0 && strncmp (w, "--exclude-quiet", 15))
-                    BF_FAIL_USAGE ("unknown test '%s'", name);
-            }
-            else if (!strcmp (w, "--print0")) bf_print0++;
-            else if (!strcmp (w, "--no-pad")) bf_nopad = 1;
-            else if (!strcmp (w, "--keep-going")) bf_keep_going = 1;
-            else if (!strcmp (w, "--raw")) bf_raw = 1;
-            else if (!strcmp (w, "--no-buffer")) bf_no_buffer = 1;
-            else if (!strcmp (w, "--no-sandbox")) ;
-            else if (!strcmp (w, "--apple")) out = BF_OUT_APPLE;
-            else if (!strcmp (w, "--list")) do_list = 1;
-            else if (!strcmp (w, "--parameter") || !strncmp (w, "--parameter=", 12)) {
-                const char *v = w[11] == '=' ? w + 12
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v)
-                    BF_FAIL_USAGE ("option '--parameter' requires an argument");
-                if (bf_param (magic, v) < 0) { free (buf); free (operands); return EXECUTION_FAILURE; }
-            }
-            else if (!strcmp (w, "--uncompress")) bf_uncompress = 1;
-            else if (!strcmp (w, "--uncompress-noreport")) bf_uncompress = 2;
-            else if (!strcmp (w, "--separator") || !strncmp (w, "--separator=", 12)) {
-                const char *v = w[11] == '=' ? w + 12
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v)
-                    BF_FAIL_USAGE ("option '--separator' requires an argument");
-                bf_sep = v;
-            }
-            else if (!strcmp (w, "--files-from") || !strncmp (w, "--files-from=", 13)) {
-                const char *v = w[12] == '=' ? w + 13
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v)
-                    BF_FAIL_USAGE ("option '--files-from' requires an argument");
-                BF_NAMEFILE (v);
-                did_namefile = 1;
-            }
-            else
-                BF_FAIL_USAGE ("unrecognized option '%s'", w);
-            continue;
-        }
-        const char *option;
-        for (option = w + 1; *option && strchr ("beEiLhspmf0NzZFkrnSlPC", *option); option++)
-            if (strchr ("efmFP", *option))
-                break;              /* the rest of the word is the value */
-        if (*option && !strchr ("efmFP", *option))
-            BF_FAIL_USAGE ("invalid option -- '%c'", *option);
-        for (option = w + 1; *option; option++) {
-            if (*option == 'b') brief = 1;
-            else if (*option == 'E') error_mode = 1;
-            else if (*option == 'i') out = BF_OUT_MIME;
-            else if (*option == 'L') deref = 1;
-            else if (*option == 's') special = 1;
-            else if (*option == 'p') bf_preserve = 1;
-            else if (*option == '0') bf_print0++;
-            else if (*option == 'N') bf_nopad = 1;
-            else if (*option == 'z') bf_uncompress = 1;
-            else if (*option == 'Z') bf_uncompress = 2;
-            else if (*option == 'k') bf_keep_going = 1;
-            else if (*option == 'r') bf_raw = 1;
-            else if (*option == 'n') bf_no_buffer = 1;
-            else if (*option == 'S') ;
-            else if (*option == 'l') do_list = 1;
-            else if (*option == 'C') ;
-            else if (*option == 'P') {
-                const char *v = option[1] ? option + 1
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v)
-                    BF_FAIL_USAGE ("option requires an argument -- 'P'");
-                if (bf_param (magic, v) < 0) { free (buf); free (operands); return EXECUTION_FAILURE; }
-                break;
-            }
-            else if (*option == 'F') {
-                const char *v = option[1] ? option + 1
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v)
-                    BF_FAIL_USAGE ("option requires an argument -- 'F'");
-                bf_sep = v;
-                break;
-            }
-            else if (*option == 'e' || *option == 'f' || *option == 'm') {
-                const char *v = option[1] ? option + 1
-                    : (list->next ? (list = list->next)->word->word : NULL);
-                if (!v)
-                    BF_FAIL_USAGE ("option requires an argument -- '%c'", *option);
-                if (*option == 'e') {
-                    if (bf_exclude (magic, v) < 0) BF_FAIL_USAGE ("unknown test '%s'", v);
-                } else if (*option == 'f') {
-                    if (!do_compile) {
-                        BF_NAMEFILE (v);
-                        did_namefile = 1;
-                    }
-                } else if (do_compile) {
-                    compile_path = v;
-                    have_compile_path = 1;
-                } else if (bf_load_magic (magic, v) < 0) {
-                    free (operands); free (buf); return EXECUTION_FAILURE;
-                } else
-                    explicit_magic = 1;
-                break;
-            }
-            else deref = 0;
+        case 'f':
+            if (action) return bf_usage ();
+            if (bf_prepare (e, path, flags)) return 1;
+            failed |= bf_namefile (e, optarg);
+            listed = 1;
+            break;
+        case 'F': bf_sep = optarg; break;
+        case 'h': flags &= ~MAGIC_SYMLINK; break;
+        case 'L': flags |= MAGIC_SYMLINK; break;
+        case 'k': flags |= MAGIC_CONTINUE; break;
+        case 'm': path = optarg; break;
+        case 'n': bf_no_buffer = 1; break;
+        case 'N': bf_nopad = 1; break;
+        case 'p': flags |= MAGIC_PRESERVE_ATIME; break;
+        case 'P': if (bf_param (e, optarg)) return 1; break;
+        case 'r': flags |= MAGIC_RAW; break;
+        case 's': flags |= MAGIC_DEVICES; break;
+        case 'S': break;
+        case 'z': flags |= MAGIC_COMPRESS; break;
+        case 'Z': flags |= MAGIC_COMPRESS | MAGIC_COMPRESS_TRANSP; break;
+        default: bad = 1; break;
         }
     }
-    for (; list; list = list->next)
-        operands[n_operands++] = list->word->word;
-
-    if (do_compile) {
-        magic_t compiled = magic_open (MAGIC_CHECK);
-        const char *src = have_compile_path ? compile_path : NULL;
-        const char *err;
-        if (!compiled || magic_compile (compiled, src) != 0) {
-            err = compiled ? magic_error (compiled) : strerror (errno);
-            builtin_error ("%s", (err && *err) ? err : "could not find any valid magic files!");
-            if (compiled) magic_close (compiled);
-            free (buf);
-            free (operands);
-            return EXECUTION_FAILURE;
-        }
-        magic_close (compiled);
-        free (buf);
-        free (operands);
-        return EXECUTION_SUCCESS;
-    }
-    if (do_list) {
-        free (buf);
-        free (operands);
-        return bf_list (magic, explicit_magic);
-    }
-    /* -k reports every match, which takes libmagic and its database.
-       MIME queries take it too: the curated table calls a C source and a
-       unified diff text/plain. A set MAGIC names the database for every
-       mode, including descriptions. A missing candidate path is not loaded. */
-    if (bf_ensure_magic (magic, out) < 0) {
-        free (buf);
-        free (operands);
-        return EXECUTION_FAILURE;
-    }
-    if (!n_operands && !did_namefile) {
-        builtin_error ("usage: file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] FILE [FILE...]");
-        free (buf);
-        free (operands);
-        return EXECUTION_FAILURE;
-    }
+    if (bad) return bf_usage ();
+    if (failed) return 1;
+    if (action) return bf_action (action, path, flags);
+    if (bf_prepare (e, path, flags)) return 1;
+    if (optind == argc) return listed ? 0 : bf_usage ();
 
     size_t width = 0;
-    for (size_t i = 0; i < n_operands; i++) {
-        size_t len = strlen (operands[i]);
-        if (len > width) width = len;
+    for (int i = optind; i < argc; i++) {
+        size_t w = bf_name (argv[i], 0);
+        if (w > width) width = w;
     }
-    for (size_t i = 0; i < n_operands; i++)
-    {
-        if (bf_file (operands[i], buf, brief, width, out, error_mode, deref, special, *magic))
-            rc = EXECUTION_FAILURE;
-        if (bf_no_buffer) fflush (stdout);
-    }
-    free (buf);
-    free (operands);
-    return rc;
+    if (e->brief == 2) e->brief = argc - optind == 1;
+    for (int i = optind; i < argc && !ferror (stdout); i++)
+        failed |= bf_process (e, argv[i], width);
+    return failed;
+}
+
+/* libmagic has process-wide state, can change signal dispositions and
+   may wait on input. Keep it and libc's getopt state out of the shell. */
+static void
+bf_main (int argc, char **argv)
+{
+    bf_engine e = {0};
+    bos_pipe_as_given ();
+    bos_stdout_block ("file");
+    argv[0] = (char *) bos_shim_prog_name ("file");
+    int failed = bf_run (argc, argv, &e);
+    if (e.magic) magic_close (e.magic);
+    free (e.buf);
+    if (fflush (stdout) || ferror (stdout)) failed = 1;
+    _exit (failed);
 }
 
 int
 file_builtin (WORD_LIST *list)
 {
-    magic_t magic = NULL;
-    int rc = bf_run (list, &magic);
-    if (magic) magic_close (magic);
-    return rc;
+    return bos_run_apart (list, bf_main);
 }
-
-#undef BF_NAMEFILE
-#undef BF_FAIL_USAGE
 
 char *file_doc[] = {
     "Identify file types via magic-byte signatures.",
@@ -4778,6 +4913,8 @@ char *file_doc[] = {
     "",
     "    -b, --brief    do not prepend `FILE: ' (print the type only)",
     "    -m, --magic-file PATH  use the supplied magic database",
+    "    -c, --checking-printout  check and display the parsed magic rules",
+    "    -d, --debug    show magic debugging output",
     "    -C, --compile  compile -m, or the default database, to a .mgc file",
     "    MAGIC          environment variable naming the database when -m is omitted",
     "    --extension    show known extensions separated by slashes",
@@ -4787,21 +4924,25 @@ char *file_doc[] = {
     "    --mime-type    print only the MIME type (installed magic database when present)",
     "    --mime-encoding  print only the charset",
     "    -e, --exclude TEST   skip a named classification test",
+    "        apptype, ascii, cdf, compress, csv, elf, encoding, json, simh,",
+    "        soft, tar, text or tokens",
+    "    --exclude-quiet TEST  skip a test and ignore unknown test names",
     "    -L, --dereference  follow symbolic links",
     "    -h, --no-dereference  describe the link itself",
     "    -f NAMEFILE, --files-from=NAMEFILE  also describe each name listed,",
     "                   one per line, in NAMEFILE (`-' = standard input)",
     "    -s, --special-files  read block and character devices as files",
-    "    -z, --uncompress  describe the contents of a gzip, bzip2 or xz file too",
-    "    -Z, --uncompress-noreport  describe only the contents of a gzip, bzip2 or xz file",
+    "    -z, --uncompress  look inside compressed files",
+    "    -Z, --uncompress-noreport  describe only the contents",
     "    -0, --print0   terminate names with NUL; repeat for descriptions too",
     "    -F SEP, --separator=SEP  put SEP after each name instead of `:'",
     "    -N, --no-pad   do not align the descriptions",
     "    -k, --keep-going  report every match (needs the magic database)",
     "    -r, --raw      print unprintable characters in names unescaped",
-    "    -n, --no-buffer  flush the output after each file",
+    "    -n, --no-buffer  flush after each file and stream name lists",
     "    -S, --no-sandbox  accepted; there is no sandbox to turn off",
-    "    -P, --parameter NAME=VALUE  set a limit (bytes, indir, name, elf_phnum, ...)",
+    "    -P, --parameter NAME=VALUE  set bytes, encoding, indir, name, regex,",
+    "        magwarn, elf_notes, elf_phnum, elf_shnum or elf_shsize",
     "    --apple        print Apple creator/type codes",
     "    -l, --list     list the strength of each magic pattern",
     "    --help         show this help",
@@ -4809,16 +4950,9 @@ char *file_doc[] = {
     "",
     "A FILE of `-' reads standard input (reported as /dev/stdin).",
     "",
-    "Reads up to 7 MiB of each FILE. Text is classified as file 5.46 does",
-    "(ASCII, UTF-8, ISO-8859 ..., with CRLF/CR/no line terminators, very long",
-    "lines, escape sequences); scripts, HTML, XML, PNG, GIF, JPEG, gzip, bzip2,",
-    "xz, PDF and PostScript get file's detailed descriptions. The first 512",
-    "bytes are also matched against a curated table of signatures: ELF, MS-DOS executable, gzip/zlib/compress/xz/zstd/lz4/lzip/lzop/lrzip/snappy-framed/bzip2, zip/7z/tar/deb/cabinet/wim/zim/CRX/xar/squashfs/",
-    "cpio/cpio-crc/ar/rpm, scripts (#!), Java class, Java serialization, Dalvik DEX, OLE2 compound document, Mach-O, Mach-O universal/fat binary, LLVM bitcode, GNU message catalog, DICOM, LUKS encrypted file, DOS/MBR boot sector, pcap/pcapng, WebAssembly,",
-    "Lua bytecode, Blender3D, QOI, MIDI, iNES ROM, Game Boy ROM, Apple binary plist, QEMU QCOW/VMware VMDK image, KeePass KDBX, OpenEXR, Git pack,",
-    "JPEG/PNG/GIF/BMP/TIFF/BigTIFF/PSD/PCX/XCF/JP2/JPEG XL/BPG/FLIF/Netpbm/PAM, WebP/AIFF/AIFF-C/AU/Ogg/Opus/Vorbis/FLAC/MP3/FLV/SWF/MPEG, WebM/Matroska/MP4/AVIF,",
-    "WOFF/WOFF2/TrueType/TrueType-collection (ttcf)/OpenType fonts, icns, AppleSingle/AppleDouble, age encrypted file, OpenSSH private key, PEM certificate, CBOR data, DjVu document, Erlang BEAM, Python bytecode,",
-    "ISO9660, PDF, PostScript, RTF, vCard, iCalendar, UTF BOM text, SQLite, Microsoft Access, GDBM, FITS, HDF5, Parquet, Avro, ORC, XML, HTML, JSON, plus an ASCII / UTF-8 / ISO-8859 / data fallback.",
+    "Use the installed magic database when available. Without one, a",
+    "smaller set of signatures and text rules is built into the shell.",
+    "Read at most 7 MiB per input. External decompressors are disabled.",
     "",
     "Output: `FILE: TYPE-DESCRIPTION` (aligned across operands).",
     "Filesystem errors are printed on stdout; by default they do not fail.",
@@ -4830,6 +4964,6 @@ struct builtin file_struct = {
     file_builtin,
     BUILTIN_ENABLED,
     file_doc,
-    "file [-bEhiLs] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]",
+    "file [-0bEhiLNsZz] [-F SEP] [-f NAMEFILE] [--mime-type] [--mime-encoding] [--help|--version] [FILE...]",
     0
 };

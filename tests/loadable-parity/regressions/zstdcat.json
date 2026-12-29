@@ -21,7 +21,9 @@
     "Supported skippable and complete empty frames produce no raw bytes and can precede a normal frame.",
     "-V, a bad option, -t and -o without a report.",
     "Select the decoder at every frame and pass through only an unrecognized tail.",
-    "Distinguish stdin from a literal dash operand following --."
+    "Distinguish stdin from a literal dash operand following --.",
+    "Apply decoder mode with compression switches while reading ordinary input.",
+    "Keep strict decoding when requested by the caller."
   ],
   "exclusions": [
     "A decoder frame advertising a window above the documented 128 MiB limit is deferred because exercising it may allocate more than 128 MiB; the required future VM and independent fixture are specified below.",
@@ -274,6 +276,28 @@
       "script": "printf 'file\\n' | /usr/bin/zstd -qc --format=gzip > ./-\nprintf 'pipe\\n' | /usr/bin/zstd -qc --format=xz > stream\nzstdcat - -- - stream < stream\nrm ./-\nzstdcat -- - < stream",
       "expected_status": 1,
       "stderr": "exact"
+    },
+    {
+      "id": "worker-switches",
+      "kind": "parity",
+      "purpose": "Apply decoder mode with compression switches while reading ordinary input.",
+      "script": "printf raw | zstdcat --adapt=min=1,max=3 --rsyncable --row-match-finder\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "zstdcat"
+      ]
+    },
+    {
+      "id": "no-pass-through",
+      "kind": "parity",
+      "purpose": "Keep strict decoding when requested by the caller.",
+      "script": "printf rawdata | zstdcat --no-pass-through\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "zstdcat"
+      ]
     }
   ]
 }

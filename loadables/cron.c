@@ -1,4 +1,24 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Job input and mail headers adapted from OpenBSD cron V5.0 do_command.c 1.63,
+   table file checks from database.c 1.38 and clock jumps from cron.c 1.82. */
+/* Copyright 1988,1990,1993,1994 by Paul Vixie
+ * Copyright (c) 2004 by Internet Systems Consortium, Inc. ("ISC")
+ * Copyright (c) 1997,2000 by Internet Software Consortium, Inc.
+ * Copyright (c) 2018 Job Snijders <job@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS.  IN NO EVENT SHALL ISC BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+ * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
 /* cron.c - minimal cron/at daemon loop for bash-os.
  *
  *   cron run [--once] [--interval SEC]
@@ -44,6 +64,9 @@
 
 static int bc_log_level = 1;
 static int bc_mail_fqdn;
+static int bc_lsb_names;        /* -l */
+static time_t bc_since, bc_last_batch;
+static int bc_test;
 static volatile sig_atomic_t bc_stop;
 static volatile sig_atomic_t bc_reload;
 static int bc_detach;           /* jobs run beside the daemon, not one by one */
@@ -130,23 +153,27 @@ bc_parse_epoch_value (const char *s, int *ok)
         return (time_t) 0;
     errno = 0;
     v = strtoll (s, &end, 10);
-    while (end && isspace ((unsigned char)*end))
+    if (end == s) return 0;
+    while (isspace ((unsigned char)*end))
         end++;
-    if (end == s || (end && *end != '\0') || errno == ERANGE || v < 0)
+    if (*end || errno == ERANGE || v < 0 || v > INT64_MAX - 86400)
         return (time_t) 0;
     if (ok)
         *ok = 1;
     return (time_t) v;
 }
 
+struct bc_source {
+    FILE *stream;
+    time_t last;
+    int valid;
+};
+
 static time_t
-bc_now (void)
+bc_now (struct bc_source *source)
 {
     const char *epoch = getenv ("BASHCRON_NOW_EPOCH");
     const char *path = getenv ("BASHCRON_NOW_FILE");
-    static FILE *test_now;
-    static char opened[PATH_MAX];
-    static time_t last_test_now;
     int ok;
 
     if (epoch && *epoch) {
@@ -159,30 +186,21 @@ bc_now (void)
         path = getenv ("BASHCRON_TEST_NOW_FILE");
 
     if (path && *path) {
-        if (!test_now || strcmp (opened, path) != 0) {
-            if (test_now)
-                fclose (test_now);
-            test_now = fopen (path, "r");
-            if (test_now)
-                (void) snprintf (opened, sizeof opened, "%s", path);
-            else
-                opened[0] = '\0';
-            last_test_now = 0;
-        }
-        if (test_now) {
+        if (!source->stream)
+            source->stream = fopen (path, "re");
+        if (source->stream) {
             char line[64];
-            if (fgets (line, sizeof line, test_now)) {
-                time_t injected = bc_parse_epoch_value (line, &ok);
+            if (fgets (line, sizeof line, source->stream)) {
+                time_t value = bc_parse_epoch_value (line, &ok);
                 if (ok) {
-                    last_test_now = injected;
-                    return last_test_now;
+                    source->valid = 1;
+                    source->last = value;
                 }
             }
-            if (last_test_now != 0)
-                return last_test_now;
+            if (source->valid)
+                return source->last;
         }
     }
-
     return time (NULL);
 }
 
@@ -205,7 +223,7 @@ bc_state_load (time_t *out)
     const char *path = bc_state_file_path ();
     if (!path || !out)
         return -1;
-    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
         return -1;
     FILE *fp = fdopen (fd, "r");
@@ -220,7 +238,7 @@ bc_state_load (time_t *out)
     if (fgets (line, sizeof line, fp)) {
         char *end;
         long long v = strtoll (line, &end, 10);
-        if (end != line && v >= 0) {
+        if (end != line && v >= 0 && v <= INT64_MAX / 60 && !end[strspn (end, " \t\r\n")]) {
             *out = (time_t) v;
             ok = 1;
         }
@@ -315,19 +333,29 @@ bc_user_allowed (const char *user)
     return 1;
 }
 
-static int
-bc_crontab_secure (const char *path)
+/* Use the descriptor from the directory scan for both the ownership
+   check and the read. System links are allowed only for trusted owners. */
+static FILE *
+bc_open_table (int dir, const char *name, const char *user)
 {
     struct stat st;
-    if (stat (path, &st) < 0)
-        return 0;
-    if (!S_ISREG (st.st_mode))
-        return 0;
-    if ((st.st_mode & S_IRUSR) == 0)
-        return 0;
-    if ((st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH | S_IWGRP | S_IWOTH)) != 0)
-        return 0;
-    return 1;
+    uid_t owner = geteuid ();
+    if (user) {
+        struct passwd *pw = getpwnam (user);
+        if (!pw) return NULL;
+        owner = pw->pw_uid;
+    } else if (fstatat (dir, name, &st, AT_SYMLINK_NOFOLLOW) < 0 ||
+               (S_ISLNK (st.st_mode) && st.st_uid != owner))
+        return NULL;
+    int fd = openat (dir, name, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (user ? O_NOFOLLOW : 0));
+    if (fd < 0) return NULL;
+    FILE *f = NULL;
+    if (fstat (fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_nlink == 1 &&
+        (st.st_uid == owner || st.st_uid == geteuid ()) && !(st.st_mode & (S_IWGRP | S_IWOTH)) &&
+        (!user || !(st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH))))
+        f = fdopen (fd, "r");
+    if (!f) close (fd);
+    return f;
 }
 
 /* Open PATH without following a final symlink. The directory must be
@@ -412,7 +440,7 @@ bc_job_begin (void)
     if (!bc_detach)
         return 1;
     bos_child_wait guard;
-    bos_child_wait_begin (&guard);
+    if (bos_child_wait_begin (&guard) < 0) return -1;
     pid_t pid = fork ();
     if (pid == 0) {
         bos_child_wait_child (&guard);
@@ -492,7 +520,7 @@ bc_env_free (struct bc_file_env *e)
     memset (e, 0, sizeof *e);
 }
 
-static void
+static int
 bc_env_set (struct bc_file_env *e, const char *name, size_t name_len, const char *value, size_t value_len)
 {
     char *n = strndup (name, name_len), *v = strndup (value, value_len);
@@ -500,10 +528,11 @@ bc_env_set (struct bc_file_env *e, const char *name, size_t name_len, const char
     if (!grown) {
         free (n);
         free (v);
-        return;
+        return -1;
     }
     e->var = grown;
     e->var[e->count++] = (struct bc_env_var) { n, v };
+    return 0;
 }
 
 /* The value of NAME, the last one given; NULL when the table has none. */
@@ -582,24 +611,63 @@ bc_prepare_output_dir (void)
         bc_sweep_output_dir ();
 }
 
-static void
-bc_subject_command (const char *cmd, char *out, size_t outsz)
+/* Encode in fixed space, including binary output. Leave space at the
+   right margin for an encoded byte and a soft line break. */
+static int
+bc_mail_body (FILE *out, int fd, off_t size, int encode)
 {
-    size_t i = 0;
-    if (outsz == 0)
-        return;
-    for (; cmd && *cmd && i + 1 < outsz && i < 80; cmd++) {
-        unsigned char c = (unsigned char) *cmd;
-        out[i++] = (c == '\n' || c == '\r') ? ' ' : (char) c;
+    static const char hex[] = "0123456789ABCDEF";
+    unsigned char buf[8192];
+    int column = 0, blank = 0;
+    for (off_t offset = 0; offset < size;) {
+        size_t want = size - offset < (off_t) sizeof buf ? (size_t) (size - offset) : sizeof buf;
+        ssize_t n = pread (fd, buf, want, offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return -1;
+        offset += n;
+        if (!encode) {
+            if (fwrite (buf, 1, n, out) != (size_t) n) return -1;
+            continue;
+        }
+        for (ssize_t i = 0; i < n; i++) {
+            unsigned char ch = buf[i];
+            if (ch == '\n') {
+                if (blank) fputs ("=\n", out);
+                putc ('\n', out);
+                column = blank = 0;
+                continue;
+            }
+            if (column >= 73) {
+                fputs ("=\n", out);
+                column = 0;
+            }
+            blank = ch == ' ' || ch == '\t';
+            if (!blank && (ch < 32 || ch > 126 || ch == '=')) {
+                putc ('=', out);
+                putc (hex[ch >> 4], out);
+                putc (hex[ch & 15], out);
+                column += 3;
+            } else {
+                putc (ch, out);
+                column++;
+            }
+        }
+        if (ferror (out)) return -1;
     }
-    out[i] = '\0';
+    return 0;
+}
+
+static void
+bc_mail_header (FILE *out, const char *text)
+{
+    for (; *text; text++) putc (*text == '\r' || *text == '\n' ? ' ' : *text, out);
 }
 
 /* Mail what a job wrote. AT_JOB is the number of an at job, NULL for a
    crontab line. EMPTY sends the mail even when the job wrote nothing. */
 static void
 bc_deliver_job_output (const char *user, const char *cmd,
-                       const struct bc_file_env *env, const char *at_job, int empty,
+                       const struct bc_file_env *env, char **envp, const char *at_job, int empty,
                        int tmpfd, const char *tmppath)
 {
     struct stat st;
@@ -625,12 +693,22 @@ bc_deliver_job_output (const char *user, const char *cmd,
     if (snprintf (inbox, sizeof inbox, "%s/%s", maildir, recipient) >= (int) sizeof inbox)
         goto out;
 
-    int mfd = open (inbox, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0600);
+    int mfd = open (inbox, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
     if (mfd < 0)
         goto out;
-    (void) fchmod (mfd, 0600);
-    (void) fchown (mfd, pw->pw_uid, pw->pw_gid);
-    (void) flock (mfd, LOCK_EX);
+    struct stat box;
+    if (fstat (mfd, &box) < 0 || !S_ISREG (box.st_mode) || box.st_nlink != 1 ||
+        (box.st_uid != geteuid () && box.st_uid != pw->pw_uid) ||
+        flock (mfd, LOCK_EX) < 0 || fchmod (mfd, 0600) < 0 ||
+        (geteuid () == 0 && fchown (mfd, pw->pw_uid, pw->pw_gid) < 0)) {
+        close (mfd);
+        goto out;
+    }
+    FILE *mail = fdopen (mfd, "a");
+    if (!mail) {
+        close (mfd);
+        goto out;
+    }
 
     char host[128];
     if (gethostname (host, sizeof host) != 0 || host[0] == '\0')
@@ -639,7 +717,9 @@ bc_deliver_job_output (const char *user, const char *cmd,
 
     char subject_host[256];
     snprintf (subject_host, sizeof subject_host, "%s", host);
-    if (bc_mail_fqdn) {
+    if (!bc_mail_fqdn)
+        subject_host[strcspn (subject_host, ".")] = '\0';
+    else {
         struct addrinfo hints = { .ai_flags = AI_CANONNAME }, *info;
         if (getaddrinfo (host, NULL, &hints, &info) == 0) {
             if (info->ai_canonname) snprintf (subject_host, sizeof subject_host, "%s", info->ai_canonname);
@@ -653,39 +733,34 @@ bc_deliver_job_output (const char *user, const char *cmd,
     if (strftime (datebuf, sizeof datebuf, "%a %b %e %H:%M:%S %Y", &tm) == 0)
         snprintf (datebuf, sizeof datebuf, "%lld", (long long) now);
 
-    char subj_cmd[96];
-    bc_subject_command (cmd, subj_cmd, sizeof subj_cmd);
-
-    char hdr[1024];
-    int hn = at_job
-             ? snprintf (hdr, sizeof hdr,
-                         "From %s@%s %s\n"
-                         "From: %s@%s\n"
-                         "To: %s\n"
-                         "Subject: Output from your job %8s\n"
-                         "\n",
-                         user, host, datebuf, user, host, recipient, at_job)
-             : snprintf (hdr, sizeof hdr,
-                       "From cron@%s %s\n"
-                       "From: cron@%s\n"
-                       "To: %s\n"
-                       "Subject: Cron <%s@%s> %s\n"
-                       "\n",
-                       host, datebuf, host, recipient,
-                       (user && *user) ? user : "unknown", subject_host, subj_cmd);
-    if (hn > 0 && hn < (int) sizeof hdr)
-        (void) bos_write_all (mfd, hdr, (size_t) hn);
-
-    if (lseek (tmpfd, 0, SEEK_SET) == 0) {
-        char buf[4096];
-        ssize_t n;
-        while ((n = read (tmpfd, buf, sizeof buf)) > 0)
-            if (bos_write_all (mfd, buf, (size_t) n) < 0)
-                break;
+    int encode = 0;
+    if (at_job)
+        fprintf (mail, "From %s@%s %s\nFrom: %s@%s\nTo: %s\nSubject: Output from your job %8s\n\n",
+                 user, host, datebuf, user, host, recipient, at_job);
+    else {
+        const char *type = bc_env_get (env, "CONTENT_TYPE");
+        const char *coding = bc_env_get (env, "CONTENT_TRANSFER_ENCODING");
+        if (!coding) coding = "quoted-printable";
+        encode = !strcasecmp (coding, "quoted-printable");
+        struct passwd *sender = getpwuid (0);
+        fprintf (mail, "From cron@%s %s\nFrom: %s (Cron Daemon)\nTo: %s\nSubject: Cron <%s@%s> ",
+                 host, datebuf, sender ? sender->pw_name : "cron", recipient, user, subject_host);
+        bc_mail_header (mail, cmd);
+        fputs ("\nMIME-Version: 1.0\nContent-Type: ", mail);
+        bc_mail_header (mail, type ? type : "text/plain; charset=US-ASCII");
+        fputs ("\nContent-Transfer-Encoding: ", mail);
+        bc_mail_header (mail, coding);
+        fputc ('\n', mail);
+        for (char **v = envp; *v; v++) {
+            fputs ("X-Cron-Env: <", mail);
+            bc_mail_header (mail, *v);
+            fputs (">\n", mail);
+        }
+        fputc ('\n', mail);
     }
-    (void) bos_write_all (mfd, "\n\n", 2);
-    (void) flock (mfd, LOCK_UN);
-    close (mfd);
+    if (bc_mail_body (mail, tmpfd, st.st_size, encode) == 0)
+        fputs ("\n\n", mail);
+    fclose (mail);              /* flush before releasing the lock */
 
 out:
     if (tmpfd >= 0)
@@ -723,35 +798,90 @@ bc_drop_to_user (const char *user, struct passwd **out_pw)
     return 0;
 }
 
-/* Print TEXT to IN with its %s as cron reads them: \% is a percent sign and
-   a bare % a newline. */
-static void
-bc_write_input (FILE *in, const char *text)
+/* In the command, a backslash quotes another backslash or a percent.
+   Only the first unquoted percent separates command from standard input. */
+static const char *
+bc_split_command (const char *src, char *command)
 {
-    int last = 0;
-    for (const char *r = text; *r; r++) {
-        if (*r == '\\' && r[1] == '%')
-            last = *++r;
-        else
-            last = *r == '%' ? '\n' : *r;
-        fputc (last, in);
+    while (*src && *src != '%') {
+        if (*src == '\\' && (src[1] == '%' || src[1] == '\\')) src++;
+        *command++ = *src++;
     }
-    if (last && last != '\n')
-        fputc ('\n', in);
+    *command = '\0';
+    return *src ? src + 1 : src;
+}
+
+/* A command and its input together fit in a single pipe buffer. */
+static void
+bc_job_input (const char *text)
+{
+    char data[CT_MAX_COMMAND + 1];
+    size_t n = 0;
+    int escaped = 0, newline = 0;
+    while (*text) {
+        char ch = *text++;
+        if (escaped) {
+            if (ch != '%') data[n++] = '\\';
+        } else if (ch == '%')
+            ch = '\n';
+        escaped = ch == '\\';
+        if (!escaped) {
+            data[n++] = ch;
+            newline = ch != '\n';
+        }
+    }
+    if (escaped) data[n++] = '\\';
+    if (newline) data[n++] = '\n';
+    int fds[2];
+    if (pipe (fds) < 0 || bos_write_all (fds[1], data, n) < 0 ||
+        dup2 (fds[0], STDIN_FILENO) < 0)
+        _exit (127);
+    if (fds[0] != STDIN_FILENO) close (fds[0]);
+    close (fds[1]);
 }
 
 /* Set NAME in the job's environment, which has room for it. The shell's own
    setenv would set a shell variable instead. */
-static void
+static int
 bc_job_setenv (char **envp, const char *name, const char *value)
 {
     size_t n = strlen (name);
     char *entry = NULL;
     if (asprintf (&entry, "%s=%s", name, value) < 0)
-        _exit (127);
-    while (*envp && (strncmp (*envp, entry, n + 1) != 0))
-        envp++;
+        return -1;
+    while (*envp && strncmp (*envp, entry, n + 1)) envp++;
+    free (*envp);
     *envp = entry;
+    return 0;
+}
+
+static void
+bc_job_env_free (char **envp)
+{
+    for (char **v = envp; *v; v++) free (*v);
+    free (envp);
+}
+
+/* The mail headers and the shell get the same assignments. LOGNAME is
+   fixed by the account. Reassignment leaves the first occurrence's slot. */
+static char **
+bc_job_env (const struct bc_file_env *env, const char *user)
+{
+    struct passwd *pw = getpwnam (user);
+    if (!pw) return NULL;
+    char **vars = calloc (env->count + 5, sizeof *vars);
+    if (!vars) return NULL;
+    for (size_t i = 0; i < env->count; i++)
+        if (bc_job_setenv (vars, env->var[i].name, env->var[i].value) < 0) goto fail;
+    if ((!bc_env_get (env, "SHELL") && bc_job_setenv (vars, "SHELL", "/bin/sh") < 0) ||
+        (!bc_env_get (env, "HOME") && bc_job_setenv (vars, "HOME", pw->pw_dir) < 0) ||
+        (!bc_env_get (env, "PATH") && bc_job_setenv (vars, "PATH", "/usr/bin:/bin") < 0) ||
+        bc_job_setenv (vars, "LOGNAME", user) < 0)
+        goto fail;
+    return vars;
+fail:
+    bc_job_env_free (vars);
+    return NULL;
 }
 
 static const char *
@@ -766,57 +896,18 @@ bc_job_getenv (char *const *envp, const char *name)
 
 /* Become the job: its account, environment, directory and input. */
 static void
-bc_exec_command (const char *user, const char *cmd, const struct bc_file_env *env)
+bc_exec_command (const char *user, const char *own, const char *input, char **envp, int default_shell)
 {
     struct passwd *pw = NULL;
     if (bc_drop_to_user (user, &pw) != 0)
         _exit (127);
     umask (bc_session_umask (pw));
 
-    /* Only the job defaults and assignments from its own table are exported.
-       SHELL is /bin/sh unless the crontab sets it, as in cron(8); the user's
-       login shell is not used. LOGNAME cannot be changed. */
-    size_t room = (env ? env->count : 0) + 6;
-    char **envp = calloc (room, sizeof *envp);
-    if (!envp)
-        _exit (127);
-    bc_job_setenv (envp, "USER", user);
-    bc_job_setenv (envp, "PATH", "/usr/bin:/bin");
-    bc_job_setenv (envp, "SHELL", "/bin/sh");
-    bc_job_setenv (envp, "HOME", pw && pw->pw_dir && *pw->pw_dir ? pw->pw_dir : "/");
-    for (size_t i = 0; env && i < env->count; i++)
-        bc_job_setenv (envp, env->var[i].name, env->var[i].value);
-    bc_job_setenv (envp, "LOGNAME", user);
     if (chdir (bc_job_getenv (envp, "HOME")) != 0 && chdir ("/") != 0)
         _exit (127);
-
-    /* The command ends at its first unescaped %; the rest is its standard
-       input, each later unescaped % a newline (x6-024). */
-    char *own = strdup (cmd);
-    if (!own)
-        _exit (127);
-    char *w = own;
-    const char *input = NULL;
-    for (char *r = own; *r; r++) {
-        if (*r == '\\' && r[1] == '%')
-            r++;
-        else if (*r == '%') {
-            input = r + 1;
-            break;
-        }
-        *w++ = *r;
-    }
-    FILE *in = tmpfile ();
-    if (in) {
-        if (input)
-            bc_write_input (in, input);
-        fflush (in);
-        rewind (in);
-        (void) dup2 (fileno (in), STDIN_FILENO);
-        if (fileno (in) > STDERR_FILENO)
-            fclose (in);
-    }
-    *w = '\0';
+    bc_job_input (input);
+    signal (SIGPIPE, SIG_DFL);
+    close_range (3, ~0u, 0);
     openlog ("CRON", LOG_PID, LOG_CRON);
     if (bc_log_level & 1) {
         if (bc_log_level & 8) syslog (LOG_INFO, "(%s) CMD ([%ld] %s)", user, (long) getpid (), own);
@@ -826,9 +917,9 @@ bc_exec_command (const char *user, const char *cmd, const struct bc_file_env *en
     const char *shell = bc_job_getenv (envp, "SHELL");
     execle (shell, shell, "-c", own, (char *) NULL, envp);
     fprintf (stderr, "execl: couldn't exec `%s'\nexecl: %s\n", shell, strerror (errno));
-    if (!bc_env_get (env, "SHELL")) {
+    if (default_shell) {
         execle ("/bin/bash", "bash", "-c", own, (char *) NULL, envp);
-        execvpe ("bash", (char *const[]) { (char *) "bash", (char *) "-c", own, NULL }, envp);
+        execvpe ("bash", (char *const[]) { (char *) "bash", (char *) "-c", (char *) own, NULL }, envp);
     }
     _exit (1);
 }
@@ -839,7 +930,7 @@ static pid_t
 bc_fork_job (bos_child_wait *guard, int tmpfd)
 {
     fflush (stdout);
-    bos_child_wait_begin (guard);
+    if (bos_child_wait_begin (guard) < 0) return -1;
     pid_t pid = fork ();
     if (pid < 0)
         bos_child_wait_end (guard);
@@ -862,14 +953,21 @@ bc_fork_job (bos_child_wait *guard, int tmpfd)
 static void
 bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env)
 {
-    if (bc_job_begin () != 1)
+    if (bc_test || bc_job_begin () != 1)
         return;
+    char command[CT_MAX_COMMAND];
+    const char *input = bc_split_command (cmd, command);
+    char **envp = bc_job_env (env, user);
+    if (!envp) {
+        bc_job_end ();
+        return;
+    }
     char tmppath[PATH_MAX] = "";
     int tmpfd = bc_open_job_tmpfile (tmppath, sizeof tmppath);
     bos_child_wait guard;
     pid_t pid = bc_fork_job (&guard, tmpfd);
     if (pid == 0)
-        bc_exec_command (user, cmd, env);
+        bc_exec_command (user, command, input, envp, !bc_env_get (env, "SHELL"));
     if (pid > 0) {
         int rc = bc_wait_child (pid);
         bos_child_wait_end (&guard);
@@ -879,7 +977,8 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
             closelog ();
         }
     }
-    bc_deliver_job_output (user, cmd, env, NULL, 0, tmpfd, tmppath);
+    bc_deliver_job_output (user, command, env, envp, NULL, 0, tmpfd, tmppath);
+    bc_job_env_free (envp);
     bc_job_end ();
 }
 
@@ -890,10 +989,11 @@ bc_run_command (const char *user, const char *cmd, const struct bc_file_env *env
 static int
 bc_run_at_job (const char *path, const char *id, char queue)
 {
+    if (bc_test) return -1;
     int begun = bc_job_begin ();
     if (begun != 1)
         return begun;
-    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open (path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     struct stat st;
     int ok = fd >= 0 && fstat (fd, &st) == 0 && S_ISREG (st.st_mode) && st.st_nlink == 1
              && (geteuid () == 0 || st.st_uid == geteuid ());
@@ -910,6 +1010,7 @@ bc_run_at_job (const char *path, const char *id, char queue)
     for (int i = 0; head && i < 8 && fgets (line, sizeof line, head) && line[0] == '#'; i++)
         (void) sscanf (line, "# mail %255s %d", to, &mail);
     if (head) fclose (head);
+    else if (hfd >= 0) close (hfd);
     lseek (fd, 0, SEEK_SET);
 
     char tmppath[PATH_MAX] = "";
@@ -940,7 +1041,7 @@ bc_run_at_job (const char *path, const char *id, char queue)
     }
     struct bc_env_var mailto = { (char *) "MAILTO", mail < 0 ? (char *) "" : to };
     struct bc_file_env env = { &mailto, mail < 0 || *to };
-    bc_deliver_job_output (pw->pw_name, "", &env, id, mail > 0, tmpfd, tmppath);
+    bc_deliver_job_output (pw->pw_name, "", &env, NULL, id, mail > 0, tmpfd, tmppath);
 out:
     if (fd >= 0)
         close (fd);
@@ -997,15 +1098,14 @@ bc_strcmp_cb (const void *a, const void *b)
 static int
 bc_batch_may_start (char queue, time_t now)
 {
-    static time_t last;
     double load;
     if (!bc_detach || (queue != 'b' && !isupper ((unsigned char) queue)))
         return 1;
-    if (now >= last && now - last < 60)
+    if (now >= bc_last_batch && now - bc_last_batch < 60)
         return 0;
     if (getloadavg (&load, 1) == 1 && load >= 1.5)
         return 0;
-    last = now;
+    bc_last_batch = now;
     return 1;
 }
 
@@ -1112,10 +1212,26 @@ bc_next_schedule_time (const struct ct_times *times, time_t from, time_t *out)
        leap-year and sparse annual schedules while preventing accidental
        infinite scans for impossible expressions. */
     const time_t max_minutes = (time_t) 10 * 366 * 24 * 60;
-    for (time_t i = 0; i <= max_minutes; i++) {
+    for (time_t i = 0; i <= max_minutes;) {
+        if (start > INT64_MAX - i * 60) break;
         *out = start + i * 60;
-        if (bc_times_match (times, bc_civil_minute (*out)))
+        struct tm tm;
+        if (!localtime_r (out, &tm)) break;
+        if (ct_match (times, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon + 1, tm.tm_wday))
             return 0;
+        /* Skip the remainder of an impossible hour, unless the UTC offset
+           changes inside it. Test the next hour afresh even on a DST fold. */
+        int step = 60 - tm.tm_min;
+        if (step > 1 && *out <= INT64_MAX - step * 60) {
+            uint64_t later = times->field[0] >> (tm.tm_min + 1);
+            if (later && (times->field[1] >> tm.tm_hour & 1))
+                step = __builtin_ctzll (later) + 1;
+            time_t then = *out + step * 60;
+            struct tm next;
+            if (!localtime_r (&then, &next) || next.tm_gmtoff != tm.tm_gmtoff)
+                step = 1;
+        }
+        i += step;
     }
     return -1;
 }
@@ -1169,8 +1285,7 @@ bc_read_line (struct bc_table *t, char *line, const char *user)
     if (!*p || *p == '\n' || *p == '#')
         return NULL;
     if (ct_assignment (p, &name, &name_len, &value, &value_len)) {
-        bc_env_set (&t->env, name, name_len, value, value_len);
-        return NULL;
+        return bc_env_set (&t->env, name, name_len, value, value_len) < 0 ? "allocation" : NULL;
     }
     struct bc_entry e;
     memset (&e, 0, sizeof e);
@@ -1201,7 +1316,7 @@ bc_read_line (struct bc_table *t, char *line, const char *user)
         return NULL;
     struct bc_entry *grown = realloc (t->entry, (t->count + 1) * sizeof *grown);
     if (!grown)
-        return NULL;
+        return "allocation";
     t->entry = grown;
     e.user = strdup (user);
     e.command = strndup (p, len);
@@ -1211,6 +1326,7 @@ bc_read_line (struct bc_table *t, char *line, const char *user)
     else {
         free (e.user);
         free (e.command);
+        return "allocation";
     }
     return NULL;
 }
@@ -1219,25 +1335,26 @@ bc_read_line (struct bc_table *t, char *line, const char *user)
    the whole file aside, as Debian's cron does. That is logged when the file
    is new to this daemon: since the last look, or at the first. */
 static void
-bc_load_table (struct bc_tables *all, const char *path, const char *user, time_t since)
+bc_load_table (struct bc_tables *all, int dir, const char *path, const char *user, time_t since)
 {
-    FILE *f = fopen (path, "re");
-    if (!f)
-        return;
-    struct bc_table t;
-    memset (&t, 0, sizeof t);
-    char *line = NULL;
+    FILE *f = bc_open_table (dir, path, user);
+    if (!f) return;
+    struct bc_table t = { 0 };
+    char line[CT_LINE_SIZE];
     const char *bad = NULL;
-    size_t cap = 0;
-    ssize_t n;
     int cut = 0;
-    while (!bad && !cut && (n = getline (&line, &cap, f)) > 0) {
-        if (line[n - 1] != '\n')
+    for (int i = 0; !bad; i++) {
+        enum ct_result result = ct_read (f, line);
+        if (result == CT_END) break;
+        if (result == CT_CUT) {
             cut = 1;
+            break;
+        }
+        if (result != CT_LINE || i >= CT_MAX_LINES)
+            bad = "crontab input";
         else
             bad = bc_read_line (&t, line, user);
     }
-    free (line);
     struct stat st;
     if ((bad || cut) && fstat (fileno (f), &st) == 0 && st.st_ctime >= since) {
         const char *base = strrchr (path, '/');
@@ -1257,11 +1374,38 @@ bc_load_table (struct bc_tables *all, const char *path, const char *user, time_t
     all->table[all->count++] = t;
 }
 
+/* With -l a name is one word of lower-case letters and digits, or several
+   parts that end with '-', which may have '_' and '.', and such a word. */
+static int
+bc_lsb_name_ok (const char *name)
+{
+    static const char *const left_by_dpkg[] = { ".dpkg-old", ".dpkg-dist", ".dpkg-new", ".dpkg-tmp" };
+    size_t len = strlen (name), part = 0;
+    for (size_t i = 0; i < sizeof left_by_dpkg / sizeof *left_by_dpkg; i++) {
+        size_t n = strlen (left_by_dpkg[i]);
+        if (len >= n && !strcmp (name + len - n, left_by_dpkg[i])) return 0;
+    }
+    int plain = 1;
+    for (const char *p = name; *p; p++) {
+        if (*p == '-') {
+            if (!part) return 0;
+            part = 0;
+            plain = 1;
+            continue;
+        }
+        if (*p == '_' || *p == '.') plain = 0;
+        else if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9'))) return 0;
+        part++;
+    }
+    return part && plain;
+}
+
 static int
 bc_crond_name_ok (const char *name)
 {
     if (!name || !*name || name[0] == '.')
         return 0;
+    if (bc_lsb_names) return bc_lsb_name_ok (name);
     for (const unsigned char *p = (const unsigned char *) name; *p; p++) {
         if (!(isalnum (*p) || *p == '_' || *p == '-'))
             return 0;
@@ -1285,11 +1429,8 @@ bc_load_crond (struct bc_tables *all, time_t since)
     }
     struct dirent *de;
     while ((de = readdir (d)) != NULL) {
-        char path[PATH_MAX];
-        if (bc_crond_name_ok (de->d_name)
-            && snprintf (path, sizeof path, "%s/%s", dir, de->d_name) < (int) sizeof path
-            && bc_crontab_secure (path))
-            bc_load_table (all, path, NULL, since);
+        if (bc_crond_name_ok (de->d_name))
+            bc_load_table (all, dfd, de->d_name, NULL, since);
     }
     closedir (d);
 }
@@ -1297,12 +1438,11 @@ bc_load_crond (struct bc_tables *all, time_t since)
 static void
 bc_load_tables (struct bc_tables *all)
 {
-    static time_t since;
+    time_t since = bc_since;
     time_t started = time (NULL);
     memset (all, 0, sizeof *all);
     const char *system = bc_etc_crontab_path ();
-    if (*system && bc_crontab_secure (system))
-        bc_load_table (all, system, NULL, since);
+    if (*system) bc_load_table (all, AT_FDCWD, system, NULL, since);
     bc_load_crond (all, since);
 
     char dir[PATH_MAX];
@@ -1313,16 +1453,13 @@ bc_load_tables (struct bc_tables *all)
     if (d) {
         struct dirent *de;
         while ((de = readdir (d)) != NULL) {
-            char path[PATH_MAX];
-            if (de->d_name[0] != '.' && bc_user_allowed (de->d_name)
-                && snprintf (path, sizeof path, "%s/%s", dir, de->d_name) < (int) sizeof path
-                && bc_crontab_secure (path))
-                bc_load_table (all, path, de->d_name, since);
+            if (de->d_name[0] != '.' && bc_user_allowed (de->d_name))
+                bc_load_table (all, tabs_fd, de->d_name, de->d_name, since);
         }
         closedir (d);
     } else if (tabs_fd >= 0)
         close (tabs_fd);
-    since = started;
+    bc_since = started;
 }
 
 /* Lines with a '*' minute or hour follow the clock as it stands. The rest
@@ -1430,13 +1567,13 @@ bc_tick (struct bc_clock *c, time_t now, int force)
     bc_load_tables (&all);
     if (force || c->minute < 0)
         bc_run_tables (&all, civil, bc_latest_civil (minute - 1) >= civil ? BC_WILD : BC_WILD | BC_FIXED);
-    else if (gap <= 0 && gap > -180) {
+    else if (gap <= 0 && gap >= -180) {
         bc_run_tables (&all, civil, BC_WILD);
         civil = c->civil;
     } else if (gap > 0 && gap <= bc_catchup_max_minutes ())
         for (long m = c->civil + 1; m <= civil; m++)
             bc_run_tables (&all, m, BC_WILD | BC_FIXED);
-    else if (gap > 0 && gap < 180 && (bc_detach || minute - c->minute <= bc_catchup_max_minutes ())) {
+    else if (gap > 0 && gap <= 180 && (bc_detach || minute - c->minute <= bc_catchup_max_minutes ())) {
         bc_run_tables (&all, civil, BC_WILD);
         for (long m = c->civil + 1; m <= civil; m++)
             bc_run_tables (&all, m, BC_FIXED);
@@ -1465,15 +1602,17 @@ bc_clock_is_given (void)
 static void
 bc_loop_given_clock (struct bc_clock *c, int interval)
 {
+    struct bc_source source = { 0 };
     while (!bc_stop) {
         int force = bc_reload;
         bc_reload = 0;
-        time_t now = bc_now ();
+        time_t now = bc_now (&source);
         (void) bc_poll_atjobs (now);
         bc_tick (c, now, force);
         for (int i = 0; i < interval && !bc_stop && !bc_reload; i++)
             sleep (1);
     }
+    if (source.stream) fclose (source.stream);
 }
 
 /* Look each second, just after it begins: at the crontabs when the minute
@@ -1523,18 +1662,25 @@ bc_loop (struct bc_clock *c)
 
 extern char *cron_doc[];
 
+static int
+bc_usage (void)
+{
+    fputs ("usage:  cron [-x [ext,sch,proc,pars,load,misc,test,bit]]\n", stderr);
+    return EXECUTION_FAILURE;
+}
+
 int
 cron_builtin (WORD_LIST *list)
 {
-    if (list && list->word && list->word->word &&
-        (!strcmp (list->word->word, "-h") ||
-         !strcmp (list->word->word, "--help"))) {
+    if (list && !strcmp (list->word->word, "--help")) {
         for (char **lp = cron_doc; *lp; lp++)
             puts (*lp);
         return EXECUTION_SUCCESS;
     }
     if (list && !strcmp (list->word->word, "next")) {
-        time_t from = bc_now ();
+        struct bc_source source = { 0 };
+        time_t from = bc_now (&source);
+        if (source.stream) fclose (source.stream);
         const char *fields[5];
         int n_fields = 0;
         struct ct_times times;
@@ -1581,24 +1727,47 @@ cron_builtin (WORD_LIST *list)
             return EXECUTION_FAILURE;
         }
         printf ("%lld\n", (long long) next);
-        return EXECUTION_SUCCESS;
+        return sh_chkwrite (EXECUTION_SUCCESS);
     }
 
     int native = list && !strcmp (list->word->word, "run");
-    int foreground = native, log_level = 1, fqdn = 0, once = 0, interval = 60;
+    int foreground = native, log_level = 1, fqdn = 0, lsb = 0, once = 0, interval = 60;
+    int debug = 0, endopts = 0;
     if (native) list = list->next;
     for (; list; list = list->next) {
         const char *w = list->word->word;
         if (!native) {
-            if (!strcmp (w, "-f")) foreground = 1;
-            else if (!strcmp (w, "-n")) fqdn = 1;
-            else if (!strncmp (w, "-L", 2)) {
-                const char *v = w + 2;
-                if (!*v && list->next) { list = list->next; v = list->word->word; }
-                if (!*v || strspn (v, "0123456789") != strlen (v) || strlen (v) > 2 || atoi (v) > 15)
-                    return EX_USAGE;
-                log_level = atoi (v);
-            } else { builtin_usage (); return EX_USAGE; }
+            if (endopts || w[0] != '-' || !w[1]) continue;
+            if (!strcmp (w, "--")) { endopts = 1; continue; }
+            for (const char *c = w + 1; *c; c++) {
+                if (*c == 'f') foreground = 1;
+                else if (*c == 'n') fqdn = 1;
+                else if (*c == 'l') lsb = 1;
+                else if (*c == 'N') once = foreground = 1;
+                else if (*c == 'L' || *c == 'x') {
+                    const char *v = c + 1;
+                    if (!*v) {
+                        if (!list->next) {
+                            fprintf (stderr, "cron: option requires an argument -- '%c'\n", *c);
+                            return bc_usage ();
+                        }
+                        list = list->next;
+                        v = list->word->word;
+                    }
+                    if (*c == 'L')
+                        log_level = (int) (strtol (v, NULL, 10) & 15);
+                    else {
+                        int flags = ct_debug (v);
+                        if (flags < 0) return bc_usage ();
+                        debug |= flags;
+                        if (debug) foreground = 1;
+                    }
+                    break;
+                } else {
+                    fprintf (stderr, "cron: invalid option -- '%c'\n", *c);
+                    return bc_usage ();
+                }
+            }
             continue;
         }
         if (!strcmp (w, "--once")) {
@@ -1607,9 +1776,10 @@ cron_builtin (WORD_LIST *list)
             if (!list->next)
                 return EX_USAGE;
             list = list->next;
-            interval = atoi (list->word->word);
-            if (interval <= 0)
-                return EX_USAGE;
+            char *end;
+            long value = strtol (list->word->word, &end, 10);
+            if (*end || value <= 0 || value > INT_MAX) return EX_USAGE;
+            interval = (int) value;
         } else {
             builtin_error ("unknown arg: %s", w);
             return EX_USAGE;
@@ -1657,8 +1827,10 @@ cron_builtin (WORD_LIST *list)
             for (long fd = sysconf (_SC_OPEN_MAX) - 1; fd >= 4; fd--) close ((int) fd);
         signal (SIGCHLD, SIG_DFL);
     }
+    bc_test = debug & (1 << 6);
     bc_log_level = log_level;
     bc_mail_fqdn = fqdn;
+    bc_lsb_names = lsb;
     bc_prepare_output_dir ();
 
     bc_spool_fd = spool_fd;
@@ -1667,12 +1839,18 @@ cron_builtin (WORD_LIST *list)
     if (bc_state_load (&saved) == 0)
         bc_clock_set (&clock, saved);
     if (once) {
+        if (!native) bc_run_reboot ();
         /* One look at the minute that is now. With BASHCRON_STATE_FILE it
            carries on from the minute saved there. */
-        time_t now = bc_now ();
+        struct bc_source source = { 0 };
+        time_t now = bc_now (&source);
+        if (source.stream) fclose (source.stream);
         (void) bc_poll_atjobs (now);
         bc_tick (&clock, now, 0);
         close (spool_fd);
+        bc_since = bc_last_batch = bc_test = 0;
+        bc_log_level = 1;
+        bc_mail_fqdn = bc_lsb_names = 0;
         bc_spool_fd = -1;
         return EXECUTION_SUCCESS;
     }
@@ -1680,9 +1858,11 @@ cron_builtin (WORD_LIST *list)
     bc_stop = bc_reload = 0;
     int given = bc_clock_is_given ();
     bc_detach = !given;
-    void (*oldterm)(int) = signal (SIGTERM, bc_on_signal);
-    void (*oldint)(int) = signal (SIGINT, bc_on_signal);
-    void (*oldhup)(int) = signal (SIGHUP, bc_on_reload);
+    struct sigaction stop = { .sa_handler = bc_on_signal }, reload = { .sa_handler = bc_on_reload };
+    struct sigaction oldterm, oldint, oldhup;
+    sigaction (SIGTERM, &stop, &oldterm);
+    sigaction (SIGINT, &stop, &oldint);
+    sigaction (SIGHUP, &reload, &oldhup);
     bc_run_reboot ();
     if (given)
         bc_loop_given_clock (&clock, interval);
@@ -1692,18 +1872,26 @@ cron_builtin (WORD_LIST *list)
     bc_spool_fd = -1;
     close (spool_fd);
     if (!foreground) _exit (0);
-    signal (SIGTERM, oldterm);
-    signal (SIGINT, oldint);
-    signal (SIGHUP, oldhup);
+    sigaction (SIGTERM, &oldterm, NULL);
+    sigaction (SIGINT, &oldint, NULL);
+    sigaction (SIGHUP, &oldhup, NULL);
+    bc_since = bc_last_batch = bc_test = 0;
+    bc_stop = bc_reload = bc_mail_fqdn = bc_lsb_names = 0;
+    bc_log_level = 1;
     return EXECUTION_SUCCESS;
 }
 
 char *cron_doc[] = {
     "Run the bash-os cron/at polling daemon.",
     "",
-    "    cron [-f] [-n] [-L LEVEL]",
+    "    cron [-fNln] [-L LEVEL] [-x FLAGS]",
     "    cron run [--once] [--interval SEC]",
     "    cron next [--from EPOCH] {MIN HOUR DOM MONTH DOW|@daily}",
+    "",
+    "-f stays in the foreground, -N runs the @reboot jobs and those of this",
+    "  minute and ends, -l takes names such as vendor.job in cron.d, -n puts",
+    "  the full host name into mail, -L is what is logged (1 start, 2 end,",
+    "  4 failure, 8 process ID), and -x traces and stays in the foreground.",
     "",
     "Polls ${BASHCRON_SPOOL_DIR:-/var/spool/cron}/atjobs and /tabs,",
     "  ${BASHCRON_ETC_DIR:-/etc}/crontab, and",
@@ -1727,7 +1915,7 @@ char *cron_doc[] = {
     "BASHCRON_CATCHUP_MAX_MIN: minutes (1..1440) the daemon will replay",
     "  minute-by-minute after a forward gap. Default: 5. After a longer gap",
     "  only the current minute runs. But when daylight saving time skips an",
-    "  hour, or the clock is set forward by less than three hours, lines that",
+    "  hour, or the clock is set forward by up to three hours, lines that",
     "  name an hour and a minute still run for the times passed over.",
     "BASHCRON_STATE_FILE: persist last-evaluated cron-minute across",
     "  daemon restarts. When set, the daemon reads it on startup and",
@@ -1746,7 +1934,7 @@ char *cron_doc[] = {
     "System crontab rows run as their USER column. When cron is root,",
     "  it drops privileges with setgid, initgroups, then setuid before exec;",
     "  failures exit 127 without executing the command. Non-root daemon runs",
-    "  keep the daemon uid but still set USER, LOGNAME, HOME, SHELL, and PATH.",
+    "  keep the daemon uid but still set LOGNAME, HOME, SHELL, and PATH.",
     "",
     "cron next prints the next matching Unix epoch-second for a",
     "  five-field or supported nickname schedule using the same matcher as",

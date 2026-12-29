@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <unistd.h>
 #include "gnu-longopt.h"
+#include "xz-name.h"
 
 #define LI_HEADER 13
 
@@ -26,23 +27,22 @@ li_show (int fd, const char *name, const char *title)
 
     while (have < sizeof b) {
         ssize_t n = read (fd, b + have, sizeof b - have);
-        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) {
-            QUIT;
+        if (n < 0 && errno == EINTR && !bos_stopped ()) {
             continue;
         }
         if (n < 0) {
-            builtin_error ("%s: %s", name, strerror (errno));
+            builtin_error ("%s: %s", xz_shown(name), strerror (errno));
             return EXECUTION_FAILURE;
         }
         if (n == 0) {
-            builtin_error ("%s: File is too small to be a .lzma file", name);
+            builtin_error ("%s: File is too small to be a .lzma file", xz_shown(name));
             return EXECUTION_FAILURE;
         }
         have += (size_t) n;
     }
     int lc = b[0] % 9, lp = b[0] / 9 % 5, pb = b[0] / 45;
     if (pb > 4 || lc + lp > 4) {
-        builtin_error ("%s: Not a .lzma file", name);
+        builtin_error ("%s: Not a .lzma file", xz_shown(name));
         return EXECUTION_FAILURE;
     }
     for (int i = 3; i >= 0; i--)
@@ -54,7 +54,7 @@ li_show (int fd, const char *name, const char *title)
         bits++;
 
     if (title)
-        puts (title);
+        puts (xz_shown(title));
     fputs ("Uncompressed size:             ", stdout);
     if (size == UINT64_MAX)
         puts ("Unknown");
@@ -106,8 +106,7 @@ lzmainfo_builtin (WORD_LIST *list)
         int fd = open (file, O_RDONLY | O_CLOEXEC | O_NOCTTY);
         if (fd < 0) {
             int saved = errno;
-            QUIT;
-            builtin_error ("%s: %s", file, strerror (saved));
+            builtin_error ("%s: %s", xz_shown(file), strerror (saved));
             rc = EXECUTION_FAILURE;
             continue;
         }

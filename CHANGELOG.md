@@ -448,6 +448,161 @@ All notable changes to bash-os are recorded here. Versions follow
   colours, attributes and names of the user. Broken lines, comments, left-out
   items and wrong separators in a source are read as ncurses reads them.
 - `toe -s` compares the values of entries, not their files.
+- `col` moves between lines: vertical tabs, reverse and half-line feeds, shifted
+  character sets, `-f`, `-l` and `-p` work instead of being accepted and ignored.
+  It is about 15 times as fast on plain text.
+- `column` splits a line in one copy instead of one allocation for each field:
+  `-t` is about 8 times as fast on a large file and takes less memory, filling
+  columns about 15 times. Wide tables, long `--tree` chains and cells with control
+  characters no longer need a stack or a time that grows with the input, and
+  the column that gives way to a narrow width is chosen before `-O` reorders.
+- `hexdump` and `hd` write their usual layouts 5 and 6 times as fast. `%s` prints
+  up to the end of the block as in util-linux, a bare `%_a` is accepted, and a
+  format with a huge width, count or repeat is refused.
+- `look` searches files larger than the address space through a window of 8 MiB.
+- `rev`, `ul` and `colcrt` report an input that is only the start of a character.
+  `ul` keeps the length of a line over reverse feeds and underlines wide
+  characters whole.
+- `col`, `column`, `hexdump`, `look`, `rev` and `ul` stop at Ctrl-C and at an
+  output that cannot be written. Parts of all six are adapted from the BSD
+  sources of FreeBSD and OpenBSD.
+- `ssh` reads its configuration more as OpenSSH does: patterns of `Host` and
+  `Match` tell upper from lower case where OpenSSH does, the second pass of
+  `Match final` cannot send the connection to another host, `localnetwork` checks
+  every entry, and an `Include` that does not apply is still checked for errors but
+  never runs a command. Ports may be service names. Wrong masks are refused.
+- `ssh-keygen` finds a host in a large `known_hosts` more than three times as fast.
+  When it edits the file, an unknown marker or a hashed name it cannot read stops
+  the edit. Serial numbers, labels of certificates and RFC 4716 files are as in
+  OpenSSH.
+- `sftp` reads quotes and comments in `-D`, and stops at a batch line that is too
+  long or holds a NUL, instead of running part of it. `sftp` and `scp` check the
+  values of `-X`. `ssh-agent` and `ssh-keyscan` check their options as OpenSSH
+  does. Parts of these commands are adapted from the source of OpenSSH 10.0p1.
+- `less` opens a large file at once and reads on as needed: the first page of
+  200 MB takes 3 ms instead of 240 and 12 MB of memory instead of 288, and a search
+  through it a third of the time. With `-R` a search finds text across changes of
+  colour. Prompts, the values of options, `LESSOPEN` and `LESSCLOSE`, following a
+  pipe, and key files work as in less 668. As there, options end at the first file
+  name.
+- The history file of `less` is replaced as a whole, so that a full disk cannot
+  empty it. A link to it stays a link, and one to `/dev/null` keeps history off.
+  `--no-histdups` takes out older copies.
+- `lesskey` compares versions and reads directives and comments as less 668 does,
+  and `lessecho` takes characters as numbers. Parts of the three commands are
+  adapted from the source of less 668 under the Less License.
+- `ping` runs until it is stopped when neither a count nor a deadline is given, as
+  Debian's does; it used to stop after five. It takes the timestamp options of
+  iputils, counts late and duplicate replies, reports ICMP errors with their
+  sender, and prints a running summary on SIGQUIT. A `-T` before a numeric address
+  or traceroute options still traces the route.
+- `nc` moves both directions of a connection independently. A reader that did not
+  keep up used to stop the other direction as well. It takes every quit timer,
+  and refuses wrong TTL and type-of-service values in Debian's words.
+  Parts of `ping` and `nc` are adapted from the BSD sources of iputils and
+  OpenBSD netcat.
+- Added `xzdec`, which decompresses `.xz` files to standard output.
+- `xz` takes numbered filter chains and `--block-list`, `--flush-timeout`, writes
+  holes for zeros unless `--no-sparse` is given, and reports its progress with `-v`
+  or on SIGUSR1. `-l` reads what it needs of a file instead of mapping it, so that a
+  file that shrinks cannot end the shell, and keeps to the memory limit. The input is
+  removed only when it is still the same file and the output is on the disk.
+  Decompressing is about three times as fast.
+- `bzip2` orders its options, reports trailing garbage and sets modes and times as
+  Debian's does, and never writes over a file that appears while it works. Parts of
+  `xz` and `xzdec` are adapted from XZ Utils 5.8.1 (0BSD).
+- Added `mesg`, which shows or sets whether others may write to the terminal.
+  `write` checks and keeps the terminal that it opened, so that another one cannot
+  take its place, and `wall` bounds a long line while it reads it.
+- `scriptreplay` and `scriptlive` read the timing file a record at a time: a file of
+  3 million records takes 13 MB of memory instead of 50. A session of old form with
+  its input shows line ends, and the terminal is restored after Ctrl-C at any point.
+- `logger` takes numbers for facilities and levels, checks and orders structured
+  data, and joins repeated `MESSAGE` fields of a journal entry. `whereis` looks up a
+  program by its name and is about 45 times as fast.
+- `cal` and `ncal` take a following or preceding month as `2f` or `2p`, and count
+  the weeks of old years and combine options as Debian's do. `mail` keeps a last
+  line without a newline. Parts of these commands are adapted from the sources of
+  FreeBSD, OpenBSD, bsd-mailx and ncal.
+- `file` describes files with the magic database of the system when there is one,
+  through the libmagic that is in the shell, so that descriptions, extensions and
+  `-k` are those of Debian's. That takes as long as Debian's `file`, which is longer
+  than the table that was used before and is still there for systems without a
+  database. That table knows more scripts, time zones, message catalogues,
+  WebAssembly, LUKS, RTF, MP4 and WebP. `-c`, `-C`, `-l`, `-d`, `-P` and every test
+  of `-e` work, `-n -f` prints each name as it is read, and `-z` looks into the
+  first member of a zip file. Parts are adapted from the source of file 5.46.
+- `curl` tells dots that are path segments from dots in a name, keeps the query and
+  the fragment apart from the path, and sends other than ASCII bytes escaped. URL
+  globs take every range and step of curl's, `#1` in an output name keeps long
+  matches, and errors have curl's column. Config files can include others and name
+  the line that is wrong. More dates, byte ranges, `--resolve` and `--connect-to`
+  entries and `-w` formats are understood, a redirect that turns POST into GET drops
+  the body also with `-X`, and `Retry-After` can be a date. Parts are adapted from
+  the source of curl 8.14.1.
+- `jq` follows jq 1.7.1 in letters given twice, `--help`, scripts with a header of
+  three lines, trace options, `-a` with `--raw-output0` and the status after
+  `halt_error` with a negative number. A filter with very many results no longer
+  keeps them all in memory, and files for `--slurpfile` and `--rawfile` are read
+  outside the shell. Parts are adapted from the source of jq.
+- `cron` and `crontab` read tables as Debian's do: assignments with quotes, a limit of
+  10,000 lines, NUL bytes and long lines, and `%` and `\` in commands and input. The
+  table that is checked is the one that is installed. Mail has the headers, the
+  encoding and `CONTENT_TYPE` of Debian's. `cron` checks each file that it opened for
+  its owner, mode and links, and has the options `-l`, `-N` and `-x`; `crontab -x`
+  refuses unknown names. `cron next` finds a date years ahead at once. Parts are
+  adapted from OpenBSD's cron.
+- `zstd` compresses with workers (`-T`), `--adapt`, `--rsyncable` and `--patch-from`,
+  trains dictionaries with each of the four methods, and lists archives of any size
+  without reading them whole. Its frames have the same bytes as those of zstd 1.5.7.
+  `unzstd` and `zstdcat` share this. Parts are adapted from the source of zstd.
+- `lz4` compresses with several threads, links blocks (`-BD`), goes through folders
+  (`-r`), writes sparse files and measures with `-b`. When it fails it keeps the file
+  that was to be overwritten, unless that has several names or another owner.
+- `strace` finds descriptors in the sets of poll and select for `-P` and `--trace-fds`,
+  and prints message vectors, more ioctl requests, the full `statx` and what a
+  descriptor is. A thread that calls exec keeps the right file with `-ff`. Its options,
+  messages and summary columns follow Debian 13. Parts are adapted from the source of
+  strace 4.25.
+- `pigz` makes the same bytes as pigz 2.8 at levels 0 to 9 for files of any size, with
+  `-i` and `-R` too. It checks the sum of a header, finds files by their name without
+  the suffix, lists comments of zip archives and replaces a file only when the new one
+  is complete. Parts are adapted from the source of pigz.
+- `gzip` lists and tests in one pass, also from a pipe, and takes `-m` and `-M`. It and
+  `pigz` decode files of `compress` in constant memory. `gzip`, `pigz` and `zlib` stop on
+  Ctrl-C while they wait for input. `gzip` and `pigz` also write to file systems without
+  hard links.
+- `capsh` explains and suggests capabilities with the texts of libcap 2.75, has `--dropped`,
+  reads the current sets after `--chroot`, and raises CAP_SETPCAP only where it is needed.
+  `getcap` takes options after file names, `getpcaps` goes on after a wrong PID, and
+  `setcap` reads at most 2,048 bytes, refuses special files and uses CAP_SETFCAP when it is
+  only permitted. Parts are adapted from libcap under its BSD licence.
+- `doas -C` checks a configuration, or says which rule would hold for a command without
+  running it. `visudo -c` checks more settings, options of commands and continued lines,
+  and names the line and column of an error. Both stop on Ctrl-C.
+- `sudo` and `sudoedit` check their options as sudo 1.9.16p2 does: a wrong call now ends
+  with status 1 and the usage text, no longer with 2. For root, `sudo -l` and `-ll` show
+  aliases and settings, and `env_keep`, `env_delete` and `--preserve-env` take patterns
+  for names and values. `doas -s` with a command is refused, as by Debian's. Parts are
+  adapted from the sources of sudo and OpenDoas.
+- `dos2unix`, `unix2dos`, `mac2unix` and `unix2mac` are four to five times as fast, combine
+  `-i` with the file modes as dos2unix 7.5.2 does, and keep a file whose UTF-16 text ends
+  in half a character. Parts are adapted from the source of dos2unix.
+- `entr` notices a replaced file that still has another name, takes `/_` as the command,
+  works with the builtin `awk` under `-xx`, and no longer hangs when Ctrl-C and the end of
+  the command come together. Parts are adapted from the source of entr 5.7.
+- `figlet` reads fonts with old layout values, more character sets of control files and
+  damaged UTF-8 as figlet 2.2.5 does, and `-A` without words prints nothing. Parts are
+  adapted from its source.
+- `last` and `lastb` show soft restarts and shutdown times as wtmpdb 0.73.0 does, refuse
+  `-R` with `-a`, `-d` or `-i`, and name a damaged row. Parts are adapted from the source of
+  wtmpdb. `lsb_release` writes a distribution's name as the distribution does and, on a
+  terminal, says that there are no modules.
+- `dig`, `host` and `nslookup` accept names in UTF-8, follow aliases in any order, and stay
+  with TCP after a cut answer. `dig +keepopen` asks several questions over one
+  connection, `+idnout` shows names in UTF-8, and `-f` reads lines as BIND does. An answer that
+  cannot be written gives status 1, and a closed standard output no longer sends text to
+  the server. Parts are adapted from BIND 9.10.8.
 
 ### Changed
 

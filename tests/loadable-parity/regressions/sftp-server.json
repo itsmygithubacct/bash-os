@@ -39,6 +39,16 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "request-query-error",
+      "kind": "contract",
+      "purpose": "Reject an unknown request query with status one. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "sftp-server -Q invalid",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Invalid query type\n"
     }
   ]
 }

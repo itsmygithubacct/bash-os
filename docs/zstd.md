@@ -44,6 +44,17 @@ seeking on stdout, which needs a seekable destination.
 Short options can follow a numeric argument in the same word. For
 example, `-M128MiBdc` selects the window limit, decompression and stdout.
 
+Compression uses workers with `-T#` when libzstd has them, 64 at most.
+`--adapt` changes the level as jobs finish and `--rsyncable` makes blocks that
+change little between similar inputs. The libzstd of a static build may have no
+workers. Then one thread does the work and a message says so. `--patch-from=FILE`
+takes a file of up to 128 MiB, a dictionary has 32 MiB at most.
+
+`--train`, `--train-cover`, `--train-fastcover` and `--train-legacy` make a
+dictionary from sample files. They use 128 MiB of samples with fastcover and
+32 MiB with the others. `-b` measures files, or generated data without a file,
+up to 128 MiB together. `--max` is not supported.
+
 The decoder runs in one thread. It accepts `-T#`, `--threads=#`,
 `--single-thread` and scheduling options such as `--no-asyncio`. Explicit
 counts above one produce the same decompression warning as the CLI. The
@@ -99,14 +110,12 @@ levels. On the catalog binary that suite is **24/24**. `tests/zstd-host.c`
 covers the buffer paths under ASan/UBSan. Those counts are historical. The
 isolated fixtures in `tests/loadable-parity/regressions/zstd*.json` cover
 default stdin, forced pass-through, frame boundaries, output-option ordering
-and preservation of source and destination files after errors. Legacy Zstandard
-frames and the full CLI option surface
-remain outside the supported subset. Large decoder-window tests are deferred.
+and preservation of source and destination files after errors.
 
-Compressed frames are **not** byte-identical with `zstd(1)` at the same level
-(one extra byte on every GNU frame in these fixtures). GNU `zstd -d` recovers
-the original from both. Timed comparisons therefore validate by round-trip,
-not by comparing frames. Debian BusyBox 1.35/1.37 has no `zstd` applet.
+Compressed frames have the same bytes as those of zstd 1.5.7 with the same
+options, also with several workers. With `--adapt` they depend on the time that
+the jobs take. The measurements below are of an older version, whose frames were
+one byte shorter. Debian BusyBox 1.35/1.37 has no `zstd` applet.
 
 ## Measurements, 2026-09-10
 

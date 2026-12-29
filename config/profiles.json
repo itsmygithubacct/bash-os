@@ -195,6 +195,7 @@
       "lzegrep",
       "lzfgrep",
       "lzmainfo",
+      "xzdec",
       "lzdiff",
       "lzcmp",
       "tar"
@@ -777,6 +778,7 @@
       "watch",
       "wall",
       "write",
+      "mesg",
       "sqlite",
       "sqlite3",
       "toml",

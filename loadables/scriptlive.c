@@ -150,19 +150,6 @@ sl_start (void)
 
 /* ---- the input ---- */
 
-static int
-sl_pass_output (unsigned long long size)
-{
-    char buffer[8192];
-    while (size) {
-        size_t n = fread (buffer, 1, size < sizeof buffer ? (size_t) size : sizeof buffer, sl.log.fp);
-        if (!n)
-            break;
-        size -= n;
-    }
-    return 0;
-}
-
 /* Find the next input and when it is due. The delays of what is not typed
    count for what comes next. */
 static void
@@ -176,8 +163,10 @@ sl_next (void)
         /* The classic form does not tell input from output. */
         if (e.kind == SR_IN || (e.kind == SR_OUT && !sl.times.advanced))
             break;
-        if (e.kind == SR_OUT && sl.both)
-            sl_pass_output (e.size);
+        if (e.kind == SR_OUT && sl.both && sr_skip_log (&sl.log, e.size) < 0) {
+            sl.finished = sl.wrong = 1;
+            return;
+        }
     }
     if (more <= 0) {
         sl.finished = 1;
@@ -385,13 +374,13 @@ sl_session (void)
         sigdelset (&mask, signals[i]);
     }
     sl.terminal = isatty (STDIN_FILENO) && !tcgetattr (STDIN_FILENO, &sl.mine);
+    sl_start ();
     if (sl.terminal) {
         raw = sl.mine;
         cfmakeraw (&raw);
         tcsetattr (STDIN_FILENO, TCSANOW, &raw);
     }
     sl_say ("", "Starting your typescript execution by ", sl.command ? sl.command : sl.shell, ".");
-    sl_start ();
     int failed = sl_run (&mask) < 0 ? errno : 0;
     close (sl.slave);
     close (sl.master);
@@ -472,7 +461,7 @@ sl_main (int argc, char **argv)
             sl.no_echo = !strcmp (g.optarg, "never");
             break;
         case 'V':
-            puts ("scriptlive from util-linux 2.41 (bash-os)");
+            puts ("scriptlive from util-linux 2.41.5");
             return;
         case 'h': case BOS_OPT_HELP:
             if (!bos_gnu_help ("scriptlive"))
@@ -496,7 +485,7 @@ sl_main (int argc, char **argv)
         _exit (EXECUTION_FAILURE);
     if (!(sl.shell = bos_exported ("SHELL")))
         sl.shell = "/bin/bash";
-    if (sr_read_times (&sl.times) || sr_open_log (&sl.log))
+    if (sr_open_times (&sl.times) || sr_open_log (&sl.log))
         _exit (EXECUTION_FAILURE);
     sl_session ();
 }
@@ -506,7 +495,10 @@ scriptlive_builtin (WORD_LIST *list)
 {
     sl_prog = bos_shim_prog_name ("scriptlive");
     sl_words = list;
-    return bos_run_apart_output (list, sl_main);
+    int rc = bos_run_apart_output (list, sl_main);
+    sl_words = NULL;
+    sl_prog = NULL;
+    return rc;
 }
 
 char *scriptlive_doc[] = {

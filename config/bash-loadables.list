@@ -112,7 +112,7 @@ dnsdomainname|dnsdomainname [-a | -A | -d | -f | -i | -I | -s | -y]
 domainname|domainname [-b] [NAME | -F FILE]
 nisdomainname|nisdomainname [-b] [NAME | -F FILE]
 ypdomainname|ypdomainname [-b] [NAME | -F FILE]
-rev|rev
+rev|rev [OPTION] [FILE...]
 fold|fold
 comm|comm
 paste|paste [-s] [-z] [-d DELIM] [FILE...]
@@ -150,7 +150,7 @@ e2fsck|e2fsck [OPTION]... DEVICE
 fsck.ext2|fsck.ext2 [OPTION]... DEVICE
 fsck.ext3|fsck.ext3 [OPTION]... DEVICE
 fsck.ext4|fsck.ext4 [OPTION]... DEVICE
-mailx|mailx [OPTION]... ADDR... | mailx [-f [FILE]] [-u USER]
+mailx|mailx [-dEIinv] [-a HEADER] [-b ADDR] [-c ADDR] [-r FROM] [-s SUBJECT] ADDR... or mailx [-f [FILE]] [-u USER]
 tune2fs|tune2fs [OPTION]... DEVICE
 mke2fs|mke2fs [OPTION]... DEVICE [BLOCKS]
 mkfs.ext2|mkfs.ext2 [OPTION]... DEVICE [BLOCKS]
@@ -406,7 +406,7 @@ tcptraceroute|tcptraceroute [OPTION]... HOST [PORT [SIZE]]
 # archives
 pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 cpio|cpio -o|-i|-t|-p DIR [-0dmuvV] [-H FORMAT] [-F ARCHIVE] [-D DIR] [-R USER:GROUP] [PATTERN...]
-pigz|pigz [-0..-9] [-cdfhikKlmnNqrRtvVz] [-p N] [-b KIB] [-S SUFFIX] [FILE...]
+pigz|pigz [-0..-9|-11] [-cdfHhikKlmMnNqrRtTUvVYz] [-p N] [-b KIB] [-S SUFFIX] [-A NAME] [-C TEXT] [FILE...]
 unpigz|unpigz [-cfhklNqrtv] [FILE...]
 rename|rename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
 file-rename|file-rename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
@@ -466,6 +466,7 @@ bzip2recover|bzip2recover damaged_file_name
 xz|xz [OPTION]... [FILE]...
 unxz|unxz [OPTION]... [FILE]...
 xzcat|xzcat [OPTION]... [FILE]...
+xzdec|xzdec [OPTION]... [FILE]...
 lzma|lzma [OPTION]... [FILE]...
 unlzma|unlzma [OPTION]... [FILE]...
 lzcat|lzcat [OPTION]... [FILE]...
@@ -520,7 +521,7 @@ capsh|capsh [OPTION]... [-- [ARG]...]
 fstrim|Discard unused blocks on a mounted filesystem
 prlimit|prlimit --pid PID [-r RES [SOFT[:HARD]]] | --nofile=LIMIT COMMAND
 hwclock|hwclock(8) subset over /dev/rtc0
-renice|Change the niceness of running processes (POSIX renice)
+renice|renice [-n|--priority|--relative] PRIORITY [-p|--pid|-g|--pgrp|-u|--user] ID...
 taskset|Run or query commands with a CPU affinity mask
 chrt|Show or change process scheduling policy and priority
 uclampset|Show and change task or system utilization clamps
@@ -535,13 +536,13 @@ pr|pr [OPTION]... [FILE]...
 tac|Concatenate and print files in reverse (last record first)
 numfmt|numfmt [OPTION]... [NUMBER]...
 ptx|Produce a permuted index of file contents
-column|column [-xL] [-c WIDTH] [-t [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]
-col|col [OPTION]...
+column|column [-xL] [-c WIDTH] [-t [-m] [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]
+col|col [-bfhpx] [-l NUM]
 colrm|colrm [START [END]]
 colcrt|colcrt [-] [-2] [FILE...]
 expr|Evaluate POSIX expr(1) expressions
-hexdump|hexdump [OPTION]... [FILE]...
-hd|hd [OPTION]... [FILE]...
+hexdump|hexdump [options] [FILE...]
+hd|hd [options] [FILE...]
 xxd|xxd [OPTIONS] [INFILE [OUTFILE]]
 bashclear|bashclear [-x] [-T TERM] | -V | --version | --help
 clear|clear [-x] [-T TERM] | -V | --version | --help
@@ -630,7 +631,7 @@ at|at
 batch|batch
 atq|atq [-V] [-q QUEUE] [-o FORMAT] [JOB...]
 atrm|atrm [-V] JOB...
-crontab|crontab
+crontab|crontab [-u USER] [-n] [FILE|-] | [-i] {-l|-e|-r}
 logrotate|logrotate [-dfv] [-s FILE] [-l FILE] [-m COMMAND] CONFIG...
 payload|payload
 fsck|fsck [OPTION]... [--] [FS-OPTION]... [FILESYSTEM]...
@@ -642,8 +643,8 @@ lprm|lprm [-] [-Pprinter] [[job# ...] [user ...]]
 lptest|lptest [length] [count]
 opt|opt
 getopt|getopt [OPTIONS] [--] [OPTSTRING] [ARG ...]
-cal|cal
-ncal|ncal
+cal|cal [-13jMwy] [-A months] [-B months] [-d yyyy-mm] [-m month] [[month] year]
+ncal|ncal [-13bCeoJjMpSwyh] [-A months] [-B months] [-d yyyy-mm] [-H yyyy-mm-dd] [-m month] [-s code] [-W days] [[month] year]
 man|man
 apropos|apropos [-aedlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] PATTERN ...
 whatis|whatis [-dlrvw] [-C FILE] [-L LOCALE] [-m SYSTEM] [-M PATH] [-s LIST] NAME ...
@@ -674,13 +675,14 @@ undo|undo
 clip|clip
 watch|watch [options] command [arg ...]
 wall|wall [-n|--nobanner] [-t|--timeout N] [-g GROUP|--group GROUP] [-h|--help] [MSG ...]
-write|write
+mesg|mesg [-v] [y|n]
+write|write TTY [MSG ...]
 
 # Additional upstream loadables
 awk|awk
 mawk|mawk [-F SEP] [-v VAR=VAL] [-f FILE] [-W OPTION] [SCRIPT] [FILE...]
 nawk|nawk [-F SEP] [-v VAR=VAL] [-f FILE] [SCRIPT] [FILE...]
-jq|jq [-r] [-e] [-c] [--tab] [--indent N] [-n] [-s|--stream] [--arg NAME VALUE]... [-i INPUT_VAR] [-V OUT_VAR] {FILTER|-f FILTER_FILE} [FILE]
+jq|jq [-abcCefjMnRrsS] [--tab | --indent N] [--arg NAME VALUE]... [-i VAR] [-V VAR] [FILTER] [FILE...]
 bc|bc
 dc|dc [-hV] [-e EXPR] [-f FILE] [FILE]...
 vec|vec
@@ -692,11 +694,11 @@ sv|sv
 svlogd|svlogd [-tttv] [-r C] [-R CHARS] [-l LEN] [-b SIZE] DIR...
 utmpset|utmpset [-w] LINE
 cron|cron run [--once] [--interval SEC] | cron next [--from EPOCH] {MIN HOUR DOM MONTH DOW|@daily}
-curl|curl
+curl|curl [opts] URL
 fw|fw
 dhcpd|dhcpd serve|run|respond|lease-list|lease-add|lease-remove ARGS...
 fdisk|fdisk DEV (interactive; or -i DEV) | [--no-act] -l DEV ... | --create-mbr DEV SPEC ... | --create-mbr-extended DEV EXT_SPEC LOGICAL_SPEC ... | --create-gpt DEV SPEC ... | --apply DEV {mbr|gpt} SPEC ... | --delete DEV N | --delete-compact DEV N | --insert-logical DEV START,SIZE[,TYPE[,BOOT]] | --reorder DEV | --set-attrs DEV N ATTRS | --activate DEV N {on|off} | --part-type DEV N TYPE | --set-part DEV N START,SIZE[,TYPE[,BOOT|NAME]] | --part-label DEV N NAME | --part-uuid DEV N UUID | --repair DEV | --verify DEV | --list-free DEV | --list-types | --disk-id DEV [STR]
-strace|strace
+strace|strace [OPTIONS] [-p PID | -- COMMAND [ARG...]]
 shuf|shuf [OPTION]... [FILE]
 nproc|nproc [OPTION]...
 fmt|fmt [OPTION]... [FILE]...
@@ -721,8 +723,8 @@ bsdgames|bsdgames
 
 # Additional upstream loadables
 pcre|pcre
-zlib|zlib
-zcat|zcat
+zlib|zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-B BYTES] [-F CHAIN] [-L SIZES] [-T N] [-a] [-x] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...
+zcat|zcat [-f] [FILE...]
 netids|netids
 more|more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]
 less|less [OPTION]... [+COMMAND] [FILE]...
@@ -761,7 +763,7 @@ login|login [-p] [-h HOST] [-H] [[-f] USER] or login --bash-os VERB [ARG]...
 passwd|passwd
 auth|auth
 su|su
-doas|doas
+doas|doas [-Lns] [-C CONFIG] [-u USER] [-g GROUP] [command [args...]]
 cksum|cksum
 sum|sum [-rs] [--sysv] [FILE...]
 obj|obj cat|type|size|parse-tree|parse-commit|--batch|--batch-check|hash|blob|tree|commit|tag ARGS...
@@ -821,7 +823,7 @@ md5sum|md5sum [-bctwz] [--tag] [FILE...]
 iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]
 iconvconfig|iconvconfig [OPTION...] [DIR...]
 patch|patch [-bEefNRst] [-p N] [-F N] [-i PATCH] [-o OUT] [-d DIR] [FILE [PATCH]]
-gzip|gzip [-cdfkntq1-9] [-S SUFFIX] [FILE...]
+gzip|gzip [-cdfklmMnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]
 gunzip|gunzip [-cfkntq] [FILE...]
 uncompress|uncompress [-cfkntq] [FILE...]
 zgrep|zgrep [OPTION]... [-e] PATTERN [FILE]...

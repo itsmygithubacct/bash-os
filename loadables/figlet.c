@@ -1,4 +1,44 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Legacy layouts, font search order, input modes and word wrapping adapted
+   from figlet.c in FIGlet 2.2.5.
+
+  FIGlet Copyright 1991, 1993, 1994 Glenn Chappell and Ian Chai
+  FIGlet Copyright 1996, 1997, 1998, 1999, 2000, 2001 John Cowan
+  FIGlet Copyright 2002 Christiaan Keet
+  FIGlet Copyright 2011, 2012 Claudio Matsuoka
+  Portions written by Paul Burton and Christiaan Keet
+
+Copyright (C) 1991, 1993, 1994 Glenn Chappell and Ian Chai
+Copyright (C) 1996, 1997, 1998, 1999, 2000, 2001 John Cowan
+Copyright (C) 2002 Christiaan Keet
+Copyright (C) 2011 Claudio Matsuoka
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. Neither the name of the copyright holders nor the names of their
+   contributors may be used to endorse or promote products derived
+   from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+COPYRIGHT HOLDERS OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
 /* FIGfont renderer. All font, translation and line state belongs to the
    command process started by bos_run_apart. */
 #include <config.h>
@@ -61,8 +101,8 @@ static char *read_file(char *name, int font, int *toilet)
     size_t cap = strlen(directory) + strlen(name) + 8;
     char *path = fig_alloc(cap, 1);
     FILE *fp = NULL;
-    for (int local = name[0] == '/'; local <= 1 && !fp; local++) {
-        for (int i = 0; i <= font && !fp; i++) {
+    for (int i = 0; i <= font && !fp; i++) {
+        for (int local = strchr(name, '/') != NULL; local <= 1 && !fp; local++) {
             snprintf(path, cap, "%s%s%s.%s", local ? "" : directory,
                      local ? "" : "/", name, !font ? "flc" : i ? "tlf" : "flf");
             fp = fopen(path, "rb");
@@ -137,6 +177,12 @@ static int continuation_count(int c)
     return c < 128 ? 0 : c < 194 ? -1 : c < 224 ? 1 : c < 240 ? 2 : c < 245 ? 3 : -1;
 }
 
+static int valid_code(unsigned code, int extra)
+{
+    static const unsigned minimum[] = {0, 0x80, 0x800, 0x10000};
+    return code >= minimum[extra] && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
+}
+
 static int decode_row(char *s, Cell *row)
 {
     unsigned char *p = (unsigned char *)s;
@@ -146,10 +192,11 @@ static int decode_row(char *s, Cell *row)
         int count = continuation_count(c);
         if (count < 0) break;
         if (count) c &= 63 >> count;
-        while (count--) {
+        for (int i = 0; i < count; i++) {
             if ((*p & 192) != 128) return n;
             c = c*64 + (*p++ & 63);
         }
+        if (!valid_code(c, count)) break;
         row[n++] = c;
     }
     return n;
@@ -160,13 +207,14 @@ static void load_font(char *name)
     static const int extra[] = {196,214,220,228,246,252,223};
     int toilet = 0;
     char *data = read_file(name, 1, &toilet), *line = next_line(&data);
-    int old, comments, direction = 0, mode = -1;
+    int old, comments, maxlen, direction = 0, mode = -1;
     if (!line || strlen(line) < 6 || strncmp(line, toilet ? "tlf2" : "flf2", 4) ||
-        sscanf(line+6,"%d %*d %*d %d %d %d %d", &height, &old, &comments,
-               &direction, &mode) < 3 || height < 1 || height > 1024 || comments < 0)
+        sscanf(line+6,"%d %*d %d %d %d %d %d", &height, &maxlen, &old, &comments,
+               &direction, &mode) < 4 || height < 1 || height > 1024 || comments < 0)
         fig_error(name, "Not a FIGlet 2 font file");
+    if (maxlen > 255) fig_error(name, "character is too wide");
     hard = (unsigned char)line[5];
-    if (mode < 0) mode = old < 0 ? 0 : old ? SMUSH | (old & 63) : FIT;
+    if (mode < 0) mode = old < 0 ? 0 : old ? SMUSH | (old & 31) : FIT;
     if (layout == -2) layout = mode;
     else if (layout == -3) layout = mode | SMUSH;
     if (rtl < 0) rtl = direction != 0;
@@ -183,7 +231,7 @@ static void load_font(char *name)
             char *end;
             line = next_line(&data);
             code = strtol(line, &end, 0);
-            if (end == line) continue;
+            if (end == line) break;
         }
         int max = 0;
         for (int r = 0; r < height; r++) {
@@ -227,7 +275,9 @@ typedef struct Table {
     struct Table *next;
 } Table;
 static Table *tables, **tail = &tables;
-static int utf8, jis, hz;
+enum input_mode { ISO2022, UTF8, DOUBLE_BYTE, HZ };
+static enum input_mode input_mode;
+static int sets[4] = {0,128,0,0}, paired[4], gl, gr = 1, single;
 
 static int control_symbol(char **s)
 {
@@ -257,9 +307,28 @@ static void load_control(char *name)
     while ((line = next_line(&data))) {
         char *save, *a = strtok_r(line, " \t", &save);
         if (!a || *a == '#' || !strncmp(a,"flc2",4)) continue;
-        if (!strcmp(a,"u")) { utf8 = 1; continue; }
-        if (!strcmp(a,"h")) { hz = 1; continue; }
-        if (!strcmp(a,"g")) { jis = 1; continue; }
+        if (!strcmp(a,"u")) { input_mode = UTF8; continue; }
+        if (!strcmp(a,"h")) { input_mode = HZ; continue; }
+        if (!strcmp(a,"b") || !strcmp(a,"j")) { input_mode = DOUBLE_BYTE; continue; }
+        if (*a == 'g') {
+            input_mode = ISO2022;
+            char *which = a[1] ? a+1 : strtok_r(NULL, " \t", &save);
+            char *kind = strtok_r(NULL, " \t", &save);
+            if (!which || !kind) continue;
+            if (strchr("lLrR", *which)) {
+                if (*kind >= '0' && *kind <= '3') {
+                    if (*which == 'l' || *which == 'L') gl = *kind-'0';
+                    else gr = *kind-'0';
+                }
+            } else if (*which >= '0' && *which <= '3') {
+                int slot = *which-'0';
+                char *id = strtok_r(NULL, " \t", &save);
+                unsigned code = id ? (unsigned)control_symbol(&id) & 255 : 0;
+                sets[slot] = (code << 16) | (!strcmp(kind,"96") ? 128 : 0);
+                paired[slot] = !strcmp(kind,"94x94");
+            }
+            continue;
+        }
         if (!strcmp(a,"f")) { t = NULL; continue; }
         if (!t) {
             t = *tail = fig_alloc(1, sizeof *t);
@@ -414,7 +483,7 @@ static void print_rows(Cell *pixels, int len, int pitch)
             emit_cell(pixels[r*pitch+i+(rtl ? len-n : 0)]);
         putchar('\n');
     }
-    if (fflush(stdout)) _exit(1);
+    if (fflush(stdout) || ferror(stdout)) _exit(1);
 }
 
 /* Keep the current line's input so a word can be moved intact when the
@@ -438,7 +507,9 @@ static void feed(int c)
     wrapped = 0;
     Glyph *g = find_glyph(c);
     while (count >= capacity || !append_glyph(g)) {
-        if (!count) {
+        if (!used) {
+            /* Missing glyphs consume input but cannot fill a line. */
+            count = previous = 0;
             print_rows(g->pixels,g->len,g->len);
             wrapped = 1;
             return;
@@ -475,31 +546,49 @@ static int read_byte(void)
 
 /* ISO 2022 designations select a character set for GL or GR. The high
    bits in the mapping files identify the designated set. */
-static int sets[4] = {0,128,0,0}, gl, gr = 1, single;
 
 static int input_code(void)
 {
-    static int shifted;
+    static int shifted, pending = EOF;
     int c;
-    while ((c = read_byte()) != EOF) {
-        if (utf8 && c >= 128) {
+    for (;;) {
+        c = pending == EOF ? read_byte() : pending;
+        pending = EOF;
+        if (c == EOF) return EOF;
+        if (input_mode == UTF8 && c >= 128) {
             int n = continuation_count(c);
-            if (n < 0) continue;
+            if (n < 0) return 0x80;
             c &= 63 >> n;
-            while (n--) {
+            for (int i = 0; i < n; i++) {
                 int b = read_byte();
-                if (b == EOF) return EOF;
+                if ((b & 192) != 128) {
+                    pending = b;  /* Preserve the next character after bad input. */
+                    return 0x80;
+                }
                 c = c*64 + (b & 63);
             }
+            if (!valid_code(c, n)) return 0x80;
         }
-        if (!utf8 && !hz) {
+        if (input_mode == DOUBLE_BYTE && ((c >= 128 && c <= 159) || (c >= 224 && c <= 239))) {
+            int low = read_byte();
+            if (low == EOF) return EOF;
+            c = c*256 + low;
+        }
+        if (input_mode == ISO2022) {
             if (c == 27) {
                 c = read_byte();
                 if (c == EOF) return EOF;
-                if (c >= '(' && c <= '+') {
-                    int set = read_byte();
+                int pair = c == '$';
+                if (pair && (c = read_byte()) == EOF) return EOF;
+                int upper = !pair && c >= '-' && c <= '/';
+                if (pair || upper || (c >= '(' && c <= '+')) {
+                    int legacy = pair && (c < '(' || c > '+');
+                    int slot = legacy ? 0 : upper ? c-',' : c-'(';
+                    int set = legacy ? c : read_byte();
                     if (set == EOF) return EOF;
-                    sets[c-'('] = set == 'B' ? 0 : set << 16;
+                    if (!pair && set == (upper ? 'A' : 'B')) set = 0;
+                    paired[slot] = pair;
+                    sets[slot] = (set << 16) | (upper ? 128 : 0);
                     continue;
                 }
                 if (c == 'n' || c == 'o') { gl = c-'n'+2; continue; }
@@ -511,11 +600,15 @@ static int input_code(void)
             if (c == 142 || c == 143) { single = c-140; continue; }
             if ((c > 32 && c < 127) || c >= 160) {
                 int set = single ? single : c < 128 ? gl : gr;
-                c = sets[set] | (c & 127);
+                if (paired[set]) {
+                    int low = read_byte();
+                    if (low == EOF) return EOF;
+                    c = sets[set] | (c << 8) | low;
+                } else c = sets[set] | (c & 127);
             }
             single = 0;
         }
-        if (hz && c == '~') {
+        if (input_mode == HZ && !shifted && c == '~') {
             c = read_byte();
             if (c == EOF) return EOF;
             if (c == '{') shifted = 1;
@@ -523,13 +616,13 @@ static int input_code(void)
         } else if (shifted) {
             int b = read_byte();
             if (b == EOF) return EOF;
+            if (c == '}' && b == '~') { shifted = 0; continue; }
             c = (c & 255)*256+b;
         }
         if (c == '\t') return ' ';
         if (c >= '\n' && c <= '\r') return c;
         if (c >= 32 && c != 127) return c;
     }
-    return EOF;
 }
 
 static void render(void)
@@ -537,7 +630,7 @@ static void render(void)
     if (width > (1<<20)) fig_error(NULL,"Out of memory");
     stride = width;
     canvas = fig_alloc((size_t)height*stride, sizeof(Cell));
-    capacity = width*8+64;
+    capacity = width*4+100;
     codes = fig_alloc(capacity, sizeof(int));
     int last = 0, pending = 0, c;
     while ((c = input_code()) != EOF) {
@@ -567,7 +660,7 @@ static void figlet_main(int argc, char **argv)
     directory = getenv("FIGLET_FONTDIR");
     if (!directory) directory = "/usr/share/figlet";
     char *font = "standard", **controls = fig_alloc(argc,sizeof(char *));
-    int info = -1, files = 0, operands = 0, stop = 0;
+    int info = -1, files = 0, operands = 0, stop = 0, args_only = 0;
     /* Like the Debian short-option parser, accept options between words.
        Compact operands in argv so long input can be read without joining it. */
     for (int i = 1; i < argc; i++) {
@@ -587,7 +680,7 @@ static void figlet_main(int argc, char **argv)
                 s += strlen(s);
             }
             switch (c) {
-            case 'A': break;
+            case 'A': args_only = 1; break;
             case 'v': info = 0; break;
             case 'I': info = atoi(arg); break;
             case 'd': directory = arg; break;
@@ -616,7 +709,7 @@ static void figlet_main(int argc, char **argv)
             case 'o': layout = SMUSH; break;
             case 'm': {
                 int m = atoi(arg);
-                layout = m < -1 ? -2 : m == -1 ? 0 : m ? (m | SMUSH) : FIT;
+                layout = m < -1 ? -2 : m == -1 ? 0 : m ? ((m & 63) | SMUSH) : FIT;
                 break;
             }
             default: options_error(c,0);
@@ -624,8 +717,9 @@ static void figlet_main(int argc, char **argv)
         }
     }
     switch (info) {
-    case 0: puts("FIGlet Version: 2.2.5, date: 31 May 2012\n"
-                 "FIGlet Copyright (C) 1991-2012 FIGlet contributors\n");
+    case 0: puts("FIGlet Copyright (C) 1991-2012 Glenn Chappell, Ian Chai, John Cowan,\n"
+                 "Christiaan Keet and Claudio Matsuoka\n"
+                 "Version: 2.2.5, date: 31 May 2012\n");
             fputs(fig_usage,stdout); return;
     case 1: puts("20205"); return;
     case 2: puts(directory); return;
@@ -635,14 +729,11 @@ static void figlet_main(int argc, char **argv)
     default: if (info >= 0) return;
     }
     for (int i = 0; i < files; i++) load_control(controls[i]);
-    if (jis) {
-        sets[0] = 'J' << 16;
-        sets[1] = 'I' << 16;
-    }
     load_font(font);
     argv[operands] = NULL;
-    if (operands) fig_words = argv;
+    if (operands || args_only) fig_words = argv;
     render();
+    if (ferror(stdin) || ferror(stdout)) _exit(1);
 }
 
 int figlet_builtin(WORD_LIST *list)

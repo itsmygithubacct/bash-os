@@ -10,7 +10,9 @@ manifest=json.loads(Path('config/helpers.json').read_text())['helpers']
 vendored_doc=json.loads(Path('config/vendored-files.json').read_text())
 problems=[]
 allowed={'MIT','ISC','Public domain','Apache-2.0','LGPL-2.1','LGPL-2.1-or-later',
-         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','Zlib','MIT AND Unicode-DFS-2016'}
+         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','0BSD','Zlib','curl','MIT AND Unicode-DFS-2016'}
+# A file may combine parts under several of these licences.
+def known(licence): return licence in allowed or set((licence or '').split(' AND ')) <= allowed
 for directory in Path('loadables').glob('_*'):
     if directory.is_dir() and directory.name not in manifest:
         problems.append(f'unregistered helper: {directory}')
@@ -19,7 +21,7 @@ for name, entry in manifest.items():
     notice=directory/entry['notice']
     for extra in entry.get('additional_notices', []):
         if not (directory/extra).is_file(): problems.append(f'missing additional notice: {directory/extra}')
-    if entry['license'] not in allowed: problems.append(f'unknown licence for {name}')
+    if not known(entry['license']): problems.append(f'unknown licence for {name}')
     if not directory.is_dir() or not notice.is_file() or not notice.read_text().strip():
         problems.append(f'missing licence notice: {notice}')
 vendored=set()
@@ -37,10 +39,12 @@ for entry in entries:
     if not entry.get('path') or not entry.get('source') or not entry.get('licence') or not entry.get('notice'):
         problems.append(f'incomplete vendored row: {key or entry}')
     if key in vendored: problems.append(f'duplicate vendored file: {key}')
-    if entry.get('licence') not in allowed: problems.append(f'unknown licence for {key}')
+    if not known(entry.get('licence')): problems.append(f'unknown licence for {key}')
     if not notice.is_file() or not notice.read_text().strip():
         problems.append(f'missing licence notice: {notice}')
-    if not path.is_file() or 'Copyright' not in path.read_text(errors='replace'):
+    # Files under 0BSD name their authors and the licence, without a copyright line.
+    mark='(0BSD)' if '0BSD' in (entry.get('licence') or '') else 'Copyright'
+    if not path.is_file() or mark not in path.read_text(errors='replace'):
         problems.append(f'missing upstream copyright: {path}')
     vendored.add(key)
 count=0

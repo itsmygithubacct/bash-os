@@ -186,10 +186,10 @@
     {
       "id": "independent_description_contract",
       "kind": "contract",
-      "purpose": "The classifier gives file 5.46's shebang and HTML descriptions with the text encoding (checked against GNU in regressions/file.json) and keeps its concise Netpbm description, which is not full libmagic output.",
+      "purpose": "The classifier gives file 5.46's shebang and HTML descriptions with the text encoding (checked against GNU in regressions/file.json) and the size and kind of a Netpbm image.",
       "script": "printf '#!/bin/sh\\nprintf hello\\n' > sample.sh\nprintf '<!doctype html><html><body>hello</body></html>\\n' > page.html\nprintf 'P2\\n1 1\\n255\\n0\\n' > image.pgm\nfile -b sample.sh page.html image.pgm",
       "expected_status": 0,
-      "stdout": "POSIX shell script, ASCII text executable\nHTML document, ASCII text\nNetpbm image data\n",
+      "stdout": "POSIX shell script, ASCII text executable\nHTML document, ASCII text\nNetpbm image data, size = 1 x 1, greymap, ASCII text\n",
       "stderr": "empty"
     },
     {

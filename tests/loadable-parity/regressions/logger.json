@@ -49,6 +49,34 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; { logger \"$@\" < in && echo rc=0 || echo rc=$?; } 2>&1 | sed -E 's/(<[0-9]+>)[A-Z][a-z]{2} [ 0-9][0-9] [0-9:]{8} /\\1TIME /; s/ [0-9]{4}-[-0-9T:.]+\\+00:00 / TIME /; s/\\[[0-9]{2,}\\]:/[PID]:/; s/isSynced=\"[01]\"( syncAccuracy=\"[0-9]+\")?/SYNC/; s/ [0-9]+ - (\\[|- )/ PID - \\1/'; }\nn='-n 127.0.0.1 -P 9 --no-act -s -t me'\nprintf '<1>x\\n' > in\nt -u nosock hi; t -u nosock --socket-errors=on hi; t -u nosock --socket-errors=off hi; t -s -u nosock hi; t -s -u nosock --socket-errors=off hi; t -u nosock --socket-errors=foo hi; t -u in hi\nt -n 127.0.0.1 -T -P 1 hi; t -n 127.0.0.1 -d -P 1 hi; t --journald=nofile; t --journald=in; t -V; t --pri 3; t -Z; t --foo; t -t; t --server; t --id=x hi; t --id= hi; t --id=-5 hi; t --id=99999999999999999999 hi\n"
+    },
+    {
+      "id": "numeric-codes",
+      "kind": "contract",
+      "purpose": "Numeric facilities are shifted codes. The severity uses the low three bits.",
+      "script": "for p in 16.4 128.7 01 none mark.info; do logger -u absent --socket-errors=off --no-act -st t --rfc5424=notime,nohost -p \"$p\" x 2>&1; done",
+      "expected_status": 0,
+      "stdout": "<20>1 - - t - - - x\n<135>1 - - t - - - x\n<9>1 - - t - - - x\n<8>1 - - t - - - x\n<198>1 - - t - - - x\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "journal-copy",
+      "kind": "contract",
+      "purpose": "Repeated message fields retain their position and blank lines terminate an entry.",
+      "script": "printf 'A=1\\nMESSAGE=one\\nB=2\\nMESSAGE=two\\n\\nC=3\\n' | logger --journald -s --no-act 2>&1",
+      "expected_status": 0,
+      "stdout": "A=1\nMESSAGE=one\ntwo\nB=2\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "fraction-without-unit",
+      "kind": "contract",
+      "purpose": "A fractional size requires a multiplier.",
+      "script": "logger --no-act -S 1.5 x",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "logger: failed to parse message size: '1.5': Invalid argument\n"
     }
   ]
 }

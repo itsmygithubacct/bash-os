@@ -1,10 +1,37 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Direct lookup of exact binary names adapted from
+ * freebsd-whereis/whereis.c (supplied snapshot, SHA-256 prefix 8c9506970f5fa2a8).
+ *
+ * Copyright © 2002, Jörg Wunsch
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT,
+ * INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+ * SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+ * STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
+ * IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
 /* whereis: find the program, manual pages and sources of a command. Written
    for bash-os from whereis(1) and the observed behaviour of util-linux 2.41. */
 #include <config.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <fnmatch.h>
 #include <limits.h>
 #include <stdio.h>
@@ -105,7 +132,7 @@ wi_variable (int type, const char *name)
 static int
 wi_fits (int type, const char *entry, const char *name, int glob)
 {
-    static const char *const packed[] = { ".Z", ".gz", ".xz", ".bz2", ".zst", ".lz", ".lzma", ".z" };
+    static const char *const packed[] = { ".Z", ".gz", ".xz", ".bz2", ".zst" };
     size_t n = strlen (name), m = strlen (entry);
     if (glob)
         return !fnmatch (name, entry, 0);
@@ -128,36 +155,56 @@ wi_fits (int type, const char *entry, const char *name, int glob)
     return m > n && !strncmp (entry, name, n) && entry[n] == '.' && !memchr (entry + n + 1, '.', m - n - 1);
 }
 
+/* -u needs only the first match held back until the second arrives. */
+struct wi_matches {
+    const char *name, *first_dir;
+    char first[NAME_MAX + 1];
+    int started;
+};
+
+static void
+wi_match (struct wi_matches *m, const char *dir, const char *entry)
+{
+    if (!m->started) {
+        if (!m->first_dir) {
+            m->first_dir = dir;
+            snprintf (m->first, sizeof m->first, "%s", entry);
+            return;
+        }
+        printf ("%s: %s/%s", m->name, m->first_dir, m->first);
+        m->started = 1;
+    }
+    printf (" %s/%s", dir, entry);
+}
+
 static void
 wi_find (const char *name, int types, int unusual, int glob)
 {
     const char *slash = strrchr (name, '/');
-    char *text = NULL;
-    size_t length = 0;
-    int count = 0;
     name = slash ? slash + 1 : name;
-    FILE *out = unusual ? open_memstream (&text, &length) : stdout;
-    if (!out)
-        return;
-    fprintf (out, "%s:", name);
+    struct wi_matches m = { .name = name, .started = !unusual };
+    if (!unusual)
+        printf ("%s:", name);
     for (size_t i = 0; i < wi.count; i++) {
         struct wi_dir *d = &wi.dir[i];
-        DIR *dir = d->type & types ? opendir (d->path) : NULL;
-        for (struct dirent *e; dir && (e = readdir (dir));)
-            if (wi_fits (d->type, e->d_name, name, glob)) {
-                fprintf (out, " %s/%s", d->path, e->d_name);
-                count++;
-            }
-        if (dir)
-            closedir (dir);
+        if (!(d->type & types))
+            continue;
+        DIR *dir = opendir (d->path);
+        if (!dir)
+            continue;
+        if (d->type == WI_BIN && !glob) {
+            /* A directory entry counts even for a dangling symlink. */
+            struct stat st;
+            if (!fstatat (dirfd (dir), name, &st, AT_SYMLINK_NOFOLLOW))
+                wi_match (&m, d->path, name);
+        } else {
+            for (struct dirent *e; (e = readdir (dir));)
+                if (wi_fits (d->type, e->d_name, name, glob))
+                    wi_match (&m, d->path, e->d_name);
+        }
+        closedir (dir);
     }
-    if (unusual) {
-        fclose (out);
-        if (count > 1)
-            fputs (text, stdout);
-        free (text);
-    }
-    if (!unusual || count > 1)
+    if (m.started)
         putchar ('\n');
 }
 
@@ -229,7 +276,7 @@ wi_main (int argc, char **argv)
                     builtin_help ();
                 goto done;
             case 'V':
-                puts ("whereis from util-linux 2.41 (bash-os)");
+                puts ("whereis from util-linux 2.41.5");
                 goto done;
             case 'u': unusual = 1; break;
             case 'g': glob = 1; break;
@@ -261,7 +308,9 @@ int
 whereis_builtin (WORD_LIST *list)
 {
     wi_words = list;
-    return bos_run_apart_output (list, wi_main);
+    int rc = bos_run_apart_output (list, wi_main);
+    wi_words = NULL;
+    return rc;
 }
 
 char *whereis_doc[] = {

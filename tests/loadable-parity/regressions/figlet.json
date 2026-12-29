@@ -48,6 +48,26 @@
       "timeout": 15,
       "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nunset FIGLET_FONTDIR\nexport LC_ALL=C\nunset FIGLET_FONTDIR\n{\n  echo 'flf2a$ 2 2 6 1 0 0 129'\n  for ((i=32;i<134;i++)); do\n    case $i in\n      32) printf '$@\\n$@@\\n' ;;\n      65) printf ' /\\\\@\\n|A|@@\\n' ;;\n      66) printf ' __@\\n|B|@@\\n' ;;\n      67) printf ' __@\\n|C|@@\\n' ;;\n      97) printf ' aa@\\n|a|@@\\n' ;;\n      127) printf ' ..@\\n|A|@@\\n' ;;\n      *) printf ' ? @\\n|?|@@\\n' ;;\n    esac\n  done\n  printf '9731\\n **@\\n|*|@@\\n'\n} > demo.flf\nprintf 'flc2a\\nt a-c A-C\\n' > up.flc\nprintf 'flc2a\\nu\\n' > unicode.flc\n\nfor opt in -p -pn; do printf 'AB\\nC\\n\\n A\\tB\\n' | figlet -d . -fdemo \"$opt\"; done\nFIGLET_FONTDIR=. figlet -fdemo -Cup.flc abc\nfiglet -d . -fdemo -Cnone -N a\nfiglet -d . -fdemo -D '['\nfiglet -d . -fdemo -DE '['\nfiglet -d . -fdemo -Cunicode '☃'\nfiglet -d . -fdemo </dev/null\n",
       "stdout": " /\\__  __\n|A|B| |C|\n\n\n  /\\  __ \n |A| |B| \n /\\__\n|A|B|\n __\n|C|\n\n\n  /\\  __\n |A| |B|\n /\\____\n|A|B|C|\n aa\n|a|\n ..\n|A|\n ? \n|?|\n **\n|*|\n"
+    },
+    {
+      "id": "edge-options",
+      "kind": "contract",
+      "purpose": "Legacy layout bits, controlled smushing and tagged glyphs",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C\n{\n  echo 'flf2a$ 1 1 5 32 0'\n  for ((i=32;i<134;i++)); do\n    case $i in\n      65) echo 'x$@@' ;;\n      66) echo '$y@@' ;;\n      *) echo '||@@' ;;\n    esac\n  done\n  echo 9749\n  echo 'cup@@'\n} > demo.flf\nprintf 'flc2a\\nu\\n' > u.flc\nprintf 'AB\\n' | figlet -d . -f demo -A\nfiglet -d . -f demo AB\nfiglet -d . -f demo -m32 AB\nfiglet -d . -f demo -C u -c -w12 '\u2615'\necho 'flf2a$ 1 1 9999 1 0' > wide.flf\nfiglet -d . -f wide A 2>&1\necho $?\n",
+      "stdout": "x y\nx y\n    cup\nfiglet: wide: character is too wide\n1\n"
+    },
+    {
+      "id": "additional-formats",
+      "kind": "contract",
+      "purpose": "Legacy smushing, double-byte, HZ and ISO 2022 input in a TLF font",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "set +e\nexport LC_ALL=C TZ=UTC\n{\n  echo 'tlf2a$ 1 1 12 32 0'\n  for ((i=32;i<134;i++)); do echo 'AB@@'; done\n  printf '0x8140\\npair@@\\n0x4142\\nfirst@@\\n0x4a0042\\nset@@\\n'\n} > test.tlf\nprintf 'flc2a\\nj\\n' > db.flc\nprintf 'flc2a\\nh\\n' > hz.flc\nprintf 'flc2a\\ng0 94 J\\n' > iso.flc\nprintf '\\201@' | figlet -d . -f test -C db\nprintf '~{AB}~C' | figlet -d . -f test -C hz\nfiglet -d . -f test -C iso B\nfiglet -d . -f test AB\n",
+      "stdout": "pair\nfirsAB\nset\nAAB\n"
     }
   ]
 }

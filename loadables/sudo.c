@@ -5,19 +5,23 @@
 
 #include "loadables.h"
 
-#include "sudo-settings.h"
+#include "sudo-cli.h"
 #include "sudoers.h"
 #include <pwd.h>
+#include <limits.h>
+#include "doas-check.h"
+#include "sudo-list.h"
 
 /* This runs only in the separate command process. Authorization of any
    non-root request remains exclusively with the configured authority. */
+extern char *sudo_doc[];
 static int bos_sudo_list_root(int);
 
 static void
 sudo_defaults(bos_sudo_settings *settings)
 {
     settings->reset=1;
-    settings->keep="";
+    settings->keep=settings->remove="";
     /* Others than root cannot read the policy, so they get no word on where
        NAME is looked up: the fixed secure path holds, not their PATH. */
     if (getuid()!=0 || geteuid()!=0) return;
@@ -25,7 +29,10 @@ sudo_defaults(bos_sudo_settings *settings)
     if (!settings->path) settings->path="";
     struct stat st;
     if (lstat("/etc/sudoers",&st)<0 && errno==ENOENT) return;
-    program="sudo";
+    if (gethostname(list_host,sizeof list_host-1)<0) finish(1);
+    struct passwd *pw=getpwuid(getuid());
+    if (!pw) finish(1);
+    list_user=copystr(pw->pw_name);
     trusted_policy=1;
     read_policy("/etc/sudoers",NULL,0);
     if (!pol.nfiles) {
@@ -35,7 +42,7 @@ sudo_defaults(bos_sudo_settings *settings)
     /* A wrong line is reported and left out; it must not lock root out. */
     settings->list_root=bos_sudo_list_root;
     for (Setting *d=pol.settings;d;d=d->next) {
-        if (d->kind!=GLOBAL && !(d->kind==USER && same(d->binding,"root"))) continue;
+        if (!root_defaults(d)) continue;
         char *p=copystr(d->options),*item;
         while ((item=take(&p,","))) {
             const char *op;
@@ -46,15 +53,19 @@ sudo_defaults(bos_sudo_settings *settings)
             else if (same(item,"env_reset")) settings->reset=1;
             else if (same(item,"!env_reset")) settings->reset=0;
             else if (same(item,"!env_keep")) settings->keep="";
-            else if (same(item,"env_keep") && assigned) {
-                if (*op=='+') settings->keep=format_text("%s %s",settings->keep,value);
+            else if (same(item,"!env_delete")) settings->remove="";
+            else if ((same(item,"env_keep") || same(item,"env_delete")) && assigned) {
+                const char **list=same(item,"env_keep")?&settings->keep:&settings->remove;
+                if (*op=='+') *list=format_text("%s %s",*list,value);
                 else if (*op=='-') {
-                    char *old=copystr(settings->keep),*word;
-                    settings->keep="";
-                    while ((word=take(&old," \t")))
-                        if (*word && !contains_word(value,word))
-                            settings->keep=format_text("%s %s",settings->keep,word);
-                } else settings->keep=value;
+                    char *old=copystr(*list),*word,*out=reserve_bytes(strlen(*list)+1),*w=out;
+                    while ((word=take(&old," \t"))) {
+                        if (!*word || contains_word(value,word)) continue;
+                        if (w!=out) *w++=' ';
+                        w=stpcpy(w,word);
+                    }
+                    *list=out;
+                } else *list=value;
             }
         }
     }
@@ -66,74 +77,63 @@ sudo_defaults(bos_sudo_settings *settings)
 static int
 bos_sudo_list_root(int verbose)
 {
-    char host[256]={0};
-    if (gethostname(host,sizeof host-1)<0) return 1;
-    if (pol.settings) {
-        printf("Matching Defaults entries for root on %s:\n    ",host);
-        int column=4;
-        for (Setting *d=pol.settings;d;d=d->next) {
-            if (d->kind!=GLOBAL) continue;
-            char *p=copystr(d->options),*option;
-            while ((option=take(&p,","))) {
-                char *out=reserve_bytes(strlen(option)*2+1),*w=out;
-                for (char *v=option;*v;v++) {
-                    if (*v=='"') continue;
-                    if (*v==':') *w++='\\';
-                    *w++=*v;
-                }
-                if (column>4) {
-                    putchar(',');
-                    if (column+2+strlen(out)>79) { printf("\n    "); column=4; }
-                    else { putchar(' '); column+=2; }
-                }
-                printf("%s",out);
-                column+=strlen(out);
+    int column=4,printed=0;
+    for (Setting *d=pol.settings;d;d=d->next) {
+        if (!root_defaults(d)) continue;
+        if (!printed++) printf("Matching Defaults entries for %s on %s:\n    ",list_user,list_host);
+        char *p=copystr(d->options),*option;
+        while ((option=take(&p,","))) {
+            char *out=reserve_bytes(strlen(option)*2+1),*w=out;
+            for (char *v=option;*v;v++) {
+                if (*v=='"' && !strpbrk(option," \t")) continue;
+                if (*v==':') *w++='\\';
+                *w++=*v;
             }
+            if (column>4) {
+                putchar(',');
+                if (column+2+strlen(out)>79) { printf("\n    "); column=4; }
+                else { putchar(' '); column+=2; }
+            }
+            printf("%s",out);
+            column+=strlen(out);
         }
-        puts("\n");
     }
-    printf("User root may run the following commands on %s:\n",host);
+    if (printed) puts("\n");
     int found=0;
     for (Rule *r=pol.rules;r;r=r->next) {
-        if (!same(r->users,"root") && !same(r->users,"ALL")) continue;
-        if (!same(r->hosts,"ALL") && !same(r->hosts,host)) continue;
-        for (Spec *s=r->spec;s;s=s->next) {
-            found++;
-            if (verbose) {
-                printf("\nSudoers entry: %s\n    RunAsUsers: %s\n",r->loc.file,*s->users?s->users:"root");
-                if (*s->groups) printf("    RunAsGroups: %s\n",s->groups);
-                printf("    Commands:\n\t%s\n",s->commands);
-            } else {
-                printf("    (%s",*s->users?s->users:"root");
-                if (*s->groups) printf(" : %s",s->groups);
-                printf(") ");
-                if (*s->tags) printf("%s: ",s->tags);
-                puts(s->commands);
-            }
-        }
+        if (root_match(USER,r->users,0)<=0 || root_match(HOST,r->hosts,0)<=0) continue;
+        if (!found++) printf("User %s may run the following commands on %s:\n",list_user,list_host);
+        list_specs(r,verbose);
     }
-    return !found;
+    if (!found) printf("User %s is not allowed to run sudo on %s.\n",list_user,list_host);
+    return 0;
 }
 
 static void
 sudo_main(int argc,char **argv)
 {
-    if (argc>1 && (same(argv[1],"-V") || same(argv[1],"--version"))) {
-        puts("Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\n"
-             "Sudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\n"
-             "Sudoers audit plugin version 1.9.16p2");
+    (void)argc; (void)argv;
+    program="sudo";
+    bos_sudo_cli cli={0};
+    int rc=sudo_options(&cli,policy_args,0);
+    if (rc) finish(rc);
+    if (cli.mode=='V') { sudo_version(); finish(0); }
+    if (cli.mode=='h') {
+        for (char **d=sudo_doc;*d;d++) puts(*d);
         finish(0);
     }
     bos_sudo_settings settings={0};
     sudo_defaults(&settings);
-    finish(bashdoas_with_settings(1,policy_args,&settings));
+    finish(bashdoas_with_settings(&cli,policy_args,&settings));
 }
 
 int
 sudo_builtin (WORD_LIST *list)
 {
     policy_args=list;
-    return bos_run_apart(list,sudo_main);
+    int rc=bos_run_apart(list,sudo_main);
+    policy_args=NULL;
+    return rc;
 }
 
 char *sudo_doc[] = {

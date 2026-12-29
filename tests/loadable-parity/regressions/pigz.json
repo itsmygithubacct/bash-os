@@ -1,18 +1,18 @@
 {
   "version": 1,
   "loadable": "pigz",
-  "reference": "pigz 2.8 with zlib 1.3.1 in Debian 13: the expected output is what it wrote in a container.",
+  "reference": "pigz 2.8 with zlib 1.3.1 in Debian 13: includes fixed output captured in the reference VM.",
   "coverage": [
     "Files, folders, links, names, modes and times",
     "gzip, zlib and zip data, several members, damaged data",
     "-l with -v and -t",
-    "Blocks and threads, which gzip can read",
+    "Byte-for-byte multi-block compression with one and several threads",
     "Wrong options, GZIP and PIGZ"
   ],
   "exclusions": [
     "The wording of --help and --license",
     "Questions on a terminal",
-    "The bytes of data that is made of several blocks"
+    "Zopfli encoding at level 11"
   ],
   "cases": [
     {
@@ -54,6 +54,42 @@
       "timeout": 15,
       "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin\nP() { echo \"\\$ $*\"; \"$@\" 2>&1 < /dev/null | cat -A; echo \"rc ${PIPESTATUS[0]}\"; }\necho hi > g; for o in \"-p 0\" \"-p x\" \"-p4k\" -p -kS \"-b 10\" \"-b 1000000\" -12 -Q --bogus --processes=4 --key; do P pigz $o g; done; P pigz -S '' g; P pigz --version\nPIGZ=-nc P pigz g; GZIP=-9 PIGZ=\"-c -n\" P pigz g; PIGZ=g P pigz -c g; P pigz --stdout --no-name -- g; P pigz -nc -- -x; ls\n",
       "stdout": "$ pigz -p 0 g\npigz: abort: invalid number of processes: 0$\nrc 22\n$ pigz -p x g\npigz: abort: invalid numeric parameter: x$\nrc 22\n$ pigz -p4k g\npigz: abort: invalid numeric parameter: 4k$\nrc 22\n$ pigz -p g\npigz: abort: invalid numeric parameter: g$\nrc 22\n$ pigz -kS g\n^_M-^K^H^@^@^@^@^@^@^C^C^@^@^@^@^@^@^@^@^@rc 0\n$ pigz -b 10 g\npigz: abort: block size too small (must be >= 32K)$\nrc 22\n$ pigz -b 1000000 g\npigz: abort: block size too large: 1000000$\nrc 22\n$ pigz -12 g\npigz: abort: only levels 0..9 and 11 are allowed$\nrc 22\n$ pigz -Q g\npigz: abort: invalid option: -Q$\nrc 22\n$ pigz --bogus g\npigz: abort: invalid option: --bogus$\nrc 22\n$ pigz --processes=4 g\npigz: abort: invalid option: --processes=4$\nrc 22\n$ pigz --key g\npigz: abort: invalid option: --key$\nrc 22\n$ pigz -S  g\npigz: abort: suffix cannot be empty$\nrc 22\n$ pigz --version\npigz 2.8$\nrc 0\n$ pigz g\n^_M-^K^H^@^@^@^@^@^@^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz g\n^_M-^K^H^@^@^@^@^@^B^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz -c g\npigz: abort: cannot provide files in PIGZ environment variable$\nrc 22\n$ pigz --stdout --no-name -- g\n^_M-^K^H^@^@^@^@^@^@^CM-KM-HM-d^B^@zzoM-m^C^@^@^@rc 0\n$ pigz -nc -- -x\npigz: skipping: -x does not exist$\nrc 1\ng\n"
+    },
+    {
+      "id": "aligned-blocks",
+      "kind": "contract",
+      "purpose": "Compressed bytes at 32 KiB boundaries, with fixed, independent, stored and Huffman blocks.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "seq 1 40000 > data\nfor args in '-p1' '-p4' '-p4 -i' '-p2 -z' '-p2 -0' '-p2 -H'; do\n    pigz -nc -b32 $args data | sha256sum\ndone\n",
+      "stdout": "b73be9bcfd5bdad45169e766a753e4454b38c5285ca951bb7beb37f1f19994d1  -\nb73be9bcfd5bdad45169e766a753e4454b38c5285ca951bb7beb37f1f19994d1  -\n7f90f0289a3254964bdddeb4732c402cf94bc50b814833e24fc2ec9f6b1776ac  -\n87946b78b34531c3b9fd8b959a970b8551d78400a3d541476d9b0cecba43c3c7  -\n9187b2875db2db2216e7e934702dc15daa709f5f4ef1bac13e3ff289af5e77cc  -\n339b0acc00158400bc771640f9d1b49a5087feaf1a2181c5d213f935c3b9318f  -\n"
+    },
+    {
+      "id": "rsync-boundaries",
+      "kind": "contract",
+      "purpose": "Content-defined cuts within and between jobs, with and without independent spans.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "for ((i=0;i<20000;i++)); do printf 'a%04x\\377\\177\\0' \"$i\"; done > data\nfor args in '-p1 -R' '-p4 -R' '-p3 -Ri'; do\n    pigz -nc -b32 $args data | sha256sum\ndone\n",
+      "stdout": "40858402ef9ae47ba612f16ba8ed13c92523373ab52d6a013ccbc74edfc56100  -\n40858402ef9ae47ba612f16ba8ed13c92523373ab52d6a013ccbc74edfc56100  -\n2ae5de5b9531fe9e920c21ac0c5629e329525a936bc292635ce6cdda97eabe55  -\n"
+    },
+    {
+      "id": "header-check",
+      "kind": "contract",
+      "purpose": "Validate header CRC before reading data and list the stored comment.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "export TZ=UTC LC_ALL=C\nprintf '%b' '\\x1f\\x8b\\x08\\x1a\\xc7\\x35\\x3a\\x42\\x02\\xff\\x64\\x69\\x72\\x2f\\x66\\x69\\x6c\\x65\\x00\\x63\\x6f\\x6d\\x6d\\x65\\x6e\\x74\\x00\\x44\\x7d\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' | pigz -ltv\nprintf '%b' '\\x1f\\x8b\\x08\\x1a\\xc7\\x35\\x3a\\x42\\x02\\xff\\x64\\x69\\x72\\x2f\\x66\\x69\\x6c\\x65\\x00\\x63\\x6f\\x6d\\x6d\\x65\\x6e\\x74\\x00\\x00\\x00\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' | pigz -t 2>&1 || echo status=$?\n",
+      "stdout": "method    check    timestamp    compressed   original reduced  name\ngzip 8  af083b2d  Mar 18  2005          14         12  -16.7%  dir/file\ncomment\npigz: skipping: <stdin> corrupt: header crc error\nstatus=1\n"
+    },
+    {
+      "id": "short-options",
+      "kind": "contract",
+      "purpose": "Check parameter syntax, the block size limit and accepted time switch.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "for args in '-Cbad' '-Sbad' '-b524289' '-a' '--bits' '-p -1' '--blocksize'; do\n    pigz $args 2>&1 </dev/null || echo status=$?\ndone\nprintf x | pigz -Tc | pigz -dc\n",
+      "stdout": "pigz: abort: invalid usage: -C must be followed by space\nstatus=22\npigz: abort: invalid usage: -S must be followed by space\nstatus=22\npigz: abort: block size too large: 524289\nstatus=22\npigz: abort: invalid option: no ascii conversion: -a\nstatus=22\npigz: abort: invalid option: LZW output not supported: -Z\nstatus=22\npigz: abort: missing parameter after -p\nstatus=22\npigz: abort: missing parameter after -b\nstatus=22\nx"
     }
   ]
 }

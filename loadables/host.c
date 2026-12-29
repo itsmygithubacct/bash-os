@@ -1,4 +1,19 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Usage lines taken from BIND 9.10.8, bin/dig/host.c.
+ * Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH
+ * REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS.  IN NO EVENT SHALL ISC BE LIABLE FOR ANY SPECIAL, DIRECT,
+ * INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+ * LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+ * OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+ * PERFORMANCE OF THIS SOFTWARE.
+ */
 /* host - look up a name or an address in the DNS.
  *
  * Takes the options of the host of BIND 9.20 and prints what it prints. How
@@ -33,27 +48,27 @@ static void __attribute__ ((noreturn))
 ho_usage (void)
 {
     static const char *const options[][2] = {
-        { "-a", "the same as -v -t ANY" },
+        { "-a", "is equivalent to -v -t ANY" },
         { "-A", "as -a, but without RRSIG, NSEC and NSEC3" },
-        { "-c", "the class to ask for" },
-        { "-C", "show the SOA record of every server of the domain" },
-        { "-d", "the same as -v" },
-        { "-l", "list a whole domain by a transfer (AXFR)" },
-        { "-m", "taken and ignored" },
-        { "-N", "names with fewer dots are looked for in the search list" },
+        { "-c", "specifies query class for non-IN data" },
+        { "-C", "compares SOA records on authoritative nameservers" },
+        { "-d", "is equivalent to -v" },
+        { "-l", "lists all hosts in a domain, using AXFR" },
+        { "-m", "set memory debugging flag (trace|record|usage)" },
+        { "-N", "changes the number of dots allowed before root lookup is done" },
         { "-p", "the port of the server" },
-        { "-r", "do not ask for recursion" },
-        { "-R", "how often to ask again over UDP" },
-        { "-s", "stop at a server that answers SERVFAIL" },
-        { "-t", "the type to ask for" },
-        { "-T", "use TCP" },
+        { "-r", "disables recursive processing" },
+        { "-R", "specifies number of retries for UDP packets" },
+        { "-s", "a SERVFAIL response should stop query" },
+        { "-t", "specifies the query type" },
+        { "-T", "enables TCP/IP mode" },
         { "-U", "use UDP" },
-        { "-v", "show the whole answer" },
-        { "-V", "print the version" },
-        { "-w", "wait for an answer without end" },
-        { "-W", "how many seconds to wait for an answer" },
-        { "-4", "use only IPv4" },
-        { "-6", "use only IPv6" }
+        { "-v", "enables verbose output" },
+        { "-V", "print version number and exit" },
+        { "-w", "specifies to wait forever for a reply" },
+        { "-W", "specifies how long to wait for a reply" },
+        { "-4", "use IPv4 query transport only" },
+        { "-6", "use IPv6 query transport only" }
     };
     fflush (stdout);
     fputs (ho_usage_text, stderr);
@@ -191,14 +206,8 @@ ho_also (struct dn_lookup *l, const char *name, int type)
 static void
 ho_go_on (struct dn_lookup *l, struct dn_message *m)
 {
-    const uint8_t *name = l->name;
     struct dn_text t = { 0 };
-    for (int i = 0; i < m->n; i++) {
-        struct dn_record *r = &m->records[i];
-        if (r->section == DN_ANSWER && r->type == DN_CNAME && r->data && dn_name_same (r->name, name))
-            name = r->data;
-    }
-    dn_name_text (&t, name, 0);
+    dn_name_text (&t, dn_canonical (l, m), 0);
     ho_also (l, t.s, DN_AAAA);
     ho_also (l, t.s, DN_MX);
     ho_also (l, t.s, 65);
@@ -206,7 +215,7 @@ ho_go_on (struct dn_lookup *l, struct dn_message *m)
 }
 
 static void
-ho_show_server (struct dn_lookup *l, struct dn_query *q)
+ho_show_server (struct dn_query *q)
 {
     char host[INET6_ADDRSTRLEN + 16];
     if (!ho.server_given || ho.server_shown)
@@ -222,7 +231,7 @@ ho_one_server (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
 {
     char host[INET6_ADDRSTRLEN + 16];
     ho.seen = 0;
-    ho_show_server (l, q);
+    ho_show_server (q);
     if (l->task & HO_VERBOSE)
         ho_whole (l, m);
     else {
@@ -250,7 +259,7 @@ ho_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
             puts (";; NS servers could not be reached");
         return;
     }
-    ho_show_server (l, q);
+    ho_show_server (q);
     if (m->rcode) {
         /* What was asked for, or what was typed when it does not exist. */
         struct dn_text t = { 0 };
@@ -268,7 +277,8 @@ ho_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
         if (l->task & HO_VERBOSE)
             ho_whole (l, m);
         else {
-            if (!m->count[DN_ANSWER] && !(l->task & HO_USUAL) && l->given_type && q->messages < 2) {
+            if (!m->count[DN_ANSWER] && !(l->task & HO_USUAL) && l->given_type &&
+                (!transfer || ((l->task & HO_LIST) && ho.list_type && q->messages < 2))) {
                 ho_name (l->name);
                 printf (" has no %s record\n", dn_type_name (l->type, room));
             }
@@ -277,7 +287,7 @@ ho_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
         if (l->task & HO_USUAL)
             ho_go_on (l, m);
     }
-    if (!(transfer && m->rcode) && (!q->messages || q->last) && !(l->more_names && m->rcode && m->rcode != 3))
+    if (!(transfer && (m->rcode || !m->count[DN_ANSWER])) && (!q->messages || q->last) && !(l->more_names && m->rcode && m->rcode != 3))
         ho_received (l, q);
 }
 
@@ -294,23 +304,28 @@ ho_trying (struct dn_lookup *l)
 static void
 ho_note (struct dn_lookup *l, const char *text)
 {
+    (void) l;
+    (void) text;
 }
 
 static void
 ho_warn (struct dn_lookup *l, const char *text)
 {
+    (void) l;
     printf (";; %s\n", text);
 }
 
 static void
 ho_no_server (struct dn_lookup *l)
 {
+    (void) l;
     puts (";; no servers could be reached");
 }
 
 static void
 ho_bad_packet (struct dn_lookup *l, struct dn_query *q, const char *why)
 {
+    (void) l;
     printf (";; Got bad packet: %s\n", why);
     dn_hexdump (stdout, q->in, q->in_n);
 }
@@ -332,6 +347,7 @@ static const struct dn_front ho_front = {
 static void
 ho_main (int argc, char **argv)
 {
+    bos_pipe_as_given ();
     struct dn_lookup *l = dn_alloc (sizeof *l);
     int at = 1, list = 0, every = 0, ndots = -1, class_given = 0, four = 0, six = 0;
     memset (l, 0, sizeof *l);
@@ -388,6 +404,7 @@ ho_main (int argc, char **argv)
             case 'v':
                 l->task |= HO_VERBOSE;
                 break;
+            case 'n':
             case 'i':
             case 'm':
                 break;
@@ -417,6 +434,7 @@ ho_main (int argc, char **argv)
                 } else if ((l->type = dn_type_read (value)) < 0)
                     dn_die (2, "invalid type: %s\n", value);
                 l->given_type = l->type;
+                l->any_tcp = l->type == DN_ANY;
                 if (l->type != DN_ANY)
                     ho.list_type = l->type;
                 else if (!ho.list_type)
@@ -431,8 +449,7 @@ ho_main (int argc, char **argv)
                 break;
             case 'V':
                 puts ("host " DN_VERSION);
-                fflush (stdout);
-                _exit (0);
+                dn_finish (0);
             case 'w':
                 l->wait = -1;
                 break;
@@ -486,6 +503,8 @@ ho_main (int argc, char **argv)
         } else if (!l->given_type && !class_given)
             l->task |= HO_USUAL;
     }
+    if (class_given && !l->given_type)
+        l->given_type = l->type;
     if (every) {
         l->type = DN_NS;
         l->task = (l->task & ~(HO_USUAL | HO_LIST)) | HO_EVERY;
@@ -494,8 +513,7 @@ ho_main (int argc, char **argv)
         l->rd = 0;
     dn_enqueue (l);
     dn_run (1);
-    fflush (stdout);
-    _exit (ho.seen != 0);
+    dn_finish (ho.seen != 0);
 }
 
 int
@@ -517,7 +535,7 @@ char *host_doc[] = {
     "  -c CLASS     the class: IN, CH, HS or CLASSn",
     "  -C           show the SOA record of every server of the domain",
     "  -d, -v       show the whole answer",
-    "  -i, -m FLAG  taken and ignored",
+    "  -i, -n, -m FLAG  taken and ignored",
     "  -l           list the whole domain by a transfer; with -t one type",
     "  -N NDOTS     look for names with fewer dots in the search list",
     "  -p PORT      the port of the server (53)",

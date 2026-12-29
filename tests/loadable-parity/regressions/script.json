@@ -322,6 +322,16 @@
       "timeout": 15,
       "stdout": "20000 lines\nbackground 0\nstatus 143\n",
       "script": "printf -v l '%070d' 0; for ((i = 0; i < 20000; i++)); do echo \"$l\"; done > in\nscript -qec 'n=0; while read -r l; do n=$((n+1)); echo \"$l\"; done; echo \"$n lines\"' /dev/null < in > out; while IFS= read -r l; do [[ $l == *lines* ]] && echo \"${l%$'\\r'}\"; done < out\ns=$SECONDS; script -qc 'sleep 30 & echo x' /dev/null < /dev/null > /dev/null; echo \"background $(( (SECONDS - s) / 5 ))\"\nrc=0; script -qec 'kill -TERM $$; echo no' /dev/null < /dev/null || rc=$?; echo \"status $rc\""
+    },
+    {
+      "id": "classic-duplex",
+      "kind": "contract",
+      "purpose": "Classic timing cannot describe two streams.",
+      "script": "script -q -T timing -B both -m classic -c :",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "script: log multiple streams is mutually exclusive with 'classic' format\n"
     }
   ]
 }

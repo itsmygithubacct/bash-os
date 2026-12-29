@@ -48,8 +48,9 @@ def run(script, mode=None, rc=0, load=True):
     return p
 
 
-def summary(p, sent, received, loss):
-    assert re.search(rf'\b{sent} packets transmitted, {received} received, {loss}% packet loss', p.stdout), p.stdout
+def summary(p, sent, received, loss, duplicates=0):
+    extra = rf", \+{duplicates} duplicates" if duplicates else ""
+    assert re.search(rf'\b{sent} packets transmitted, {received} received{extra}, {loss}% packet loss', p.stdout), p.stdout
     assert ('rtt min/avg/max/mdev' in p.stdout) == (received > 0), p.stdout
     if received:
         values = re.search(r'rtt min/avg/max/mdev = ([\d.]+)/([\d.]+)/([\d.]+)/([\d.]+)', p.stdout)
@@ -73,35 +74,38 @@ if not args.native_only:
                 assert f'reads={expected_reads}' in p.stderr
             assert f'raw={int(mode != "dgram")}' in p.stderr
             print(f'PASS IPv{family} {mode} request/reply identity and payload')
-        p = summary(run(command, 'loss-duplicates'), 3, 2, 33.3333)
+        p = summary(run(command, 'loss-duplicates'), 3, 2, 33.3333, 1)
         assert 'reads=3' in p.stderr
         print(f'PASS IPv{family} duplicate cannot satisfy next probe; a third lost')
-        for mode in ['timeout', 'late-reply', 'wrong-id', 'wrong-seq', 'wrong-payload']:
+        # All three delayed replies still belong to outstanding requests.
+        summary(run(command, 'late-reply'), 3, 3, 0)
+        for mode in ['timeout', 'wrong-id', 'wrong-seq', 'wrong-payload']:
             summary(run(command, mode, rc=1), 3, 0, 100)
         p = summary(run(f'ping -{family} -w 1 -W 1 -i .4 {host}', 'clean'), 3, 3, 0)
-        assert 'elapsed=1000.000' in p.stderr, p.stderr
+        # poll rounds the remaining wait up to the next millisecond.
+        assert 'elapsed=1000.750' in p.stderr, p.stderr
         p = summary(run(f'ping -{family} -c 1 -w 1 -W .1 -i .4 {host}', 'timeout', rc=1), 3, 0, 100)
         assert 'elapsed=1000.000' in p.stderr
         p = summary(run(command, 'timeout', rc=1), 3, 0, 100)
         assert 'elapsed=300.000' in p.stderr, p.stderr
         for mode in ['denied', 'denied-access', 'unsupported', 'send-error', 'short-send', 'poll-error',
-                     'poll-revents', 'recv-error', 'clock-error', 'clock-late-error', 'clock-backwards', 'sleep-error',
+                     'poll-revents', 'recv-error', 'clock-error', 'clock-late-error', 'clock-backwards', 'wait-error',
                      'connect-error', 'name-error']:
-            p = run(command, mode, rc=1)
+            p = run(command, mode, rc=2 if mode in ("denied", "denied-access", "unsupported", "connect-error", "name-error") else 1)
             assert p.stderr.strip(), mode
             if mode not in ['denied', 'denied-access', 'unsupported']:
                 assert p.stderr.count('FIXTURE sends=') == 1, (mode, p.stderr)
         p = run("trap 'interrupted=yes' INT; before=(/proc/$$/fd/*); "
                 + command + '; status=$?; '
-                '[[ $status == 1 && $interrupted == yes ]] || exit 8; '
+                '[[ $status == 0 && $interrupted == yes ]] || exit 8; '
                 'after=(/proc/$$/fd/*); [[ ${#before[@]} == ${#after[@]} ]]', 'interrupt')
         assert 'sends=1 reads=1' in p.stderr
         print(f'PASS IPv{family} deadline, timeout, permissions and injected failures')
     summary(run('ping -6 -c 1 -q [::1]', 'clean'), 1, 1, 0)
-    summary(run('ping -q 127.0.0.1', 'clean'), 5, 5, 0)
+    summary(run(f'ping -q -c 5 {host}', 'clean'), 5, 5, 0)
     summary(run('ping -q -c 1 -w 86400 127.0.0.1', 'clean'), 1, 1, 0)
     p = summary(run('ping -q -c 2 -i 60 127.0.0.1', 'clean'), 2, 2, 0)
-    assert 'elapsed=60000.250' in p.stderr
+    assert 'elapsed=60000.500' in p.stderr, p.stderr
     p = summary(run('ping -q -c 1 -W 60 127.0.0.1', 'timeout', rc=1), 1, 0, 100)
     assert 'elapsed=60000.000' in p.stderr
     for option, values, status in [('-c', ['', '0', '-1', '1.5', 'x', '1x', '999999999999999999999'], 1),

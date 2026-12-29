@@ -1,4 +1,35 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Adapted the seek-or-read method of consume() from
+ * freebsd-script/script.c (supplied snapshot, SHA-256 prefix 3d4b03a3c150ed73).
+ *
+ * Copyright (c) 2010, 2012  David E. O'Brien
+ * Copyright (c) 1980, 1992, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* The files that script keeps of a session, for scriptreplay and scriptlive:
    the timing file, in its classic and its advanced form, and the logs.
 
@@ -11,6 +42,9 @@
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
+#include <limits.h>
+#include <sys/stat.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +68,9 @@ struct sr_entry
 
 struct sr_times
 {
-    char *text, *next, *end;    /* the timing file */
+    FILE *fp;
+    char *text, *end;           /* a single timing record */
+    size_t room;
     const char *path;
     int advanced, line;
 };
@@ -74,12 +110,37 @@ sr_delay (const struct sr_times *s, char *p, double *delay)
 static inline int
 sr_next_entry (struct sr_times *s, struct sr_entry *e)
 {
-    char *p = sr_skip_space (s, s->next), *line_end, *after;
+    char *p, *after;
     char kind = 'O';
-
-    if (p == s->end || !(line_end = memchr (p, '\n', (size_t) (s->end - p))))
-        return 0;
+    int c;
+    do
+        c = getc_unlocked (s->fp);
+    while (c != EOF && isspace ((unsigned char) c));
+    if (c == EOF)
+        return ferror (s->fp) ? -1 : 0;
+    if (s->line == INT_MAX)
+        return -1;
     s->line++;
+    size_t n = 0;
+    while (c != '\n') {
+        if (c == EOF)
+            return ferror (s->fp) ? -1 : 0;
+        if (n + 1 >= s->room) {
+            if (s->room >= 1024 * 1024)
+                return -1;
+            size_t room = s->room ? 2 * s->room : 1024;
+            char *more = realloc (s->text, room);
+            if (!more)
+                return -1;
+            s->text = more;
+            s->room = room;
+        }
+        s->text[n++] = (char) c;
+        c = getc_unlocked (s->fp);
+    }
+    p = s->text;
+    s->end = p + n;
+    *s->end = 0;
     *e = (struct sr_entry) { 0 };
     if (s->advanced)
         kind = *p++;
@@ -91,11 +152,15 @@ sr_next_entry (struct sr_times *s, struct sr_entry *e)
         p = sr_skip_space (s, p);
         if (p == s->end || (!isdigit ((unsigned char) *p) && *p != '-' && *p != '+'))
             return -1;
-        /* The file ends in a zero byte. */
         e->size = strtoull (p, &after, 10);
-        if (after == p || *after != '\n')
+        if (after == p)
             return -1;
-        s->next = after + 1;
+        if (after != s->end) {
+            /* An incomplete final count is not played. */
+            if (after + 1 == s->end && getc (s->fp) == EOF && !ferror (s->fp))
+                return 0;
+            return -1;
+        }
     } else if (kind == 'S' || kind == 'H') {
         p = sr_delay (s, sr_skip_space (s, p), &e->delay);
         if (!p)
@@ -106,52 +171,48 @@ sr_next_entry (struct sr_times *s, struct sr_entry *e)
         while (p < s->end && !isspace ((unsigned char) *p))
             p++;
         e->name_length = (int) (p - e->name);
-        line_end = memchr (p, '\n', (size_t) (s->end - p));
-        if (!e->name_length || !line_end)
+        if (!e->name_length)
             return 0;
         e->text = p;
-        e->text_length = (int) (line_end - p);
-        s->next = line_end + 1;
-    } else
-        s->next = line_end + 1;
+        e->text_length = (int) (s->end - p);
+    }
     return 1;
 }
 
 static inline int
-sr_read_times (struct sr_times *s)
+sr_open_times (struct sr_times *s)
 {
-    FILE *fp = fopen (s->path, "re");
-    size_t have = 0, room = 0, n;
-    int failed = fp == NULL;
-
-    while (!failed) {
-        if (room - have < 4096) {
-            char *more = realloc (s->text, room = room ? room * 2 : 16384);
-            if (!more) {
-                errno = ENOMEM;
-                failed = 1;
-                break;
-            }
-            s->text = more;
-        }
-        n = fread (s->text + have, 1, room - have - 1, fp);
-        have += n;
-        if (!n) {
-            failed = ferror (fp);
-            break;
+    s->fp = fopen (s->path, "re");
+    if (s->fp) {
+        int c = getc (s->fp);
+        if (c != EOF)
+            ungetc (c, s->fp);
+        if (!ferror (s->fp)) {
+            s->advanced = c != EOF && !isdigit ((unsigned char) c);
+            return 0;
         }
     }
-    if (failed)
-        builtin_error ("cannot open %s: %s", s->path, strerror (errno));
-    if (fp)
-        fclose (fp);
-    if (failed)
-        return -1;
-    s->text[have] = 0;
-    s->next = s->text;
-    s->end = s->text + have;
-    s->advanced = have && !isdigit ((unsigned char) *s->text);
-    return 0;
+    builtin_error ("cannot open %s: %s", s->path, strerror (errno));
+    return -1;
+}
+
+/* A filtered regular file can skip a large record in one seek. Pipes
+   and counts too large for an offset still use bounded reads. */
+static inline int
+sr_skip_log (struct sr_log *log, unsigned long long left)
+{
+    struct stat st;
+    char buf[8192];
+    if (left >= sizeof buf && left <= INT64_MAX && !fstat (fileno (log->fp), &st)
+        && S_ISREG (st.st_mode) && !fseeko (log->fp, (off_t) left, SEEK_CUR))
+        return 0;
+    while (left) {
+        size_t n = fread (buf, 1, left < sizeof buf ? (size_t) left : sizeof buf, log->fp);
+        if (!n)
+            break;
+        left -= n;
+    }
+    return ferror (log->fp) ? -1 : 0;
 }
 
 /* ---- the logs ---- */

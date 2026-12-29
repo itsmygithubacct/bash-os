@@ -1373,6 +1373,7 @@
         "diff"
       ]
     },
+    "xzdec": { "libs": ["-llzma"] },
     "xz": {
       "libs": [
         "-llzma"

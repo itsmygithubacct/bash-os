@@ -94,7 +94,7 @@ with tempfile.TemporaryDirectory() as tmp:
         marker = prefix + kind + " PRIVATE " + "KEY" + (" BLOCK" if kind == "PGP" else "") + "-----\n"
         (d / "magic").write_text(marker)
         assert run("file", "-b", d / "magic").decode().strip() == expected
-    (d / "magic").write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(64))
+    (d / "magic").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + bytes(64))
     assert b"PNG" in run("file", "-b", d / "magic")
 
 print(f"misc-smoke: {checks} checks passed")

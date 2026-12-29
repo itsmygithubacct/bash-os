@@ -672,7 +672,7 @@ ag_kill (int csh)
 static void
 ag_main (int argc, char **argv)
 {
-    int csh = -1, end = 0, given = 0, providers = 0, at = 1;
+    int csh = -1, end = 0, given = 0, providers = 0, websafe = 0, at = 1;
     long life;
     memset (&ag, 0, sizeof ag);
     for (; at < argc && argv[at][0] == '-' && argv[at][1]; at++) {
@@ -714,6 +714,10 @@ ag_main (int argc, char **argv)
                 break;
             case 'k': end = 1; break;
             case 'O':
+                if (!strncmp (arg, "websafe-allow=", 14) && websafe++) {
+                    ag_say ("websafe-allow already set");
+                    _exit (255);
+                }
                 if (strcmp (arg, "no-restrict-websafe") && strcmp (arg, "allow-remote-pkcs11") && strncmp (arg, "websafe-allow=", 14)) {
                     ag_say ("Unknown -O option");
                     _exit (255);
@@ -732,7 +736,7 @@ ag_main (int argc, char **argv)
                 ag.foreground = 1;
                 ag.debug = *p == 'd';
                 break;
-            case 'a': ag.path = sk_fmt ("%s", arg); break;
+            case 'a': ag.path = savestring (arg); break;
             case 't':
                 if ((life = st_time (arg)) < 0) {
                     fputs ("Invalid lifetime\n", stderr);

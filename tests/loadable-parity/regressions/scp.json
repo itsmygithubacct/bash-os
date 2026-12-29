@@ -165,6 +165,26 @@
       "stdout": "scp: --native is gone: it had no encryption and no login; without it, ssh makes the connection\n1\nscp: BASHSSH_TRANSPORT=native is gone: it had no encryption and no login; without it, ssh makes the connection\n1\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "buffer-limits",
+      "kind": "contract",
+      "purpose": "Check fractions, maximum request count and overflow diagnostics. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "run () { local rc=0; scp -X \"$1\" -X invalid || rc=$?; echo \"$rc\"; }\nrun buffer=.5k\nrun buffer=0.25M\nrun buffer=257K\nrun buffer=10000000000000000K\nrun nrequests=262144\nrun nrequests=262145\nrun nrequests=-1",
+      "expected_status": 0,
+      "stdout": "255\n255\n255\n255\n255\n255\n255\n",
+      "stderr": "exact",
+      "stderr_text": "scp: Invalid -X option\r\nscp: Invalid -X option\r\nscp: Invalid buffer size \"257K\": Invalid argument\r\nscp: Invalid buffer size \"10000000000000000K\": Numerical result out of range\r\nscp: Invalid -X option\r\nscp: Invalid number of requests \"262145\": too large\r\nscp: Invalid number of requests \"-1\": too small\r\n"
+    },
+    {
+      "id": "obsolete-protocol",
+      "kind": "contract",
+      "purpose": "Reject protocol version one even in a cluster. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "scp -21",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "scp: SSH protocol v.1 is no longer supported\r\n"
     }
   ]
 }

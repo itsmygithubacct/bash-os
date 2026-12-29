@@ -1248,7 +1248,7 @@ static struct { char buf[65536]; size_t at, n; int eof; } ms_in;
 /* Read from the input. An interrupt just before that is not missed: it comes
    through only while this waits. */
 static ssize_t
-ms_read (char *buf, size_t n)
+ms_read (void *buf, size_t n)
 {
     struct pollfd in = { .fd = 0, .events = POLLIN };
     sigset_t hold, was;

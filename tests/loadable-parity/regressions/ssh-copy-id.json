@@ -22,6 +22,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; cat .o; tr -d '\\r' < .e | sed '/^Usage:/,$d; s/^/2: /'; }\nunset SSH_AUTH_SOCK; mkdir -m 700 .ssh; echo 'ssh-ed25519 AAAA made-up' > k.pub; echo x > k\nfor a in '' -Z -p '-i k' '-i nosuch h' '-i -i h' 'a b' h '-i h' '-f h'; do t ssh-copy-id $a; done\nt ssh-copy-id -n -f -i k -p 1 127.0.0.1; t ssh-copy-id -n -f -i k.pub -p 1 -o 'User=x y' 127.0.0.1; cp k.pub .ssh/id_x.pub; t ssh-copy-id h; t ssh-copy-id -n -f -p 1 127.0.0.1\nrm k; t ssh-copy-id -i k h; ls -A .ssh; rm -rf .ssh .o .e k.pub\n"
+    },
+    {
+      "id": "missing-target-path",
+      "kind": "contract",
+      "purpose": "Report the missing operand to the destination path option. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "ssh-copy-id -t",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "No arg for -t option\nUsage: /usr/bin/ssh-copy-id [-h|-?|-f|-n|-s|-x] [-i [identity_file]] [-t target_path] [-F ssh_config] [[-o ssh_option] ...] [-p port] [user@]hostname\n\t-f: force mode -- copy keys without trying to check if they are already installed\n\t-n: dry run    -- no keys are actually copied\n\t-s: use sftp   -- use sftp instead of executing remote-commands. Can be useful if the remote only allows sftp\n\t-x: debug      -- enables -x in this shell, for debugging\n\t-h|-?: print this help\n"
     }
   ]
 }

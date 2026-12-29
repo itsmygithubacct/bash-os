@@ -1,6 +1,40 @@
-/* SPDX-License-Identifier: MIT */
-/* Capabilities as text ("cap_chown,cap_kill=ep") and as files hold them.
-   Written for bash-os from cap_from_text(3) and capabilities(7). */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Capability limit search and text grouping adapted from libcap 2.75
+   libcap/cap_alloc.c, libcap/cap_text.c.
+
+Copyright (c) 1997-8,2019,2021 Andrew G Morgan <morgan@kernel.org>
+Copyright (c) 1997-8,2007-8,2019,2021 Andrew G Morgan <morgan@kernel.org>
+Copyright (c) 1997 Andrew Main <zefram@dcs.warwick.ac.uk>
+
+Redistribution and use in source and binary forms of libcap, with
+or without modification, are permitted provided that the following
+conditions are met:
+
+1. Redistributions of source code must retain any existing copyright
+   notice, and this entire permission notice in its entirety,
+   including the disclaimer of warranties.
+
+2. Redistributions in binary form must reproduce all prior and current
+   copyright notices, this list of conditions, and the following
+   disclaimer in the documentation and/or other materials provided
+   with the distribution.
+
+3. The name of any author may not be used to endorse or promote
+   products derived from this software without their specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+*/
 #ifndef BASHOS_CAP_TEXT_H
 #define BASHOS_CAP_TEXT_H
 
@@ -16,7 +50,7 @@
 #include <linux/capability.h>
 
 /* The number of a capability is its place here. */
-static const char *const cap_names[] = {
+static const char cap_names[][32] = {
     "cap_chown", "cap_dac_override", "cap_dac_read_search", "cap_fowner", "cap_fsetid", "cap_kill",
     "cap_setgid", "cap_setuid", "cap_setpcap", "cap_linux_immutable", "cap_net_bind_service",
     "cap_net_broadcast", "cap_net_admin", "cap_net_raw", "cap_ipc_lock", "cap_ipc_owner",
@@ -32,97 +66,124 @@ enum { CAP_E, CAP_I, CAP_P, CAP_SETS };         /* the order they are written in
 typedef struct { uint64_t set[CAP_SETS]; uint32_t owner; } cap_state;
 
 /* How many capabilities the kernel knows. */
-static int
+static inline int
 cap_count (void)
 {
-    static int n;
-    if (!n)
-        for (n = 0; n < 64 && prctl (PR_CAPBSET_READ, n, 0, 0, 0) >= 0; n++)
-            ;
-    return n ? n : CAP_NAMED;
+    int lo = 0, hi = 64;
+    if (prctl (PR_CAPBSET_READ, CAP_NAMED - 1, 0, 0, 0) >= 0) lo = CAP_NAMED;
+    else hi = CAP_NAMED - 1;
+    if (lo && prctl (PR_CAPBSET_READ, lo, 0, 0, 0) < 0) return lo;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (prctl (PR_CAPBSET_READ, mid, 0, 0, 0) < 0) hi = mid;
+        else lo = mid + 1;
+    }
+    return lo ? lo : CAP_NAMED;
 }
 
-static const char *
-cap_name (int cap)
+static inline uint64_t
+cap_mask (int count)
 {
-    static char number[12];
+    return UINT64_MAX >> (64 - count);
+}
+
+static inline const char *
+cap_name (int cap, char number[12])
+{
     if (cap < CAP_NAMED) return cap_names[cap];
-    snprintf (number, sizeof number, "%d", cap);
+    snprintf (number, 12, "%d", cap);
     return number;
 }
 
-static int
-cap_combination (const cap_state *c, int cap)
+/* Each bit occurs at most once, with a separator and at most two operators. */
+typedef struct { char str[64 * 40 + 8]; } cap_text;
+
+static inline char *
+cap_flags (char *p, int flags)
 {
-    int of = 0;
-    for (int s = 0; s < CAP_SETS; s++) of |= (int) (c->set[s] >> cap & 1) << s;
-    return of;
+    for (int i = 0; i < CAP_SETS; i++) if (flags >> i & 1) *p++ = "eip"[i];
+    return p;
 }
 
-/* The text for C, to be freed: what most capabilities have comes first, then
-   the others by what they have more or less. */
-static char *
-cap_to_words (const cap_state *c)
+/* Group by flag combination. Use the most common as the default, with
+   libcap's tie break. Bits above the kernel limit always start empty. */
+static inline const char *
+cap_to_words (const cap_state *c, cap_text *text, int count)
 {
-    /* The combinations from the last to the first: i before p before e. */
-    static const int order[8] = { 7, 3, 6, 2, 5, 1, 4, 0 };
-    int many[8] = { 0 }, n = cap_count (), base = 7;
-    char *text = NULL;
-    size_t size;
-    FILE *out = open_memstream (&text, &size);
-    if (!out) return NULL;
-    for (int cap = 0; cap < n; cap++) many[cap_combination (c, cap)]++;
-    for (int k = 0; k < 8; k++) if (many[order[k]] >= many[base]) base = order[k];
-    if (base) {
-        putc ('=', out);
-        for (int s = 0; s < CAP_SETS; s++) if (base >> s & 1) putc ("eip"[s], out);
-    }
-    int words = base != 0;
-    /* A capability by number is written after an = of its own. */
-    if (!words && n < 64 && !((c->set[CAP_E] | c->set[CAP_I] | c->set[CAP_P]) & ((1ULL << n) - 1))) {
-        putc ('=', out);
-        words = 1;
-    }
-    for (int pass = 0; pass < 2; pass++)        /* then those the kernel does not know */
+    static const int order[] = { 7, 3, 6, 2, 5, 1, 4, 0 };
+    int words = 0;
+    char *p = text->str;
+    for (int pass = 0; pass < 2; pass++) {
+        uint64_t mask = cap_mask (count), group[8];
+        int base = 0, most = 0;
+        if (pass) mask = ~mask;
+        if (pass && !(mask & (c->set[CAP_E] | c->set[CAP_I] | c->set[CAP_P]))) break;
         for (int k = 0; k < 8; k++) {
-            int of = order[k], from = pass ? n : 0, to = pass ? 64 : n, some = 0;
-            int basis = pass ? 0 : base;
-            if (of == basis) continue;
-            for (int cap = from; cap < to; cap++)
-                if (cap_combination (c, cap) == of) fprintf (out, "%s%s", some++ ? "," : words ? " " : "", cap_name (cap));
-            if (!some) continue;
-            if (of & ~basis) {
-                putc (words ? '+' : '=', out);
-                for (int s = 0; s < CAP_SETS; s++) if ((of & ~basis) >> s & 1) putc ("eip"[s], out);
+            int of = order[k];
+            uint64_t bits = mask;
+            for (int i = 0; i < CAP_SETS; i++) bits &= of >> i & 1 ? c->set[i] : ~c->set[i];
+            group[of] = bits;
+            int n = __builtin_popcountll (bits);
+            if (!pass && n >= most) {
+                base = of;
+                most = n;
             }
-            if (basis & ~of) {
-                putc ('-', out);
-                for (int s = 0; s < CAP_SETS; s++) if ((basis & ~of) >> s & 1) putc ("eip"[s], out);
+        }
+        if (!pass && (base || group[0] == mask)) {
+            *p++ = '=';
+            p = cap_flags (p, base);
+            words = 1;
+        }
+        for (int k = 0; k < 8; k++) {
+            int of = order[k];
+            uint64_t bits = group[of];
+            if (of == base || !bits) continue;
+            if (words) *p++ = ' ';
+            while (bits) {
+                char number[12];
+                const char *name = cap_name (__builtin_ctzll (bits), number);
+                size_t size = strlen (name);
+                memcpy (p, name, size);
+                p += size;
+                bits &= bits - 1;
+                if (bits) *p++ = ',';
+            }
+            if (of & ~base) {
+                *p++ = words ? '+' : '=';
+                p = cap_flags (p, of & ~base);
+            }
+            if (base & ~of) {
+                *p++ = '-';
+                p = cap_flags (p, base & ~of);
             }
             words = 1;
         }
-    return fclose (out) == 0 ? text : NULL;
+    }
+    *p = 0;
+    return text->str;
 }
 
 /* The capability that the N letters at P name, or -1. */
-static int
+static inline int
 cap_find (const char *p, size_t n)
 {
-    for (int cap = 0; cap < CAP_NAMED; cap++)
-        if (strlen (cap_names[cap]) == n && !strncasecmp (cap_names[cap], p, n)) return cap;
-    if (!isdigit ((unsigned char) *p)) return -1;
+    if (!isdigit ((unsigned char) *p)) {
+        for (int cap = 0; cap < CAP_NAMED; cap++)
+            if (strlen (cap_names[cap]) == n && !strncasecmp (cap_names[cap], p, n)) return cap;
+        return -1;
+    }
     char *end;
     unsigned long number = strtoul (p, &end, 0);        /* 0x and 0 as in C */
     return end == p + n && number < 64 ? (int) number : -1;
 }
 
 /* Read TEXT into C; 0 when it is not well formed. */
-static int
-cap_from_words (const char *p, cap_state *c)
+static inline int
+cap_apply_words (const char *p, cap_state *c, int count)
 {
-    memset (c, 0, sizeof *c);
+    uint64_t all = cap_mask (count);
     for (;;) {
-        uint64_t all = cap_count () >= 64 ? ~0ULL : (1ULL << cap_count ()) - 1, which = 0;
+        uint64_t which = 0;
         p += strspn (p, " \t\n\r\f\v");
         if (!*p) return 1;
         int bare = strchr ("=+-", *p) != NULL, first = 1;
@@ -145,7 +206,8 @@ cap_from_words (const char *p, cap_state *c)
             char op = *p++;
             int letters = 0, sets = 0;
             if (op == '=' && !first) return 0;
-            for (const char *at; *p && (at = strchr ("eip", *p)); p++, letters++) sets |= 1 << (at - "eip");
+            static const char flags[] = "eip";
+            for (const char *at; *p && (at = strchr (flags, *p)); p++, letters++) sets |= 1 << (at - flags);
             if (!letters && op != '=') return 0;
             for (int s = 0; s < CAP_SETS; s++) {
                 if (op == '=') c->set[s] &= ~which;
@@ -158,8 +220,15 @@ cap_from_words (const char *p, cap_state *c)
     }
 }
 
+static inline int
+cap_from_words (const char *p, cap_state *c, int count)
+{
+    memset (c, 0, sizeof *c);
+    return cap_apply_words (p, c, count);
+}
+
 /* What the file has; -1 with ENODATA when it has none. */
-static int
+static inline int
 cap_get_path (const char *path, cap_state *c)
 {
     struct vfs_ns_cap_data raw;
@@ -184,8 +253,9 @@ cap_get_path (const char *path, cap_state *c)
     return 0;
 }
 
-static int
-cap_set_path (const char *path, const cap_state *c)
+/* Give the open file FD, or the one that PATH names if it is not empty, C. */
+static inline int
+cap_set (int fd, const char *path, const cap_state *c)
 {
     struct vfs_ns_cap_data raw;
     memset (&raw, 0, sizeof raw);
@@ -196,7 +266,9 @@ cap_set_path (const char *path, const cap_state *c)
         raw.data[i].inheritable = htole32 ((uint32_t) (c->set[CAP_I] >> 32 * i));
     }
     raw.rootid = htole32 (c->owner);
-    return setxattr (path, "security.capability", &raw, c->owner ? XATTR_CAPS_SZ_3 : XATTR_CAPS_SZ_2, 0);
+    size_t size = c->owner ? XATTR_CAPS_SZ_3 : XATTR_CAPS_SZ_2;
+    return *path ? setxattr (path, "security.capability", &raw, size, 0)
+                 : fsetxattr (fd, "security.capability", &raw, size, 0);
 }
 
 #endif

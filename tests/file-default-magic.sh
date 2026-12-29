@@ -2,7 +2,7 @@
 # tests/file-default-magic.sh [BINARY]
 # r74-c1-001: default --mime-type uses the installed magic database.
 # A missing /usr/lib/file/magic.mgc must not count as a successful load,
-# so /usr/share/misc/magic.mgc is used. Descriptions stay on the curated table.
+# so /usr/share/misc/magic.mgc is used. Descriptions use the same database as MIME queries.
 # file -l still exits 0 and starts with "Set 0:" when a database is present.
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -115,8 +115,8 @@ expect_mime() {
   [[ $bm == text/x-c\;* ]] && ok "$tag: batch --mime" || no "$tag: batch --mime bm=$bm"
   [[ $f1 == text/x-c && $f2 == text/x-diff ]] && ok "$tag: files-from MIME" || no "$tag: files-from f1=$f1 f2=$f2"
   [[ $em == text/x-c && $b1 == "$em" ]] && ok "$tag: batch matches -m" || no "$tag: batch differs from -m em=$em"
-  [[ $desc == "Netpbm image data" ]] && ok "$tag: description stays curated" || no "$tag: description '$desc'"
-  [[ $bdesc == "Netpbm image data" ]] && ok "$tag: batch description stays curated" || no "$tag: batch description '$bdesc'"
+  [[ $desc == "Netpbm image data, size = 1 x 1, greymap, ASCII text" ]] && ok "$tag: database description" || no "$tag: description '$desc'"
+  [[ $bdesc == "Netpbm image data, size = 1 x 1, greymap, ASCII text" ]] && ok "$tag: batch database description" || no "$tag: batch description '$bdesc'"
 }
 
 expect_list() {

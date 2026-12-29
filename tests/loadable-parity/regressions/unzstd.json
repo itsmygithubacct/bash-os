@@ -3,7 +3,11 @@
   "loadable": "unzstd",
   "reference": "Parity cases run the same script under system Bash and Debian unzstd. unzstd -c writes the bytes zstd compressed.",
   "coverage": [
-    "unzstd -c writes the original bytes of a zstd stream and leaves the compressed file in place."
+    "unzstd -c writes the original bytes of a zstd stream and leaves the compressed file in place.",
+    "Select list mode from the decoder alias and count a skippable frame.",
+    "Reject conflicting dictionary and patch options before opening either file.",
+    "Decode raw blocks in each supported legacy frame version.",
+    "Match option prefix handling for the long memory-limit spelling."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os."
@@ -20,6 +24,50 @@
         "unzstd",
         "zstd",
         "rm"
+      ]
+    },
+    {
+      "id": "list-skips",
+      "kind": "parity",
+      "purpose": "Select list mode from the decoder alias and count a skippable frame.",
+      "script": "printf '%b' '\\x50\\x2a\\x4d\\x18\\x03\\0\\0\\0abc' > skip\nunzstd -l skip\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "unzstd"
+      ]
+    },
+    {
+      "id": "dict-conflict",
+      "kind": "parity",
+      "purpose": "Reject conflicting dictionary and patch options before opening either file.",
+      "script": "unzstd -c --patch-from=base -D dict input\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "unzstd"
+      ]
+    },
+    {
+      "id": "legacy-raw-frames",
+      "kind": "parity",
+      "purpose": "Decode raw blocks in each supported legacy frame version.",
+      "script": "printf '%b' '\\x25\\xb5\\x2f\\xfd\\0\\x40\\0\\x03ABC\\xc0\\0\\0' | unzstd -c\nprintf '%b' '\\x26\\xb5\\x2f\\xfd\\0\\x40\\0\\x03ABC\\xc0\\0\\0' | unzstd -c\nprintf '%b' '\\x27\\xb5\\x2f\\xfd\\0\\0\\x40\\0\\x03ABC\\xc0\\0\\0' | unzstd -c\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "unzstd"
+      ]
+    },
+    {
+      "id": "window-argument",
+      "kind": "parity",
+      "purpose": "Match option prefix handling for the long memory-limit spelling.",
+      "script": "unzstd -dc --memlimit-decompress=1M\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "unzstd"
       ]
     }
   ]

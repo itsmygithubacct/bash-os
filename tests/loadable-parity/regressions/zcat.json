@@ -390,6 +390,15 @@
       "script": "e() { printf '$ %s\\n' \"$*\"; \"$@\" </dev/null || echo \"rc=$?\"; }\nprintf 'not gzip' > bad.gz\ne zcat bad.gz\ne zcat nosuch.gz\ne zcat nosuch\nprintf 'H4sIAAAAAAAAA8tIzcnJBwCGphA2BQAAAA==' | base64 -d > h.gz; cp h.gz k.gz; printf 'garbage' >> h.gz\ne zcat h.gz; echo\ne zcat k; echo\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "legacy-streams",
+      "kind": "contract",
+      "purpose": "Read old gzip and compress streams, including codes that cross a byte boundary.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '%b' '\\x1f\\x9e\\x08\\x00\\xc7\\x35\\x3a\\x42\\x02\\xff\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' | zcat\nprintf '%b' '\\x1f\\x9d\\x90\\x41\\x84\\x0c\\x01' | zcat\n",
+      "stdout": "hello world\nABC"
     }
   ]
 }

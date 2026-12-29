@@ -41,6 +41,51 @@
       "expected_status": 1,
       "stdout": "sudoedit: invalid option -- 'e'\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
+    },
+    {
+      "id": "close-bound",
+      "kind": "contract",
+      "purpose": "Close bound.",
+      "script": "exec 2>&1\nsudoedit -C1",
+      "expected_status": 1,
+      "stdout": "sudoedit: the argument to -C must be a number greater than or equal to 3\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "prompt-conflict",
+      "kind": "contract",
+      "purpose": "Prompt conflict.",
+      "script": "exec 2>&1\nsudoedit -AS",
+      "expected_status": 1,
+      "stdout": "sudoedit: the -A and -S options may not be used together\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "ticket-conflict",
+      "kind": "contract",
+      "purpose": "Ticket conflict.",
+      "script": "exec 2>&1\nsudoedit -Nk",
+      "expected_status": 1,
+      "stdout": "sudoedit: Only one of the -K, -k or -N options may be specified\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "version-with-flags",
+      "kind": "contract",
+      "purpose": "Version with flags.",
+      "script": "exec 2>&1\nsudoedit -nV",
+      "expected_status": 1,
+      "stdout": "usage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "edit-assignment",
+      "kind": "contract",
+      "purpose": "Edit assignment.",
+      "script": "exec 2>&1\nsudoedit -n X=1 file",
+      "expected_status": 1,
+      "stdout": "sudoedit: you may not specify environment variables in edit mode\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
     }
   ]
 }

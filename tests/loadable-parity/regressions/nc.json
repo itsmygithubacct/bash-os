@@ -11,6 +11,15 @@
   ],
   "cases": [
     {
+      "id": "debian-socket-options",
+      "kind": "contract",
+      "purpose": "Check Debian's wording and status for TTL bounds and a partial decimal TOS value.",
+      "script": "f() { nc \"$@\" 2>&1 || echo $?; }\nf -M -1\nf -m -1\nf -T 1x\nf -T 0Xff",
+      "stdout": "nc: ttl is too small\n1\nnc: minttl is too small\n1\nnc: illegal tos value 1x\n1\nnc: illegal tos value 0Xff\n1\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "unix-stream-roundtrip",
       "kind": "contract",
       "purpose": "A listener on a socket file receives what a -U client sends, the client gets the reply, and the socket file stays behind after the session.",

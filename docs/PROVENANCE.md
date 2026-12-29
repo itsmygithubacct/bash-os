@@ -47,15 +47,17 @@ bash-os is assembled from these sources:
   through the printf format coreutils would use. `tests/seq-parity.sh` holds
   it to byte-identical output and exit status with coreutils 9.7. It replaces
   bash's own GPL seq loadable in every variant, including the pure list.
-- **Written for bash-os** (MIT): `zstd` and `zstdcat`, the subset of zstd(1) a
-  script uses, using the linked libzstd so compression also works in static
-  executables. `BASHOS_ZSTD_LIB` optionally loads a compatible shared library
-  at first use; an unavailable override fails cleanly. The implementation
-  uses zstd(1)'s file semantics:
-  the source is kept unless `--rm`, no overwrite without `-f`, the target
-  takes the source's mode and mtime. `tests/zstd-check.sh` checks it against
-  the host's zstd both ways; `tests/zstd-host.c` runs the buffer paths under
-  the sanitizers.
+- **Written for bash-os** (MIT), with parts of Zstandard 1.5.7 (BSD-3-Clause):
+  `zstd` and `zstdcat`, over the linked libzstd, so compression also works in
+  static executables. Listing, compression options, dictionary training and the
+  limits of file lists and benchmarks are adapted from its programs, with the
+  notice in `loadables/zstd.c`. `BASHOS_ZSTD_LIB` optionally loads a compatible
+  shared library at first use; an unavailable override fails cleanly.
+  `tests/zstd-check.sh` checks them against the host's zstd both ways;
+  `tests/zstd-host.c` runs the buffer paths under the sanitizers.
+- **Written for bash-os** (MIT): `lz4`, over the vendored liblz4. Its options and
+  messages follow what Debian's program does; the source of that program, which
+  is under the GPL, was not used.
 - **Written for bash-os** (MIT): `ptx`, the permuted index: GNU and
   traditional (-G) modes, field fitting with head/tail wrapping and the
   truncation flag, dumb, roff and TeX output, -A/-r references and the -i,
@@ -108,6 +110,60 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/fdupes.c` | MIT, project code with parts adapted from fdupes 2.3.2 by Adrian Lopez; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/terminfo-expand.h`, `loadables/common/terminfo-source.h`, `loadables/common/terminfo-check.h`, `loadables/common/terminfo-print.h`, `loadables/common/terminfo-compare.h`, `loadables/tabs.c` | MIT, project code with parts adapted from ncurses 6.5 by Thomas E. Dickey and the Free Software Foundation, under the MIT licence of ncurses; notices at the start of the files; registered in `config/vendored-files.json` |
 | `loadables/ncdu.c` | MIT, project code with parts adapted from ncdu 1.22 by Yorhel; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/column.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD column.c 1.27 and col.c 1.21, FreeBSD column.c and col.c; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/hexdump.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD hexdump display.c 1.25; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/look.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD look.c 1.27; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/rev.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD rev.c 1.16; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ul.c` | MIT, project code with BSD-3-Clause parts adapted from FreeBSD ul.c; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/ssh-options.h` | MIT, project code with ISC AND BSD-3-Clause parts adapted from OpenSSH 10.0p1 (misc.c, ISC; openbsd-compat/fmt_scaled.c, BSD-3-Clause); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/ssh-config.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sftp-session.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (sftp.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sftp-client.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (sftp.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ssh-keygen.c` | MIT, project code with BSD-2-Clause parts adapted from OpenSSH 10.0p1 (sshkey.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/less.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/lesskey.h` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lesskey_parse.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/lesskey.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lesskey.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/lessecho.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lessecho.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ping.c` | MIT, project code with BSD-3-Clause parts adapted from ping of iputils 20240905 (ping.c, ping_common.c, ping6_common.c, node_info.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/nc-debian.h` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD netcat 1.229 (netcat.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/xz.c` | MIT, project code with 0BSD parts adapted from XZ Utils 5.8.1 (src/xz); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/xzdec.c` | MIT, project code with 0BSD parts adapted from XZ Utils 5.8.1 (src/xzdec/xzdec.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/cal.c` | MIT, project code with BSD-2-Clause parts adapted from ncal 12.1.8 of Debian (ncal.c, calendar.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/mail-read.h` | MIT, project code with BSD-3-Clause parts adapted from bsd-mailx (list.c, OpenBSD 1.20); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/script-log.h` | MIT, project code with BSD-3-Clause parts adapted from FreeBSD script.c; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/logger.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD logger.c 1.19; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/mesg.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD mesg.c 1.18; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/whereis.c` | MIT, project code with BSD-2-Clause parts adapted from FreeBSD whereis.c; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/file.c` | MIT, project code with BSD-2-Clause parts adapted from file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/curl.c` | MIT, project code with curl parts adapted from curl 8.14.1 (lib/urlapi.c, curl_range.c, http.c, parsedate.c, file.c, transfer.c, hostip.c, url.c and src/tool_urlglob.c, tool_getparam.c, tool_parsecfg.c, tool_writeout.c, tool_operate.c, tool_paramhlp.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/jq.c` | MIT, project code with parts adapted from jq 1.7.1 (src/main.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/cron.c` | MIT, project code with ISC parts adapted from OpenBSD cron (do_command.c 1.63, database.c 1.38, cron.c 1.82); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/crontab.c` | MIT, project code with ISC parts adapted from OpenBSD cron (crontab.c 1.97); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/cron-table.h` | MIT, project code with ISC parts adapted from OpenBSD cron (env.c 1.34, misc.c 1.72); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/zstd.c` | MIT, project code with BSD-3-Clause parts adapted from Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/strace.c` | MIT, project code with BSD-3-Clause parts adapted from strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/pigz.c` | MIT, project code with Zlib parts adapted from pigz 2.8 (pigz.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/gzip-lzw.h` | MIT, project code with Zlib parts adapted from pigz 2.8 (unlzw in pigz.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/capsh.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/capsh.c, libcap/cap_proc.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/getcap.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/getcap.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/setcap.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/setcap.c and libcap/cap_file.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/getpcaps.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/getpcaps.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/capsh-doc.h` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/capshdoc.c and progs/capsh.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/cap-text.h` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/doas-check.h` | MIT, project code with ISC parts adapted from OpenDoas 6.8.2 (parse.y and doas.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sudo-cli.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (src/parse_args.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sudo-env.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (plugins/sudoers/env_pattern.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/sudo-list.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (plugins/sudoers/display.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/visudo-check.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/dos2unix.c` | MIT, project code with BSD-2-Clause parts adapted from dos2unix 7.5.2 (common.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/entr.c` | MIT, project code with ISC parts adapted from entr 5.7 (entr.c and status.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/figlet.c` | MIT, project code with BSD-3-Clause parts adapted from FIGlet 2.2.5 (figlet.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/last.c` | MIT, project code with BSD-2-Clause parts adapted from wtmpdb 0.73.0 (src/wtmpdb.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/login-list.h` | MIT, project code with BSD-2-Clause parts adapted from wtmpdb 0.73.0 (src/wtmpdb.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/dig.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/dig.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/host.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/host.c, usage lines); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/nslookup.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/nslookup.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/dns-lookup.h` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

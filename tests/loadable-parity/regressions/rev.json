@@ -219,6 +219,17 @@
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'rev --ze=x a'\nt 'rev -0V=x a | cat >/dev/null'\nt 'rev --zer a'\nt 'rev a --nosuch'\nt 'rev -00 a'\nt 'rev --=x'\nt 'rev a -'\nt 'rev -- -0'\nt 'rev nosuch a'\nt 'rev --n'\nt 'POSIXLY_CORRECT=1 rev a -0'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "utf8-nul-and-short",
+      "kind": "parity",
+      "purpose": "Reverse multibyte records with embedded newlines and reject a file containing only a truncated character.",
+      "requires": [
+        "rev"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf 'ab界e\\314\\201\\000x\\ny\\000fin' | rev -0\nprintf '\\342\\202' > short\nrev short || printf 'status %s\\n' \"$?\"\nprintf 'ab\\342\\202' | rev",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

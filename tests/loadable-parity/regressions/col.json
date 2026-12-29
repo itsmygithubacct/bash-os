@@ -220,6 +220,50 @@
       "script": "export LC_ALL=C.UTF-8\nprintf 'a\\fb\\n' | col -b\nprintf '\\v' | col -b\nprintf 'e\\u200bf\\ng\\u0301h\\ni\\u200dj\\n' | col -b",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "half-line-motion",
+      "kind": "parity",
+      "purpose": "Compare reverse feeds, half lines and the distinction between control bytes and printable digits.",
+      "requires": [
+        "col"
+      ],
+      "script": "printf 'top\\nabc\\033\\007Z\\nA\\033\\011B\\033\\010C\\nD\\0339E\\n' > text\ncol -f < text\ncol -bx < text",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "shifts-and-tabs",
+      "kind": "parity",
+      "purpose": "Preserve shift changes, zero-width accents and unknown controls in pass mode.",
+      "requires": [
+        "col"
+      ],
+      "script": "printf '1234567  X\\na\\016b\\n\\017c\\001 d\\ne\\314\\201X\\n' > text\nLC_ALL=C.UTF-8 col -p < text\nLC_ALL=C.UTF-8 col -b < text",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "flush-margin",
+      "kind": "parity",
+      "purpose": "Check the warning and oldest retained line after a long reverse motion.",
+      "requires": [
+        "col"
+      ],
+      "script": "for ((i=0;i<21;i++)); do printf 'a\\n'; done > text\nfor ((i=0;i<21;i++)); do printf '\\v'; done >> text\nprintf 'b\\n' >> text\ncol -l 1 < text",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "backspace-past-start",
+      "kind": "parity",
+      "purpose": "Keep a line without a newline when backspaces over a wide character pass its start.",
+      "requires": [
+        "col"
+      ],
+      "script": "printf 'a\\347\\225\\214\\b\\b' > text\nLC_ALL=C.UTF-8 col -bx < text\nprintf 'abc\\r' > text\ncol < text",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

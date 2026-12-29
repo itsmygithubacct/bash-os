@@ -1,4 +1,29 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Output option handling and deprecation notice adapted from lesskey.c, less 668.
+
+   Copyright (C) 1984-2024  Mark Nudelman
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright
+      notice in the documentation and/or other materials provided with
+      the distribution.
+
+   THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY
+   EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+   PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE
+   FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+   OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+   BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+   OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+   IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
 /* lesskey turns a file of key bindings for less into the binary form that
    versions of less before 582 needed; less reads both. */
 #include <config.h>
@@ -43,7 +68,7 @@ static char *
 lesskey_output (void)
 {
     const char *named = getenv ("LESSKEY");
-    if (named && *named) return strdup (named);
+    if (named) return strdup (named);
     char *path = lesskey_path (getenv ("HOME"), ".less");
     return path ? path : strdup (".less");
 }
@@ -74,14 +99,17 @@ lesskey_builtin (WORD_LIST *list)
             free (out);
             return lesskey_usage ();
         }
-        if (!*value && w[strlen (w) - 1] != '=' && list->next) {
+        if (!*value) {
+            if (!list->next) { free (out); return lesskey_usage (); }
             list = list->next;
             value = list->word->word;
         }
         free (out);
-        out = *value ? strdup (value) : NULL;
-        if (!out)
-            return lesskey_usage ();
+        out = strdup (value);
+        if (!out) {
+            builtin_error ("out of memory");
+            return EXECUTION_FAILURE;
+        }
     }
     if (list && list->next) {
         free (out);
@@ -124,10 +152,11 @@ lesskey_builtin (WORD_LIST *list)
             goto done;
         }
     fputs ("NOTE: lesskey is deprecated.\n"
-           "      less 582 and later read the file of key bindings themselves.\n", stderr);
+           "      It is no longer necessary to run lesskey,\n"
+           "      when using less version 582 and later.\n", stderr);
     f = fopen (out, "w");
     if (!f) {
-        fprintf (stderr, "%s: %s\n", out, strerror (errno));
+        perror (out);
         goto done;
     }
     static const char letter[LK_SECTIONS] = { 'c', 'e', 'v' };
@@ -143,7 +172,7 @@ lesskey_builtin (WORD_LIST *list)
     fputs ("xEnd", f);
     int bad = ferror (f);
     if (fclose (f) || bad)
-        fprintf (stderr, "%s: %s\n", out, strerror (errno));
+        perror (out);
     else
         rc = EXECUTION_SUCCESS;
 done:

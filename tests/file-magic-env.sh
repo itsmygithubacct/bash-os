@@ -137,7 +137,8 @@ list_rc=0
 first=$(IFS= read -r line < "$work/list" && printf '%s' "$line")
 bytes=$(stat -c %s "$work/list")
 if [[ $list_rc == 0 && $first == "Set 0:" && $bytes -lt 8000 ]] \
-   && grep -q 'Daylog record' "$work/list" && [[ ! -s $work/err-list ]]; then
+   && grep -q 'Daylog record' "$work/list" \
+   && [[ $(<"$work/err-list") == "unknown, 0: Warning: using regular magic file \`$proj'" ]]; then
   ok "file -l ($bytes bytes)"
 else
   no "file -l rc=$list_rc first=$first bytes=$bytes err=$(tr '\n' ' ' < "$work/err-list")"

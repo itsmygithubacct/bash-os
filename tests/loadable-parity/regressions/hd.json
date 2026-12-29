@@ -35,6 +35,17 @@
       "requires": [
         "hd"
       ]
+    },
+    {
+      "id": "block-and-string",
+      "kind": "parity",
+      "purpose": "An explicit format replaces the canonical default and counts advance within the block.",
+      "requires": [
+        "hd"
+      ],
+      "script": "printf 'abcdefgh' > data\nhd -e '2/4 \"%s \" \"\\n\"' data\nhd -e '4/1 \"%02x_L[red:0x61,green@2] \" \"\\n\"' -Lalways data\nhd -C -X data",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

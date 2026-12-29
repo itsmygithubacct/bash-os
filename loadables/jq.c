@@ -1,4 +1,28 @@
 /* SPDX-License-Identifier: MIT */
+/* Option bundles, help, script headers and result handling adapted from
+   jq 1.7.1, src/main.c. Copyright and licence follow.
+
+jq is copyright (C) 2012 Stephen Dolan
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so, subject to
+the following conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
 /* jq — run a filter over JSON values, for bash-os.
 
    libjq compiles and runs the filter, reads the input and writes the results;
@@ -22,18 +46,15 @@
 #include <limits.h>
 #include <poll.h>
 #include <stdio.h>
-#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 
 #include "loadables.h"
 #include "utility-signal.h"
-#include "command-run.h"
-#include "child-wait.h"
+#include "run-apart.h"
 
 /* ---- the quick way ------------------------------------------------------ */
 
@@ -364,13 +385,14 @@ jq_true (jv value)
 
 /* Every value in IN, itself first. */
 static jv
-jq_all_of (jv in, jv out)
+jq_all_of (jv in, jv out, int *budget)
 {
+  if (--*budget < 0) { jv_free (in); return out; }
   out = jv_array_append (out, jv_copy (in));
   if (jv_get_kind (in) == JV_KIND_ARRAY)
-    { jv_array_foreach (in, i, value) out = jq_all_of (value, out); }
+    { jv_array_foreach (in, i, value) out = jq_all_of (value, out, budget); }
   else if (jv_get_kind (in) == JV_KIND_OBJECT)
-    { jv_object_foreach (in, key, value) { jv_free (key); out = jq_all_of (value, out); } }
+    { jv_object_foreach (in, key, value) { jv_free (key); out = jq_all_of (value, out, budget); } }
   jv_free (in);
   return out;
 }
@@ -381,8 +403,9 @@ enum { JQ_DONE, JQ_RAISED, JQ_UNKNOWN };
 
 /* Add what N yields for IN, which is taken over, to the array *OUT. */
 static int
-jq_eval (const jq_node *n, jv in, jv *out)
+jq_eval (int *budget, const jq_node *n, jv in, jv *out)
 {
+  if (--*budget < 0) { jv_free (in); return JQ_UNKNOWN; }
   int rc = JQ_DONE;
   jv first, second, value;
   switch (n->kind)
@@ -398,15 +421,15 @@ jq_eval (const jq_node *n, jv in, jv *out)
       jv_free (in);
       return JQ_DONE;
     case N_RECURSE:
-      *out = jq_all_of (in, *out);
-      return JQ_DONE;
+      *out = jq_all_of (in, *out, budget);
+      return *budget < 0 ? JQ_UNKNOWN : JQ_DONE;
     case N_COMMA:
-      rc = jq_eval (n->a, jv_copy (in), out);
-      if (rc == JQ_DONE) return jq_eval (n->b, in, out);
+      rc = jq_eval (budget, n->a, jv_copy (in), out);
+      if (rc == JQ_DONE) return jq_eval (budget, n->b, in, out);
       jv_free (in);
       return rc;
     case N_TRY:
-      rc = jq_eval (n->a, in, out);
+      rc = jq_eval (budget, n->a, in, out);
       return rc == JQ_RAISED ? JQ_DONE : rc;
     case N_NOT:
       *out = jv_array_append (*out, jv_bool (!jq_true (in)));
@@ -429,18 +452,21 @@ jq_eval (const jq_node *n, jv in, jv *out)
     case N_KEYS:
       if (jv_get_kind (in) != JV_KIND_ARRAY && jv_get_kind (in) != JV_KIND_OBJECT)
         { jv_free (in); return JQ_RAISED; }
+      *budget -= jv_get_kind (in) == JV_KIND_ARRAY
+                 ? jv_array_length (jv_copy (in)) : jv_object_length (jv_copy (in));
+      if (*budget < 0) { jv_free (in); return JQ_UNKNOWN; }
       *out = jv_array_append (*out, jv_keys (in));
       return JQ_DONE;
     case N_SELECT:
       first = jv_array ();
-      rc = jq_eval (n->a, jv_copy (in), &first);
+      rc = jq_eval (budget, n->a, jv_copy (in), &first);
       { jv_array_foreach (first, i, yes) if (jq_true (yes)) *out = jv_array_append (*out, jv_copy (in)); }
       jv_free (first);
       jv_free (in);
       return rc;
     case N_COLLECT:
       first = jv_array ();
-      rc = jq_eval (n->a, in, &first);
+      rc = jq_eval (budget, n->a, in, &first);
       if (rc == JQ_DONE) *out = jv_array_append (*out, first);
       else jv_free (first);
       return rc;
@@ -449,9 +475,9 @@ jq_eval (const jq_node *n, jv in, jv *out)
         jv_kind kind = jv_get_kind (in);
         first = jv_array ();
         if (kind == JV_KIND_ARRAY)
-          { jv_array_foreach (in, i, item) { if (rc == JQ_DONE) rc = jq_eval (n->a, item, &first); else jv_free (item); } }
+          { jv_array_foreach (in, i, item) { if (rc == JQ_DONE) rc = jq_eval (budget, n->a, item, &first); else jv_free (item); } }
         else if (kind == JV_KIND_OBJECT)
-          { jv_object_foreach (in, key, item) { jv_free (key); if (rc == JQ_DONE) rc = jq_eval (n->a, item, &first); else jv_free (item); } }
+          { jv_object_foreach (in, key, item) { jv_free (key); if (rc == JQ_DONE) rc = jq_eval (budget, n->a, item, &first); else jv_free (item); } }
         else rc = JQ_RAISED;
         jv_free (in);
         if (rc == JQ_DONE) *out = jv_array_append (*out, first);
@@ -468,15 +494,17 @@ jq_eval (const jq_node *n, jv in, jv *out)
       /* The right side varies slowest. */
       first = jv_array ();
       second = jv_array ();
-      int right = jq_eval (n->b, jv_copy (in), &second), left = JQ_DONE;
-      if (jv_array_length (jv_copy (second))) left = jq_eval (n->a, jv_copy (in), &first);
+      int right = jq_eval (budget, n->b, jv_copy (in), &second), left = JQ_DONE;
+      if (jv_array_length (jv_copy (second))) left = jq_eval (budget, n->a, jv_copy (in), &first);
       jv_free (in);
       if (left == JQ_UNKNOWN || right == JQ_UNKNOWN) rc = JQ_UNKNOWN;
       jv_array_foreach (second, i, r)
         {
+          if (rc != JQ_DONE) { jv_free (r); break; }
           jv_array_foreach (first, j, l)
             {
-              if (rc != JQ_DONE) { jv_free (l); continue; }
+              if (--*budget < 0) rc = JQ_UNKNOWN;
+              if (rc != JQ_DONE) { jv_free (l); break; }
               jv_kind kl = jv_get_kind (l), kr = jv_get_kind (r);
               if (n->kind == N_COMPARE)
                 {
@@ -489,7 +517,13 @@ jq_eval (const jq_node *n, jv in, jv *out)
               else if (kl == JV_KIND_NUMBER && kr == JV_KIND_NUMBER)
                 { value = jv_number (jv_number_value (l) + jv_number_value (r)); jv_free (l); }
               else if (kl == JV_KIND_STRING && kr == JV_KIND_STRING)
-                value = jv_string_concat (l, jv_copy (r));
+                {
+                  /* Account for bytes copied, including repeated doubling. */
+                  *budget -= jv_string_length_bytes (jv_copy (l)) / 32;
+                  *budget -= jv_string_length_bytes (jv_copy (r)) / 32;
+                  if (*budget < 0) { jv_free (l); rc = JQ_UNKNOWN; break; }
+                  value = jv_string_concat (l, jv_copy (r));
+                }
               else { jv_free (l); rc = JQ_UNKNOWN; continue; }
               if (!jv_is_valid (value)) { jv_free (value); rc = JQ_UNKNOWN; continue; }
               *out = jv_array_append (*out, value);
@@ -503,7 +537,7 @@ jq_eval (const jq_node *n, jv in, jv *out)
     }
 
   first = jv_array ();
-  rc = jq_eval (n->a, jv_copy (in), &first);
+  rc = jq_eval (budget, n->a, jv_copy (in), &first);
   if (rc == JQ_UNKNOWN) { jv_free (first); jv_free (in); return rc; }
   int later = rc, any = 0;
   rc = JQ_DONE;
@@ -513,7 +547,7 @@ jq_eval (const jq_node *n, jv in, jv *out)
       switch (n->kind)
         {
         case N_PIPE:
-          rc = jq_eval (n->b, item, out);
+          rc = jq_eval (budget, n->b, item, out);
           break;
         case N_GET:
           value = jv_get (item, jv_copy (n->value));
@@ -521,6 +555,9 @@ jq_eval (const jq_node *n, jv in, jv *out)
           else { jv_free (value); rc = JQ_RAISED; }
           break;
         case N_EACH:
+          if (jv_get_kind (item) == JV_KIND_ARRAY) *budget -= jv_array_length (jv_copy (item));
+          if (jv_get_kind (item) == JV_KIND_OBJECT) *budget -= jv_object_length (jv_copy (item));
+          if (*budget < 0) { jv_free (item); rc = JQ_UNKNOWN; break; }
           if (jv_get_kind (item) == JV_KIND_ARRAY)
             { jv_array_foreach (item, j, one) *out = jv_array_append (*out, one); }
           else if (jv_get_kind (item) == JV_KIND_OBJECT)
@@ -537,7 +574,7 @@ jq_eval (const jq_node *n, jv in, jv *out)
           if (jq_true (item) == (n->kind == N_OR))
             { *out = jv_array_append (*out, jv_bool (n->kind == N_OR)); break; }
           second = jv_array ();
-          rc = jq_eval (n->b, jv_copy (in), &second);
+          rc = jq_eval (budget, n->b, jv_copy (in), &second);
           { jv_array_foreach (second, j, other) *out = jv_array_append (*out, jv_bool (jq_true (other))); }
           jv_free (second);
           break;
@@ -551,7 +588,7 @@ jq_eval (const jq_node *n, jv in, jv *out)
     {
       /* What an error on the left comes to depends on what is around it. */
       if (rc == JQ_DONE && later != JQ_DONE) rc = JQ_UNKNOWN;
-      if (rc == JQ_DONE && !any) return jq_eval (n->b, in, out);
+      if (rc == JQ_DONE && !any) return jq_eval (budget, n->b, in, out);
       jv_free (in);
       return rc;
     }
@@ -559,17 +596,15 @@ jq_eval (const jq_node *n, jv in, jv *out)
   return rc == JQ_DONE ? later : rc;
 }
 
-/* Run FILTER over the values in TEXT, or over null when there is no text.
-   Returns every result in an array, or an invalid value when it takes libjq
-   to go on. */
+/* Bound speculative work and storage even for a short filter producing
+   a large stream. On exhaustion replay through libjq in its own process. */
 static jv
-jq_quick (const char *filter, const char *text, size_t len, int slurp)
+jq_quick (const jq_node *root, const char *text, size_t len, int slurp)
 {
-  jq_node *root = len <= INT_MAX ? jq_read_filter (filter) : NULL;
-  if (!root) return jv_invalid ();
+  int budget = 256 * 1024;
   jv out = jv_array ();
   int rc = JQ_DONE;
-  if (!text) rc = jq_eval (root, jv_null (), &out);
+  if (!text) rc = jq_eval (&budget, root, jv_null (), &out);
   else
     {
       jv all = jv_array (), value;
@@ -577,16 +612,15 @@ jq_quick (const char *filter, const char *text, size_t len, int slurp)
       jv_parser_set_buf (parser, text, (int) len, 0);
       while (rc == JQ_DONE && jv_is_valid (value = jv_parser_next (parser)))
         if (slurp) all = jv_array_append (all, value);
-        else rc = jq_eval (root, value, &out);
+        else rc = jq_eval (&budget, root, value, &out);
       if (rc == JQ_DONE)
         {
           if (jv_invalid_has_msg (value)) rc = JQ_RAISED;
-          else if (slurp) rc = jq_eval (root, jv_copy (all), &out);
+          else if (slurp) rc = jq_eval (&budget, root, jv_copy (all), &out);
         }
       jv_free (all);
       jv_parser_free (parser);
     }
-  jq_node_free (root);
   if (rc == JQ_DONE) return out;
   jv_free (out);
   return jv_invalid ();
@@ -607,12 +641,15 @@ typedef struct {
   int raw, join, indent, tab, exit_status;
   int slurp, null_input, raw_input, sort, ascii, color, unbuffered, zero, seq;
   int disassemble, trace;
+  WORD_LIST **bindings;          /* file bindings, in command-line order */
+  int n_bindings;
   WORD_LIST *tests;              /* --run-tests and remaining arguments */
   int stream;                     /* JV_PARSE_STREAMING and its errors */
   int from_file, positional;      /* -f; --args is 1 and --jsonargs 2 */
   const char *program;
   const char **files;             /* room for every word of the command */
   int n_files;
+  int output;                     /* descriptor for -V, or -1 */
   int held;                       /* standard input read already, or -1 */
   jv named, args, libs;
 } jq_options;
@@ -679,6 +716,20 @@ jq_say_stderr (void *unused, jv message)
   fflush (stderr);
 }
 
+static int
+jq_finish (int rc)
+{
+  if (fflush (stdout) == EOF || ferror (stdout) ||
+      (fcntl (STDOUT_FILENO, F_GETFD) < 0 && errno == EBADF))
+    {
+      int error = errno;
+      clearerr (stdout);
+      fprintf (stderr, "jq: error: writing output failed: %s\n", strerror (error));
+      return 2;
+    }
+  return rc;
+}
+
 /* What one input came to: an exit status, or one of these. */
 enum { JQ_FALSE = -1, JQ_NOTHING = -4 };
 
@@ -690,16 +741,19 @@ jq_write (jv result, const jq_options *opt, int flags, FILE *to)
   jv_kind kind = jv_get_kind (result);
   if (opt->raw && kind == JV_KIND_STRING)
     {
-      if (opt->ascii) jv_dumpf (jv_copy (result), to, JV_PRINT_ASCII);
-      else fwrite (jv_string_value (result), 1,
-                   (size_t) jv_string_length_bytes (jv_copy (result)), to);
+      if (opt->ascii) jv_dumpf (result, to, JV_PRINT_ASCII);
+      else
+        {
+          fwrite (jv_string_value (result), 1,
+                  (size_t) jv_string_length_bytes (jv_copy (result)), to);
+          jv_free (result);
+        }
     }
   else
     {
       if (opt->seq) fputc ('\036', to);
-      jv_dumpf (jv_copy (result), to, flags);
+      jv_dumpf (result, to, flags);
     }
-  jv_free (result);
   if (!opt->join) fputc ('\n', to);
   if (opt->zero) fputc ('\0', to);
   return kind == JV_KIND_FALSE || kind == JV_KIND_NULL ? JQ_FALSE : 0;
@@ -713,7 +767,7 @@ jq_process (jq_state *jq, jv value, const jq_options *opt, int flags)
   jq_start (jq, value, opt->trace);
   while (jv_is_valid (result = jq_next (jq)))
     {
-      if (opt->zero && jv_get_kind (result) == JV_KIND_STRING &&
+      if (opt->zero && !opt->ascii && jv_get_kind (result) == JV_KIND_STRING &&
           memchr (jv_string_value (result), 0,
                   (size_t) jv_string_length_bytes (jv_copy (result))))
         {
@@ -724,6 +778,7 @@ jq_process (jq_state *jq, jv value, const jq_options *opt, int flags)
         }
       rc = jq_write (result, opt, flags, stdout);
       if (opt->unbuffered) fflush (stdout);
+      if (ferror (stdout)) return 2;
     }
   if (jq_halted (jq))
     {
@@ -732,12 +787,10 @@ jq_process (jq_state *jq, jv value, const jq_options *opt, int flags)
       if (!jv_is_valid (code)) rc = 0;
       else if (jv_get_kind (code) == JV_KIND_NUMBER)
         {
-          /* jq treats negative statuses as success unless -e requests
-             their magnitude. Avoid overflowing an int on a large code. */
+          /* Keep the sign until the last result is known. In particular
+             halt_error(-4) has the same status as an empty result. */
           double d = jv_number_value (code);
           rc = d > INT_MIN && d < (double) INT_MAX + 1 ? (int) d : 0;
-          if (rc < 0) rc = opt->exit_status ? -rc : 0;
-          rc &= 255;
         }
       else rc = 5;
       jv_free (code);
@@ -774,19 +827,19 @@ jq_process (jq_state *jq, jv value, const jq_options *opt, int flags)
 
 /* All that FD has to give, with a NUL after it, or NULL. */
 static char *
-jq_read_all (int fd, size_t *len)
+jq_read_all (int fd, size_t *len, size_t limit)
 {
   size_t room = 4096, used = 0;
   char *text = malloc (room);
   while (text)
     {
       ssize_t got = read (fd, text + used, room - used - 1);
-      if (got < 0 && errno == EINTR && !bos_program_is_dead ()) { QUIT; continue; }
+      if (got < 0 && errno == EINTR && !bos_stopped ()) continue;
       if (got < 0) { int saved = errno; free (text); errno = saved; return NULL; }
       if (!got) { text[used] = '\0'; *len = used; return text; }
       used += (size_t) got;
       if (used + 1 < room) continue;
-      if (room > INT_MAX / 2) { free (text); errno = EFBIG; return NULL; }
+      if (used >= limit || room > INT_MAX / 2) { free (text); errno = EFBIG; return NULL; }
       char *more = realloc (text, room *= 2);
       if (!more) free (text);
       text = more;
@@ -803,16 +856,42 @@ jq_directory (const char *dir)
   return jv_string (realpath (dir, path) ? path : dir);
 }
 
+/* A shell wrapper can put a continued comment on line two and an exec
+   command on line three. Only skip a complete three-line header. */
+static const char *
+jq_script (const char *program)
+{
+  if (strncmp (program, "#!", 2)) return program;
+  const char *line = strchr (program, '\n');
+  if (!line || line[1] != '#') return program;
+  line = strchr (line + 1, '\n');
+  if (!line || line[1] == '#' || line[-1] != '\\' || line[-2] == '\\') return program;
+  line = strchr (line + 1, '\n');
+  return line ? line + 1 : program;
+}
+
 /* Run the command in this process, which is a child of the shell. */
 static int
 jq_run (jq_options *opt)
 {
-  /* The shell's stdio may hold input it read for something else. */
-  __fpurge (stdin);
-  clearerr (stdin);
-  maybe_make_export_env ();
-  environ = export_env;
-
+  for (int i = 0; i < opt->n_bindings; i++)
+    {
+      WORD_LIST *binding = opt->bindings[i];
+      const char *option = binding->word->word;
+      const char *name = binding->next->word->word;
+      const char *path = binding->next->next->word->word;
+      int raw = !strcmp (option, "--rawfile");
+      jv value = jv_load_file (path, raw);
+      if (!jv_is_valid (value))
+        {
+          jv message = jv_invalid_get_msg (value);
+          fprintf (stderr, "jq: Bad JSON in %s %s %s: %s\n",
+                   option, name, path, jv_string_value (message));
+          jv_free (message);
+          return 2;
+        }
+      opt->named = jv_object_set (opt->named, jv_string (name), value);
+    }
   if (opt->tests)
     {
       size_t count = 0;
@@ -822,7 +901,7 @@ jq_run (jq_options *opt)
       count = 0;
       for (WORD_LIST *a = opt->tests->next; a; a = a->next) args[count++] = a->word->word;
       args[count] = NULL;
-      bashos_jq_run_tests (opt->libs, opt->disassemble, (int) count, args);
+      bashos_jq_run_tests (opt->libs, opt->disassemble || opt->trace, (int) count, args);
       return fflush (stdout) == EOF ? 2 : 0;
     }
 
@@ -860,6 +939,7 @@ jq_run (jq_options *opt)
           fputs ("jq: program file contains NUL bytes\n", stderr);
           return 2;
         }
+      program = jq_script (program);
     }
   else origin = jq_directory (".");
 
@@ -869,6 +949,7 @@ jq_run (jq_options *opt)
   jq_set_attr (jq, jv_string ("JQ_LIBRARY_PATH"), opt->libs);
   jq_set_attr (jq, jv_string ("JQ_ORIGIN"), jv_string ("."));
   jq_set_attr (jq, jv_string ("PROGRAM_ORIGIN"), origin);
+  jq_set_attr (jq, jv_string ("VERSION_DIR"), jv_string (JQ_CLI_VERSION));
 
   jv bindings = jv_object_set (jv_copy (opt->named), jv_string ("ARGS"),
                                JV_OBJECT (jv_string ("positional"), opt->args,
@@ -901,7 +982,7 @@ jq_run (jq_options *opt)
           {
             rc = jq_process (jq, value, opt, flags);
             if (rc <= 0 && rc != JQ_NOTHING) last = rc != JQ_FALSE;
-            if (jq_halted (jq)) break;
+            if (ferror (stdout) || jq_halted (jq)) break;
             continue;
           }
         if (!jv_invalid_has_msg (jv_copy (value))) { jv_free (value); break; }
@@ -917,15 +998,10 @@ jq_run (jq_options *opt)
         rc = 5;
         break;
       }
-  if (opt->null_input && rc <= 0 && rc != JQ_NOTHING) last = rc != JQ_FALSE;
-  if (jq_util_input_errors (input)) rc = 2;
-  if (fflush (stdout) == EOF || ferror (stdout))
-    {
-      fprintf (stderr, "jq: error: writing output failed: %s\n", strerror (errno));
-      return 2;
-    }
-  if (rc > 0) return rc;
-  if (jq_halted (jq) || !opt->exit_status) return 0;
+  if (jq_util_input_errors (input)) return 2;
+  if (rc >= 0) return rc;
+  if (!opt->exit_status) return 0;
+  if (rc != JQ_NOTHING) return -rc;
   return last < 0 ? 4 : !last;
 }
 
@@ -953,16 +1029,33 @@ static int
 jq_hold_input (const char *text, size_t len)
 {
   int fd = memfd_create ("bash-os-jq", MFD_CLOEXEC);
+  /* Saving a pipe or variable must not reopen a closed standard stream. */
+  if (fd >= 0 && fd <= STDERR_FILENO)
+    {
+      int copy = fcntl (fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+      int error = errno;
+      close (fd);
+      if (copy < 0) { errno = error; return -1; }
+      fd = copy;
+    }
   while (fd >= 0 && len)
     {
       ssize_t put = write (fd, text, len);
-      if (put < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
+      if (put < 0 && errno == EINTR && !bos_stopped ()) continue;
       if (put <= 0) { close (fd); return -1; }
       text += put;
       len -= (size_t) put;
     }
-  if (fd >= 0) lseek (fd, 0, SEEK_SET);
+  if (fd >= 0 && lseek (fd, 0, SEEK_SET) < 0) { close (fd); return -1; }
   return fd;
+}
+
+/* A standalone jq sees only exported variables. */
+static const char *
+jq_exported (const char *name)
+{
+  SHELL_VAR *v = find_variable (name);
+  return v && exported_p (v) && !invisible_p (v) ? get_variable_value (v) : NULL;
 }
 
 /* Take the quick way if there is one, and write to TO. Returns -1, with the
@@ -970,20 +1063,20 @@ jq_hold_input (const char *text, size_t len)
 static int
 jq_try_quick (jq_options *opt, FILE *to)
 {
-  if (opt->trace || opt->disassemble || get_string_value ("JQ_COLORS") ||
+  if (opt->n_bindings || opt->trace || opt->disassemble || jq_exported ("JQ_COLORS") ||
       opt->raw_input || opt->seq || opt->unbuffered || opt->zero || opt->stream ||
       opt->from_file || opt->n_files > 1 || jv_get_kind (opt->libs) == JV_KIND_ARRAY)
     return -1;
   /* Definitions of the user's own may stand for anything in the filter. */
-  const char *home = get_string_value ("HOME");
+  const char *home = jq_exported ("HOME");
   char path[PATH_MAX];
   if (home && snprintf (path, sizeof path, "%s/.jq", home) < (int) sizeof path &&
       access (path, F_OK) == 0)
     return -1;
   jq_node *known = jq_read_filter (opt->program);
   if (!known) return -1;
-  jq_node_free (known);
 
+  int rc = -1;
   char *text = NULL;
   size_t len = 0;
   off_t start = -1;
@@ -991,33 +1084,41 @@ jq_try_quick (jq_options *opt, FILE *to)
   if (!opt->null_input)
     {
       struct stat st;
-      if (opt->held >= 0) fd = opt->held;
+      if (opt->held >= 0)
+        {
+          fd = opt->held;
+          if (fstat (fd, &st) < 0 || st.st_size > JQ_QUICK_MAX) goto done;
+        }
       else if (opt->n_files && strcmp (opt->files[0], "-"))
         {
           fd = open (opt->files[0], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-          if (fd < 0) return -1;
+          if (fd < 0) goto done;
           given = 1;
           if (fstat (fd, &st) < 0 || !S_ISREG (st.st_mode) || st.st_size > JQ_QUICK_MAX)
-            { close (fd); return -1; }
+            { close (fd); goto done; }
         }
       else if (jq_input_at_hand (STDIN_FILENO)) fd = STDIN_FILENO;
-      else return -1;
+      else goto done;
       start = lseek (fd, 0, SEEK_CUR);
-      text = jq_read_all (fd, &len);
+      text = jq_read_all (fd, &len, JQ_QUICK_MAX);
       if (given) close (fd);
       if (!text)
         {
           if (!given && start >= 0) lseek (fd, start, SEEK_SET);
-          return -1;
+          goto done;
         }
     }
 
-  int rc = -1;
-  jv results = jq_quick (opt->program, text, len, opt->slurp);
+  jv results = len <= JQ_QUICK_MAX && (!text || !memchr (text, 0, len))
+               ? jq_quick (known, text, len, opt->slurp) : jv_invalid ();
   if (jv_is_valid (results))
     {
       int flags = jq_print_flags (opt), last = JQ_NOTHING;
-      jv_array_foreach (results, i, result) last = jq_write (result, opt, flags, to);
+      jv_array_foreach (results, i, result)
+        {
+          last = jq_write (result, opt, flags, to);
+          if (ferror (to)) break;
+        }
       rc = !opt->exit_status || !last ? 0 : last == JQ_FALSE ? 1 : 4;
     }
   else if (text && !given)
@@ -1028,40 +1129,44 @@ jq_try_quick (jq_options *opt, FILE *to)
         { fprintf (stderr, "jq: error: cannot hold the input: %s\n", strerror (errno)); rc = 2; }
     }
   jv_free (results);
+done:
+  jq_node_free (known);
   free (text);
   return rc;
 }
 
-/* Run in a child: libjq reads and writes the standard streams for itself,
-   and a filter may take long enough to be interrupted. Results go to the
-   descriptor TO when there is one. */
+/* The run-apart callback takes argv. The shell has already parsed the
+   options and may have saved pipe input for replay. */
+static jq_options *jq_pending;
+
+static void
+jq_child (int argc, char **argv)
+{
+  (void) argc;
+  (void) argv;
+  jq_options *opt = jq_pending;
+  bos_pipe_as_given ();
+  if ((opt->held >= 0 && dup2 (opt->held, STDIN_FILENO) < 0) ||
+      (opt->output >= 0 && dup2 (opt->output, STDOUT_FILENO) < 0))
+    {
+      fprintf (stderr, "jq: error: %s\n", strerror (errno));
+      _exit (2);
+    }
+  bos_stdout_block (NULL);
+  int rc = jq_finish (jq_run (opt));
+  fflush (stderr);
+  _exit (rc);
+}
+
 static int
 jq_in_child (jq_options *opt, int to)
 {
-  fflush (stdout);
-  fflush (stderr);
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    { builtin_error ("cannot guard SIGCHLD: %s", strerror (errno)); return 2; }
-  pid_t pid = fork ();
-  if (pid == 0)
-    {
-      bos_child_wait_child (&guard);
-      bos_prepare_child ();
-      if (opt->held >= 0) dup2 (opt->held, STDIN_FILENO);
-      if (to >= 0) dup2 (to, STDOUT_FILENO);
-      bos_stdout_block (NULL);
-      int rc = jq_run (opt);
-      fflush (stderr);
-      _exit (rc);
-    }
-  int status = 0;
-  if (pid < 0) builtin_error ("fork: %s", strerror (errno));
-  while (pid > 0 && waitpid (pid, &status, 0) < 0)
-    if (errno != EINTR || bos_program_is_dead ()) { pid = -1; break; }
-  bos_child_wait_end (&guard);
-  if (pid < 0) return 2;
-  return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
+  jq_options *previous = jq_pending;
+  jq_pending = opt;
+  opt->output = to;
+  int rc = bos_run_apart (NULL, jq_child);
+  jq_pending = previous;
+  return rc;
 }
 
 /* A filter over the value of a variable, or into one. */
@@ -1082,7 +1187,7 @@ jq_with_variables (jq_options *opt, const char *input_var, const char *out_var)
   if (!out_var)
     {
       int rc = jq_try_quick (opt, stdout);
-      return rc >= 0 ? sh_chkwrite (rc) : jq_in_child (opt, -1);
+      return rc >= 0 ? jq_finish (rc) : jq_in_child (opt, -1);
     }
 
   /* A variable always gets the compact text. */
@@ -1100,7 +1205,7 @@ jq_with_variables (jq_options *opt, const char *input_var, const char *out_var)
       if (fd < 0) { builtin_error ("cannot hold the results: %s", strerror (errno)); return 2; }
       rc = jq_in_child (opt, fd);
       lseek (fd, 0, SEEK_SET);
-      text = jq_read_all (fd, &len);
+      text = jq_read_all (fd, &len, INT_MAX);
       close (fd);
       if (!text) { builtin_error ("cannot read the results: %s", strerror (errno)); return 2; }
     }
@@ -1115,57 +1220,75 @@ jq_with_variables (jq_options *opt, const char *input_var, const char *out_var)
 }
 
 static void
-jq_help (void)
+jq_help (int brief)
 {
-  puts ("Usage:\tjq [options] <jq filter> [file...]\n"
-        "\tjq [options] --args <jq filter> [strings...]\n"
-        "\tjq [options] --jsonargs <jq filter> [JSON_TEXTS...]\n\n"
-        "Run a filter over JSON values read from the files, or from standard\n"
-        "input, and write what it yields as JSON.\n\n"
-        "What is read:\n"
-        "  -n, --null-input          run once, on null, and read nothing\n"
-        "  -R, --raw-input           each line is a string, not JSON\n"
-        "  -s, --slurp               all the input as one array, or one string\n"
-        "      --seq                 values set apart by the RS character\n"
-        "      --stream              path and leaf pairs in place of values\n"
-        "      --stream-errors       the same, with mistakes among them\n\n"
-        "What is written:\n"
-        "  -c, --compact-output      one line for each result\n"
-        "      --tab                 indent with tabs\n"
-        "      --indent N            indent with N spaces, up to 7\n"
-        "  -r, --raw-output          strings as they are, without quotes\n"
-        "      --raw-output0         the same, with NUL after each\n"
-        "  -j, --join-output         the same, with nothing after each\n"
-        "  -a, --ascii-output        only ASCII, the rest escaped\n"
-        "  -S, --sort-keys           objects in order of their keys\n"
-        "  -C, --color-output        colors, also when not on a terminal\n"
-        "  -M, --monochrome-output   no colors\n"
-        "      --unbuffered          write out each result at once\n\n"
-        "The filter:\n"
-        "  -f, --from-file           the first argument names a file with it\n"
-        "  -L DIR                    look for modules in DIR\n"
-        "      --arg NAME VALUE      $NAME is the string VALUE\n"
-        "      --argjson NAME JSON   $NAME is this JSON value\n"
-        "      --slurpfile NAME F    $NAME is an array of the values in F\n"
-        "      --rawfile NAME F      $NAME is the text of F\n"
-        "      --args                the other arguments are $ARGS.positional\n"
-        "      --jsonargs            the same, as JSON values\n\n"
-        "  -e, --exit-status         status 1 when the last result is false or\n"
-        "                            null, 4 when there is none\n"
-        "  -V, --version             the compatible jq version\n"
-        "      --build-configuration show the library build options\n"
-        "      --run-tests [FILE]    run jq tests from FILE or standard input\n"
-        "  -h, --help                this text\n\n"
-        "In the shell:\n"
-        "  -i VARIABLE               read the input from a variable\n"
-        "  -V VARIABLE               put the results in a variable");
+  FILE *to = brief ? stderr : stdout;
+  fputs (
+    "jq - commandline JSON processor [version " JQ_CLI_VERSION "]\n"
+    "\nUsage:\tjq [options] <jq filter> [file...]\n"
+    "\tjq [options] --args <jq filter> [strings...]\n"
+    "\tjq [options] --jsonargs <jq filter> [JSON_TEXTS...]\n\n"
+    "jq is a tool for processing JSON inputs, applying the given filter to\n"
+    "its JSON text inputs and producing the filter's results as JSON on\n"
+    "standard output.\n\n"
+    "The simplest filter is ., which copies jq's input to its output\n"
+    "unmodified except for formatting. For more advanced filters see\n"
+    "the jq(1) manpage (\"man jq\") and/or https://jqlang.github.io/jq/.\n\n"
+    "Example:\n\n\t$ echo '{\"foo\": 0}' | jq .\n"
+    "\t{\n\t  \"foo\": 0\n\t}\n\n", to);
+  if (brief)
+    fputs ("For listing the command options, use jq --help.\n", to);
+  else
+    fputs (
+      "Command options:\n"
+      "  -n, --null-input          use `null` as the single input value;\n"
+      "  -R, --raw-input           read each line as string instead of JSON;\n"
+      "  -s, --slurp               read all inputs into an array and use it as\n"
+      "                            the single input value;\n"
+      "  -c, --compact-output      compact instead of pretty-printed output;\n"
+      "  -r, --raw-output          output strings without escapes and quotes;\n"
+      "      --raw-output0         implies -r and output NUL after each output;\n"
+      "  -j, --join-output         implies -r and output without newline after\n"
+      "                            each output;\n"
+      "  -a, --ascii-output        output strings by only ASCII characters\n"
+      "                            using escape sequences;\n"
+      "  -S, --sort-keys           sort keys of each object on output;\n"
+      "  -C, --color-output        colorize JSON output;\n"
+      "  -M, --monochrome-output   disable colored output;\n"
+      "      --tab                 use tabs for indentation;\n"
+      "      --indent n            use n spaces for indentation (max 7 spaces);\n"
+      "      --unbuffered          flush output stream after each output;\n"
+      "      --stream              parse the input value in streaming fashion;\n"
+      "      --stream-errors       implies --stream and report parse error as\n"
+      "                            an array;\n"
+      "      --seq                 parse input/output as application/json-seq;\n"
+      "  -f, --from-file file      load filter from the file;\n"
+      "  -L directory              search modules from the directory;\n"
+      "      --arg name value      set $name to the string value;\n"
+      "      --argjson name value  set $name to the JSON value;\n"
+      "      --slurpfile name file set $name to an array of JSON values read\n"
+      "                            from the file;\n"
+      "      --rawfile name file   set $name to string contents of file;\n"
+      "      --args                consume remaining arguments as positional\n"
+      "                            string values;\n"
+      "      --jsonargs            consume remaining arguments as positional\n"
+      "                            JSON values;\n"
+      "  -e, --exit-status         set exit status code based on the output;\n"
+      "  -V, --version             show the version;\n"
+      "  --build-configuration     show jq's build configuration;\n"
+      "  -h, --help                show the help;\n"
+      "  --                        terminates argument processing;\n\n"
+      "Named arguments are also available as $ARGS.named[], while\n"
+      "positional arguments are available as $ARGS.positional[].\n", to);
 }
 
 /* The options with a value or two after them. Returns how many words were
    taken, 0 when W is none of these, or -1 once a mistake has been named. */
 static int
-jq_take_binding (jq_options *opt, const char *w, WORD_LIST *rest)
+jq_take_binding (jq_options *opt, WORD_LIST *arg)
 {
+  const char *w = arg->word->word;
+  WORD_LIST *rest = arg->next;
   static const char *const names[] = { "--arg", "--argjson", "--slurpfile", "--rawfile" };
   static const char *const example[] = { "value", "text", "filename", "filename" };
   int which = 0;
@@ -1196,15 +1319,10 @@ jq_take_binding (jq_options *opt, const char *w, WORD_LIST *rest)
     }
   else
     {
-      value = jv_load_file (text, which == 3);
-      if (!jv_is_valid (value))
-        {
-          value = jv_invalid_get_msg (value);
-          fprintf (stderr, "jq: Bad JSON in --%s %s %s: %s\n", w + 2, name, text,
-                   jv_string_value (value));
-          jv_free (value);
-          return -1;
-        }
+      /* Reserve its slot now. A FIFO can block and a large file can
+         exhaust memory, so let the child actually load the binding. */
+      opt->bindings[opt->n_bindings++] = arg;
+      value = jv_null ();
     }
   opt->named = jv_object_set (opt->named, jv_string (name), value);
   return 2;
@@ -1240,10 +1358,9 @@ jq_command (WORD_LIST *list, jq_options *opt)
       if (!strcmp (w, "--")) { words_only = 1; continue; }
       if (w[1] == '-')
         {
-          int taken = jq_take_binding (opt, w, a->next);
+          int taken = jq_take_binding (opt, a);
           if (taken < 0) return 2;
-          for (; taken; taken--) a = a->next;
-          if (a->word->word != w) continue;
+          if (taken) { a = a->next->next; continue; }
           if (!strcmp (w, "--raw-output")) opt->raw = 1;
           else if (!strcmp (w, "--raw-output0")) opt->raw = opt->join = opt->zero = 1;
           else if (!strcmp (w, "--join-output")) opt->raw = opt->join = 1;
@@ -1280,14 +1397,14 @@ jq_command (WORD_LIST *list, jq_options *opt)
           else if (!strcmp (w, "--args")) opt->positional = 1;
           else if (!strcmp (w, "--jsonargs")) opt->positional = 2;
           else if (!strcmp (w, "--debug-dump-disasm")) opt->disassemble = 1;
-          else if (!strcmp (w, "--debug-trace")) opt->trace = JQ_DEBUG_TRACE;
-          else if (!strcmp (w, "--debug-trace=all")) opt->trace = JQ_DEBUG_TRACE_ALL;
+          else if (!strcmp (w, "--debug-trace")) opt->trace |= JQ_DEBUG_TRACE;
+          else if (!strcmp (w, "--debug-trace=all")) opt->trace |= JQ_DEBUG_TRACE_ALL;
           else if (!strcmp (w, "--build-configuration"))
-            { puts (JQ_CONFIGURATION); return sh_chkwrite (0); }
+            { puts (JQ_CONFIGURATION); return jq_finish (0); }
           else if (!strcmp (w, "--run-tests"))
             { opt->tests = a; return jq_in_child (opt, -1); }
-          else if (!strcmp (w, "--help")) { jq_help (); return sh_chkwrite (0); }
-          else if (!strcmp (w, "--version")) { puts ("jq-" JQ_CLI_VERSION); return sh_chkwrite (0); }
+          else if (!strcmp (w, "--help")) { jq_help (0); return jq_finish (0); }
+          else if (!strcmp (w, "--version")) { puts ("jq-" JQ_CLI_VERSION); return jq_finish (0); }
           else
             { fprintf (stderr, "jq: Unknown option %s\n", w); return jq_see_help (); }
           continue;
@@ -1308,8 +1425,13 @@ jq_command (WORD_LIST *list, jq_options *opt)
       if (!strcmp (w, "-i") && a->next) { a = a->next; input_var = a->word->word; continue; }
       if (!strcmp (w, "-V") && a->next && legal_identifier (a->next->word->word))
         { a = a->next; out_var = a->word->word; continue; }
-      for (const char *p = w + 1; *p; p++)
-        switch (*p)
+      /* jq checks each supported letter once. Help and version take
+         precedence over bad letters, even earlier ones in a bundle. */
+      if (strchr (w, 'h')) { jq_help (0); return jq_finish (0); }
+      if (strchr (w, 'V')) { puts ("jq-" JQ_CLI_VERSION); return jq_finish (0); }
+      unsigned char seen[UCHAR_MAX + 1] = { 0 };
+      for (const unsigned char *p = (const unsigned char *) w + 1; *p; p++)
+        switch (seen[*p]++ ? 0 : *p)
           {
           case 'r': opt->raw = 1; break;
           case 'j': opt->raw = opt->join = 1; break;
@@ -1324,8 +1446,6 @@ jq_command (WORD_LIST *list, jq_options *opt)
           case 'C': if (color) color = 1; break;
           case 'M': color = 0; break;
           case 'f': opt->from_file = 1; break;
-          case 'h': jq_help (); return sh_chkwrite (0);
-          case 'V': puts ("jq-" JQ_CLI_VERSION); return sh_chkwrite (0);
           default:
             fprintf (stderr, "jq: Unknown option %s\n", w);
             return jq_see_help ();
@@ -1336,16 +1456,15 @@ jq_command (WORD_LIST *list, jq_options *opt)
   if (!opt->program && (!to_terminal || !isatty (STDIN_FILENO))) opt->program = ".";
   if (!opt->program)
     {
-      fputs ("Usage:\tjq [options] <jq filter> [file...]\n", stderr);
-      return jq_see_help ();
+      jq_help (1);
+      return 2;
     }
-  if (input_var || out_var) return jq_with_variables (opt, input_var, out_var);
-  const char *plain = color < 0 ? get_string_value ("NO_COLOR") : NULL;
+  const char *plain = color < 0 ? jq_exported ("NO_COLOR") : NULL;
   opt->color = color > 0 || (color < 0 && to_terminal && !(plain && *plain));
+  if (input_var || out_var) return jq_with_variables (opt, input_var, out_var);
   int rc = jq_try_quick (opt, stdout);
   if (rc < 0) return jq_in_child (opt, -1);
-  /* jq reports a failure to write as status 2. */
-  return sh_chkwrite (EXECUTION_SUCCESS) == EXECUTION_SUCCESS ? rc : 2;
+  return jq_finish (rc);
 }
 
 int
@@ -1356,19 +1475,21 @@ jq_builtin (WORD_LIST *list)
   jq_options opt = { .indent = 2, .held = -1, .named = jv_object (),
                      .args = jv_array (), .libs = jv_null () };
   opt.files = xmalloc (words * sizeof *opt.files);
+  opt.bindings = xmalloc ((words / 3 + 1) * sizeof *opt.bindings);
   int rc = jq_command (list, &opt);
   if (opt.held >= 0) close (opt.held);
   jv_free (opt.named);
   jv_free (opt.args);
   jv_free (opt.libs);
   free (opt.files);
+  free (opt.bindings);
   return rc;
 }
 
 char *jq_doc[] = {
   "Run a jq filter over JSON values, with libjq.",
   "",
-  "Takes jq's filters, modules and options; `jq --help' lists the options.",
+  "Run `jq --help' for jq's filters, modules and options.",
   "Two more work with the shell's own variables:",
   "  -i VARIABLE   read the input from VARIABLE",
   "  -V VARIABLE   put the results in VARIABLE, as compact text",
@@ -1387,6 +1508,6 @@ struct builtin jq_struct = {
   jq_builtin,
   BUILTIN_ENABLED,
   jq_doc,
-  "jq [-acCeinMnrRsSjV] [--tab | --indent N] [--arg NAME VALUE]... [-i VAR] [-V VAR] {FILTER | -f FILE} [FILE...]",
+  "jq [-abcCefjMnRrsS] [--tab | --indent N] [--arg NAME VALUE]... [-i VAR] [-V VAR] [FILTER] [FILE...]",
   0
 };

@@ -31,9 +31,78 @@
     "^C with a trap for INT; an answer that comes before the upload is over"
   ],
   "exclusions": [
-    "-I and -C on file:// URLs, directory listings."
+    "Directory listing order."
   ],
   "cases": [
+    {
+      "id": "file-writeout-and-options",
+      "kind": "parity",
+      "requires": [
+        "curl",
+        "touch"
+      ],
+      "purpose": "File headers appear on the output stream and have a count, but do not populate the HTTP header map. Check option validation before a local transfer.",
+      "script": "printf abc > f\ntouch -d @1000000000 f\nurl=\"file://$PWD/f\"\ncurl -qsS -I -w '%{header_json} %{num_headers} %header{Accept-ranges}\\n' \"$url\"\ncurl -qsS --path-as-is -G -d a=b -w '%{url.query}\\n' \"file://$PWD/unused/../f?x\"\ncurl -qsS --krb4 '' --upload-flags draft,-answered \"$url\"\ncurl -qsS --upload-flags bad \"$url\" 2>&1 || echo \"$?\"\ncurl -qsS --resolve '*:65536:' \"$url\" 2>&1 || echo \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "dot-segments",
+      "kind": "parity",
+      "requires": [
+        "curl"
+      ],
+      "purpose": "Only complete dot segments disappear, even before a query or fragment. Embedded NULs never select the shorter name.",
+      "script": "printf abc > f\nprintf def > 'x.y'\ncurl -qsS -w '|%{url.query}|%{urle.fragment}\\n' \"file://$PWD/missing/.%2E/f?q=/../#part\"\ncurl -qsS -w '|%{url_effective}\\n' \"file://$PWD/x%2ey\"\ncurl -qsS --path-as-is \"file://$PWD/missing/../f\" 2>&1 || echo \"$?\"\ncurl -qsS \"file://$PWD/f%00suffix\" 2>&1 || echo \"$?\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "glob-sets-and-steps",
+      "kind": "parity",
+      "requires": [
+        "curl"
+      ],
+      "purpose": "Literal brackets, quoted commas and padded ranges, including the error position for invalid steps.",
+      "script": "printf a > 'a,b'\nprintf b > '[]'\nprintf c > v01\nprintf d > v03\ncurl -qsS \"file://$PWD/{a\\,b,\\[\\]}\" \"file://$PWD/v[01-03:2]\"\necho\nfor x in '{}' '{a,]' '[a]' '[a-a:2]' '[3-1]' '[2-3:0]' '[1-2:4]' '[1-]' '[9223372036854775808-9]'; do\n  curl -qsS \"file://$PWD/$x\" 2>&1 || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "config-lines",
+      "kind": "parity",
+      "requires": [
+        "curl"
+      ],
+      "purpose": "Config option boundaries, includes, quoting, separators and line diagnostics.",
+      "script": "printf hi > f\nprintf 'url === \"file://%s/f\"\\n' \"$PWD\" > included\nprintf 'config: included\\nwrite-out = \"[%%{size_download}]\\\\n\"\\n' > opts\ncurl -qsS -K opts\nfor x in 'url' 'fail extra' 'bad-option' '--url=value' 'url = \"\"'; do\n  printf '# comment\\n\\n%s\\n' \"$x\" > opts\n  curl -q --no-progress-meter -K opts \"file://$PWD/f\" 2>&1 || echo \"$?\"\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "date-and-range",
+      "kind": "parity",
+      "requires": [
+        "curl",
+        "touch"
+      ],
+      "purpose": "Condition equality, unusual date orders, suffix and oversized ranges, and HEAD before ranges.",
+      "script": "printf 0123456789 > f\ntouch -d @1000000000 f\nfor t in f -f '1 Jan 70' 'GMT 08:49:37 06-Nov-94 Sunday' '1994.Nov.6' 'Sun/Nov/6/94/GMT' '20040912 15:05:58 -0700'; do\n  curl -qsS -w '[%{num_headers}]\\n' -z \"$t\" \"file://$PWD/f\"\ndone\nfor r in - -0 1-3 1,2-3 -3 4-2 0-9223372036854775807 99999999999999999999999-; do\n  curl -qsS -w '[%{exitcode}]\\n' -r \"$r\" \"file://$PWD/f\" 2>&1 || echo \"$?\"\ndone\ncurl -qsS -I -r 8-3 \"file://$PWD/f\"\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "write-escapes",
+      "kind": "parity",
+      "requires": [
+        "curl",
+        "cat"
+      ],
+      "purpose": "Unknown escapes consume both characters. Stream switches flush the previous file.",
+      "script": "printf raw > f\ncurl -qsS -w '\\%{http_code}|\\\\n|%\\n|%%|%{http_code}\\n%output{log}abc%{stdout}xy%output{>>log}ef' \"file://$PWD/f\"\ncat log\nprintf -v long '%01100d' 0\ncurl -qsS -w \"%{$long}%output{>>tail\" \"file://$PWD/f\" 2>diag\ncat diag\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
     {
       "id": "file_url_read",
       "kind": "parity",

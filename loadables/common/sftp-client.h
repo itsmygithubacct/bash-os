@@ -1,4 +1,20 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Transfer option bounds and diagnostics adapted from OpenSSH 10.0p1 sftp.c. */
+/*
+ * Copyright (c) 2001-2004 Damien Miller <djm@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* The client side of SFTP version 3 (draft-ietf-secsh-filexfer-02) with the
    extensions that OpenSSH describes in its PROTOCOL file, for sftp and scp.
    A child runs ssh, or a server of this host, and the messages go through two
@@ -33,6 +49,7 @@
 #include "command-run.h"
 #include "run-apart.h"
 #include "sftp-wire.h"
+#include "ssh-options.h"
 
 /* ---- messages for the user ---- */
 
@@ -391,7 +408,7 @@ sf_hello (struct sf_conn *c)
 
 /* ---- single requests ---- */
 
-static unsigned
+static inline unsigned
 sf_path_request (struct sf_conn *c, int type, const char *path)
 {
     struct sf_buf b = sf_begin (c, type);
@@ -591,7 +608,8 @@ sf_read_dir (struct sf_conn *c, const char *path, struct sf_list *l, int quiet)
         if (answer != SF_NAME)
             sf_die ("Expected SSH2_FXP_NAME(%u) packet, got %u", SF_NAME, answer);
         unsigned count = sf_get_number (&b, 4);
-        if (count > SSIZE_MAX)
+        /* Two string lengths and the attribute flags require at least 12 bytes. */
+        if (count > (b.n - b.at) / 12)
             sf_die ("%s: nonsensical number of entries", path);
         if (!count) {
             free (b.p);
@@ -629,7 +647,7 @@ sf_join (const char *a, const char *b)
     return sf_fmt ("%s%s%s", a, n && a[n - 1] != '/' ? "/" : "", b);
 }
 
-static char *
+static inline char *
 sf_absolute (const char *path, const char *cwd)
 {
     return *path == '/' || !cwd ? savestring (path) : sf_join (cwd, path);
@@ -1018,7 +1036,7 @@ sf_side_there (struct sf_conn *c, int type, const void *name, size_t n)
 }
 
 /* How much a file there has before it is written over. */
-static uint64_t
+static inline uint64_t
 sf_old_size (struct sf_conn *c, const char *path)
 {
     struct sf_attr a;
@@ -1708,21 +1726,19 @@ sf_number (const char *text, long long least, long long most)
 static void
 sf_special (const char *text)
 {
-    static const char *const scale = "KMGTPE";
+    const long long limit = 256 * 1024;
     if (!strncmp (text, "nrequests=", 10)) {
-        long long v = sf_number (text + 10, 1, INT_MAX);
-        if (v < 0)
+        char *end;
+        long long v = strtoll (text + 10, &end, 10);
+        if (end == text + 10 || *end || v < 1 || v > limit)
             sf_die ("Invalid number of requests \"%s\": %s", text + 10,
-                    sf_number (text + 10, LLONG_MIN + 1, LLONG_MAX) == LLONG_MIN ? "invalid" : "too small");
+                    end == text + 10 || *end ? "invalid" : v < 1 ? "too small" : "too large");
         sf_how.requests = v;
     } else if (!strncmp (text, "buffer=", 7)) {
-        char *end;
-        long long v = strtoll (text + 7, &end, 10);
-        const char *unit = *end ? strchr (scale, toupper ((unsigned char) *end)) : NULL;
-        for (int i = unit ? unit - scale + 1 : 0; i; i--)
-            v *= 1024;
-        if (end == text + 7 || (*end && (!unit || end[1])) || v <= 0 || v > INT_MAX)
-            sf_die ("Invalid buffer size \"%s\": %s", text + 7, strerror (EINVAL));
+        long long v;
+        int error = ssh_scaled (text + 7, &v);
+        if (error || v < 1 || v > limit)
+            sf_die ("Invalid buffer size \"%s\": %s", text + 7, strerror (error ? error : EINVAL));
         sf_how.buffer = v;
     } else
         sf_die ("Invalid -X option");
@@ -1846,7 +1862,7 @@ sf_uri (const char *scheme, const char *text, struct sf_place *p)
 }
 
 /* The shell of the user, with a command or to talk to. */
-static void
+static inline void
 sf_become_shell (const char *command)
 {
     const char *shell = bos_env ("SHELL", "/bin/sh");

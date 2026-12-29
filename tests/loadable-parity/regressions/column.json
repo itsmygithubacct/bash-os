@@ -623,6 +623,50 @@
       "script": "export LC_ALL=C.UTF-8\nprintf '🫠 a\\nabc b\\n' | column -t",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "hidden-ordered-tree",
+      "kind": "parity",
+      "purpose": "Render the same shuffled tree as text and nested JSON.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf '2 1 branch\\n1 0 top\\n3 2 leaf\\n4 1 other\\n' > tree\nexport LC_ALL=C.UTF-8\ncolumn -t -N ID,P,Item -r Item -i ID -p P -H P -R ID -O Item,ID tree\ncolumn -J -N ID,P,Item -r Item -i ID -p P -H P -O Item,ID tree",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "nul-and-del",
+      "kind": "parity",
+      "purpose": "Ignore text beyond NUL, keep DEL in JSON and limit the number of fields.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf '\\000hidden\\na:b:c\\177\\nabc\\000x:y\\n' > text\ncolumn -J -s : -N A,B -l 2 text\ncolumn -t -s : -N A,B -l 2 -R B text",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "fit-space",
+      "kind": "parity",
+      "purpose": "Count gaps between columns and clip controls and wide cells.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf '123456789012345\\ny\\nz\\n' | column -S 2 -c 32\nprintf 'abc\\bdefghij xy\\n' | LC_ALL=C.UTF-8 column -t -T 1 -c 7\nprintf 'x 界界界界\\n' | LC_ALL=C.UTF-8 column -t -W 2 -c 7",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "reordered-width",
+      "kind": "parity",
+      "purpose": "Apply the implicit reducible width to the last source column before moving it.",
+      "requires": [
+        "column"
+      ],
+      "script": "printf 'abc\\nXXXXXXXXXX junk YYYYYYYYYYYY\\n' | column -t -N A,B,C -O 3,1 -H 2 -c 20\nprintf 'a ZZZZ\\314\\201b\\n' | LC_ALL=C.UTF-8 column -t -W 2 -c 7",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

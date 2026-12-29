@@ -436,6 +436,39 @@
       "timeout": 15,
       "script": "set +e; export LC_ALL=C\necho a | hexdump -L=never -c; echo a | hexdump -L=always -c\necho a | hexdump -L=foo 2>&1 | head -1 || :\n",
       "stdout": "0000000   a  \\n                                                        \n0000002\n0000000   a  \\n                                                        \n0000002\nhexdump: unsupported color mode: 'foo'\n"
+    },
+    {
+      "id": "mixed-conversions",
+      "kind": "parity",
+      "purpose": "Check numeric and character conversions across short final blocks and repeated formats.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "printf '\\377\\200A\\000\\tZ\\n\\001abcdefg' > data\nhexdump -e '\"%_ad:\" 2/1 \" %d\" 2/1 \" %i\" 1/2 \" %u\" 1/2 \" %o\" \"\\n\"' -e '\"%_Ax\\n\"' data\nhexdump -e '\"%_ao:\" 1/1 \"%_c\" 1/1 \"%_u\" 1/1 \"%_p\" 1/1 \"%c\" 1/2 \"%X\" 1/2 \"%x\" \"\\n\"' data\nhexdump -e '2/4 \"%g \" \"\\n\"' -e '1/8 \"%E\\n\"' data",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "string-precision",
+      "kind": "parity",
+      "purpose": "A string may extend to the block sentinel, or stop at an explicit precision.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "printf 'abcdefghijkl' > data\nhexdump -e '2/4 \"%s \" \"\\n\"' data\nhexdump -e '\"%_a\" 2/2 \"%.3s \" \"\\n\"' data",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "trailing-percent",
+      "kind": "parity",
+      "purpose": "Check how explicit byte counts change the incomplete conversion diagnostic.",
+      "requires": [
+        "hexdump"
+      ],
+      "script": "printf abc > data\nhexdump -e '1/1 \"%\"' data || printf 'status %s\\n' \"$?\"\nhexdump -e '\"%\"' data || printf 'status %s\\n' \"$?\"",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

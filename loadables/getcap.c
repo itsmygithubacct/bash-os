@@ -1,21 +1,55 @@
-/* SPDX-License-Identifier: MIT */
-/* getcap: show the capabilities of files. Written for bash-os from the
-   manual page and the observed behaviour of libcap 2.75. */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* getcap: options, walk reporting and help adapted from libcap 2.75
+   progs/getcap.c.
+
+Copyright (c) 1997,2007 Andrew G. Morgan <morgan@kernel.org>
+
+Redistribution and use in source and binary forms of libcap, with
+or without modification, are permitted provided that the following
+conditions are met:
+
+1. Redistributions of source code must retain any existing copyright
+   notice, and this entire permission notice in its entirety,
+   including the disclaimer of warranties.
+
+2. Redistributions in binary form must reproduce all prior and current
+   copyright notices, this list of conditions, and the following
+   disclaimer in the documentation and/or other materials provided
+   with the distribution.
+
+3. The name of any author may not be used to endorse or promote
+   products derived from this software without their specific prior
+   written permission.
+
+THIS SOFTWARE IS PROVIDED ``AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+*/
 #include <config.h>
 #include "loadables.h"
 #include <ftw.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include "bashgetopt.h"
+#include "utility-signal.h"
 #include "cap-text.h"
 
-static int gc_all, gc_owner;
+/* nftw has no argument for caller state. Reset these before taking QUIT. */
+static int gc_all, gc_owner, gc_count;
 
 static void
 gc_usage (void)
 {
-    fputs ("usage: getcap [-h] [-l] [-n] [-r] [-v] <filename> [<filename> ...]\n\n"
-           "\tShows the capabilities that the files have.\n", stderr);
+    fputs ("usage: getcap [-h] [-l] [-n] [-r] [-v] <filename> [<filename> ...]\n"
+           "\n"
+           "\tdisplays the capabilities on the queried file(s).\n", stderr);
 }
 
 static int
@@ -23,13 +57,9 @@ gc_show (const char *path, const struct stat *st, int kind, struct FTW *at)
 {
     cap_state c;
     (void) at;
-    QUIT;
-    if (kind == FTW_NS) {
-        fflush (stdout);
-        fprintf (stderr, "%s (%s)\n", path, strerror (errno));
-        return 0;
-    }
-    if (!S_ISREG (st->st_mode)) {
+    (void) st;
+    if (bos_stopped () || ferror (stdout)) return 1;
+    if (kind != FTW_F) {
         if (gc_all) printf ("%s (Not a regular file)\n", path);
         return 0;
     }
@@ -41,40 +71,71 @@ gc_show (const char *path, const struct stat *st, int kind, struct FTW *at)
         } else if (gc_all) puts (path);
         return 0;
     }
-    char *text = cap_to_words (&c);
-    printf ("%s %s", path, text ? text : "?");
+    cap_text text;
+    printf ("%s %s", path, cap_to_words (&c, &text, gc_count));
     if (gc_owner && c.owner) printf (" [rootid=%u]", c.owner);
     putchar ('\n');
-    free (text);
     return 0;
+}
+
+static int
+gc_option (const char *word)
+{
+    return word[0] == '-' && word[1];
 }
 
 int
 getcap_builtin (WORD_LIST *list)
 {
-    int c, walk = 0;
-    gc_all = gc_owner = 0;
-    reset_internal_getopt ();
-    while ((c = internal_getopt (list, "hlnrv")) != -1)
-        switch (c) {
-            case 'l': puts ("getcap: part of bash-os, MIT licence"); return sh_chkwrite (EXECUTION_SUCCESS);
-            case 'n': gc_owner = 1; break;
-            case 'r': walk = 1; break;
-            case 'v': gc_all = 1; break;
-            case 'h': gc_usage (); return EXECUTION_SUCCESS;
-            default: gc_usage (); return EXECUTION_FAILURE;
+    int walk = 0, all = 0, owner = 0, files = 0, options = 1;
+    int posix = getenv ("POSIXLY_CORRECT") != NULL;
+    /* Options may follow file names. Do not permute the shell's words. */
+    for (WORD_LIST *w = list; w; w = w->next) {
+        const char *word = w->word->word;
+        if (!options || !gc_option (word)) {
+            files = 1;
+            if (posix) break;
+            continue;
         }
-    if (!loptend) {
+        if (!strcmp (word, "--")) { options = 0; continue; }
+        for (const char *p = word + 1; *p; p++) {
+            switch (*p) {
+                case 'l':
+                    puts ("getcap: part of bash-os, MIT licence, with parts from libcap under BSD-3-Clause");
+                    return sh_chkwrite (EXECUTION_SUCCESS);
+                case 'n': owner = 1; break;
+                case 'r': walk = 1; break;
+                case 'v': all = 1; break;
+                case 'h': gc_usage (); return EXECUTION_SUCCESS;
+                default:
+                    fprintf (stderr, "getcap: invalid option -- '%c'\n", *p);
+                    gc_usage ();
+                    return EXECUTION_FAILURE;
+            }
+        }
+    }
+    if (!files) {
         gc_usage ();
         return EXECUTION_FAILURE;
     }
-    for (WORD_LIST *w = loptend; w; w = w->next) {
+    options = 1;
+    gc_count = cap_count ();
+    gc_all = all;
+    gc_owner = owner;
+    for (WORD_LIST *w = list; w && !bos_stopped () && !ferror (stdout); w = w->next) {
+        const char *path = w->word->word;
         struct stat st;
-        QUIT;
-        if (lstat (w->word->word, &st) < 0) gc_show (w->word->word, &st, FTW_NS, NULL);
-        else if (walk) nftw (w->word->word, gc_show, 20, FTW_PHYS);
-        else gc_show (w->word->word, &st, FTW_F, NULL);
+        if (options && gc_option (path)) {
+            if (!strcmp (path, "--")) options = 0;
+            continue;
+        }
+        if (posix) options = 0;
+        if (lstat (path, &st) < 0) fprintf (stderr, "%s (%s)\n", path, strerror (errno));
+        else if (walk) nftw (path, gc_show, 20, FTW_PHYS);
+        else gc_show (path, &st, S_ISREG (st.st_mode) ? FTW_F : FTW_NS, NULL);
     }
+    gc_all = gc_owner = gc_count = 0;
+    QUIT;
     return sh_chkwrite (EXECUTION_SUCCESS);
 }
 

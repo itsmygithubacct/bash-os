@@ -33,6 +33,24 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "printf 'HEAD\\nabcdefghijklmnopqrstuvwxyz' > o; printf 'HEAD\\n01\\r23456789' > i; printf '0.000001 3\\n0.020000 4\\n' > c\nprintf 'H 0.000000 START_TIME 2020\\nO 0.000001 3\\nI 0.010000 4\\nS 0.000000 SIGWINCH ROWS=3 COLS=4\\nO 0.000001 4\\nH 0.000000 DURATION 1.5\\nH 0.000000 COMMAND a  b \\n' > t; printf 'HEAD\\nabc01\\r2defgxyz' > b\nq () { local rc=0 l; echo \"## $*\"; scriptreplay \"$@\" > out 2> err < /dev/null || rc=$?; echo \"rc=$rc\"; while IFS= read -r l || [[ $l ]]; do printf '%q\\n' \"$l\"; done < out; while IFS= read -r l; do l=${l#*: line *: script}; [[ $l == *timing\\ file\\ error* ]] && l=${l%: *}; echo \"err: ${l##*/script}\"; done < err; }\nwhile IFS= read -r l; do printf \"$l\" > x; q -t x -O o; done <<'END'\n0.1 3\\nx\\n0.1 4\\n\n0.1 3 junk\\n\n0.1 3\\n\\n0.1 4\\n\n0.1 -3\\n\n0.1 100\\n0.1 1\\n\n0,1 3\\n\n  0.1 3\\n\n0.1234567 3\\n\n0.1 3\\nO 0.1 3\\n\nO 0.1 3\\n\\nO 0.1 3\\n\nO 0.1 x\\n\nO x 3\\n\nO0.1 3\\n\nX 0.1 3\\nO 0.1 3\\n\nH 0 FOO\\nO 0.1 3\\n\nS 0.1\\nO 0.1 3\\n\nO 0.1 3\nO 0.000001 3\\nO 0.0\nO 0.1 99999999999999999999999\\n\nEND\n: > x; q x o; q nofile o; q c nofile; q c; q; q -O o; q . o; q c .; q c o x; q -d x c o; q -d '' c o; q -d '10 ' c o; q -d nan c o; q -d 1e400 c o; q -m x c o; q -x nope c o; q -c nope c o; q -z; q --log c; q -x; printf 'no newline' > n; q c n; q c /dev/null; q -d -1 c o"
+    },
+    {
+      "id": "classic-input",
+      "kind": "contract",
+      "purpose": "An input-only classic log translates carriage returns.",
+      "script": "printf '0.0 3\\n' > timing; printf 'head\\na\\rb' > data; scriptreplay -I data timing",
+      "expected_status": 0,
+      "stdout": "a\nb\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "separate-offsets",
+      "kind": "contract",
+      "purpose": "Opening one path as two separate logs gives each stream its own position.",
+      "script": "printf 'O 0.0 3\\nI 0.0 2\\n' > timing; printf 'head\\nabcde' > data; scriptreplay -I data -O data -x in -x out timing; scriptreplay -B data -x in -x out timing",
+      "expected_status": 0,
+      "stdout": "abcab\nabcde\n",
+      "stderr": "empty"
     }
   ]
 }

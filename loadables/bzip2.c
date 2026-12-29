@@ -27,6 +27,7 @@ struct bz_opt {
     const char *target;         /* the file being written, for messages */
     int mode, to_stdout, keep, force, small, level, verbose, quiet, width;
     int stop;           /* a damaged file ends the whole run */
+    int trailing;       /* output from complete streams followed by junk */
     int damaged;        /* -t found one */
 };
 
@@ -115,7 +116,11 @@ static int bz_damaged(struct bz_opt *o, const char *name, const char *target, in
 {
     int short_input = ret == BZ_UNEXPECTED_EOF;
     o->stop = 1;
-    if (o->quiet) return 2;
+    if (o->quiet) {
+        if (!short_input)
+            fprintf(stderr, "\n%s: Data integrity error when decompressing.\n", this_command_name);
+        return 2;
+    }
     if (short_input)
         fprintf(stderr, "\n%s: Compressed file ends unexpectedly;\n\tperhaps it is corrupted?  *Possible* reason follows.\n"
                 "%s: %s\n", this_command_name, this_command_name,
@@ -156,12 +161,12 @@ static int bz_unpack(int in_fd, int out_fd, struct bz_opt *o, const char *name, 
         int magic = !memcmp(p, "BZh", probe < 3 ? probe : 3) && (probe < 4 || (p[3] >= '1' && p[3] <= '9'));
         if (!magic) {
             if (streams) {
-                if (o->quiet) break;
+                o->trailing = 1;
                 if (o->mode == BZ_TEST && !o->verbose)
-                    fprintf(stderr, "%s: %s: trailing garbage after EOF ignored\n", this_command_name, name);
-                else if (o->mode == BZ_TEST)
+                    fprintf(stderr, "%s: %s: ", this_command_name, name);
+                if (!o->quiet && o->mode == BZ_TEST)
                     fputs("trailing garbage after EOF ignored\n", stderr);
-                else
+                if (!o->quiet && o->mode == BZ_UNPACK && !o->force)
                     fprintf(stderr, "\n%s: %s: trailing garbage after EOF ignored\n", this_command_name, name);
                 break;
             }
@@ -171,7 +176,10 @@ static int bz_unpack(int in_fd, int out_fd, struct bz_opt *o, const char *name, 
                     if (left && bz_write_all(out_fd, in + used, left) < 0) return bz_io_error(o, name);
                     ssize_t n = bz_read(in_fd, in, sizeof in);
                     if (n < 0 || bos_stopped ()) return bz_io_error(o, name);
-                    if (!n) return 0;
+                    if (!n) {
+                        if (o->verbose) fputs("done\n", stderr);
+                        return 0;
+                    }
                     used = 0;
                     left = (size_t)n;
                 }
@@ -235,7 +243,7 @@ static int bz_unpack(int in_fd, int out_fd, struct bz_opt *o, const char *name, 
         fputs(ret == BZ_UNEXPECTED_EOF ? "file ends unexpectedly\n" : "data integrity (CRC) error in data\n", stderr);
         return 2;
     }
-    if (o->verbose >= 2) fputs("\n    ", stderr);
+    if (o->verbose >= 2 && !o->trailing) fputs("\n    ", stderr);
     if (o->verbose) fputs(o->mode == BZ_TEST ? "ok\n" : "done\n", stderr);
     return 0;
 }
@@ -328,18 +336,20 @@ static int bz_one(const char *file, struct bz_opt *o)
     }
     if (o->verbose) fprintf(stderr, "  %s: %*s", name, o->width - (int)strlen(name), "");
     o->target = dest;
+    o->trailing = 0;
     rc = o->mode == BZ_PACK ? bz_pack(in, out, o, name)
                             : bz_unpack(in, out, o, name, dest ? dest : "(stdout)");
     if (temp) {
         if (!rc) {
             struct timespec times[2] = { st.st_atim, st.st_mtim };
+            times[0].tv_nsec = times[1].tv_nsec = 0;
             int chowned = fchown(out, st.st_uid, st.st_gid);
             (void)chowned;
-            if (fchmod(out, st.st_mode & 07777) < 0) rc = bz_io_error(o, dest);
+            if (fchmod(out, o->trailing ? 0600 : st.st_mode & 0777) < 0) rc = bz_io_error(o, dest);
             futimens(out, times);
         }
         if (close(out) < 0 && !rc) rc = bz_io_error(o, dest);
-        if (!rc && rename(temp, dest) < 0) {
+        if (!rc && renameat2(AT_FDCWD, temp, AT_FDCWD, dest, o->force ? 0 : RENAME_NOREPLACE) < 0) {
             builtin_error("Can't create output file %s: %s.", dest, strerror(errno));
             rc = 1;
         }
@@ -348,7 +358,14 @@ static int bz_one(const char *file, struct bz_opt *o)
         if (rc) {
             if (o->stop && !o->quiet && !bos_stopped ())
                 fprintf(stderr, "%s: Deleting output file %s, if it exists.\n", this_command_name, dest);
-        } else if (!o->keep && unlink(file) < 0) rc = bz_io_error(o, file);
+        } else if (!o->keep) {
+            struct stat now;
+            if (stat(file, &now) || now.st_dev != st.st_dev || now.st_ino != st.st_ino) {
+                builtin_error("Input file %s has changed, not removing it.", file);
+                rc = 1;
+            } else if (unlink(file) < 0)
+                rc = bz_io_error(o, file);
+        }
     }
 out:
     if (file) close(in);
@@ -375,7 +392,7 @@ static void bz_help(FILE *to)
           "Options in BZIP2 and BZIP are read first.\n", to);
 }
 
-/* 0 taken, 1 "--", 2 help, 3 version, -1 after a message. */
+/* 0 taken, 2 help, 3 version, -1 after a message. */
 static int bz_take_flag(struct bz_opt *o, const char *word)
 {
     static const struct { const char *name; char letter; } names[] = {
@@ -386,7 +403,6 @@ static int bz_take_flag(struct bz_opt *o, const char *word)
     };
     char one[2] = { 0, 0 };
     const char *p = word + 1;
-    if (!strcmp(word, "--")) return 1;
     if (word[1] == '-') {
         if (!strcmp(word, "--repetitive-fast") || !strcmp(word, "--repetitive-best")) {
             builtin_error("%s is redundant in versions 0.9.5 and above", word);
@@ -423,7 +439,8 @@ bad:
 
 static WORD_LIST *bz_env_words(WORD_LIST *list, const char *name)
 {
-    const char *p = get_string_value(name);
+    SHELL_VAR *env = find_variable(name);
+    const char *p = env && exported_p(env) ? value_cell(env) : NULL;
     while (p && *p) {
         size_t n = strcspn(p, " \t\n\v\f\r");
         if (n) {
@@ -455,21 +472,32 @@ int bzip2_builtin(WORD_LIST *list)
     }
     if (!strcmp(this_command_name, "bunzip2")) o.mode = BZ_UNPACK;
     if (!strcmp(this_command_name, "bzcat")) { o.mode = BZ_UNPACK; o.to_stdout = 1; }
-    for (int from = 0; from < 2; from++)
-        for (WORD_LIST *l = from ? list : env; l; l = l->next) {
-            const char *w = l->word->word;
-            if (end || w[0] != '-' || !w[1]) {
-                files[nfiles++] = w;
-                continue;
+    /* Debian processes all short flags before the long options. A
+       bare dash is ignored before --, even among named inputs. */
+    for (int pass = 0; pass < 2; pass++) {
+        end = 0;
+        for (int from = 0; from < 2; from++)
+            for (WORD_LIST *l = from ? list : env; l; l = l->next) {
+                const char *w = l->word->word;
+                if (end || w[0] != '-') {
+                    if (!pass)
+                        files[nfiles++] = w;
+                    continue;
+                }
+                if (!strcmp(w, "--")) {
+                    end = 1;
+                    continue;
+                }
+                if (!w[1] || (w[1] == '-') != pass)
+                    continue;
+                int took = bz_take_flag(&o, w);
+                if (took == 2) { bz_help(stderr); goto out; }
+                else if (took == 3) {
+                    fprintf(stderr, "bzip2 (bash-os), libbz2 version %s.\n", BZ2_bzlibVersion());
+                    goto out;
+                } else if (took < 0) { rc = 1; goto out; }
             }
-            int took = bz_take_flag(&o, w);
-            if (took == 1) end = 1;
-            else if (took == 2) { bz_help(stderr); goto out; }
-            else if (took == 3) {
-                fprintf(stderr, "bzip2 (bash-os), libbz2 version %s.\n", BZ2_bzlibVersion());
-                goto out;
-            } else if (took < 0) { rc = 1; goto out; }
-        }
+    }
     if (o.to_stdout && o.mode == BZ_TEST) {
         builtin_error("-c and -t cannot be used together.");
         rc = 1;
@@ -480,7 +508,7 @@ int bzip2_builtin(WORD_LIST *list)
     if (o.small && o.level > 2) o.level = 2;
     if (!nfiles) rc = bz_one(NULL, &o);
     for (size_t i = 0; i < nfiles && !o.stop && !bos_stopped (); i++) {
-        int one = bz_one(strcmp(files[i], "-") ? files[i] : NULL, &o);
+        int one = bz_one(files[i], &o);
         if (one > rc) rc = one;
         if (o.stop && !o.quiet && !bos_stopped () && i + 1 < nfiles)
             fprintf(stderr, "%s: WARNING: some files have not been processed:\n"
@@ -498,8 +526,8 @@ out:
 char *bzip2_doc[] = {
     "Compress or decompress files with bzip2.",
     "",
-    "With no FILE, or when FILE is -, read standard input and write standard",
-    "output. Otherwise FILE becomes FILE.bz2, and -d turns FILE.bz2 back into",
+    "With no named input, read standard input and write standard output.",
+    "Otherwise FILE becomes FILE.bz2, and -d turns FILE.bz2 back into",
     "FILE and FILE.tbz2 into FILE.tar.",
     "-c writes to standard output and keeps the input; -k only keeps it.",
     "-f replaces an existing output; with -d it copies files that are not",

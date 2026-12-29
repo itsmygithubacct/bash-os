@@ -1,0 +1,185 @@
+{
+  "version": 1,
+  "loadable": "lz4",
+  "reference": "Installed Debian 13 lz4 1.10.0, using generated inputs.",
+  "coverage": [
+    "Snapshot nested inputs, then restore each file in place.",
+    "Select the frame block class for a size given in bytes.",
+    "List a content size and block checksum on a regular file.",
+    "Restore zero blocks and a trailing hole with the correct logical length.",
+    "Decode a legacy stream followed by a standard frame.",
+    "Round trip a bounded input at two levels with benchmark messages disabled.",
+    "Reject an invalid block class with usage on standard error.",
+    "Benchmark two frames together and separately without printing speeds.",
+    "Reject empty benchmark data with the codec-specific status.",
+    "Carry the final dictionary across a 4 MiB job boundary with block checksums enabled.",
+    "Read one byte after printing the completion prompt.",
+    "Write through a symbolic link and into a file with two names, also while decoding.",
+    "Refuse to replace a file that cannot be written, and keep it."
+  ],
+  "exclusions": [
+    "Benchmark speeds, progress timing and scheduler-dependent output after corruption."
+  ],
+  "cases": [
+    {
+      "id": "recursive-tree",
+      "kind": "parity",
+      "purpose": "Snapshot nested inputs, then restore each file in place.",
+      "script": "mkdir -p tree/sub\nprintf a > tree/a\nprintf b > tree/sub/b\nlz4 -qr tree\nrm tree/a tree/sub/b\nlz4 -qdr --rm tree\ncat tree/a tree/sub/b\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lz4",
+        "mkdir",
+        "rm",
+        "cat"
+      ]
+    },
+    {
+      "id": "small-block-request",
+      "kind": "parity",
+      "purpose": "Select the frame block class for a size given in bytes.",
+      "script": "printf 'small data' | lz4 -c -B32\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "list-verbose",
+      "kind": "parity",
+      "purpose": "List a content size and block checksum on a regular file.",
+      "script": "printf 'text' > f\n/usr/bin/lz4 -qBX --content-size f\nlz4 -v --list f.lz4\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "sparse-trailing",
+      "kind": "parity",
+      "purpose": "Restore zero blocks and a trailing hole with the correct logical length.",
+      "script": "printf '%0200000d' 0 | tr 0 '\\0' > zeros\n/usr/bin/lz4 -q zeros\nlz4 -dq --sparse zeros.lz4 restored\n/usr/bin/cmp zeros restored\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lz4",
+        "tr",
+        "cmp"
+      ]
+    },
+    {
+      "id": "legacy-and-frame",
+      "kind": "parity",
+      "purpose": "Decode a legacy stream followed by a standard frame.",
+      "script": "printf one | /usr/bin/lz4 -qlc > both\nprintf two | /usr/bin/lz4 -qc >> both\nlz4 -dc both\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "benchmark-quiet",
+      "kind": "parity",
+      "purpose": "Round trip a bounded input at two levels with benchmark messages disabled.",
+      "script": "printf data > sample\nlz4 -qqb1e2i0 sample\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "bad-block-size",
+      "kind": "parity",
+      "purpose": "Reject an invalid block class with usage on standard error.",
+      "script": "lz4 -B3\n",
+      "expected_status": 1,
+      "stderr": "exact",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "benchmark-decode",
+      "kind": "parity",
+      "purpose": "Benchmark two frames together and separately without printing speeds.",
+      "script": "printf first > a\nprintf second > b\n/usr/bin/lz4 -qc a > first\n/usr/bin/lz4 -qc b > second\nlz4 -qqdb1i0 first second\nlz4 -qqdb1i0 -S first second\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "benchmark-empty",
+      "kind": "parity",
+      "purpose": "Reject empty benchmark data with the codec-specific status.",
+      "script": ": > empty\nlz4 -b1i0 empty\n",
+      "expected_status": 12,
+      "stderr": "exact",
+      "requires": [
+        "lz4"
+      ]
+    },
+    {
+      "id": "linked-chunks",
+      "kind": "parity",
+      "purpose": "Carry the final dictionary across a 4 MiB job boundary with block checksums enabled.",
+      "script": "printf -v record '%016384d' 123456789\nfor ((i=0; i<257; i++)); do printf '%s' \"$record\"; done > src\nlz4 -qc -T2 -BDX src > packed\n/usr/bin/lz4 -qdc packed | /usr/bin/cmp src -\nrm src packed\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4",
+        "cmp",
+        "rm"
+      ]
+    },
+    {
+      "id": "completion-prompt",
+      "kind": "parity",
+      "purpose": "Read one byte after printing the completion prompt.",
+      "script": "printf ABC > keys\n{ lz4 -pV; cat; } < keys\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4",
+        "cat"
+      ]
+    },
+    {
+      "id": "output-through-names",
+      "kind": "parity",
+      "purpose": "Write through a symbolic link and into a file with two names, also while decoding.",
+      "script": "printf 'new text\\n' > src\nlz4 -q src packed\nmkdir sub\nprintf old > sub/file\nln -s sub/file link\nprintf old > one\nln one two\nchmod 640 sub/file\nfor out in link one; do\n  lz4 -dfq packed \"$out\"; echo \"$?\"\n  lz4 -fq src \"$out\"; echo \"$?\"\n  lz4 -dfq packed \"$out\"\ndone\n[[ -L link && one -ef two ]]; echo \"$?\"\ncat link sub/file two\nstat -c '%n %A %h' sub/file one\nls -A . sub\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4",
+        "cat",
+        "stat",
+        "ls",
+        "ln",
+        "chmod",
+        "mkdir"
+      ]
+    },
+    {
+      "id": "output-read-only",
+      "kind": "parity",
+      "purpose": "Refuse to replace a file that cannot be written, and keep it.",
+      "script": "printf 'new text\\n' > src\nprintf old > kept\nchmod 400 kept\nif [[ ! -w kept ]]; then\n  lz4 -fq src kept 2> /dev/null || echo \"$?\"\n  cat kept\nfi\nls -A\n",
+      "expected_status": 0,
+      "stderr": "exact",
+      "requires": [
+        "lz4",
+        "cat",
+        "chmod",
+        "ls"
+      ]
+    }
+  ]
+}

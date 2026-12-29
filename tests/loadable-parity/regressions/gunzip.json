@@ -37,6 +37,24 @@
         "gunzip",
         "gzip"
       ]
+    },
+    {
+      "id": "member-tail",
+      "kind": "contract",
+      "purpose": "Copy trailing bytes under -cf and suppress the OK line on trailing garbage.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "{ printf '%b' '\\x1f\\x8b\\x08\\x00\\xc7\\x35\\x3a\\x42\\x02\\xff\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00'; printf 'tail'; } > input.gz\ngunzip -cf input.gz\necho\ngunzip -tv < input.gz 2>&1 || echo status=$?\n",
+      "stdout": "hello world\ntail\n\ngzip: stdin: decompression OK, trailing garbage ignored\nstatus=2\n"
+    },
+    {
+      "id": "mtime-only",
+      "kind": "contract",
+      "purpose": "Restore only the timestamp or only the stored basename.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '%b' '\\x1f\\x8b\\x08\\x1a\\xc7\\x35\\x3a\\x42\\x02\\xff\\x64\\x69\\x72\\x2f\\x66\\x69\\x6c\\x65\\x00\\x63\\x6f\\x6d\\x6d\\x65\\x6e\\x74\\x00\\x44\\x7d\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' > test.gz\ntouch -d @978307201 test.gz\ngunzip -kM test.gz\ngunzip -kNm test.gz\nstat -c '%n %Y' test file\n",
+      "stdout": "test 1111111111\nfile 978307201\n"
     }
   ]
 }

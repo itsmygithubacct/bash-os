@@ -32,6 +32,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nmkdir dir; printf 'a_\\bb\\n' > f\nt colcrt -q; t colcrt --foo; t colcrt nofile; t colcrt 'no such'; t colcrt dir; t colcrt - f; t colcrt f -; t colcrt -- - f; t colcrt --half f; t colcrt --no f f; t colcrt f nofile f\nprintf 'a\\377b\\n' > i; t colcrt i; colcrt f >&- || echo \"rc $?\"; colcrt <&- || echo \"rc $?\"; colcrt < dir || echo \"rc $?\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "truncated-first",
+      "kind": "parity",
+      "purpose": "Distinguish an incomplete first character from a trailing partial sequence.",
+      "requires": [
+        "colcrt"
+      ],
+      "script": "export LC_ALL=C.UTF-8\nprintf '\\342\\202' > short\ncolcrt < short || printf 'status %s\\n' \"$?\"\nprintf 'A\\t界_\\nB\\342\\202' | colcrt",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

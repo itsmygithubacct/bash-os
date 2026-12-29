@@ -27,7 +27,8 @@ static ssize_t fx_sendto(int, const void *, size_t, int, const struct sockaddr *
 static ssize_t fx_recvmsg(int, struct msghdr *, int);
 static int fx_poll(struct pollfd *, nfds_t, int);
 static int fx_clock_gettime(clockid_t, struct timespec *);
-static int fx_nanosleep(const struct timespec *, struct timespec *);
+#include <sys/time.h>
+static int fx_gettimeofday(struct timeval *, void *);
 #define socket fx_socket
 #define close fx_close
 #define connect fx_connect
@@ -37,7 +38,7 @@ static int fx_nanosleep(const struct timespec *, struct timespec *);
 #define recvmsg fx_recvmsg
 #define poll fx_poll
 #define clock_gettime fx_clock_gettime
-#define nanosleep fx_nanosleep
+#define gettimeofday fx_gettimeofday
 #include "../loadables/ping.c"
 #undef socket
 #undef close
@@ -48,9 +49,7 @@ static int fx_nanosleep(const struct timespec *, struct timespec *);
 #undef recvmsg
 #undef poll
 #undef clock_gettime
-#undef nanosleep
-struct builtin ping_struct = { "ping", ping_builtin, BUILTIN_ENABLED, ping_doc,
-                               "ping [options] HOST", 0 };
+#undef gettimeofday
 static unsigned char request[64], previous[64];
 static int family, raw, active = -1, sends, reads, stage, poll_intr, recv_intr;
 static double now_ms;
@@ -74,7 +73,10 @@ static int fx_socket(int af, int type, int protocol) {
   require(protocol == (af == AF_INET ? IPPROTO_ICMP : IPPROTO_ICMPV6));
   if (ismode("denied") || ismode("denied-access")) { errno = ismode("denied") ? EPERM : EACCES; return -1; }
   if (ismode("unsupported")) { errno = EAFNOSUPPORT; return -1; }
-  if ((ismode("dgram") || ismode("connect-error") || ismode("name-error")) && type == SOCK_RAW) { errno = EPERM; return -1; }
+  if (type == SOCK_DGRAM && !ismode("dgram") && !ismode("connect-error") && !ismode("name-error")) {
+    errno = EACCES;
+    return -1;
+  }
   require(active == -1);
   family = af; raw = type == SOCK_RAW; sends = reads = stage = poll_intr = recv_intr = 0; now_ms = 1000;
   active = open("/dev/null", O_RDONLY | O_CLOEXEC); require(active >= 0);
@@ -99,8 +101,9 @@ static int fx_getsockname(int fd, struct sockaddr *addr, socklen_t *len) {
 }
 static int fx_setsockopt(int fd, int level, int opt, const void *v, socklen_t len) {
   require(fd == active && len == sizeof(int) && *(const int *)v == 1);
-  if (family == AF_INET) require(!raw && level == IPPROTO_IP && opt == IP_RECVTTL);
-  else require(level == IPPROTO_IPV6 && opt == IPV6_RECVHOPLIMIT);
+  if (level == SOL_SOCKET) require(opt == SO_TIMESTAMP);
+  else if (family == AF_INET) require(level == IPPROTO_IP && (opt == IP_RECVERR || (!raw && opt == IP_RECVTTL)));
+  else require(level == IPPROTO_IPV6 && (opt == IPV6_RECVHOPLIMIT || opt == IPV6_RECVERR));
   return 0;
 }
 static ssize_t fx_sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *dst, socklen_t slen) {
@@ -111,8 +114,10 @@ static ssize_t fx_sendto(int fd, const void *buf, size_t len, int flags, const s
   require(request[0] == (family == AF_INET ? 8 : 128) && request[1] == 0);
   require(((request[6]<<8)|request[7]) == sends);
   require(((request[4]<<8)|request[5]) == (raw ? (getpid() & 65535) : 4242));
-  for (int i=16; i<64; i++) require(request[i] == i);
-  double stamp; memcpy(&stamp, request+8, 8); require(fabs(stamp - now_ms) < .000002);
+  for (int i=8+sizeof(struct timeval); i<64; i++) require(request[i] == i-8);
+  struct timeval stamp;
+  memcpy(&stamp, request+8, sizeof stamp);
+  require(fabs(stamp.tv_sec*1000.0 + stamp.tv_usec/1000.0 - now_ms) < .0011);
   if (family == AF_INET) require(checksum(request, len) == 0);
   if (ismode("send-error")) { errno=ENETUNREACH; return -1; }
   if (ismode("short-send")) return 63;
@@ -120,6 +125,8 @@ static ssize_t fx_sendto(int fd, const void *buf, size_t len, int flags, const s
 }
 static int fx_poll(struct pollfd *p, nfds_t n, int timeout) {
   require(n == 1 && p->fd == active && timeout > 0);
+  if (ismode("interrupt") && reads) { raise(SIGINT); errno=EINTR; return -1; }
+  if (ismode("wait-error") && reads) { errno=EIO; return -1; }
   if (ismode("poll-error")) { errno=EIO; return -1; }
   if (ismode("poll-revents")) { p->revents=POLLERR; return 1; }
   if (ismode("eintr") && !poll_intr++) { errno=EINTR; return -1; }
@@ -128,6 +135,7 @@ static int fx_poll(struct pollfd *p, nfds_t n, int timeout) {
   p->revents=POLLIN; return 1;
 }
 static ssize_t fx_recvmsg(int fd, struct msghdr *m, int flags) {
+  if (ismode("poll-revents") && (flags & MSG_ERRQUEUE)) { errno=EAGAIN; return -1; }
   require(fd == active && flags == MSG_DONTWAIT && m->msg_iovlen == 1);
   if (ismode("recv-error")) { errno=EIO; return -1; }
   if (ismode("eintr") && !recv_intr++) { errno=EINTR; return -1; }
@@ -195,10 +203,9 @@ static int fx_clock_gettime(clockid_t clock, struct timespec *ts) {
   double clock_ms = now_ms - (ismode("clock-backwards") && sends ? 100 : 0);
   ts->tv_sec=(time_t)(clock_ms/1000); ts->tv_nsec=(long)((clock_ms-ts->tv_sec*1000)*1e6); return 0;
 }
-static int fx_nanosleep(const struct timespec *ts, struct timespec *remaining) {
-  (void) remaining; require(ts->tv_nsec>=0 && ts->tv_nsec<1000000000);
-  if (ismode("sleep-error")) { errno=EIO; return -1; }
-  now_ms+=ts->tv_sec*1000+ts->tv_nsec/1e6;
-  if (ismode("interrupt")) raise(SIGINT);
+static int fx_gettimeofday(struct timeval *tv, void *zone) {
+  (void)zone;
+  tv->tv_sec = (time_t)(now_ms / 1000);
+  tv->tv_usec = (long)((now_ms - tv->tv_sec * 1000) * 1000);
   return 0;
 }

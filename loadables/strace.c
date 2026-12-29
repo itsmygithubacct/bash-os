@@ -1,9 +1,66 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Adapted from strace 4.25: set qualification (basic_filters.c,
+ * filter_qualify.c), descriptor matching (pathtrace.c), thread exec
+ * handoff (strace.c), request fields (ioctl.c), arrays and flags
+ * (poll.c, io.c, net.c, msghdr.c, flock.c), stat timestamps
+ * (print_struct_stat.c).
+ *
+ * Copyright (c) 2016 Dmitry V. Levin <ldv@altlinux.org>
+ * Copyright (c) 2016-2018 The strace developers.
+ * Copyright (c) 2011 Comtrol Corp.
+ * Copyright (c) 2011-2018 The strace developers.
+ * Copyright (c) 1991, 1992 Paul Kranenburg <pk@cs.few.eur.nl>
+ * Copyright (c) 1993 Branko Lankester <branko@hacktic.nl>
+ * Copyright (c) 1993, 1994, 1995, 1996 Rick Sladkey <jrs@world.std.com>
+ * Copyright (c) 1996-1999 Wichert Akkerman <wichert@cistron.nl>
+ * Copyright (c) 1999-2018 The strace developers.
+ * Copyright (c) 1996-2001 Wichert Akkerman <wichert@cistron.nl>
+ * Copyright (c) 1996-2000 Wichert Akkerman <wichert@cistron.nl>
+ * Copyright (c) 2005-2016 Dmitry V. Levin <ldv@altlinux.org>
+ * Copyright (c) 1999-2017 The strace developers.
+ * Copyright (c) 1999-2003 Ulrich Drepper <drepper@redhat.com>
+ * Copyright (c) 2004 David S. Miller <davem@nuts.davemloft.net>
+ * Copyright (c) 2003-2005 Roland McGrath <roland@redhat.com>
+ * Copyright (c) 2007 Jan Kratochvil <jan.kratochvil@redhat.com>
+ * Copyright (c) 2009 Denys Vlasenko <dvlasenk@redhat.com>
+ * Copyright (c) 2009-2010 Andreas Schwab <schwab@linux-m68k.org>
+ * Copyright (c) 2012 H.J. Lu <hongjiu.lu@intel.com>
+ * Copyright (c) 2016-2017 The strace developers.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. The name of the author may not be used to endorse or promote products
+ *    derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
 /* Native Linux syscall tracer. The tracer, its options and its wait queue
    live in a private process. Only tracees share the output stream. */
 #include <config.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/file.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
+#include <sys/signalfd.h>
+#include <sys/timerfd.h>
 #include <dirent.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -79,7 +136,7 @@ enum { EN_COUNT = sizeof en_table / sizeof *en_table };
 
 typedef struct {
     unsigned first, last, step;
-    int replace, sig;
+    int replace, sig, delayed;
     long result, before, after;
 } Injection;
 
@@ -95,7 +152,7 @@ typedef struct Task {
     FILE *out;
     Word a[6], ip, sp;
     int nr, active, show, split, injected, attached, newborn;
-    char unknown[48], *head;
+    char unknown[48], *head, *exit_stack;
     Call call;
     int64_t start, cpu;
     unsigned socklen, hits[512];
@@ -109,6 +166,7 @@ static struct {
     int align, limit, hex, style, fd, number, ip, absolute, relative, duration;
     int status, interrupt, forcepid, kill_exit, stack, frames, seccomp, daemon;
     int absolute_digits, relative_digits, duration_digits, custom_columns;
+    int fd_explicit, quiet_explicit;
     int detach, comm, debug, count, npaths, npids, nenv;
     long maxcalls, overhead;
     char *output, *user, *argv0, **paths, **env, *fds, *reads, *writes;
@@ -150,7 +208,8 @@ signame_of(int n)
     if (!names[n][0]) {
         if (n == 0) return "0";
         if (n == SIGIO) return "SIGIO";
-        if (n >= 32) snprintf(names[n], 20, "SIGRT_%d", n-32);
+        if (n == 32) return "SIGRTMIN";
+        if (n > 32) snprintf(names[n], 20, "SIGRT_%d", n-32);
         else for (int i=0; i<SK_SIGNALS; i++)
             if (sk_signals[i].number == n) snprintf(names[n], 20, "SIG%s", sk_signals[i].name);
     }
@@ -178,7 +237,7 @@ class_match(const char *group, Call c)
 {
     const char *name = c.name;
     if (*group == '%') group++;
-    else if (!in_list("file,desc,process,memory,ipc,net,network,signal",group)) return 0;
+    else if (!in_list("file,desc,process,memory,ipc,network,signal",group)) return 0;
     if (EQ(group,"file")) return strchr(c.fmt,'p') != NULL || IS("getcwd");
     if (EQ(group,"desc") && class_match("network",c)) return 0;
     if (EQ(group,"desc")) return strpbrk(c.fmt,"fDL") || ONE("open,creat,select,pselect6,eventfd,eventfd2,epoll_create,epoll_create1,inotify_init,inotify_init1,memfd_create,timerfd_create");
@@ -187,7 +246,7 @@ class_match(const char *group, Call c)
     if (EQ(group,"signal")) return !strncmp(name,"rt_sig",6) || ONE("kill,tgkill,tkill,pause,sigaltstack,signalfd,signalfd4,rt_tgsigqueueinfo,pidfd_send_signal");
     if (EQ(group,"memory")) return ONE("brk,mmap,munmap,mremap,mprotect,msync,mincore,madvise,mlock,munlock,mlockall,munlockall,mlock2,shmat,shmdt,mbind,get_mempolicy,set_mempolicy,pkey_mprotect,remap_file_pages,mseal");
     if (EQ(group,"ipc")) return !strncmp(name,"sem",3) || !strncmp(name,"shm",3) || !strncmp(name,"msg",3) || !strncmp(name,"mq_",3);
-    if (EQ(group,"creds")) return strstr(name,"uid") || strstr(name,"gid") || ONE("getgroups,setgroups,capget,capset");
+    if (EQ(group,"creds")) return strstr(name,"uid") || strstr(name,"gid") || ONE("getgroups,setgroups,capget,capset,prctl");
     if (EQ(group,"clock")) return ONE("time,gettimeofday,settimeofday,adjtimex,clock_gettime,clock_settime,clock_adjtime,clock_getres");
     if (EQ(group,"pure")) return ONE("getpid,getppid,gettid,getuid,getgid,geteuid,getegid,getpgrp");
     if (EQ(group,"%stat")) return ONE("stat,lstat,fstat,newfstatat,statx");
@@ -196,41 +255,88 @@ class_match(const char *group, Call c)
     return 0;
 }
 
+static int
+trace_signal_number(const char *s)
+{
+    long n=number(s);
+    if (n>=0) return n<=255?(int)n:-1;
+    if (!strncasecmp(s,"SIG",3)) s+=3;
+    for (int i=1; i<=64; i++)
+        if (!strcasecmp(s,signame_of(i)+3)) return i;
+    return -1;
+}
+
+/* Empty fields are separators. A list entirely made of them is invalid. */
+static int
+set_start(const char **arg, const char *what)
+{
+    const char *s=*arg;
+    int invert=0;
+    while (*s=='!') { invert^=1; s++; }
+    if (!s[strspn(s,",")]) fail(0,"invalid %s '%s'",what,*arg);
+    *arg=s;
+    return invert;
+}
+
 static void
 parse_set(Set set, const char *arg, int signals)
 {
-    int invert = 0;
-    while (*arg == '!') { invert ^= 1; arg++; }
-    memset(set, invert, sizeof(Set));
-    char *copy = strdup(arg), *rest = copy, *s;
-    while ((s = strsep(&rest, ","))) {
-        int optional = *s == '?';
-        s += optional;
-        if (EQ(s,"none")) continue;
-        if (EQ(s,"all")) { memset(set,!invert,sizeof(Set)); continue; }
+    int invert=set_start(&arg,signals?"signal":"system call");
+    memset(set,invert,sizeof(Set));
+    if (EQ(arg,"none")) return;
+    if (EQ(arg,"all")) { memset(set,!invert,sizeof(Set)); return; }
+    char *copy=strdup(arg), *rest=copy, *s;
+    if (!copy) fail(0,"out of memory");
+    while ((s=strsep(&rest,","))) {
+        if (!*s) continue;
         if (signals) {
-            int sig = sk_signal(s);
-            if (sig < 0 && number(s) <= 64) sig = number(s);
-            if (sig < 0) fail(0,"invalid signal '%s'",s);
-            set[sig] = !invert;
+            int sig=trace_signal_number(s);
+            if (sig<0) fail(0,"invalid signal '%s'",s);
+            set[sig]=!invert;
             continue;
         }
+        int optional=*s=='?', native=1;
+        s+=strspn(s,"?");
+        char *abi=strrchr(s,'@');
+        if (abi) {
+            if (!in_list("64,32,x32",abi+1))
+                fail(1,"incorrect personality designator '%s' in qualification '%s'",abi+1,s);
+            native=EQ(abi+1,sizeof(Word)==8?"64":"32");
+            *abi=0;
+        }
         regex_t re;
-        int regex = *s == '/', found = 0;
-        if (regex && regcomp(&re,s+1,REG_EXTENDED|REG_NOSUB)) fail(0,"invalid system call '%s'",s);
-        long nr = number(s);
-        for (int i=0; i<512; i++) {
-            Call c = calls[i];
-            if (!c.name) continue;
-            if (regex ? !regexec(&re,c.name,0,NULL,0) :
-                nr == i || EQ(s,c.name) || class_match(s,c) ||
-                (*s=='%' && EQ(s+1,c.name) && in_list("stat,lstat,statfs,fstatfs",c.name))) {
-                set[i] = !invert;
-                found++;
+        int regex=*s=='/', found=0;
+        if (regex) {
+            int rc=regcomp(&re,s+1,REG_EXTENDED|REG_NOSUB);
+            if (rc) {
+                char error[512];
+                regerror(rc,&re,error,sizeof(error));
+                fail(0,"regcomp: %s: %s",s+1,error);
+            }
+        }
+        long nr=number(s);
+        if (nr>=0) {
+            /* x32 has a second block of calls above the native table. */
+            found=nr<=466 || (nr>=512 && nr<=547 && (!abi || EQ(abi+1,"x32")));
+            if (native && nr<=466) set[nr]=!invert;
+        } else if (EQ(s,"all")) {
+            if (native) memset(set,!invert,sizeof(Set));
+            found=1;
+        } else {
+            for (int i=0; i<512; i++) {
+                Call c=calls[i];
+                if (!c.name) continue;
+                if (regex ? regexec(&re,c.name,0,NULL,0)==0 :
+                    EQ(s,c.name) || class_match(s,c) ||
+                    (*s=='%' && EQ(s+1,c.name) && in_list("stat,lstat,statfs,fstatfs",c.name))) {
+                    if (native) set[i]=!invert;
+                    found=1;
+                }
             }
         }
         if (regex) regfree(&re);
-        if (!found && !optional && !regex && !in_list("%stat,%lstat,%statfs,%fstatfs",s))
+        if (abi) *abi='@';
+        if (!found && !optional && !in_list("%stat,%lstat,%statfs,%fstatfs",s))
             fail(0,"invalid system call '%s'",s);
     }
     free(copy);
@@ -240,6 +346,7 @@ static long
 microseconds(char *s)
 {
     char *end;
+    if (!strncasecmp(s,"0x",2)) return -1;
     double val = strtod(s,&end);
     if (end == s) return -1;
     if (EQ(end,"s")) val *= 1000000;
@@ -254,24 +361,35 @@ injection(const char *arg, int fault)
 {
     char *copy = strdup(arg), *rest = copy, *which = strsep(&rest,":"), *s;
     Injection rule = {.first=1,.last=UINT_MAX,.step=1,.result=-ENOSYS};
+    Set mask;
+    if (!*which) fail(0,"invalid system call ''");
     while ((s=strsep(&rest,":"))) {
+        if (!*s) continue;
         char *key = strsep(&s,"=");
         if (!s) goto bad;
         long n = number(s);
         if (EQ(key,"error") && !rule.replace) {
             for (int i=0; i<EN_COUNT; i++)
-                if (EQ(s,en_table[i].name)) n = en_table[i].number;
+                if (!strcasecmp(s,en_table[i].name)) n = en_table[i].number;
             if (n < 1 || n > 4095) goto bad;
             rule.result = -n;
             rule.replace = 1;
-        } else if (!fault && EQ(key,"retval") && n >= 0 && !rule.replace) {
-            rule.result = n;
+        } else if (!fault && EQ(key,"retval") && !rule.replace) {
+            char *end;
+            errno=0;
+            Word value=strtoul(s,&end,0);
+            if (errno || end==s || *end) goto bad;
+            if (value>=(Word)-4095)
+                fprintf(stderr,"strace: Inadvertent injection of error %lu is possible for retval=%lu\n",-value,value);
+            rule.result=(long)value;
             rule.replace = 1;
-        } else if (!fault && EQ(key,"signal") && sk_signal(s)>0) {
-            rule.sig = sk_signal(s);
-        } else if (!fault && EQ(key,"delay_enter")) {
+        } else if (!fault && EQ(key,"signal") && !rule.sig && trace_signal_number(s)>0 && trace_signal_number(s)<=64) {
+            rule.sig = trace_signal_number(s);
+        } else if (!fault && EQ(key,"delay_enter") && !(rule.delayed&1)) {
+            rule.delayed|=1;
             if ((rule.before=microseconds(s)) < 0) goto bad;
-        } else if (!fault && EQ(key,"delay_exit")) {
+        } else if (!fault && EQ(key,"delay_exit") && !(rule.delayed&2)) {
+            rule.delayed|=2;
             if ((rule.after=microseconds(s)) < 0) goto bad;
         } else if (EQ(key,"when")) {
             char *range = strsep(&s,"+"), *first = strsep(&range,".");
@@ -281,14 +399,13 @@ injection(const char *arg, int fault)
                 end = number(range+1);
             }
             if (s && *s) step = number(s);
-            if (start<1 || end<start || end>UINT_MAX || step<1 || step>UINT_MAX) goto bad;
+            if (start<1 || start>65535 || end<start || (range && end>65535) || step<1 || step>65535) goto bad;
             rule.first=start; rule.last=end; rule.step=step;
         } else goto bad;
     }
-    if (fault) rule.replace=1;
-    if (!rule.replace && !rule.sig && !rule.before && !rule.after) goto bad;
-    Set mask;
     parse_set(mask,which,0);
+    if (fault) rule.replace=1;
+    if (!rule.replace && !rule.sig && !rule.delayed) goto bad;
     for (int i=0; i<512; i++) if (mask[i]) opt.inject[i]=rule;
     free(copy);
     return;
@@ -296,67 +413,67 @@ bad:
     fail(0,"invalid %s argument '%s'",fault?"fault":"inject",arg);
 }
 
+enum { FD_PATH=1, FD_SOCKET=2, FD_DEV=4, FD_EVENT=8, FD_PID=16, FD_SIGNAL=32, FD_ALL=63 };
+
+static int
+named_set(const char *s, const char *what, const char *const *names, int all)
+{
+    int invert=set_start(&s,what);
+    int bits=0;
+    if (EQ(s,"all")) bits=all;
+    else if (!EQ(s,"none")) {
+        char *copy=strdup(s), *rest=copy, *p;
+        if (!copy) fail(0,"out of memory");
+        while ((p=strsep(&rest,","))) {
+            if (!*p) continue;
+            int i=0;
+            while (names[i] && !in_list(names[i],p)) i++;
+            if (!names[i]) fail(0,"invalid %s '%s'",what,p);
+            bits|=1<<i;
+        }
+        free(copy);
+    }
+    return invert?bits^all:bits;
+}
+
 static void
 qualify(char *key, char *s)
 {
+    static const char *const fd_names[]={"path","socket","dev","eventfd","pidfd","signalfd",NULL};
+    static const char *const quiet[]={"attach","exit","path-resolution","thread-execve,superseded","personality",NULL};
+    static const char *const status[]={"successful","failed","unfinished","unavailable","detached",NULL};
+    static const char *const pids[]={"comm","pidns",NULL};
     if (in_list("trace-fd,trace-fds,fd,fds,read,reads,r,write,writes,w",key)) {
-        char *copy=strdup(s+(*s=='!')), *rest=copy, *p;
-        while ((p=strsep(&rest,",")))
-            if (!in_list("all,none",p) && (number(p)<0 || number(p)>INT_MAX))
-                fail(0,"invalid descriptor '%s'",p);
-        free(copy);
+        const char *list=s;
+        set_start(&list,"descriptor");
+        if (!in_list("all,none",list)) {
+            char *copy=strdup(list), *rest=copy, *p;
+            if (!copy) fail(0,"out of memory");
+            while ((p=strsep(&rest,",")))
+                if (*p && (number(p)<0 || number(p)>INT_MAX)) fail(0,"invalid descriptor '%s'",p);
+            free(copy);
+        }
+        if (in_list("read,reads,r",key)) opt.reads=s;
+        else if (in_list("write,writes,w",key)) opt.writes=s;
+        else opt.fds=s;
     }
-    if (in_list("trace,t",key)) parse_set(opt.trace,s,0);
+    else if (in_list("trace,t",key)) parse_set(opt.trace,s,0);
     else if (in_list("signal,signals,s",key)) parse_set(opt.signals,s,1);
     else if (in_list("raw,x",key)) parse_set(opt.raw,s,0);
     else if (in_list("abbrev,a",key)) parse_set(opt.abbrev,s,0);
     else if (in_list("verbose,v",key)) parse_set(opt.verbose,s,0);
     else if (in_list("inject,fault",key)) injection(s,EQ(key,"fault"));
-    else if (in_list("trace-fd,trace-fds,fd,fds",key)) opt.fds=s;
-    else if (in_list("read,reads,r",key)) opt.reads=s;
-    else if (in_list("write,writes,w",key)) opt.writes=s;
     else if (EQ(key,"decode-fds")) {
-        char *copy=strdup(s+(*s=='!')), *rest=copy, *p;
-        while ((p=strsep(&rest,",")))
-            if (!in_list("all,none,path,socket,dev,eventfd,pidfd,signalfd",p))
-                fail(0,"invalid decode-fds '%s'",p);
-        free(copy);
-        opt.fd=EQ(s,"none")?0:EQ(s,"path")?1:2;
+        opt.fd_explicit=1;
+        opt.fd=named_set(s,key,fd_names,FD_ALL);
     }
-    else if (EQ(key,"decode-pids") || in_list("quiet,silent,silence,q",key)) {
-        int pids=EQ(key,"decode-pids"), neg=*s=='!', bits=0;
-        s+=neg;
-        char *p;
-        while ((p=strsep(&s,","))) {
-            if (EQ(p,"all")) bits=7;
-            else if (EQ(p,"none")) continue;
-            else if (pids) {
-                if (EQ(p,"comm")) bits|=1;
-                else if (!EQ(p,"pidns")) fail(0,"invalid decode-pids '%s'",p);
-            } else if (EQ(p,"attach")) bits|=1;
-            else if (EQ(p,"exit")) bits|=2;
-            else if (EQ(p,"path-resolution")) bits|=4;
-            else if (!in_list("personality,thread-execve,superseded",p)) fail(0,"invalid quiet '%s'",p);
-        }
-        if (neg) bits^=7;
-        if (pids) opt.comm=bits&1;
-        else opt.quiet=bits;
+    else if (EQ(key,"decode-pids")) opt.comm=named_set(s,key,pids,3)&1;
+    else if (in_list("quiet,silent,silence,q",key)) {
+        opt.quiet_explicit=1;
+        opt.quiet=named_set(s,"quiet",quiet,31);
     }
-    else if (EQ(key,"status")) {
-        int invert = *s=='!', bits=0;
-        s+=invert;
-        char *p;
-        while ((p=strsep(&s,","))) {
-            if (EQ(p,"successful")) bits|=1;
-            else if (EQ(p,"failed")) bits|=2;
-            else if (EQ(p,"unfinished")) bits|=4;
-            else if (EQ(p,"unavailable")) bits|=8;
-            else if (EQ(p,"detached")) bits|=16;
-            else if (EQ(p,"all")) bits=31;
-            else if (!EQ(p,"none")) fail(0,"invalid status '%s'",p);
-        }
-        opt.status=invert?31^bits:bits;
-    } else {
+    else if (EQ(key,"status")) opt.status=named_set(s,key,status,31);
+    else {
         s[-1]='=';
         parse_set(opt.trace,key,0);
     }
@@ -409,12 +526,13 @@ static int
 precision(const char *s, const char *option)
 {
     if (!s) return 6;
-    if (!strncmp(s,"precision:",10)) s+=10;
-    if (in_list("s,sec,seconds",s)) return 0;
-    if (in_list("ms,msec,milliseconds",s)) return 3;
-    if (in_list("us,usec,microseconds",s)) return 6;
-    if (in_list("ns,nsec,nanoseconds",s)) return 9;
-    fail(1,"invalid --%s argument: '%s'",option,s);
+    const char *arg=s;
+    if (EQ(option,"absolute-timestamps") && !strncmp(s,"precision:",10)) s+=10;
+    if (EQ(s,"s")) return 0;
+    if (EQ(s,"ms")) return 3;
+    if (EQ(s,"us")) return 6;
+    if (EQ(s,"ns")) return 9;
+    fail(1,"invalid --%s argument: '%s'",option,arg);
 }
 
 static int
@@ -454,7 +572,8 @@ options(int argc)
     opt.paths=calloc(2*(size_t)argc,sizeof(char *));
     opt.env=calloc(argc,sizeof(char *));
     opt.pids=calloc(1+argc,sizeof(pid_t));
-    int ch, last_status=0;
+    int ch, status_count=0, deprecated=0, split=0, qcount=0, ycount=0;
+    int short_hex=0, long_hex=0, short_time=0, long_time=0;
     bos_getopt g;
     bos_getopt_init(&g,"strace","ACDE:FI:O:P:S:TU:VX:Ya:b:cdfe:hikno:p:qrs:tu:vwxyzZ",longs,arguments);
     g.posix=g.no_hint=1;
@@ -464,9 +583,9 @@ options(int argc)
         switch (ch) {
         case 'h': usage(); return -1;
         case 'V': puts("strace -- version 6.13\nMIT licensed bash-os builtin (native ABI)"); return -1;
-        case 'f': if (opt.follow++) opt.separate=1; break;
-        case 'F': opt.follow=1; break;
-        case SPLIT: opt.follow=opt.separate=1; break;
+        case 'f': opt.follow++; break;
+        case 'F': deprecated=1; break;
+        case SPLIT: split=1; break;
         case 'A': opt.append=1; break;
         case 'o': opt.output=s; break;
         case 'u': opt.user=s; break;
@@ -516,7 +635,10 @@ options(int argc)
             else parse_set(opt.trace,key,0);
             break;
         }
-        case 'q': if (s) qualify("quiet",s); else opt.quiet=opt.quiet?opt.quiet==1?3:7:1; break;
+        case 'q':
+            if (g.longname) qualify("quiet",s?s:"attach,personality");
+            else qcount++;
+            break;
         case 'c': case 'C':
             if (opt.summary && opt.summary!=ch) fail(1,"-c/--summary-only and -C/--summary are mutually exclusive");
             opt.summary=ch; break;
@@ -526,11 +648,15 @@ options(int argc)
         case 'w': opt.wall=1; break;
         case 'U': {
             opt.custom_columns=1;
-            int i=0;
+            int i=0, seen=0;
             while (s) {
                 char *p=strsep(&s,",");
                 int col=column(p);
-                if (col<=0 || i>=8) fail(1,"unknown column name: '%s'",p);
+                if (col<=0) fail(1,"unknown column name: '%s'",p);
+                if (seen&(1<<col))
+                    fail(1,"call summary column has been provided more than once: '%s' (-U option residual: '%s%s%s')",
+                         p,p,s?",":"",s?s:"");
+                seen|=1<<col;
                 opt.columns[i++]=col;
             }
             opt.columns[i]=0;
@@ -545,13 +671,18 @@ options(int argc)
             if (!in_list("raw,abbrev,verbose",s)) goto invalid;
             opt.style=EQ(s,"raw")?1:EQ(s,"verbose")?2:0; break;
         case 'x':
-            if (!s) opt.hex++;
+            if (g.longname) long_hex=1; else short_hex++;
+            if (!s) opt.hex=g.longname || short_hex>1?2:1;
             else if (EQ(s,"all")) opt.hex=2;
             else if (EQ(s,"non-ascii")) opt.hex=1;
+            else if (EQ(s,"non-ascii-chars")) opt.hex=-1;
             else if (EQ(s,"none")) opt.hex=0;
             else fail(1,"invalid --strings-in-hex argument: '%s'",s);
             break;
-        case 'y': if (s) qualify("decode-fds",s); else opt.fd++; break;
+        case 'y':
+            if (g.longname) qualify("decode-fds",s?s:"path");
+            else ycount++;
+            break;
         case 'Y': opt.comm=1; break;
         case 'i': opt.ip=1; break;
         case 'n': opt.number=1; break;
@@ -562,6 +693,7 @@ options(int argc)
         case 'v': memset(opt.abbrev,0,sizeof(Set)); break;
         case 'r': opt.relative=1; opt.relative_digits=precision(s,"relative-timestamps"); break;
         case 't':
+            if (g.longname) long_time=1; else short_time=1;
             if (!s) {
                 opt.absolute++;
                 opt.absolute_digits=opt.absolute>1?6:0;
@@ -569,18 +701,21 @@ options(int argc)
                 opt.absolute=1;
                 char *p;
                 while ((p=strsep(&s,","))) {
-                    if (!strncmp(p,"format:",7)) p+=7;
+                    if (!*p) continue;
+                    if (!strncmp(p,"format:",7)) {
+                        if (!in_list("none,unix,time",p+7)) fail(1,"invalid --absolute-timestamps argument: '%s'",p);
+                        p+=7;
+                    }
                     if (EQ(p,"unix")) opt.absolute=3;
                     else if (EQ(p,"time")) opt.absolute=1;
+                    else if (EQ(p,"none")) opt.absolute=0;
                     else opt.absolute_digits=precision(p,"absolute-timestamps");
                 }
             }
             break;
         case 'T': opt.duration=1; opt.duration_digits=precision(s,"syscall-times"); break;
         case 'z': case 'Z':
-            if (last_status && last_status!=ch)
-                fputs("strace: Only the last of -z/--successful-only/-Z/--failed-only options will take effect. See status qualifier for more complex filters.\n",stderr);
-            last_status=ch; opt.status=ch=='z'?1:2; break;
+            status_count++; opt.status=ch=='z'?1:2; break;
         default:
             fputs("Try 'strace -h' for more information.\n",stderr);
             _exit(1);
@@ -592,6 +727,23 @@ invalid:
     int first=argc-g.noperands;
     bos_getopt_free(&g);
     if (!opt.npids && first==argc) fail(1,"must have PROG [ARGS] or -p PID");
+    if (opt.follow>1 && split) fail(0,"-ff and --output-separately cannot be provided simultaneously");
+    if (short_time && long_time) fail(0,"-t and --absolute-timestamps cannot be provided simultaneously");
+    if (short_hex && long_hex) fail(0,"-x and --strings-in-hex cannot be provided simultaneously");
+    if (qcount && opt.quiet_explicit) fail(0,"-q and -e quiet/--quiet cannot be provided simultaneously");
+    if (ycount && opt.fd_explicit) fail(0,"-y and --decode-fds cannot be provided simultaneously");
+    if (qcount) opt.quiet=qcount==1?1:qcount==2?3:31;
+    if (ycount) opt.fd=ycount==1?FD_PATH:FD_ALL;
+    if (status_count>1)
+        fputs("strace: Only the last of -z/--successful-only/-Z/--failed-only options will take effect. See status qualifier for more complex filters.\n",stderr);
+    opt.separate=opt.follow>1 || (!opt.follow && split);
+    if (opt.daemon && first==argc) fail(1,"PROG [ARGS] must be specified with -D/--daemonize");
+    if (opt.npids && opt.kill_exit) fail(0,"--kill-on-exit and -p/--attach are mutually exclusive options");
+    if (deprecated) {
+        fputs(opt.follow?"strace: deprecated option -F ignored\n":
+              "strace: option -F is deprecated, please use -f/--follow-forks instead\n",stderr);
+        if (!opt.follow) opt.follow=1;
+    }
     if (opt.custom_columns && !opt.summary)
         fail(1,"-U/--summary-columns must be given with (-c/--summary-only or -C/--summary)");
     if (opt.summary=='c') {
@@ -618,7 +770,10 @@ invalid:
             opt.paths[opt.npaths++]=path;
         } else free(path);
     }
-    if (!opt.output) opt.separate=0;
+    if (opt.separate && !opt.output) {
+        if (split) fputs("strace: --output-separately has no effect without -o/--output\n",stderr);
+        opt.separate=0;
+    }
     return first;
 }
 
@@ -667,6 +822,7 @@ quoted(FILE *fp, const unsigned char *s, size_t n, int hex)
         else if (c=='"' || c=='\\') out("\\%c",c);
         else if (c>=32 && c<127) fputc(c,fp);
         else if (c>=9 && c<=13) out("\\%c","abtnvfr"[c-7]);
+        else if (hex<0) out("\\x%02x",c);
         else out(i+1<n && s[i+1]>='0' && s[i+1]<='7'?"\\%03o":"\\%o",c);
     }
     fputc('"',fp);
@@ -675,9 +831,12 @@ quoted(FILE *fp, const unsigned char *s, size_t n, int hex)
 static void
 string_arg(FILE *fp, pid_t pid, Word addr, Word size, int string, int path, int hex)
 {
+    if (!addr) { address(fp,addr); return; }
     size_t cap=path?PATH_MAX:(size_t)opt.limit;
     if (cap>1048576) cap=1048576;
+    if (string && size && cap>=size) cap=size-1;
     size_t want=string?cap+1:size>cap?cap:size;
+    if (!want && size) want=1; /* -s0 still distinguishes an unreadable pointer. */
     unsigned char *buf=malloc(want+1);
     if (!buf) { address(fp,addr); return; }
     size_t got=fetch(pid,addr,buf,want);
@@ -701,7 +860,7 @@ vector(FILE *fp, Task *t, Word addr, int env)
     for (; i<131072 && ptr; i++) {
         if (!count) {
             if (i) out(", ");
-            if ((opt.abbrev[t->nr] && i>=opt.limit) || i>=4096) { out("..."); break; }
+            if ((opt.abbrev[t->nr] && i>=opt.limit) || i>=4096 || ftell(fp)>1048576) { out("..."); break; }
             string_arg(fp,t->pid,ptr,0,1,0,opt.hex);
         }
         if (!GET(t->pid,addr+(i+1)*sizeof(ptr),ptr)) break;
@@ -723,25 +882,71 @@ descriptor_path(pid_t pid, int fd, char *buf, struct stat *st)
     return 1;
 }
 
-/* Cache only the kernel socket identities, never descriptor numbers.
-   Descriptors can be closed and reused between any two stops. */
-static struct { Word inode, peer; int type; } pairs[256];
-static unsigned pair_slot;
+/* Descriptor numbers are reusable. Key the bounded cache by socket inode. */
+static struct { Word inode; const char *protocol; } sockets[256];
+static unsigned socket_slot;
 
 static void
-remember_pair(pid_t pid, int *fds, int type)
+remember_socket(pid_t pid, int fd, int family, int type, int protocol)
 {
-    Word inode[2];
-    for (int i=0; i<2; i++) {
-        char path[PATH_MAX];
-        if (!descriptor_path(pid,fds[i],path,NULL) || sscanf(path,"socket:[%lu]",&inode[i])!=1) return;
+    const char *label=NULL;
+    type&=15;
+    if (family==AF_UNIX) {
+        label=type==SOCK_STREAM?"UNIX-STREAM":"UNIX";
+    } else if (family==AF_INET || family==AF_INET6) {
+        if (type==SOCK_STREAM && (!protocol || protocol==IPPROTO_TCP))
+            label=family==AF_INET?"TCP":"TCPv6";
+        if (type==SOCK_DGRAM && (!protocol || protocol==IPPROTO_UDP))
+            label=family==AF_INET?"UDP":"UDPv6";
     }
-    for (int i=0; i<2; i++) {
-        unsigned slot=pair_slot++%256;
-        pairs[slot].inode=inode[i];
-        pairs[slot].peer=inode[1-i];
-        pairs[slot].type=type&15;
+    Word inode;
+    char path[PATH_MAX];
+    if (!label || !descriptor_path(pid,fd,path,NULL) || sscanf(path,"socket:[%lu]",&inode)!=1) return;
+    unsigned slot=socket_slot++%256;
+    sockets[slot].inode=inode;
+    sockets[slot].protocol=label;
+}
+
+static void sigset_arg(FILE *, uint64_t);
+
+static int
+fd_details(FILE *fp, pid_t pid, int fd, const char *path)
+{
+    Word inode;
+    if ((opt.fd&FD_SOCKET) && sscanf(path,"socket:[%lu]",&inode)==1) {
+        for (int i=0; i<256; i++) if (sockets[i].inode==inode) {
+            out("<%s:[%lu]>",sockets[i].protocol,inode);
+            return 1;
+        }
     }
+    if (!(((opt.fd&FD_SIGNAL) && EQ(path,"anon_inode:[signalfd]")) ||
+          ((opt.fd&FD_EVENT) && EQ(path,"anon_inode:[eventfd]")) ||
+          ((opt.fd&FD_PID) && EQ(path,"anon_inode:[pidfd]")))) return 0;
+    char file[80], line[128];
+    snprintf(file,sizeof(file),"/proc/%d/fdinfo/%d",pid,fd);
+    FILE *info=fopen(file,"r");
+    if (!info) return 0;
+    uint64_t value, count=0;
+    int id=-1, sem=-1, target, done=0;
+    while (fgets(line,sizeof(line),info)) {
+        if (sscanf(line,"sigmask: %" SCNx64,&value)==1) {
+            out("<signalfd:"); sigset_arg(fp,value); out(">");
+            done=1;
+        } else if (sscanf(line,"Pid: %d",&target)==1) {
+            out("<pid:%d>",target);
+            done=1;
+        } else if (sscanf(line,"eventfd-count: %" SCNx64,&value)==1) count=value;
+        else if (sscanf(line,"eventfd-id: %d",&id)!=1)
+            sscanf(line,"eventfd-semaphore: %d",&sem);
+    }
+    fclose(info);
+    if (id>=0) {
+        out("<{eventfd-count=%#" PRIx64 ", eventfd-id=%d",count,id);
+        if (sem>=0) out(", eventfd-semaphore=%d",sem);
+        out("}>");
+        done=1;
+    }
+    return done;
 }
 
 static void
@@ -751,28 +956,40 @@ descriptor(FILE *fp, pid_t pid, int fd)
     if (fd==AT_FDCWD && opt.style!=1) out("%s",opt.style?" /* AT_FDCWD */":"AT_FDCWD");
     char buf[PATH_MAX];
     struct stat st;
-    if (!opt.fd || !descriptor_path(pid,fd,buf,opt.fd>1?&st:NULL)) return;
-    Word inode;
-    if (opt.fd>1 && sscanf(buf,"socket:[%lu]",&inode)==1) {
-        for (int i=0; i<256; i++) if (pairs[i].inode==inode) {
-            out("<UNIX-%s:[%lu->%lu]>",pairs[i].type==SOCK_STREAM?"STREAM":
-                pairs[i].type==SOCK_DGRAM?"DGRAM":"SEQPACKET",inode,pairs[i].peer);
-            return;
-        }
-    }
+    if (!opt.fd || !descriptor_path(pid,fd,buf,&st)) return;
+    if (fd_details(fp,pid,fd,buf)) return;
+    int device=(opt.fd&FD_DEV) && (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode));
+    if (!(opt.fd&FD_PATH) && !device) return;
+    size_t len=strlen(buf);
+    int deleted=len>=10 && EQ(buf+len-10," (deleted)") && st.st_mode && !st.st_nlink;
+    if (deleted) buf[len-10]=0;
     out("<");
     for (unsigned char *p=(unsigned char *)buf; *p; p++) {
         if (*p=='<' || *p=='>' || *p<' ' || *p>=127) out("\\%03o",*p);
         else fputc(*p,fp);
     }
-    if (opt.fd>1 && (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode)))
+    if (device)
         out("<%s %u:%u>",S_ISCHR(st.st_mode)?"char":"block",major(st.st_rdev),minor(st.st_rdev));
-    out(">");
+    out(deleted?">(deleted)":">");
 }
 
 typedef struct { Word val; const char *text; } Flag;
 #define BIT(x) {x,#x}
 static const Flag
+    locks[]={BIT(LOCK_SH),BIT(LOCK_EX),BIT(LOCK_NB),BIT(LOCK_UN),{0}},
+    renames[]={{1,"RENAME_NOREPLACE"},{2,"RENAME_EXCHANGE"},{4,"RENAME_WHITEOUT"},{0}},
+    resolve[]={{1,"RESOLVE_NO_XDEV"},{2,"RESOLVE_NO_MAGICLINKS"},{4,"RESOLVE_NO_SYMLINKS"},
+               {8,"RESOLVE_BENEATH"},{16,"RESOLVE_IN_ROOT"},{32,"RESOLVE_CACHED"},{0}},
+    event_bits[]={BIT(EFD_SEMAPHORE),BIT(EFD_CLOEXEC),BIT(EFD_NONBLOCK),{0}},
+    timer_bits[]={BIT(TFD_CLOEXEC),BIT(TFD_NONBLOCK),{0}},
+    signal_bits[]={BIT(SFD_CLOEXEC),BIT(SFD_NONBLOCK),{0}},
+    inotify_bits[]={BIT(IN_NONBLOCK),BIT(IN_CLOEXEC),{0}},
+    memfd_bits[]={{1,"MFD_CLOEXEC"},{2,"MFD_ALLOW_SEALING"},{4,"MFD_HUGETLB"},
+                  {8,"MFD_NOEXEC_SEAL"},{16,"MFD_EXEC"},{0}},
+    close_bits[]={{2,"CLOSE_RANGE_UNSHARE"},{4,"CLOSE_RANGE_CLOEXEC"},{0}},
+    shutdown_how[]={BIT(SHUT_RD),BIT(SHUT_WR),BIT(SHUT_RDWR),{0}},
+    protocols[]={BIT(IPPROTO_IP),BIT(IPPROTO_ICMP),BIT(IPPROTO_TCP),BIT(IPPROTO_UDP),
+                 BIT(IPPROTO_IPV6),BIT(IPPROTO_ICMPV6),BIT(IPPROTO_RAW),BIT(IPPROTO_SCTP),{0}},
     opens[]={BIT(O_TMPFILE),BIT(O_CREAT),BIT(O_EXCL),BIT(O_NOCTTY),BIT(O_TRUNC),
              BIT(O_APPEND),BIT(O_NONBLOCK),BIT(O_SYNC),BIT(O_DSYNC),BIT(O_ASYNC),
              BIT(O_DIRECT),{0x8000,"O_LARGEFILE"},BIT(O_CLOEXEC),BIT(O_DIRECTORY),
@@ -797,7 +1014,11 @@ static const Flag
     cmds[]={BIT(F_DUPFD),BIT(F_GETFD),BIT(F_SETFD),BIT(F_GETFL),BIT(F_SETFL),BIT(F_GETLK),
             BIT(F_SETLK),BIT(F_SETLKW),BIT(F_DUPFD_CLOEXEC),BIT(F_GETPIPE_SZ),BIT(F_SETPIPE_SZ),{0}},
     ioctls[]={BIT(TCGETS),BIT(TCSETS),BIT(TIOCGWINSZ),BIT(TIOCSWINSZ),BIT(FIONREAD),
-              BIT(FIONBIO),BIT(TIOCGPGRP),BIT(TIOCSPGRP),BIT(FIOCLEX),{0}},
+              BIT(FIONBIO),BIT(TIOCGPGRP),BIT(TIOCSPGRP),BIT(FIOCLEX),BIT(FIONCLEX),
+              BIT(TCSETSW),BIT(TCSETSF),BIT(TCGETA),BIT(TCSETA),BIT(TCSETAW),BIT(TCSETAF),
+              BIT(TIOCSCTTY),BIT(TIOCNOTTY),BIT(TIOCGSID),BIT(TIOCSETD),BIT(TIOCGETD),
+              BIT(TIOCEXCL),BIT(TIOCNXCL),BIT(TIOCOUTQ),BIT(FIOASYNC),BIT(TIOCMGET),
+              BIT(TIOCMSET),BIT(TIOCMBIS),BIT(TIOCMBIC),BIT(TIOCSBRK),BIT(TIOCCBRK),{0}},
     seek[]={BIT(SEEK_SET),BIT(SEEK_CUR),BIT(SEEK_END),BIT(SEEK_DATA),BIT(SEEK_HOLE),{0}},
     blocks[]={BIT(SIG_BLOCK),BIT(SIG_UNBLOCK),BIT(SIG_SETMASK),{0}},
     limits[]={BIT(RLIMIT_CPU),BIT(RLIMIT_FSIZE),BIT(RLIMIT_DATA),BIT(RLIMIT_STACK),BIT(RLIMIT_CORE),
@@ -868,6 +1089,73 @@ mode_arg(FILE *fp, mode_t m)
 }
 
 static void
+time_comment(FILE *fp, int64_t seconds, unsigned nanos)
+{
+    struct tm tm;
+    time_t sec=seconds;
+    char date[48], zone[16];
+    if (sec!=seconds || (!seconds && !nanos) || !localtime_r(&sec,&tm)) return;
+    if (strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%S",&tm) &&
+        strftime(zone,sizeof(zone),"%z",&tm))
+        out(" /* %s.%09u%s */",date,nanos,zone);
+}
+
+static void
+stat_time(FILE *fp, const char *label, struct timespec ts)
+{
+    out(", st_%s=%jd",label,(intmax_t)ts.tv_sec);
+    time_comment(fp,ts.tv_sec,ts.tv_nsec);
+    out(", st_%s_nsec=%ld",label,(long)ts.tv_nsec);
+}
+
+static void
+statx_arg(FILE *fp, Task *t, Word ptr)
+{
+    /* Fixed-width Linux statx layout through the direct I/O fields. */
+    struct stamp { int64_t sec; uint32_t nsec, pad; };
+    struct {
+        uint32_t mask, blksize;
+        uint64_t attr;
+        uint32_t links, uid, gid;
+        uint16_t mode, pad;
+        uint64_t ino, size, blocks, attrmask;
+        struct stamp times[4];
+        uint32_t rmajor, rminor, major, minor;
+        uint64_t mnt;
+        uint32_t mem_align, offset_align;
+    } st;
+    static const Flag attributes[]={
+        {4,"STATX_ATTR_COMPRESSED"},{16,"STATX_ATTR_IMMUTABLE"},{32,"STATX_ATTR_APPEND"},
+        {64,"STATX_ATTR_NODUMP"},{2048,"STATX_ATTR_ENCRYPTED"},{4096,"STATX_ATTR_AUTOMOUNT"},
+        {8192,"STATX_ATTR_MOUNT_ROOT"},{0x100000,"STATX_ATTR_VERITY"},{0x200000,"STATX_ATTR_DAX"},{0}
+    };
+    if (!GET(t->pid,ptr,st)) { address(fp,ptr); return; }
+    int full=!opt.abbrev[t->nr];
+    out("{stx_mask="); flags(fp,st.mask,stat_bits,NULL,0);
+    if (full) out(", stx_blksize=%u",st.blksize);
+    out(", stx_attributes="); flags(fp,st.attr,attributes,NULL,0);
+    if (full) out(", stx_nlink=%u, stx_uid=%u, stx_gid=%u",st.links,st.uid,st.gid);
+    out(", stx_mode="); mode_arg(fp,st.mode);
+    if (full) out(", stx_ino=%" PRIu64,st.ino);
+    out(", stx_size=%" PRIu64,st.size);
+    if (!full) { out(", ...}"); return; }
+    out(", stx_blocks=%" PRIu64 ", stx_attributes_mask=",st.blocks);
+    flags(fp,st.attrmask,attributes,NULL,0);
+    static const char *const labels[]={"atime","btime","ctime","mtime"};
+    static const unsigned bits[]={32,2048,128,64};
+    for (int i=0; i<4; i++) if (st.mask&bits[i]) {
+        struct stamp ts=st.times[i];
+        out(", stx_%s={tv_sec=%" PRId64 ", tv_nsec=%u}",labels[i],ts.sec,ts.nsec);
+        time_comment(fp,ts.sec,ts.nsec);
+    }
+    out(", stx_rdev_major=%u, stx_rdev_minor=%u, stx_dev_major=%u, stx_dev_minor=%u",
+        st.rmajor,st.rminor,st.major,st.minor);
+    if (st.mask&4096) out(", stx_mnt_id=%#" PRIx64,st.mnt);
+    if (st.mask&8192) out(", stx_dio_mem_align=%u, stx_dio_offset_align=%u",st.mem_align,st.offset_align);
+    out("}");
+}
+
+static void
 stat_arg(FILE *fp, const struct stat *st, int full)
 {
     out("{");
@@ -880,18 +1168,23 @@ stat_arg(FILE *fp, const struct stat *st, int full)
         out(", st_rdev=makedev(%#x, %#x)",major(st->st_rdev),minor(st->st_rdev));
     else out(", st_size=%jd",(intmax_t)st->st_size);
     if (!full) out(", ...");
-    else out(", st_atime=%jd, st_mtime=%jd, st_ctime=%jd",(intmax_t)st->st_atime,(intmax_t)st->st_mtime,(intmax_t)st->st_ctime);
+    else {
+        stat_time(fp,"atime",st->st_atim);
+        stat_time(fp,"mtime",st->st_mtim);
+        stat_time(fp,"ctime",st->st_ctim);
+    }
     out("}");
 }
 
 static void
-sigset_arg(FILE *fp, Word mask)
+sigset_arg(FILE *fp, uint64_t mask)
 {
-    if (__builtin_popcountl(mask)>32) { out("~"); mask=~mask; }
+    if (__builtin_popcountll(mask)>32) { out("~"); mask=~mask; }
     out("[");
     int sep=0;
-    for (int i=1; i<=64; i++) if (mask&(1UL<<(i-1))) {
-        out("%s%s",sep?" ":"",i==32?"RTMIN":i==64?"RTMAX":signame_of(i)+3);
+    for (int i=1; i<=64; i++) if (mask&(UINT64_C(1)<<(i-1))) {
+        if (sep) out(" ");
+        symbol(fp,i,signame_of(i)+3,1);
         sep=1;
     }
     out("]");
@@ -905,7 +1198,7 @@ sockaddr_arg(FILE *fp, Task *t, Word addr, Word len)
     if (len<2 || fetch(t->pid,addr,&u,len)!=len) { address(fp,addr); return; }
     int af=u.sa.sa_family;
     out("{sa_family=");
-    symbol(fp,af,lookup(families,af),1);
+    symbol(fp,af,lookup(families,af),0);
     char buf[INET6_ADDRSTRLEN];
     if (af==AF_UNIX && len>2) {
         int offset=!u.un.sun_path[0];
@@ -937,22 +1230,28 @@ static void
 array_arg(FILE *fp, Task *t, Word ptr, Word len, int poll_array, long ret)
 {
     Word remaining=ret<0?0:(Word)ret;
+    size_t stride=poll_array?sizeof(struct pollfd):sizeof(struct iovec);
+    if (!ptr || len>(ULONG_MAX-ptr)/stride) { address(fp,ptr); return; }
+    union { struct iovec v; struct pollfd p; } item;
+    if (len && fetch(t->pid,ptr,&item,stride)!=stride) { address(fp,ptr); return; }
     out("[");
     for (Word i=0; i<len; i++) {
         if (i) out(", ");
-        if (i>=1024 || (opt.abbrev[t->nr] && i>=(Word)opt.limit)) { out("..."); break; }
+        if (i>=1024 || ftell(fp)>1048576 || (opt.abbrev[t->nr] && i>=(Word)opt.limit)) { out("..."); break; }
+        if (i && fetch(t->pid,ptr+i*stride,&item,stride)!=stride) {
+            out("... /* %#lx */",ptr+i*stride);
+            break;
+        }
         if (poll_array) {
-            struct pollfd p;
-            if (!GET(t->pid,ptr+i*sizeof(p),p)) { out("..."); break; }
+            struct pollfd p=item.p;
             out("{fd="); descriptor(fp,t->pid,p.fd);
-            out(", events="); flags(fp,p.events,poll_bits,NULL,0);
+            if (p.fd>=0) { out(", events="); flags(fp,(unsigned short)p.events,poll_bits,NULL,0); }
             out("}");
         } else {
-            struct iovec v;
-            if (!GET(t->pid,ptr+i*sizeof(v),v)) { out("..."); break; }
+            struct iovec v=item.v;
             out("{iov_base=");
             Word size=v.iov_len;
-            if (strstr(t->call.name,"read")) {
+            if (strstr(t->call.name,"read") || EQ(t->call.name,"recvmsg")) {
                 if (size>remaining) size=remaining;
                 remaining-=size;
             }
@@ -961,6 +1260,59 @@ array_arg(FILE *fp, Task *t, Word ptr, Word len, int poll_array, long ret)
         }
     }
     out("]");
+}
+
+static void
+named_value(FILE *fp, unsigned u, const Flag *table, const char *unknown)
+{
+    const char *label=lookup(table,u);
+    symbol(fp,u,label,0);
+    if (!label && opt.style!=1) out(" /* %s */",unknown);
+}
+
+static void
+ioctl_code(FILE *fp, unsigned code)
+{
+    const char *name=lookup(ioctls,code);
+    if (name || opt.style==1) { symbol(fp,code,name,0); return; }
+    static const Flag dirs[]={BIT(_IOC_READ),BIT(_IOC_WRITE),{0}};
+    char label[96];
+    unsigned dir=_IOC_DIR(code);
+    const char *d=dir?lookup(dirs,dir):"_IOC_NONE";
+    snprintf(label,sizeof(label),"_IOC(%s, %#x, %#x, %#x)",d?d:"_IOC_READ|_IOC_WRITE",
+             _IOC_TYPE(code),_IOC_NR(code),_IOC_SIZE(code));
+    symbol(fp,code,label,0);
+}
+
+static void
+open_flags(FILE *fp, unsigned u)
+{
+    static const char *const access[]={"O_RDONLY","O_WRONLY","O_RDWR","O_ACCMODE"};
+    flags(fp,u,opens,access[u&3],3);
+}
+
+static void
+message_arg(FILE *fp, Task *t, Word ptr, long ret)
+{
+    struct msghdr m;
+    if (!GET(t->pid,ptr,m)) { address(fp,ptr); return; }
+    int receive=EQ(t->call.name,"recvmsg");
+    unsigned len=m.msg_namelen;
+    if (receive && len>t->socklen) len=t->socklen;
+    out("{msg_name=");
+    sockaddr_arg(fp,t,(Word)m.msg_name,len);
+    out(", msg_namelen=");
+    if (receive && t->socklen!=m.msg_namelen) out("%u => ",t->socklen);
+    out("%u, msg_iov=",m.msg_namelen);
+    array_arg(fp,t,(Word)m.msg_iov,m.msg_iovlen,0,ret);
+    out(", msg_iovlen=%zu",m.msg_iovlen);
+    if (m.msg_controllen) {
+        out(", msg_control=");
+        address(fp,(Word)m.msg_control);
+    }
+    out(", msg_controllen=%zu, msg_flags=",m.msg_controllen);
+    flags(fp,(unsigned)m.msg_flags,msg_bits,NULL,0);
+    out("}");
 }
 
 static int
@@ -974,36 +1326,46 @@ output_arg(Task *t, int i)
     if (c=='T') return ONE("clock_gettime,clock_getres,sched_rr_get_interval") ||
         (IS("clock_nanosleep") && i==3) || (IS("nanosleep") && i==1);
     if (ONE("sigaltstack,getgroups")) return i==1;
-    if (IS("getsockopt")) return i==3;
+    if (IS("getsockopt")) return i==3 || i==4;
+    if (IS("recvmsg")) return i==1;
+    if (IS("prctl") && t->a[0]==PR_GET_NAME) return i==1;
+    if (IS("ioctl") && i==2) {
+        unsigned r=t->a[1];
+        return r==FIONREAD || r==TIOCGWINSZ || r==TIOCGPGRP || r==TIOCOUTQ ||
+            r==TIOCGSID || r==TIOCGETD || r==TCGETS || r==TCGETA || r==TIOCMGET;
+    }
     if (ONE("epoll_wait,epoll_pwait,epoll_pwait2")) return i==1;
     if (c=='t') return IS("gettimeofday");
     if (c=='V') return strstr(name,"read")!=NULL;
     if (c=='b') return !ONE("connect,bind,sendto");
-    return (IS("statx") && i==4) || (IS("ioctl") && i==2);
+    return IS("statx") && i==4;
 }
 
 static int
 fd_set_arg(FILE *fp, Task *t, Word addr, const char *label)
 {
     unsigned long words[1024];
-    Word n=t->a[0];
-    if (n>sizeof(words)*8) n=sizeof(words)*8;
-    size_t bytes=(n+63)/64*sizeof(Word);
+    Word n=(int)t->a[0]>0?(unsigned)t->a[0]:0;
+    const unsigned bits=sizeof(Word)*CHAR_BIT;
+    if (n>sizeof(words)*CHAR_BIT) n=sizeof(words)*CHAR_BIT;
+    size_t bytes=(n+bits-1)/bits*sizeof(Word);
     if (!addr || fetch(t->pid,addr,words,bytes)!=bytes) {
         if (!label) address(fp,addr);
         return 0;
     }
     int count=0;
-    for (Word i=0; i<n; i++) if (words[i/64]&(1UL<<(i%64))) {
+    for (Word i=0; i<n; i++) if (words[i/bits]&(1UL<<(i%bits))) {
         if (!count) out("%s[",label?label:"");
         else out(" ");
-        descriptor(fp,t->pid,i);
+        if (label) out("%lu",i); else descriptor(fp,t->pid,i);
         count++;
     }
     if (count) out("]");
     else if (!label) out("[]");
     return count;
 }
+
+static void pid_arg(FILE *, int);
 
 static void
 argument(FILE *fp, Task *t, int i, long ret)
@@ -1014,9 +1376,41 @@ argument(FILE *fp, Task *t, int i, long ret)
     unsigned u=x;
     pid_t pid=t->pid;
     if (opt.raw[t->nr]) { out("%#lx",x); return; }
-    if (output_arg(t,i) && (ret<0 || !opt.verbose[t->nr] || !x)) {
+    int structure=strchr("ABDLVSTtqYGUbave",c)!=NULL || (IS("ioctl") && i==2 && lookup(ioctls,a[1]));
+    if ((!opt.verbose[t->nr] && structure) || (output_arg(t,i) && (ret<0 || !x))) {
         address(fp,x);
         return;
+    }
+    if (IS("shutdown") && i==1) { named_value(fp,u,shutdown_how,"SHUT_???"); return; }
+    if (IS("prctl") && (a[0]==PR_SET_NAME || a[0]==PR_GET_NAME)) {
+        if (!i) symbol(fp,u,u==PR_SET_NAME?"PR_SET_NAME":"PR_GET_NAME",0);
+        else string_arg(fp,pid,x,16,1,0,opt.hex);
+        return;
+    }
+    if (IS("ioctl") && i==2) {
+        unsigned request=a[1];
+        if (!lookup(ioctls,request)) { out("%#lx",x); return; }
+        if (request==TIOCGWINSZ || request==TIOCSWINSZ) {
+            struct winsize ws;
+            if (GET(pid,x,ws)) {
+                out("{ws_row=%u, ws_col=%u, ws_xpixel=%u, ws_ypixel=%u}",
+                    ws.ws_row,ws.ws_col,ws.ws_xpixel,ws.ws_ypixel);
+                return;
+            }
+        } else if (request==FIONREAD || request==FIONBIO || request==FIOASYNC ||
+                   request==TIOCGPGRP || request==TIOCSPGRP || request==TIOCOUTQ ||
+                   request==TIOCGSID || request==TIOCGETD || request==TIOCSETD) {
+            int v;
+            if (GET(pid,x,v)) { out("[%d]",v); return; }
+        }
+        address(fp,x);
+        return;
+    }
+    if (c=='x') {
+        const Flag *bits=IS("flock")?locks:IS("renameat2")?renames:IS("eventfd2")?event_bits:
+            IS("timerfd_create")?timer_bits:IS("inotify_init1")?inotify_bits:IS("signalfd4")?signal_bits:
+            IS("memfd_create")?memfd_bits:IS("close_range")?close_bits:IS("accept4")?sock_bits:NULL;
+        if (bits) { flags(fp,u,bits,NULL,0); return; }
     }
     if (IS("epoll_create1")) {
         symbol(fp,u,u==EPOLL_CLOEXEC?"EPOLL_CLOEXEC":NULL,0); return;
@@ -1048,8 +1442,8 @@ argument(FILE *fp, Task *t, int i, long ret)
         static const Flag sockopts[]={BIT(SO_REUSEADDR),BIT(SO_REUSEPORT),BIT(SO_TYPE),BIT(SO_ERROR),
             BIT(SO_KEEPALIVE),BIT(SO_LINGER),BIT(SO_BROADCAST),BIT(SO_SNDBUF),BIT(SO_RCVBUF),
             BIT(SO_RCVTIMEO),BIT(SO_SNDTIMEO),BIT(SO_ACCEPTCONN),BIT(SO_PASSCRED),{0}};
-        if (i==1) { symbol(fp,u,"SOL_SOCKET",1); return; }
-        if (i==2) { symbol(fp,u,lookup(sockopts,u),1); return; }
+        if (i==1) { symbol(fp,u,"SOL_SOCKET",0); return; }
+        if (i==2) { symbol(fp,u,lookup(sockopts,u),0); return; }
         unsigned size=a[4];
         if (IS("getsockopt") && !GET(pid,a[4],size)) { address(fp,x); return; }
         if (i==4 && IS("getsockopt")) { out("[%u]",size); return; }
@@ -1067,7 +1461,11 @@ argument(FILE *fp, Task *t, int i, long ret)
         out("]"); return;
     }
     switch (c) {
-    case 'd': out("%d",(int)x); return;
+    case 'd':
+        if ((!i && ONE("kill,tkill,tgkill,wait4,getpgid,getsid,setpgid,prlimit64,pidfd_open")) ||
+            (i==1 && IS("tgkill"))) pid_arg(fp,(int)x);
+        else out("%d",(int)x);
+        return;
     case 'u':
         if (IS("fadvise64") && i==3) {
             static const Flag adv[]={BIT(POSIX_FADV_NORMAL),BIT(POSIX_FADV_RANDOM),BIT(POSIX_FADV_SEQUENTIAL),
@@ -1086,9 +1484,9 @@ argument(FILE *fp, Task *t, int i, long ret)
         return;
     case 'v': case 'e': vector(fp,t,x,c=='e'); return;
     case 'O': {
-        int plain=ONE("dup3,pipe2");
-        const char *base=plain?NULL:(u&3)==0?"O_RDONLY":(u&3)==1?"O_WRONLY":(u&3)==2?"O_RDWR":"O_ACCMODE";
-        flags(fp,u,opens,base,plain?0:3); return;
+        if (ONE("dup3,pipe2")) flags(fp,u,opens,NULL,0);
+        else open_flags(fp,u);
+        return;
     }
     case 'P': flags(fp,u,prots,u?NULL:"PROT_NONE",0); return;
     case 'M': flags(fp,u,maps,NULL,0); return;
@@ -1103,17 +1501,20 @@ argument(FILE *fp, Task *t, int i, long ret)
     case 'g': symbol(fp,u,u && u<=64?signame_of(u):NULL,1); return;
     case 'W': symbol(fp,u,lookup(seek,u),1); return;
     case 'C': symbol(fp,u,lookup(cmds,u),0); return;
-    case 'I': symbol(fp,u,lookup(ioctls,u),0); return;
+    case 'I': ioctl_code(fp,u); return;
     case 'J': symbol(fp,u,lookup(advice,u),0); return;
-    case 'H': symbol(fp,u,lookup(blocks,u),1); return;
-    case 'k': symbol(fp,u,lookup(clocks,u),1); return;
+    case 'H': symbol(fp,u,lookup(blocks,u),0); return;
+    case 'k': symbol(fp,u,lookup(clocks,u),0); return;
     case 'h': symbol(fp,u,lookup(limits,u),0); return;
     case 'r': symbol(fp,u,lookup(arch,u),0); return;
-    case 'N': symbol(fp,u,lookup(families,u),1); return;
-    case 'K': flags(fp,u,sock_bits,lookup(kinds,u&15),15); return;
+    case 'N': named_value(fp,u,families,"AF_???"); return;
+    case 'K':
+        named_value(fp,u&15,kinds,"SOCK_???");
+        if (u&~15U) { out("|"); flags(fp,u&~15U,sock_bits,NULL,0); }
+        return;
     case 'Q':
-        symbol(fp,u,a[0]==AF_INET || a[0]==AF_INET6?
-               (u==0?"IPPROTO_IP":u==6?"IPPROTO_TCP":u==17?"IPPROTO_UDP":NULL):NULL,1);
+        if (a[0]==AF_INET || a[0]==AF_INET6) named_value(fp,u,protocols,"IPPROTO_???");
+        else out("%u",u);
         return;
     case 'b': {
         unsigned len=next;
@@ -1123,8 +1524,13 @@ argument(FILE *fp, Task *t, int i, long ret)
     case 'D': {
         int fds[2];
         if (!GET(pid,x,fds)) break;
-        if (opt.fd>1 && IS("socketpair") && a[0]==AF_UNIX) remember_pair(pid,fds,a[1]);
-        out("["); descriptor(fp,pid,fds[0]); out(", "); descriptor(fp,pid,fds[1]); out("]");
+        out("[");
+        for (int j=0; j<2; j++) {
+            if (j) out(", ");
+            if (opt.abbrev[t->nr] && j>=opt.limit) { out("..."); break; }
+            descriptor(fp,pid,fds[j]);
+        }
+        out("]");
         return;
     }
     case 'L': case 'V':
@@ -1173,7 +1579,7 @@ argument(FILE *fp, Task *t, int i, long ret)
         out(", rlim_max="); limit_value(fp,lim[1],bytes); out("}"); return;
     }
     case 'B': {
-        Word mask;
+        uint64_t mask;
         if (!GET(pid,x,mask)) break;
         sigset_arg(fp,mask); return;
     }
@@ -1181,7 +1587,7 @@ argument(FILE *fp, Task *t, int i, long ret)
         Word sa[4];
         if (!GET(pid,x,sa)) break;
         out("{sa_handler=");
-        if (sa[0]<2) out("%s",sa[0]?"SIG_IGN":"SIG_DFL");
+        if (sa[0]<2) symbol(fp,sa[0],sa[0]?"SIG_IGN":"SIG_DFL",0);
         else address(fp,sa[0]);
         out(", sa_mask="); sigset_arg(fp,sa[3]);
         out(", sa_flags="); flags(fp,(unsigned)sa[1],action_bits,NULL,0);
@@ -1197,13 +1603,11 @@ argument(FILE *fp, Task *t, int i, long ret)
         } else if (IS("statx")) flags(fp,u,stat_bits,NULL,0);
         else if (IS("fcntl") && a[1]==F_SETFD) symbol(fp,u,u==1?"FD_CLOEXEC":NULL,0);
         else if (IS("fcntl") && (a[1]==F_DUPFD || a[1]==F_DUPFD_CLOEXEC)) out("%d",(int)x);
-        else if (IS("ioctl") && a[1]==TIOCGWINSZ) {
-            struct winsize ws;
-            if (!GET(pid,x,ws)) break;
-            out("{ws_row=%u, ws_col=%u, ws_xpixel=%u, ws_ypixel=%u}",ws.ws_row,ws.ws_col,ws.ws_xpixel,ws.ws_ypixel);
-        } else out("%#lx",x);
+        else if (IS("fcntl") && a[1]==F_SETFL) open_flags(fp,u);
+        else out("%#lx",x);
         return;
     case 'a':
+        if (ONE("sendmsg,recvmsg") && i==1) { message_arg(fp,t,x,ret); return; }
         if (IS("sigaltstack")) {
             stack_t stack;
             if (!GET(pid,x,stack)) break;
@@ -1212,20 +1616,13 @@ argument(FILE *fp, Task *t, int i, long ret)
             symbol(fp,stack.ss_flags,stack.ss_flags==SS_DISABLE?"SS_DISABLE":stack.ss_flags==SS_ONSTACK?"SS_ONSTACK":NULL,0);
             out(", ss_size=%zu}",stack.ss_size); return;
         }
-        if (IS("statx") && i==4) {
-            struct { unsigned mask, blksize; uint64_t attr; unsigned links,uid,gid; unsigned short mode,pad; uint64_t ino,size; } st;
-            if (!GET(pid,x,st)) break;
-            out("{stx_mask="); flags(fp,st.mask,stat_bits,NULL,0);
-            out(", stx_attributes=%#" PRIx64 ", stx_mode=",st.attr);
-            mode_arg(fp,st.mode);
-            out(", stx_size=%" PRIu64 ", ...}",st.size); return;
-        }
+        if (IS("statx") && i==4) { statx_arg(fp,t,x); return; }
         if (IS("openat2") && next>=24) {
-            Word how[3];
+            uint64_t how[3];
             if (!GET(pid,x,how)) break;
-            out("{flags="); flags(fp,how[0],opens,(how[0]&3)==2?"O_RDWR":(how[0]&3)?"O_WRONLY":"O_RDONLY",3);
-            if (how[1]) out(", mode=%#lo",how[1]);
-            out(", resolve=%#lx}",how[2]); return;
+            out("{flags="); open_flags(fp,how[0]);
+            if (how[1]) out(", mode=%#" PRIo64,how[1]);
+            out(", resolve="); flags(fp,how[2],resolve,NULL,0); out("}"); return;
         }
         if (i && t->call.fmt[i-1]=='b' && ret>=0) {
             unsigned len;
@@ -1247,7 +1644,12 @@ arguments_part(FILE *fp, Task *t, int entry, long ret)
     const char *name=t->call.name;
     int n=strlen(t->call.fmt), split=n;
     if (!opt.raw[t->nr]) {
-        if (IS("prctl") && t->a[0]==PR_CAPBSET_READ) n=2;
+        if (IS("prctl") && (t->a[0]==PR_CAPBSET_READ || t->a[0]==PR_SET_NAME || t->a[0]==PR_GET_NAME)) n=2;
+        if (IS("ioctl")) {
+            unsigned r=t->a[1];
+            if (r==FIOCLEX || r==FIONCLEX || r==TIOCNOTTY || r==TIOCEXCL ||
+                r==TIOCNXCL || r==TIOCSBRK || r==TIOCCBRK) n=2;
+        }
         if (ONE("open,openat") && !(t->a[n-2]&O_CREAT) && (t->a[n-2]&O_TMPFILE)!=O_TMPFILE) n--;
         if (IS("fcntl") && (t->a[1]==F_GETFD || t->a[1]==F_GETFL || t->a[1]==F_GETPIPE_SZ)) n--;
         split=n;
@@ -1283,7 +1685,7 @@ arguments_part(FILE *fp, Task *t, int entry, long ret)
     if (!opt.raw[t->nr] && IS("rt_sigreturn")) {
         if (entry) out("rt_sigreturn(");
         else {
-            Word mask;
+            uint64_t mask;
             if (ptrace(0x420a,t->pid,(void *)sizeof(mask),&mask)==0) {
                 out("{mask="); sigset_arg(fp,mask); out("}");
             }
@@ -1330,29 +1732,91 @@ now(clockid_t clock)
 static int
 fd_matches(const char *list, int fd)
 {
-    char s[32];
-    snprintf(s,sizeof(s),"%d",fd);
-    int neg=*list=='!';
-    list+=neg;
-    return neg ^ (EQ(list,"all") || in_list(list,s));
+    if (fd<0) return 0;
+    int neg=0;
+    while (*list=='!') { neg^=1; list++; }
+    if (EQ(list,"all")) return !neg;
+    if (EQ(list,"none")) return neg;
+    while (*list) {
+        if (*list==',') { list++; continue; }
+        char *end;
+        long n=strtol(list,&end,10);
+        if (n==fd) return !neg;
+        list=end;
+    }
+    return neg;
 }
 
+static int
+path_selected(const char *path)
+{
+    for (int j=0; j<opt.npaths; j++) if (EQ(path,opt.paths[j])) return 1;
+    return 0;
+}
+
+static int
+fd_selected(Task *t, int fd)
+{
+    if (fd<0) return 0;
+    if (opt.fds && fd_matches(opt.fds,fd)) return 1;
+    char path[PATH_MAX];
+    return opt.npaths && descriptor_path(t->pid,fd,path,NULL) && path_selected(path);
+}
+
+/* Scan indirect descriptors in small batches. Reject wraparound and
+   bound the work even if the tracee supplies an impossible nfds. */
 static int
 selected(Task *t)
 {
     if (!opt.trace[t->nr]) return 0;
     if (!opt.npaths && !opt.fds) return 1;
+    const char *name=t->call.name;
+    if (ONE("poll,ppoll")) {
+        struct pollfd fds[64];
+        unsigned count=t->a[1];
+        if (count>1048576) count=1048576;
+        if (t->a[0]>ULONG_MAX-count*sizeof(*fds)) return 0;
+        for (unsigned i=0; i<count; i+=64) {
+            unsigned n=count-i<64?count-i:64;
+            size_t got=fetch(t->pid,t->a[0]+i*sizeof(*fds),fds,n*sizeof(*fds));
+            for (size_t j=0; j<got/sizeof(*fds); j++)
+                if (fd_selected(t,fds[j].fd)) return 1;
+            if (got<n*sizeof(*fds)) break;
+        }
+        return 0;
+    }
+    if (ONE("select,pselect6")) {
+        int n=(int)t->a[0];
+        if (n>1048576) n=1048576;
+        const int bits=sizeof(Word)*CHAR_BIT;
+        for (int i=1; i<=3; i++) {
+            if (!t->a[i] || n<=0) continue;
+            int words=(n+bits-1)/bits;
+            if (t->a[i]>ULONG_MAX-words*sizeof(Word)) continue;
+            for (int j=0; j<words; j+=64) {
+                Word buf[64];
+                int count=words-j<64?words-j:64;
+                size_t len=count*sizeof(Word);
+                if (fetch(t->pid,t->a[i]+j*sizeof(Word),buf,len)!=len) break;
+                for (int k=0; k<count; k++)
+                    for (Word w=buf[k]; w; w&=w-1) {
+                        int fd=(j+k)*bits+__builtin_ctzl(w);
+                        if (fd<n && fd_selected(t,fd)) return 1;
+                    }
+            }
+        }
+        return 0;
+    }
     for (int i=0; t->call.fmt[i]; i++) {
-        char buf[PATH_MAX];
         Word x=t->a[i];
         if (t->call.fmt[i]=='f') {
-            if (opt.fds && fd_matches(opt.fds,x)) return 1;
-            if (!opt.npaths || !descriptor_path(t->pid,x,buf,NULL)) continue;
+            if (fd_selected(t,x)) return 1;
         } else if (t->call.fmt[i]=='p' && opt.npaths) {
+            if (!i && ONE("symlink,symlinkat")) continue;
+            char buf[PATH_MAX];
             size_t n=fetch(t->pid,x,buf,sizeof(buf));
-            if (!n || !memchr(buf,0,n)) continue;
-        } else continue;
-        for (int j=0; j<opt.npaths; j++) if (EQ(buf,opt.paths[j])) return 1;
+            if (n && memchr(buf,0,n) && path_selected(buf)) return 1;
+        }
     }
     return 0;
 }
@@ -1361,7 +1825,7 @@ static void
 pid_arg(FILE *fp, int pid)
 {
     out("%d",pid);
-    if (!opt.comm) return;
+    if (!opt.comm || pid<=0) return;
     char file[64], comm[64];
     snprintf(file,sizeof(file),"/proc/%d/comm",pid);
     FILE *f=fopen(file,"r");
@@ -1399,7 +1863,7 @@ prefix(FILE *fp, Task *t, int exited)
     if (opt.relative) {
         int64_t ns=now(CLOCK_MONOTONIC);
         double dt=opt.previous?(ns-opt.previous)*1e-9:0;
-        out(opt.absolute?"(+%*.*f) ":"%*.*f ",opt.relative_digits+7,opt.relative_digits,dt);
+        out(opt.absolute?"(+%*.*f) ":"%*.*f ",opt.relative_digits?opt.relative_digits+7:6,opt.relative_digits,dt);
         opt.previous=ns;
     }
     if (opt.number) out("[%4d] ",t->nr);
@@ -1452,16 +1916,12 @@ error_result(FILE *fp, int err)
 }
 
 static void
-dump_io(FILE *fp, Task *t, long ret)
+dump_buffer(FILE *fp, pid_t pid, Word addr, long len)
 {
-    const char *name=t->call.name;
-    char *list=ONE("read,pread64")?opt.reads:ONE("write,pwrite64")?opt.writes:NULL;
-    if (!list || !fd_matches(list,t->a[0])) return;
-    long len=list==opt.reads?ret:(long)t->a[2];
     for (long off=0; off<len && off<1048576; off+=16) {
         unsigned char buf[16];
         int n=len-off<16?len-off:16;
-        if (fetch(t->pid,t->a[1]+off,buf,n)!=(size_t)n) break;
+        if (fetch(pid,addr+off,buf,n)!=(size_t)n) break;
         out(" | %05lx  ",off);
         for (int i=0; i<16; i++) {
             if (i==8) out(" ");
@@ -1471,6 +1931,37 @@ dump_io(FILE *fp, Task *t, long ret)
         for (int i=0; i<16; i++)
             fputc(i>=n?' ':buf[i]>=32 && buf[i]<127?buf[i]:'.',fp);
         out(" |\n");
+    }
+}
+
+static void
+dump_io(FILE *fp, Task *t, long ret)
+{
+    const char *name=t->call.name;
+    int reading=ONE("read,pread64,readv,preadv,preadv2,recvfrom,recvmsg");
+    const char *list=reading?opt.reads:
+        ONE("write,pwrite64,writev,pwritev,pwritev2,sendto,sendmsg")?opt.writes:NULL;
+    if (!list || !fd_matches(list,t->a[0]) || (reading && ret<=0)) return;
+    Word addr=t->a[1], count=t->a[2], remaining=reading?(Word)ret:ULONG_MAX;
+    if (ONE("sendmsg,recvmsg")) {
+        struct msghdr m;
+        if (!GET(t->pid,addr,m)) return;
+        addr=(Word)m.msg_iov;
+        count=m.msg_iovlen;
+    } else if (t->call.fmt[1]!='V') {
+        dump_buffer(fp,t->pid,addr,reading?ret:(long)count);
+        return;
+    }
+    Word budget=1048576;
+    for (Word i=0; i<count && i<1024 && remaining && budget; i++) {
+        struct iovec v;
+        if (!GET(t->pid,addr+i*sizeof(v),v)) break;
+        Word len=v.iov_len<remaining?v.iov_len:remaining;
+        out(" * %lu bytes in buffer %lu\n",len,i);
+        if (len>budget) len=budget;
+        dump_buffer(fp,t->pid,(Word)v.iov_base,len);
+        budget-=len;
+        remaining-=len;
     }
 }
 
@@ -1540,7 +2031,9 @@ stack_trace(FILE *fp, Task *t)
             line[strcspn(line,"\n")]=0;
             if (pos>0 && (size_t)pos<strlen(line)) {
                 out(" > %s(",line+pos);
+                long start=fp!=t->out?ftell(fp):-1;
                 stack_symbol(fp,line+pos,maj,min,ino,ip-lo+off);
+                if (start>=0 && ftell(fp)==start) out("+0x0");
                 out(") [%#lx]\n",ip-lo+off);
             }
             break;
@@ -1575,10 +2068,15 @@ finish_line(Task *t, long ret, int no_return, int64_t elapsed)
     else if (opt.raw[t->nr] || ONE("brk,mmap,mremap,shmat")) out("%#lx",ret);
     else if (ONE("open,openat,openat2,creat,dup,dup2,dup3,socket,accept,accept4,memfd_create,epoll_create,epoll_create1,eventfd,eventfd2,inotify_init,inotify_init1,timerfd_create,signalfd,signalfd4,pidfd_open")) descriptor(fp,t->pid,ret);
     else if (IS("umask")) out("%#lo",ret);
-    else if (IS("fcntl") && t->a[1]==F_GETFD && ret==FD_CLOEXEC) out("0x1 (flags FD_CLOEXEC)");
+    else if (IS("fcntl") && t->a[1]==F_GETFD && ret==FD_CLOEXEC) {
+        out("0x1 (flags "); symbol(fp,ret,"FD_CLOEXEC",0); out(")");
+    }
     else if (IS("fcntl") && t->a[1]==F_GETFL) {
         out("%#lx (flags ",ret);
-        flags(fp,ret,opens,(ret&3)==0?"O_RDONLY":(ret&3)==1?"O_WRONLY":"O_RDWR",3);
+        int style=opt.style;
+        opt.style=0;
+        open_flags(fp,ret);
+        opt.style=style;
         out(")");
     } else if (ONE("getpid,getppid,gettid,fork,vfork,clone,clone3,wait4") && ret>0) pid_arg(fp,ret);
     else out("%ld",ret);
@@ -1597,7 +2095,7 @@ finish_line(Task *t, long ret, int no_return, int64_t elapsed)
             out(")");
         }
     }
-    if (!opt.raw[t->nr] && ONE("poll,ppoll") && ret>=0) {
+    if (!opt.raw[t->nr] && ONE("poll,ppoll") && ret>=0 && (!ret || opt.verbose[t->nr])) {
         if (!ret) out(" (Timeout)");
         else {
             out(" ([");
@@ -1606,19 +2104,20 @@ finish_line(Task *t, long ret, int no_return, int64_t elapsed)
                 struct pollfd p;
                 if (!GET(t->pid,t->a[0]+i*sizeof(p),p)) break;
                 if (!p.revents) continue;
-                out("%s{fd=",sep?", ":""); descriptor(fp,t->pid,p.fd);
+                if (opt.abbrev[t->nr] && sep>=opt.limit) { out("%s...",sep?", ":""); break; }
+                out("%s{fd=%d",sep?", ":"",p.fd);
                 out(", revents="); flags(fp,p.revents,poll_bits,NULL,0);
-                out("}"); sep=1;
+                out("}"); sep++;
             }
             out("])");
         }
     }
-    if (t->injected && (opt.inject[t->nr].before || opt.inject[t->nr].after)) out(" (DELAYED)");
+    if (t->injected && opt.inject[t->nr].delayed) out(" (DELAYED)");
     if (opt.duration && !no_return) out(" <%.*f>",opt.duration_digits,elapsed*1e-9);
     out("\n");
     fclose(fp);
     interrupt_line(t);
-    if (opt.status!=31) fputs(t->head,t->out);
+    if (opt.status!=31 && !t->split) fputs(t->head,t->out);
     fputs(tail,t->out);
     free(tail);
     dump_io(t->out,t,ret);
@@ -1632,6 +2131,10 @@ record(Task *t, long ret, int no_return, int64_t cpu)
 {
     int64_t elapsed=now(CLOCK_MONOTONIC)-t->start;
     int error=ret<0 && ret>=-4095;
+    if (!no_return && t->exit_stack) {
+        free(t->exit_stack);
+        t->exit_stack=NULL;
+    }
     if (t->show && (opt.status & (no_return?4:error?2:1))) {
         if (opt.summary && !no_return) {
             Stat *s=&opt.stats[t->nr];
@@ -1682,7 +2185,7 @@ summary_row(FILE *fp, const Stat *s, const Stat *total, int rule)
         int c=opt.columns[i], w=widths[c];
         if (i) out(" ");
         if (rule) out("%.*s",w,"----------------");
-        else if (!s) out("%*s",c==8?0:w,labels[c]);
+        else if (!s) out("%*s",c==8?(opt.columns[i+1]?-w:0):w,labels[c]);
         else switch (c) {
         case 1: out("%6.2f",s==total?100.0:total->total?100.0*s->total/total->total:0.0); break;
         case 2: out("%11.6f",s->total*1e-9); break;
@@ -1690,7 +2193,7 @@ summary_row(FILE *fp, const Stat *s, const Stat *total, int rule)
         case 5: out("%11ld",(long)(s->total/s->count/1000)); break;
         case 6: out("%9ld",s->count); break;
         case 7: if (s->errors) out("%9ld",s->errors); else out("         "); break;
-        case 8: out("%s",s==total?"total":calls[s->nr].name?calls[s->nr].name:"unknown"); break;
+        case 8: out("%-*s",opt.columns[i+1]?w:0,s==total?"total":calls[s->nr].name?calls[s->nr].name:"unknown"); break;
         }
     }
     out("\n");
@@ -1712,7 +2215,7 @@ summary(void)
     if (!n) return;
     int i=0;
     for (; opt.columns[i]; i++) if (opt.columns[i]==8) has_name=1;
-    if (!has_name) opt.columns[i]=8;
+    if (!has_name) { opt.columns[i]=8; opt.columns[i+1]=0; }
     qsort(rows,n,sizeof(Stat),compare_stats);
     summary_row(opt.out,NULL,&total,0);
     summary_row(opt.out,NULL,&total,1);
@@ -1779,14 +2282,20 @@ syscall_stop(Task *t, int64_t cpu)
         if (t->active) return 0;
         t->active=1;
         t->ip=info.ip;
-        if (opt.stack) t->sp=frame_pointer(t->pid);
+        if (opt.stack && opt.summary!='c') t->sp=frame_pointer(t->pid);
         t->nr=info.u.entry.nr<511?(int)info.u.entry.nr:511;
         t->call=calls[t->nr];
         if (!t->call.name) {
             snprintf(t->unknown,sizeof(t->unknown),"syscall_%#" PRIx64,info.u.entry.nr);
             t->call=(Call){t->unknown,"xxxxxx"};
         }
-        memcpy(t->a,info.u.entry.args,sizeof(t->a));
+        /* Until the first successful exec, other calls belong to our
+           launcher, including diagnostics if the executable is invalid. */
+        if (t->newborn && t->pid==opt.root && !EQ(t->call.name,"execve")) {
+            t->active=0;
+            return 0;
+        }
+        for (int i=0; i<6; i++) t->a[i]=info.u.entry.args[i];
         t->show=selected(t);
         if (t->show && opt.summary!='c') {
             const char *b=strchr(t->call.fmt,'b');
@@ -1794,7 +2303,17 @@ syscall_stop(Task *t, int64_t cpu)
                 t->socklen=0;
                 fetch(t->pid,t->a[b-t->call.fmt+1],&t->socklen,sizeof(t->socklen));
             }
+            if (EQ(t->call.name,"recvmsg")) {
+                struct msghdr m;
+                t->socklen=GET(t->pid,t->a[1],m)?m.msg_namelen:0;
+            }
             begin_line(t);
+            /* There is no address space left at the final wait stop. */
+            if (opt.stack && (opt.status&4) && (EQ(t->call.name,"exit") || EQ(t->call.name,"exit_group"))) {
+                size_t len;
+                FILE *fp=open_memstream(&t->exit_stack,&len);
+                if (fp) { stack_trace(fp,t); fclose(fp); }
+            }
         }
         t->start=now(CLOCK_MONOTONIC);
         t->cpu=cpu;
@@ -1816,6 +2335,14 @@ syscall_stop(Task *t, int64_t cpu)
             if (rule.replace) {
                 ret=rule.result;
                 if (change_register(t,0,ret)<0) fail(0,"cannot inject: %s",strerror(errno));
+            }
+        }
+        if ((opt.fd&FD_SOCKET) && ret>=0) {
+            if (EQ(t->call.name,"socket")) remember_socket(t->pid,ret,t->a[0],t->a[1],t->a[2]);
+            if (EQ(t->call.name,"socketpair")) {
+                int fds[2];
+                if (GET(t->pid,t->a[3],fds))
+                    for (int j=0; j<2; j++) remember_socket(t->pid,fds[j],t->a[0],t->a[1],t->a[2]);
             }
         }
         record(t,ret,0,cpu);
@@ -1866,8 +2393,10 @@ remove_task(Task *t)
     while (*link!=t) link=&(*link)->next;
     *link=t->next;
     if (opt.pending==t) opt.pending=NULL;
-    if (opt.separate) fclose(t->out);
+    if (opt.separate && (ferror(t->out) || fclose(t->out)))
+        fail(0,"write: %s",strerror(errno?errno:EIO));
     free(t->head);
+    free(t->exit_stack);
     free(t);
     opt.count--;
 }
@@ -1882,13 +2411,13 @@ signal_line(Task *t, int sig)
     FILE *fp=t->out;
     prefix(fp,t,0);
     const char *s=signame_of(sig);
-    out("--- %s {si_signo=%s, si_code=",s,s);
+    out("--- %s {si_signo=",s); symbol(fp,sig,s,1); out(", si_code=");
     static const Flag codes[]={BIT(SI_USER),BIT(SI_KERNEL),BIT(SI_QUEUE),BIT(SI_TKILL),BIT(SI_TIMER),{0}},
         child[]={BIT(CLD_EXITED),BIT(CLD_KILLED),BIT(CLD_DUMPED),BIT(CLD_STOPPED),BIT(CLD_CONTINUED),BIT(CLD_TRAPPED),{0}},
         segv[]={BIT(SEGV_MAPERR),BIT(SEGV_ACCERR),{0}};
     int chld=sig==SIGCHLD && si.si_code>0;
     const char *code=lookup(chld?child:sig==SIGSEGV && si.si_code>0 && si.si_code!=SI_KERNEL?segv:codes,si.si_code);
-    if (code) out("%s",code); else out("%d",si.si_code);
+    symbol(fp,(long)si.si_code,code,1);
     if (chld || si.si_code<=0) {
         out(", si_pid="); pid_arg(fp,si.si_pid);
         out(", si_uid=%u",si.si_uid);
@@ -1938,9 +2467,44 @@ stop_tracer(int sig)
 static void
 detach_task(Task *t)
 {
-    if (ptrace(PTRACE_DETACH,t->pid,NULL,NULL)==0 && !(opt.quiet&1))
+    /* A running task is released by the kernel when this tracer exits. */
+    int detached=ptrace(PTRACE_DETACH,t->pid,NULL,NULL)==0;
+    if ((detached || interrupted || !opt.maxcalls) && !(opt.quiet&1))
         fprintf(stderr,"strace: Process %d detached\n",t->pid);
+    if (t->head && !t->split) {
+        if (opt.status!=31 && (opt.status&16)) fputs(t->head,t->out);
+        if (opt.status&16) fputs(" <detached ...>\n",t->out);
+    }
     remove_task(t);
+}
+
+/* A successful exec by another thread takes over the leader's PID.
+   Keep its pending syscall and counters, but continue in the leader's log. */
+static Task *
+exec_thread(Task *leader, pid_t pid)
+{
+    Word old=0;
+    if (ptrace(PTRACE_GETEVENTMSG,pid,NULL,&old)<0 || !old || old==(Word)pid) return leader;
+    Task *thread=find_task(old);
+    if (!thread) return leader;
+    if (leader->active) record(leader,0,1,0);
+    if (thread->head && !thread->split && (opt.status&16)) {
+        if (opt.status!=31) fputs(thread->head,thread->out);
+        fprintf(thread->out," <pid changed to %d ...>\n",pid);
+        opt.pending=NULL;
+        thread->split=1;
+    }
+    FILE *previous=thread->out;
+    thread->out=leader->out;
+    leader->out=previous;
+    remove_task(leader);
+    thread->pid=pid;
+    if (opt.summary!='c' && !(opt.quiet&8)) {
+        interrupt_line(NULL);
+        prefix(thread->out,thread,0);
+        fprintf(thread->out,"+++ superseded by execve in pid %lu +++\n",old);
+    }
+    return thread;
 }
 
 static int
@@ -1966,6 +2530,7 @@ trace_loop(void)
         if (WIFEXITED(status) || WIFSIGNALED(status)) {
             if (pid==opt.root) rc=WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
             exit_line(t,status);
+            if (t->exit_stack) fputs(t->exit_stack,t->out);
             remove_task(t);
             continue;
         }
@@ -1979,11 +2544,7 @@ trace_loop(void)
                 if (!(opt.quiet&1)) fprintf(stderr,"strace: Process %lu attached\n",child);
             }
         } else if (event==PTRACE_EVENT_EXEC) {
-            Word old=0;
-            if (ptrace(PTRACE_GETEVENTMSG,pid,NULL,&old)==0 && old && old!=(Word)pid) {
-                Task *other=find_task(old);
-                if (other) { remove_task(t); t=other; t->pid=pid; }
-            }
+            t=exec_thread(t,pid);
             if (opt.detach && !t->newborn) { detach_task(t); continue; }
         } else if (sig==SIGTRAP && !event && opt.seccomp && t->newborn && pid==opt.root) {
             opt.seccomp=0;
@@ -2003,7 +2564,7 @@ trace_loop(void)
     }
     /* Normal tracer exit releases any remaining ptrace relationships,
        including tasks that were running when interrupted. */
-    for (Task *t=opt.tasks; t; t=t->next) fflush(t->out);
+    while (opt.tasks) detach_task(opt.tasks);
     if (opt.summary) summary();
     if (opt.out) fflush(opt.out);
     return interrupted?128+interrupted:rc;
@@ -2147,8 +2708,10 @@ attach_one(pid_t pid)
 {
     if (find_task(pid)) return;
     if (ptrace(PTRACE_SEIZE,pid,NULL,(void *)trace_options())<0 ||
-        ptrace(PTRACE_INTERRUPT,pid,NULL,NULL)<0)
-        fail(0,"attach: ptrace(PTRACE_SEIZE, %d): %s",pid,strerror(errno));
+        ptrace(PTRACE_INTERRUPT,pid,NULL,NULL)<0) {
+        fprintf(stderr,"strace: attach: ptrace(PTRACE_SEIZE, %d): %s\n",pid,strerror(errno));
+        return;
+    }
     add_task(pid,1);
     if (!(opt.quiet&1)) fprintf(stderr,"strace: Process %d attached\n",pid);
 }
@@ -2159,11 +2722,11 @@ strace_main(int argc, char **argv)
     init_calls();
     int first=options(argc);
     if (first<0) return;
+    opt.out=opt.output && !opt.separate?trace_file(opt.output):stderr;
     char *file=first<argc?executable(argv[first]):NULL;
     if (!opt.follow || opt.npids || opt.daemon || opt.detach || opt.maxcalls!=LONG_MAX)
         opt.seccomp=0;
     if (opt.output && file) opt.quiet|=1;
-    opt.out=opt.output && !opt.separate?trace_file(opt.output):stderr;
     if (file) start_trace(file,argv+first);
     for (int i=0; i<opt.npids; i++) {
         pid_t pid=opt.pids[i];
@@ -2181,6 +2744,7 @@ strace_main(int argc, char **argv)
             closedir(dir);
         }
     }
+    if (!opt.tasks) _exit(1);
     bos_pipe_as_given();
     if (!opt.interrupt) opt.interrupt=opt.daemon?4:opt.output && file?3:2;
     struct sigaction sa={0};
@@ -2192,7 +2756,8 @@ strace_main(int argc, char **argv)
     sigaction(SIGQUIT,&sa,NULL);
     if (opt.interrupt==4) signal(SIGTSTP,SIG_IGN);
     int status=trace_loop();
-    if (opt.out!=stderr && fclose(opt.out)) fail(0,"write: %s",strerror(errno));
+    if (ferror(opt.out) || (opt.out!=stderr && fclose(opt.out)))
+        fail(0,"write: %s",strerror(errno?errno:EIO));
     _exit(status);
 }
 
@@ -2206,7 +2771,7 @@ strace_builtin(WORD_LIST *list)
 }
 
 char *strace_doc[] = {
-    "Minimal ptrace(2) syscall tracer for native x86-64 and arm64 programs.",
+    "Trace Linux system calls and signals of native x86-64 and arm64 programs.",
     "    strace [-f] [-T] [--summary|-c] [-o FILE] [-e trace=LIST] -- COMMAND [ARG...]",
     "    strace [-f] [-e trace=LIST] -p PID",
     "Use -c for statistics alone, -C to include calls, and --help for more options.",

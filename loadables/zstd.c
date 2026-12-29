@@ -1,4 +1,40 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Frame listing, compression controls and dictionary training adapted from
+ * Zstandard 1.5.7 programs/fileio.c, programs/zstdcli.c and programs/dibio.c.
+ * The file list size limit follows programs/util.c and decode-only benchmark
+ * sizing follows programs/benchzstd.c from that release.
+ *
+ * BSD License
+ *
+ * For Zstandard software
+ *
+ * Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification,
+ * are permitted provided that the following conditions are met:
+ *
+ *  * Redistributions of source code must retain the above copyright notice, this
+ *    list of conditions and the following disclaimer.
+ *
+ *  * Redistributions in binary form must reproduce the above copyright notice,
+ *    this list of conditions and the following disclaimer in the documentation
+ *    and/or other materials provided with the distribution.
+ *
+ *  * Neither the name Facebook, nor Meta, nor the names of its contributors may
+ *    be used to endorse or promote products derived from this software without
+ *    specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ * ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* zstd.c — zstd(1) as a bash builtin, using the linked libzstd.
  *
  * The linked library also works in a fully static executable. An explicit
@@ -8,15 +44,13 @@
  * unless -M/--memory or --long names another limit;
  * named output is published atomically only after the entire stream succeeds.
  *
- *   zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k] [--rm] [-r] [-q] [-o OUT] FILE...
+ *   zstd [-1..-19] [-d|-t|-l] [-c] [-f] [-k|--rm] [-r] [-o OUT] [FILE...]
  *   zstdcat [FILE...]                   = zstd -dcf  (loadables/zstdcat.c)
  *
- * The subset of zstd(1) a script uses, with zstd(1)'s semantics: the source
- * is kept unless --rm; an existing target is overwritten only with -f or a yes;
+ * Keep the source unless --rm. Replace existing files with -f or consent.
  * FILE.zst is the target of FILE and FILE that of FILE.zst; "-" is stdin to
- * stdout; -c writes to stdout; -o names the target of a single input; the
- * target gets the source's mode and mtime. Exit 0, or 1 if any file failed;
- * 11 or 31 for the errors zstd(1) stops on.
+ * stdout; -c writes to stdout; -o names one destination. A single file's
+ * target gets the source's mode and mtime. Fatal errors carry zstd's status.
  *
  * Copyright (c) 2026 bash_linux contributors
  * MIT License — full text in the repository's LICENSE file.
@@ -31,6 +65,7 @@
 #include <dlfcn.h>
 #define ZSTD_STATIC_LINKING_ONLY       /* ZSTD_DCtx_setMaxWindowSize */
 #include <zstd.h>
+#define ZDICT_STATIC_LINKING_ONLY
 #include <zdict.h>
 #include <zlib.h>
 #include <lzma.h>
@@ -38,8 +73,10 @@
    small build that did not stage the LZ4 helper. */
 #if __has_include ("_lz4/lz4frame.h")
 # include "_lz4/lz4frame.h"
+# include "_lz4/lz4.h"
 #else
 # include "_lz4_lz4frame.h"
+# include "_lz4_lz4.h"
 #endif
 #include <limits.h>
 #include <stdint.h>
@@ -49,6 +86,8 @@
 #include "loadables.h"
 #include "read-all.h"
 #include "clock.h"
+#include "byte-order.h"
+#include "zstd-lz4-bench.h"
 #include "order.h"
 #include "utility-signal.h"
 #include "write-all.h"
@@ -66,10 +105,10 @@ typedef ZSTD_outBuffer zs_outbuf;
 typedef ZSTD_DStream zs_dstream;
 static struct {
   void *handle;
-  int loaded;
   ZSTD_CStream *(*createCStream) (void);
   size_t (*initCStream) (ZSTD_CStream *, int);
-  size_t (*compressStream) (ZSTD_CStream *, zs_outbuf *, zs_inbuf *);
+  size_t (*compressStream2) (ZSTD_CStream *, zs_outbuf *, zs_inbuf *, ZSTD_EndDirective);
+  ZSTD_frameProgression (*progression) (const ZSTD_CCtx *);
   size_t (*endStream) (ZSTD_CStream *, zs_outbuf *);
   size_t (*freeCStream) (ZSTD_CStream *);
   unsigned (*isError) (size_t);
@@ -82,16 +121,12 @@ static struct {
   size_t (*DCtx_setMaxWindowSize) (ZSTD_DCtx *, size_t);   /* optional in an override */
   size_t (*CCtx_setParameter) (ZSTD_CCtx *, ZSTD_cParameter, int);
   size_t (*CCtx_setPledgedSrcSize) (ZSTD_CCtx *, unsigned long long);
-  size_t (*findFrameCompressedSize) (const void *, size_t);
   unsigned long long (*getFrameContentSize) (const void *, size_t);
   /* Dictionaries (-D, --train) and --patch-from; optional in an override. */
   size_t (*CCtx_loadDictionary) (ZSTD_CCtx *, const void *, size_t);
   size_t (*DCtx_loadDictionary) (ZSTD_DCtx *, const void *, size_t);
   size_t (*CCtx_refPrefix) (ZSTD_CCtx *, const void *, size_t);
   size_t (*DCtx_refPrefix) (ZSTD_DCtx *, const void *, size_t);
-  size_t (*trainFromBuffer) (void *, size_t, const void *, const size_t *, unsigned);
-  unsigned (*zdictIsError) (size_t);
-  const char *(*zdictErrorName) (size_t);
   /* --show-default-cparams; optional in an override. */
   ZSTD_compressionParameters (*getCParams) (int, unsigned long long, size_t);
 } zs;
@@ -110,9 +145,12 @@ static unsigned zs_memlimit;
 /* Compression tuning (r82-a3-001): --long[=N] turns on long-distance
    matching with a 2^N window, and --zstd=wlog=N,... sets libzstd's
    advanced parameters, which win over --long's window as in zstd. */
-static int zs_ldm;
+static int zs_ldm, zs_adapt, zs_min_level, zs_max_level;
+static unsigned zs_workers;
+static const char **zs_words;
+static struct stat zs_dict_stat;
 static unsigned zs_ldm_log;
-static struct { ZSTD_cParameter p; int v; } zs_cpar[16];
+static struct { ZSTD_cParameter p; int v; } zs_cpar[24];
 static int zs_ncpar;
 static unsigned zs_cwlog;           /* the window log asked for, or 0 */
 static int zs_no_dictid;            /* --no-dictID: frames omit the dictionary ID */
@@ -130,6 +168,7 @@ static double zs_next_update;
    and with -r the files below each directory. */
 static char **zs_names;
 static int zs_nnames, zs_names_size;
+static size_t zs_name_bytes;
 static int zs_stdin_input;          /* standard input is one of them */
 
 /* A message of zstd's own, which -qq silences. */
@@ -167,13 +206,13 @@ static int
 zs_load (void)
 {
   const char *lib, *err; void *h;
-  if (zs.loaded) return 0;
   lib = getenv ("BASHOS_ZSTD_LIB");             /* an override, and how the tests simulate absence */
   if (lib == NULL || *lib == 0)
     {
       zs.createCStream = ZSTD_createCStream;
       zs.initCStream = ZSTD_initCStream;
-      zs.compressStream = ZSTD_compressStream;
+      zs.compressStream2 = ZSTD_compressStream2;
+      zs.progression = ZSTD_getFrameProgression;
       zs.endStream = ZSTD_endStream;
       zs.freeCStream = ZSTD_freeCStream;
       zs.isError = ZSTD_isError;
@@ -186,17 +225,12 @@ zs_load (void)
       zs.DCtx_setMaxWindowSize = ZSTD_DCtx_setMaxWindowSize;
       zs.CCtx_setParameter = ZSTD_CCtx_setParameter;
       zs.CCtx_setPledgedSrcSize = ZSTD_CCtx_setPledgedSrcSize;
-      zs.findFrameCompressedSize = ZSTD_findFrameCompressedSize;
       zs.getFrameContentSize = ZSTD_getFrameContentSize;
       zs.CCtx_loadDictionary = ZSTD_CCtx_loadDictionary;
       zs.DCtx_loadDictionary = ZSTD_DCtx_loadDictionary;
       zs.CCtx_refPrefix = ZSTD_CCtx_refPrefix;
       zs.DCtx_refPrefix = ZSTD_DCtx_refPrefix;
-      zs.trainFromBuffer = ZDICT_trainFromBuffer;
-      zs.zdictIsError = ZDICT_isError;
-      zs.zdictErrorName = ZDICT_getErrorName;
       zs.getCParams = ZSTD_getCParams;
-      zs.loaded = 1;
       return 0;
     }
   h = dlopen (lib, RTLD_NOW | RTLD_LOCAL);
@@ -210,7 +244,8 @@ zs_load (void)
     if (zs.field == NULL) { builtin_error ("%s: %s missing from the library", lib, name); dlclose (h); return -1; } } while (0)
   ZS_SYM (createCStream, "ZSTD_createCStream");
   ZS_SYM (initCStream, "ZSTD_initCStream");
-  ZS_SYM (compressStream, "ZSTD_compressStream");
+  ZS_SYM (compressStream2, "ZSTD_compressStream2");
+  *(void **) &zs.progression = dlsym (h, "ZSTD_getFrameProgression");
   ZS_SYM (endStream, "ZSTD_endStream");
   ZS_SYM (freeCStream, "ZSTD_freeCStream");
   ZS_SYM (isError, "ZSTD_isError");
@@ -222,7 +257,6 @@ zs_load (void)
   ZS_SYM (DCtx_setParameter, "ZSTD_DCtx_setParameter");
   ZS_SYM (CCtx_setParameter, "ZSTD_CCtx_setParameter");
   ZS_SYM (CCtx_setPledgedSrcSize, "ZSTD_CCtx_setPledgedSrcSize");
-  ZS_SYM (findFrameCompressedSize, "ZSTD_findFrameCompressedSize");
   ZS_SYM (getFrameContentSize, "ZSTD_getFrameContentSize");
 #undef ZS_SYM
   *(void **) &zs.DCtx_setMaxWindowSize = dlsym (h, "ZSTD_DCtx_setMaxWindowSize");
@@ -230,12 +264,8 @@ zs_load (void)
   *(void **) &zs.DCtx_loadDictionary = dlsym (h, "ZSTD_DCtx_loadDictionary");
   *(void **) &zs.CCtx_refPrefix = dlsym (h, "ZSTD_CCtx_refPrefix");
   *(void **) &zs.DCtx_refPrefix = dlsym (h, "ZSTD_DCtx_refPrefix");
-  *(void **) &zs.trainFromBuffer = dlsym (h, "ZDICT_trainFromBuffer");
-  *(void **) &zs.zdictIsError = dlsym (h, "ZDICT_isError");
-  *(void **) &zs.zdictErrorName = dlsym (h, "ZDICT_getErrorName");
   *(void **) &zs.getCParams = dlsym (h, "ZSTD_getCParams");
   zs.handle = h;
-  zs.loaded = 1;
   return 0;
 }
 
@@ -320,42 +350,236 @@ zs_window_log (size_t size)
 static int
 zs_slurp (const char *name, unsigned char **buf, size_t *len)
 {
-  if ((*buf = (unsigned char *) bos_read_file (name, 0, len))) return 0;
+  if ((*buf = (unsigned char *) bos_read_file (name, 128u << 20, len))) return 0;
   builtin_error ("%s: %s", name, strerror (errno));
   return -1;
 }
 
-/* --train FILE...: a dictionary from the sample files, written to OUT. */
+enum zs_trainer { ZS_FASTCOVER = 1, ZS_COVER, ZS_LEGACY };
+struct zs_training {
+  ZDICT_fastCover_params_t params;
+  unsigned selectivity;
+};
+
+static int zs_count (const char *, unsigned *, const char **);
+
 static int
-zs_train (const char *out, size_t maxdict, int quiet)
+zs_train_options (struct zs_training *t, int method, const char *s)
 {
-  unsigned char *all = NULL, *dict = NULL; size_t total = 0, *sizes = NULL; unsigned n = 0; int rc = EXECUTION_FAILURE;
-  if (!zs.trainFromBuffer) { builtin_error ("dictionary training is not in this zstd library"); return rc; }
-  for (int f = 0; f < zs_nnames; f++)
+  ZDICT_fastCover_params_t *p = &t->params;
+  *p = (ZDICT_fastCover_params_t) { 0 };
+  if (!*s) return 0;
+  if (*s++ != '=') return -1;
+  for (;;)
     {
-      unsigned char *b; size_t len;
-      if (zs_slurp (zs_names[f], &b, &len) < 0) goto done;
-      unsigned char *na = realloc (all, total + len + 1);
-      size_t *ns = realloc (sizes, (n + 1) * sizeof *sizes);
-      if (!na || !ns) { free (b); free (na ? na : all); free (ns ? ns : sizes); all = NULL; sizes = NULL; builtin_error ("out of memory"); goto done; }
-      all = na; sizes = ns;
-      if (len) memcpy (all + total, b, len);
-      free (b);
-      total += len; sizes[n++] = len;
+      const char *key = s;
+      size_t len = strcspn (s, "=,");
+      unsigned v = 1;
+      s += len;
+#define KEY(k) (len == sizeof (k) - 1 && !memcmp (key, k, len))
+      if (*s == '=')
+        {
+          if (zs_count (s + 1, &v, &s)) return -1;
+        }
+      else if (!KEY ("shrink")) return -1;
+      if (method == ZS_LEGACY)
+        {
+          if (!KEY ("s") && !KEY ("selectivity")) return -1;
+          t->selectivity = v;
+        }
+      else if (KEY ("k")) p->k = v;
+      else if (KEY ("d")) p->d = v;
+      else if (KEY ("steps")) p->steps = v;
+      else if (KEY ("split")) p->splitPoint = v / 100.;
+      else if (KEY ("shrink")) { p->shrinkDict = 1; p->shrinkDictMaxRegression = v; }
+      else if (method == ZS_FASTCOVER && KEY ("f")) p->f = v;
+      else if (method == ZS_FASTCOVER && KEY ("accel")) p->accel = v;
+      else return -1;
+#undef KEY
+      if (!*s) return 0;
+      if (*s++ != ',') return -1;
     }
-  if (!n) { builtin_error ("--train needs sample files"); goto done; }
-  if (!(dict = malloc (maxdict))) { builtin_error ("out of memory"); goto done; }
-  size_t r = zs.trainFromBuffer (dict, maxdict, all, sizes, n);
-  if (zs.zdictIsError (r)) { builtin_error ("dictionary training failed: %s", zs.zdictErrorName (r)); goto done; }
-  int fd = open (out, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-  if (fd < 0) { builtin_error ("%s: %s", out, strerror (errno)); goto done; }
-  if (zs_write_all (fd, dict, r, out) < 0) { close (fd); goto done; }
-  if (close (fd) < 0) { builtin_error ("%s: %s", out, strerror (errno)); goto done; }
-  if (!quiet) fprintf (stderr, "Save dictionary of size %zu into file %s \n", r, out);
-  rc = EXECUTION_SUCCESS;
+}
+
+static size_t
+zs_make_dict (struct zs_training *t, int method, void *dict, size_t cap,
+              unsigned char *all, size_t *sizes, unsigned count)
+{
+  ZDICT_fastCover_params_t p = t->params;
+  size_t r;
+  if (method == ZS_LEGACY)
+    {
+      ZDICT_legacy_params_t legacy = { .selectivityLevel = t->selectivity, .zParams = p.zParams };
+      return ZDICT_trainFromBuffer_legacy (dict, cap, all, sizes, count, legacy);
+    }
+  if (method == ZS_COVER)
+    {
+      ZDICT_cover_params_t c = { .k = p.k, .d = p.d, .steps = p.steps, .nbThreads = p.nbThreads,
+        .splitPoint = p.splitPoint, .shrinkDict = p.shrinkDict,
+        .shrinkDictMaxRegression = p.shrinkDictMaxRegression, .zParams = p.zParams };
+      if (c.k && c.d) return ZDICT_trainFromBuffer_cover (dict, cap, all, sizes, count, c);
+      r = ZDICT_optimizeTrainFromBuffer_cover (dict, cap, all, sizes, count, &c);
+      if (zs_display >= 2 && !ZDICT_isError (r))
+        fprintf (stderr, "k=%u\nd=%u\nsteps=%u\nsplit=%u\n", c.k, c.d, c.steps, (unsigned) (100 * c.splitPoint));
+    }
+  else
+    {
+      if (p.k && p.d) return ZDICT_trainFromBuffer_fastCover (dict, cap, all, sizes, count, p);
+      r = ZDICT_optimizeTrainFromBuffer_fastCover (dict, cap, all, sizes, count, &p);
+      if (zs_display >= 2 && !ZDICT_isError (r))
+        fprintf (stderr, "k=%u\nd=%u\nf=%u\nsteps=%u\nsplit=%u\naccel=%u\n",
+                 p.k, p.d, p.f, p.steps, (unsigned) (100 * p.splitPoint), p.accel);
+    }
+  return r;
+}
+
+static int zs_save_dict (const char *, const unsigned char *, size_t);
+
+/* Shuffle before taking a bounded sample, so the start of a directory
+   doesn't dominate the dictionary. Size once and load directly into it. */
+static int
+zs_train (const char *out, unsigned maxdict, unsigned block, int method, struct zs_training *t)
+{
+  uint32_t seed = 0xfd2fb528;
+  size_t limit = method == ZS_FASTCOVER ? 128u << 20 : 32u << 20;
+  size_t count = 0, total = 0, used = 0;
+  unsigned n = 0;
+  int rc = 1, large = 0;
+  if (block > ZS_CHUNK || maxdict > (32u << 20) || t->params.f > 24 || t->params.steps > 10000)
+    { ZS_ERR ("dictionary parameters exceed training limits \n"); return 1; }
+  if (zs_memlimit)
+    {
+      if (zs_display >= 2)
+        fprintf (stderr, "!  Warning : setting manual memory limit for dictionary training data at %u MB \n", zs_memlimit >> 20);
+      if (limit > zs_memlimit) limit = zs_memlimit;
+    }
+  for (int i = zs_nnames - 1; i > 0; i--)
+    {
+      seed = seed * 2654435761u ^ 2246822519u;
+      seed = (seed << 13) | (seed >> 19);
+      unsigned j = (seed >> 5) % (i + 1);
+      char *tmp = zs_names[i]; zs_names[i] = zs_names[j]; zs_names[j] = tmp;
+    }
+  for (int i = 0; i < zs_nnames; i++)
+    {
+      struct stat st;
+      if (stat (zs_names[i], &st) || !S_ISREG (st.st_mode) || st.st_size <= 0) continue;
+      size_t bytes = (size_t) st.st_size;
+      if (!block && bytes > ZS_CHUNK)
+        { large |= bytes > 2 * ZS_CHUNK; bytes = ZS_CHUNK; }
+      if (bytes > SIZE_MAX - total) return 1;
+      total += bytes;
+      count += block ? 1 + (bytes - 1) / block : 1;
+    }
+  if (large && zs_display >= 2)
+    fputs ("!  Warning : some sample(s) are very large \n"
+           "!  Note that dictionary is only useful for small samples. \n"
+           "!  As a consequence, only the first 131072 bytes of each sample are loaded \n", stderr);
+  if (count < 5)
+    {
+      if (zs_display >= 2)
+        fputs ("!  Warning : nb of samples too low for proper processing ! \n"
+               "!  Please provide _one file per sample_. \n"
+               "!  Alternatively, split files into fixed-size blocks representative of samples, with -B# \n", stderr);
+      fputs ("Error 14 : nb of samples too low\n", stderr);
+      return 14;
+    }
+  if (total < 8UL * maxdict && zs_display >= 2)
+    fputs ("!  Warning : data size of samples too small for target dictionary size \n"
+           "!  Samples should be about 100x larger than target dictionary size \n", stderr);
+  if (total > limit && zs_display >= 1)
+    fprintf (stderr, "Training samples set too large (%zu MB); training on %zu MB only...\n", total >> 20, limit >> 20);
+  if (limit > total) limit = total;
+  if (count > (1u << 22)) count = 1u << 22;
+  size_t *sizes = malloc (count * sizeof *sizes);
+  unsigned char *all = malloc (limit), *dict = malloc (maxdict ? maxdict : 1);
+  if (!sizes || !all || !dict) { builtin_error ("out of memory"); goto done; }
+  for (int i = 0; i < zs_nnames && n < count && used < limit; i++)
+    {
+      struct stat st;
+      const char *name = zs_names[i];
+      if (stat (name, &st) || !S_ISREG (st.st_mode) || st.st_size <= 0) continue;
+      FILE *f = fopen (name, "rb");
+      if (!f) { ZS_ERR ("%s: %s \n", name, strerror (errno)); rc = 10; goto done; }
+      if (zs_display >= 2 && !n) fprintf (stderr, "Loading %s...       \r", name);
+      size_t left = (size_t) st.st_size;
+      while (left && n < count)
+        {
+          size_t take = block ? block : ZS_CHUNK;
+          if (take > left) take = left;
+          if (take > limit - used) break;
+          if (bos_fread (all + used, 1, take, f) != take)
+            { fclose (f); ZS_ERR ("Pb reading %s \n", name); rc = 11; goto done; }
+          used += take; sizes[n++] = take; left -= take;
+          if (!block) break;
+        }
+      fclose (f);
+    }
+  if (zs_display >= 2) fprintf (stderr, "\r%79s\r", "");
+  if (!n) { ZS_ERR ("no samples fit the memory limit \n"); goto done; }
+  size_t r = zs_make_dict (t, method, dict, maxdict, all, sizes, n);
+  if (ZDICT_isError (r))
+    {
+      if (zs_display >= 1) fprintf (stderr, "dictionary training failed : %s \n", ZDICT_getErrorName (r));
+      goto done;
+    }
+  if (zs_display >= 2) fprintf (stderr, "Save dictionary of size %zu into file %s \n", r, out);
+  rc = zs_save_dict (out, dict, r);
 done:
   free (all); free (sizes); free (dict);
   return rc;
+}
+
+/* One entry per parameter, including repeated --size-hint and --zstd.
+   Keep the bound independent of the number of command line arguments. */
+static void
+zs_param (ZSTD_cParameter p, int v)
+{
+  int i = 0;
+  while (i < zs_ncpar && zs_cpar[i].p != p) i++;
+  if (i == zs_ncpar)
+    {
+      if ((size_t) i == sizeof zs_cpar / sizeof *zs_cpar) return;
+      zs_ncpar++;
+    }
+  zs_cpar[i].p = p; zs_cpar[i].v = v;
+}
+
+struct zs_adaptation {
+  unsigned calls, blocked, job;
+  double next;
+  ZSTD_frameProgression last;
+};
+
+/* Only change level between jobs, after every worker has had work.
+   A full input queue with a draining output queue calls for more speed. */
+static size_t
+zs_adapt_level (ZSTD_CCtx *cs, struct zs_adaptation *a, int *level, int blocked)
+{
+  a->calls++;
+  a->blocked += blocked;
+  double now = bos_now_seconds ();
+  if (now < a->next) return 0;
+  a->next = now + 1. / 6;
+  ZSTD_frameProgression p = zs.progression (cs);
+  if (p.currentJobID <= a->job) return 0;
+  int change = 0;
+  if (p.currentJobID > zs_workers + 1)
+    {
+      unsigned long long packed = p.produced - a->last.produced;
+      unsigned long long sent = p.flushed - a->last.flushed;
+      if (!a->blocked || (!p.nbActiveWorkers && p.consumed == a->last.consumed) || packed > sent + sent / 8)
+        change = 1;
+      else if (a->blocked > a->calls / 8 && sent + sent / 32 > packed)
+        change = -1;
+    }
+  a->job = p.currentJobID; a->last = p; a->calls = a->blocked = 0;
+  if (!change) return 0;
+  int next = *level + change;
+  if (!next) next += change;
+  if (next < zs_min_level || next > zs_max_level) return 0;
+  *level = next;
+  return zs.CCtx_setParameter (cs, ZSTD_c_compressionLevel, next);
 }
 
 /* --long and --zstd= settings on a compression context. */
@@ -375,8 +599,10 @@ zs_set_cparams (ZSTD_CCtx *cs)
 
 /* --zstd=NAME=N[,NAME=N...]: as zstd, a 0 leaves that parameter at the
    level's default. Returns 0, or -1 after zstd's message. */
+static int zs_bad_option (const char *, int);
+
 static int
-zs_parse_cparams (const char *arg)
+zs_parse_cparams (const char *arg, int display)
 {
   static const struct { const char *name, *abbr; ZSTD_cParameter p; } keys[] = {
     { "windowLog", "wlog", ZSTD_c_windowLog }, { "chainLog", "clog", ZSTD_c_chainLog },
@@ -413,21 +639,14 @@ zs_parse_cparams (const char *arg)
           fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
           return -11;
         }
-      if (v)
-        {
-          int i;
-          for (i = 0; i < zs_ncpar && zs_cpar[i].p != keys[k].p; i++)
-            ;
-          if (i == zs_ncpar) zs_ncpar++;
-          zs_cpar[i].p = keys[k].p; zs_cpar[i].v = (int) v;
-          if (keys[k].p == ZSTD_c_windowLog) zs_cwlog = (unsigned) v;
-        }
+      zs_param (keys[k].p, (int) v);
+      if (keys[k].p == ZSTD_c_windowLog) zs_cwlog = (unsigned) v;
       if (*s == ',') { s++; continue; }
       if (*s) goto bad;
       return 0;
     }
 bad:
-  fprintf (stderr, "Incorrect parameter: %s \n", arg);
+  zs_bad_option (arg, display);
   return -1;
 big:
   fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
@@ -658,6 +877,7 @@ done:
 }
 
 static void zs_update (const char *, enum zs_format, unsigned long long);
+static void zs_compress_update (ZSTD_CCtx *, int, const char *, long long);
 
 /* --trace is append-only. Only a newly created log gets a header.
    Failure to open the log does not interrupt the data stream. */
@@ -700,6 +920,8 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
   unsigned char *in = NULL, *out = NULL;
   ZSTD_CStream *cs = NULL; zs_dstream *ds = NULL;
   size_t r = 1, pending = 0;
+  struct zs_adaptation adapt = { .next = bos_now_seconds () + 1. / 6 };
+  int last_chunk = 0, idle = 0;
   struct zs_decoder decoder = { .xz = LZMA_STREAM_INIT };
   struct zs_sparse holes = { .enabled = decompress && sparse > 0 };
   size_t capacity = decompress ? ZSTD_DStreamInSize () : ZS_CHUNK;
@@ -763,18 +985,19 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
         r = zs_set_cparams (cs);
       if (!zs.isError (r) && zs_dict && zs_prefix)
         {
-          /* --patch-from: a window that reaches back over the reference,
-             or the larger one --long or --zstd=wlog asked for. */
-          size_t span = zs_dict_size > (size_t) (pledged > 0 ? pledged : 0) ? zs_dict_size : (size_t) pledged;
-          int wlog = zs_window_log (span);
-          r = zs.CCtx_setParameter (cs, ZSTD_c_windowLog, wlog > (int) zs_cwlog ? wlog : (int) zs_cwlog);
-          if (!zs.isError (r)) r = zs.CCtx_setParameter (cs, ZSTD_c_enableLongDistanceMatching, 1);
-          if (!zs.isError (r)) r = zs.CCtx_refPrefix (cs, zs_dict, zs_dict_size);
+          r = zs.CCtx_refPrefix (cs, zs_dict, zs_dict_size);
         }
       else if (!zs.isError (r) && zs_dict)
         r = zs.CCtx_loadDictionary (cs, zs_dict, zs_dict_size);
     }
   if (zs.isError (r)) goto liberr;
+  if (!decompress && zs_display >= 4)
+    {
+      unsigned log = zs_cwlog ? zs_cwlog : zs_adapt ? 23 : ZSTD_getCParams (level, pledged, zs_dict_size).windowLog;
+      unsigned long long window = 1ULL << (log & 31);
+      if (pledged >= 0 && window > (unsigned long long) pledged) window = pledged;
+      fprintf (stderr, "Decompression will require %llu B of memory\n", window ? window : 1);
+    }
   r = 1;                              /* Empty compressed input is incomplete. */
   for (;;)
     {
@@ -785,14 +1008,15 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
       size_t retained = pending;
       while (!eof && pending < capacity)
         {
-          do n = read (input, in + pending, capacity - pending); while (n < 0 && errno == EINTR && !bos_program_is_dead ());
+          do n = read (input, in + pending, capacity - pending); while (n < 0 && errno == EINTR && !bos_stopped ());
           if (n < 0) { rc = -1; ZS_ERR ("%s: %s \n", src, strerror (errno)); goto done; }
           if (!n) { eof = 1; break; }
           consumed += (size_t) n;
           pending += (size_t) n;
-          if (!decompress) break;
+          if (!decompress && consumed == (unsigned long long) pledged) break;
         }
       if (!pending || (eof && decoder.format == ZS_ZSTD && pending == retained)) break;
+      last_chunk = !decompress && src != zs_stdin_arg && pledged >= 0 && consumed == (unsigned long long) pledged;
       ib.src = in; ib.size = pending; ib.pos = 0;
       pending = 0;
       for (;;)
@@ -839,7 +1063,13 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
             }
           if (!decompress || decoder.format == ZS_ZSTD)
             {
-              r = decompress ? zs.decompressStream (ds, &ob, &ib) : zs.compressStream (cs, &ob, &ib);
+              r = decompress ? zs.decompressStream (ds, &ob, &ib)
+                             : zs.compressStream2 (cs, &ob, &ib, last_chunk ? ZSTD_e_end : ZSTD_e_continue);
+              if (!decompress && !zs.isError (r) && zs_adapt && zs.progression && !last_chunk)
+                {
+                  size_t changed = zs_adapt_level (cs, &adapt, &level, before == ib.pos);
+                  if (zs.isError (changed)) r = changed;
+                }
               if (zs.isError (r)) goto liberr;
             }
           else
@@ -848,6 +1078,7 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               if (more < 0) { rc = -1; goto done; }
               r = (size_t) more;
             }
+          if (zs_progress && !decompress) zs_compress_update (cs, level, src, pledged);
           if (zs_progress && decoder.format == ZS_ZSTD)
             zs_update (src, decoder.format, produced);
           else if (zs_progress && decoder.format == ZS_LZ4 && ob.pos)
@@ -870,12 +1101,13 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
               break;
             }
           if (ib.pos == ib.size && (!decompress || ob.pos < ob.size || r == 0)) break;
-          if (ib.pos == before && ob.pos == 0)
+          if (decompress && ib.pos == before && ob.pos == 0)
             {
               if (ib.pos == ib.size) break; /* Decoder needs more input. */
               rc = -1; builtin_error ("%s: codec made no progress", src); goto done;
             }
         }
+      if (last_chunk) break;
     }
   /* zstd stops with its error 11 when the input is not the size the frame
      header promised (--stream-size, or a file that changed) (r99-a6-007). */
@@ -899,15 +1131,19 @@ zs_stream (int input, int output, int decompress, int level, int pass_through, i
           goto done;
         }
     }
-  else
+  else if (!last_chunk || r)
     do
       {
         zs_outbuf ob = { out, ZS_CHUNK, 0 };
         r = zs.endStream (cs, &ob);
         if (zs.isError (r)) goto liberr;
+        if (zs_progress) zs_compress_update (cs, level, src, pledged);
         if ((rc = zs_write_all (output, out, ob.pos, target)) < 0) goto done;
         produced += ob.pos;
-        if (r && ob.pos == 0) { rc = -1; builtin_error ("%s: encoder made no progress", src); goto done; }
+        if (bos_stopped ()) { rc = -1; goto done; }
+        /* Workers may have nothing ready yet; a codec that never has is broken. */
+        idle = ob.pos ? 0 : idle + 1;
+        if (r && idle > 10000) { rc = -1; builtin_error ("%s: encoder made no progress", src); goto done; }
       }
     while (r);
   if (zs_trace && !decompress) zs_trace_frame (0, 0, level, consumed, produced, started);
@@ -960,7 +1196,7 @@ done:
 /* pass_through: 1 or 0 for --[no-]pass-through, -1 for zstd's default
    (on for -dcf to standard output). */
 struct zs_opts {
-  int level, decompress, to_stdout, force, remove, quiet, no_content_size, check;
+  int level, decompress, to_stdout, force, remove, no_content_size, check;
   int test, recursive, exclude_compressed, pass_through, sparse;
   const char *outname, *output_dir, *mirror;
   long long stream_size;
@@ -1011,6 +1247,43 @@ static void
 zs_clear_progress (void)
 {
   if (zs_progress) fprintf (stderr, "\r%79s\r", "");
+}
+
+static void
+zs_compress_update (ZSTD_CCtx *cs, int level, const char *src, long long size)
+{
+  double now = bos_now_seconds ();
+  if (!zs.progression || (zs_display < 4 && now < zs_next_update)) return;
+  zs_next_update = now + 1. / 6;
+  ZSTD_frameProgression p = zs.progression (cs);
+  double ratio = (double) p.produced / (p.consumed + !p.consumed) * 100.;
+  int pc, pb, po;
+  double c, b, o;
+  const char *uc, *ub, *uo;
+  zs_human (p.consumed, &pc, &c, &uc);
+  zs_clear_progress ();
+  if (zs_display >= 3)
+    {
+      zs_human (p.ingested - p.consumed, &pb, &b, &ub);
+      zs_human (p.produced, &po, &o, &uo);
+      fprintf (stderr, "(L%d) Buffered:%5.*f%s - Consumed:%5.*f%s - Compressed:%5.*f%s => %.2f%% ",
+               level, pb, b, ub, pc, c, uc, po, o, uo, ratio);
+      return;
+    }
+  if (zs_nfiles > 1)
+    {
+      size_t n = strlen (src);
+      fprintf (stderr, "Compress: %d/%d files. Current: ", zs_current, zs_nfiles);
+      if (n > 18) fprintf (stderr, "...%s ", src + n - 15);
+      else fprintf (stderr, "%*s ", (int) (18 - n), src);
+    }
+  fprintf (stderr, "Read:%6.*f%4s ", pc, c, uc);
+  if (size >= 0 && src != zs_stdin_arg)
+    {
+      zs_human (size, &pb, &b, &ub);
+      fprintf (stderr, "/%6.*f%4s", pb, b, ub);
+    }
+  fprintf (stderr, " ==> %2.f%%", ratio);
 }
 
 /* The line zstd 1.5.7 prints on stderr for each input it finishes, from
@@ -1076,11 +1349,11 @@ zs_confirm (const char *abort_message)
 {
   char c = 0, rest; ssize_t n;
   fflush (stderr);
-  while ((n = read (0, &c, 1)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
+  while ((n = read (0, &c, 1)) < 0 && errno == EINTR && !bos_stopped ()) continue;
   int yes = n == 1 && (c == 'y' || c == 'Y');
   if (!yes) fprintf (stderr, "%s \n", abort_message);
   for (rest = c; n > 0 && rest != '\n';)
-    while ((n = read (0, &rest, 1)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
+    while ((n = read (0, &rest, 1)) < 0 && errno == EINTR && !bos_stopped ()) continue;
   return yes;
 }
 
@@ -1120,7 +1393,7 @@ zs_out_open (struct zs_out *out, const struct zs_opts *o)
       if (!S_ISREG (st.st_mode))
         {
           out->direct = 1;
-          while ((out->fd = open (out->name, O_WRONLY)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
+          while ((out->fd = open (out->name, O_WRONLY)) < 0 && errno == EINTR && !bos_stopped ()) continue;
           if (out->fd < 0) { ZS_ERR ("%s: %s\n", out->name, strerror (errno)); return -1; }
           return 0;
         }
@@ -1199,7 +1472,7 @@ zs_open_input (const char *src, struct stat *st)
   if (src != zs_stdin_arg)
     {
       if (zs_not_regular (src)) return -1;
-      while ((fd = open (src, O_RDONLY)) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
+      while ((fd = open (src, O_RDONLY)) < 0 && errno == EINTR && !bos_stopped ()) continue;
     }
   else if (zs_display >= 4) fprintf (stderr, "Using stdin for input \n");
   if (fd >= 0 && fstat (fd, st) == 0) return fd;
@@ -1216,6 +1489,23 @@ zs_same_file (const struct stat *in, const char *out)
   if (stat (out, &st) < 0 || st.st_dev != in->st_dev || st.st_ino != in->st_ino || !S_ISREG (st.st_mode)) return 0;
   ZS_ERR ("Refusing to open an output file which will overwrite the input file \n");
   return 1;
+}
+
+/* A failed write must leave any existing dictionary intact. */
+static int
+zs_save_dict (const char *name, const unsigned char *data, size_t size)
+{
+  struct zs_out out = { .fd = -1 };
+  struct zs_opts options = { .force = 1 };
+  struct stat st;
+  for (int i = 0; i < zs_nnames; i++)
+    if (!stat (zs_names[i], &st) && zs_same_file (&st, name)) return 1;
+  if (snprintf (out.name, sizeof out.name, "%s", name) >= (int) sizeof out.name || zs_out_open (&out, &options))
+    { if (zs_display >= 1) fprintf (stderr, "Error 3 : cannot open %s \n", name); return 3; }
+  int rc = zs_write_all (out.fd, data, size, name) ? 4 : 0;
+  if (!rc && zs_out_commit (&out, NULL)) rc = 5;
+  if (rc) zs_out_drop (&out);
+  return rc;
 }
 
 /* Reproduce the source directory below root, dropping leading slashes
@@ -1296,8 +1586,26 @@ zs_one (const char *src, struct zs_opts *o)
     {
       const char *ext = strrchr (src, '.');
       static const char *const suffixes[] = { ".zst", ".tzst", ".gz", ".tgz", ".xz", ".txz",
-        ".bz2", ".tbz2", ".lz4", ".tlz4", ".lzma", ".zip", ".7z", ".rar", NULL };
-      for (int i = 0; ext && suffixes[i]; i++) if (!strcmp (ext, suffixes[i])) return 0;
+        ".lz4", ".tlz4", ".lzma",
+        ".7z", ".aa3", ".aac", ".aar", ".ace", ".alac", ".ape", ".apk", ".apng",
+        ".arc", ".archive", ".arj", ".ark", ".asf", ".avi", ".avif", ".ba", ".br",
+        ".bz2", ".cab", ".cdx", ".chm", ".cr2", ".divx", ".dmg", ".dng", ".docm",
+        ".docx", ".dotm", ".dotx", ".dsft", ".ear", ".eftx", ".emz", ".eot", ".epub",
+        ".f4v", ".flac", ".flv", ".gho", ".gif", ".gifv", ".gnp", ".iso", ".jar",
+        ".jpeg", ".jpg", ".jxl", ".lz", ".lzh", ".m4a", ".m4v", ".mkv", ".mov",
+        ".mp2", ".mp3", ".mp4", ".mpa", ".mpc", ".mpe", ".mpeg", ".mpg", ".mpl",
+        ".mpv", ".msi", ".odp", ".ods", ".odt", ".ogg", ".ogv", ".otp", ".ots",
+        ".ott", ".pea", ".png", ".pptx", ".qt", ".rar", ".s7z", ".sfx", ".sit",
+        ".sitx", ".sqx", ".svgz", ".swf", ".tbz2", ".tib", ".tlz", ".vob", ".war",
+        ".webm", ".webp", ".wma", ".wmv", ".woff", ".woff2", ".wvl", ".xlsx", ".xpi",
+        ".xps", ".zip", ".zipx", ".zoo", ".zpaq",
+        NULL };
+      for (int i = 0; ext && ext != src && suffixes[i]; i++)
+        if (!strcmp (ext, suffixes[i]))
+          {
+            if (zs_display >= 4) fprintf (stderr, "File is already compressed : %s \n", src);
+            return 0;
+          }
     }
   if (!to_stdout)
     {
@@ -1348,6 +1656,9 @@ zs_one (const char *src, struct zs_opts *o)
   if ((in_fd = zs_open_input (src, &st)) < 0) return -1;
   if (!from_stdin && lstat (src, &source_path) < 0)
     { ZS_ERR ("%s: %s \n", src, strerror (errno)); goto out; }
+  if (!o->decompress && !o->test && !from_stdin && zs_dict && st.st_dev == zs_dict_stat.st_dev
+      && st.st_ino == zs_dict_stat.st_ino)
+    { ZS_ERR ("cannot use %s as an input file and dictionary \n", src); goto out; }
   if (!to_stdout && (zs_same_file (&st, target) || zs_out_open (&out, o) < 0)) goto out;
   if (!o->to_stdout || zs_nfiles == 1) zs_describe_output (o, to_stdout, out.regular);
   /* Once automatic sparse writes are turned off for a non-file or
@@ -1357,6 +1668,8 @@ zs_one (const char *src, struct zs_opts *o)
   if (o->test && (sink = open ("/dev/null", O_WRONLY)) < 0)
     { builtin_error ("/dev/null: %s", strerror (errno)); goto out; }
   /* -11: zstd's error 11, which ends the run (r99-a6-007). */
+  double start = bos_now_seconds ();
+  clock_t cpu = clock ();
   if ((n = zs_stream (in_fd, o->test ? sink : to_stdout ? 1 : out.fd, o->decompress || o->test, o->level,
                       o->pass_through >= 0 ? o->pass_through
                         : !o->test && o->force && (o->to_stdout || (from_stdin && !o->outname)),
@@ -1381,6 +1694,13 @@ zs_one (const char *src, struct zs_opts *o)
       if (unlink (src) < 0) { ZS_ERR ("%s: %s \n", src, strerror (errno)); goto out; }
     }
   zs_summary_one (src, o->decompress || o->test, to_stdout ? ZS_STDOUT : target);
+  if (!o->decompress && !o->test && zs_display >= 4)
+    {
+      double elapsed = bos_now_seconds () - start;
+      if (elapsed > 0)
+        fprintf (stderr, "%-20s : Completed in %.2f sec  (cpu load : %.0f%%)\n", src, elapsed,
+                 (clock () - cpu) * 100. / CLOCKS_PER_SEC / elapsed);
+    }
   rc = 0;
 out:
   if (sink >= 0) close (sink);
@@ -1452,7 +1772,7 @@ zs_list_row (const struct zs_info *i, const char *name, int files)
 {
   int pc, pd; double vc, vd; const char *uc, *ud;
   zs_human (i->csize, &pc, &vc, &uc);
-  printf ("%6u  %5u  %6.*f%4s  ", i->frames, i->skips, pc, vc, uc);
+  printf ("%6u  %5u  %6.*f%4s  ", i->frames + i->skips, i->skips, pc, vc, uc);
   if (i->dknown)
     {
       zs_human (i->dsize, &pd, &vd, &ud);
@@ -1460,17 +1780,32 @@ zs_list_row (const struct zs_info *i, const char *name, int files)
     }
   else
     printf ("                     ");
-  printf ("%5s  ", i->check ? "XXH64" : "None");
+  printf ("%5s  ", i->check ? "XXH64" : name ? "None" : "");
   if (!name) printf ("%d files\n", files); else printf ("%s\n", name);
 }
 
-/* Read FILE whole and walk its frames. Returns 0, or -1 after a message. */
+/* Only headers, block lengths and checksums are needed. Never allocate from
+   a frame's claimed size or read the payload just to list the file. */
+static ssize_t
+zs_peek (int fd, unsigned char *buf, size_t size, off_t offset)
+{
+  ssize_t n;
+  do n = pread (fd, buf, size, offset); while (n < 0 && errno == EINTR && !bos_stopped ());
+  return n;
+}
+
+/* A malformed block still leaves useful frame statistics (return 1).
+   Return -1 if there should be no row at all. */
 static int
 zs_list_one (const char *name, struct zs_info *i)
 {
-  unsigned char *b = NULL; size_t len = 0, cap = 0, off = 0; int fd, rc = -1;
-  memset (i, 0, sizeof *i); i->dknown = 1; i->check = 1;
+  unsigned char b[ZSTD_FRAMEHEADERSIZE_MAX];
   struct stat st;
+  int fd, rc = -1;
+  off_t off = 0;
+  const char *problem = NULL;
+  memset (i, 0, sizeof *i);
+  i->dknown = 1;
   if (stat (name, &st) < 0 || !S_ISREG (st.st_mode))
     { if (zs_display >= 1) fprintf (stderr, "Error : %s is not a file \n", name); return -1; }
   fd = open (name, O_RDONLY);
@@ -1480,71 +1815,72 @@ zs_list_one (const char *name, struct zs_info *i)
       if (zs_display >= 1) fprintf (stderr, "Error: could not open source file %s \n", name);
       return -1;
     }
-  for (;;)
+  i->csize = st.st_size;
+  while (!off || off < st.st_size)
     {
-      ssize_t n;
-      if (len == cap)
+      ssize_t n = zs_peek (fd, b, sizeof b, off);
+      if (n < 0) { ZS_ERR ("%s: %s \n", name, strerror (errno)); goto done; }
+      if (n < 6 || !zs_frame_magic (b) || (b[0] != 0x28 && n < 8))
         {
-          unsigned char *nb = realloc (b, cap = cap ? cap * 2 : ZS_CHUNK);
-          if (!nb) { builtin_error ("%s: out of memory", name); goto done; }
-          b = nb;
+          if ((n < 6 || zs_frame_magic (b)) && zs_display >= 1)
+            fprintf (stderr, "Error: reached end of file with incomplete frame \n");
+          printf ("File \"%s\" not compressed by zstd \n", name);
+          goto done;
         }
-      n = read (fd, b + len, cap - len);
-      if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-      if (n < 0) { builtin_error ("%s: read: %s", name, strerror (errno)); goto done; }
-      if (n == 0) break;
-      len += (size_t) n;
-    }
-  if (len < 4 || !zs_frame_magic (b))
-    {
-      if (len < 6 && zs_display >= 1) fprintf (stderr, "Error: reached end of file with incomplete frame \n");
-      printf ("File \"%s\" not compressed by zstd \n", name);
-      goto done;
-    }
-  while (off < len)
-    {
-      if (len - off >= 8 && (b[off] & 0xf0) == 0x50 && b[off + 1] == 0x2a && b[off + 2] == 0x4d && b[off + 3] == 0x18)
+      if (b[0] != 0x28)
         {
-          unsigned long long sz = 8 + ((unsigned long long) b[off + 4] | (unsigned long long) b[off + 5] << 8
-                                       | (unsigned long long) b[off + 6] << 16 | (unsigned long long) b[off + 7] << 24);
-          if (sz > len - off) goto bad;
-          i->skips++; off += sz; continue;
+          off += 8LL + bos_le32 (b + 4);
+          i->skips++;
+          continue;
         }
-      if (len - off < 5 || !zs_frame_magic (b + off)) goto bad;
-      {
-        size_t fs = zs.findFrameCompressedSize (b + off, len - off);
-        unsigned long long ds = zs.getFrameContentSize (b + off, len - off);
-        if (zs.isError (fs)) goto bad;
-        if (!(b[off + 4] & 4)) i->check = 0;
-        if (i->frames == 0)
-          {
-            /* -lv: the first frame's header fields and checksum. */
-            unsigned fhd = b[off + 4], pos = off + 5, single = fhd >> 5 & 1;
-            static const unsigned dsz[] = { 0, 1, 2, 4 };
-            if (!single && pos < len)
-              {
-                unsigned wd = b[pos++]; unsigned long long base = 1ULL << (10 + (wd >> 3));
-                i->window = base + (base / 8) * (wd & 7);
-              }
-            for (unsigned k = 0; k < dsz[fhd & 3] && pos + k < len; k++) i->dict_id |= (unsigned) b[pos + k] << (8 * k);
-            if (single) i->window = ds == ZSTD_CONTENTSIZE_UNKNOWN || ds == ZSTD_CONTENTSIZE_ERROR ? 0 : ds;
-            if ((fhd & 4) && fs >= 4)
-              i->sum = (unsigned) b[off + fs - 4] | (unsigned) b[off + fs - 3] << 8
-                       | (unsigned) b[off + fs - 2] << 16 | (unsigned) b[off + fs - 1] << 24;
-          }
-        if (ds == ZSTD_CONTENTSIZE_UNKNOWN || ds == ZSTD_CONTENTSIZE_ERROR) i->dknown = 0;
-        else i->dsize += ds;
-        i->frames++; off += fs;
-      }
+      ZSTD_FrameHeader h;
+      if (ZSTD_getFrameHeader (&h, b, (size_t) n))
+        { i->dknown = 0; problem = "Error: could not decode frame header"; break; }
+      if (h.frameContentSize == ZSTD_CONTENTSIZE_UNKNOWN) i->dknown = 0;
+      else i->dsize += h.frameContentSize;
+      if (i->dict_id && h.dictID != i->dict_id)
+        {
+          fputs ("WARNING: File contains multiple frames with different dictionary IDs. Showing dictID 0 instead", stderr);
+          i->dict_id = 0;
+        }
+      else i->dict_id = h.dictID;
+      i->window = h.windowSize;
+      off += h.headerSize;
+      unsigned block;
+      do
+        {
+          if (bos_stopped ()) goto done;
+          if (zs_peek (fd, b, 3, off) != 3)
+            { problem = "Error while reading block header"; goto done; }
+          block = b[0] | (unsigned) b[1] << 8 | (unsigned) b[2] << 16;
+          unsigned type = (block >> 1) & 3;
+          if (type == 3) { problem = "Error: unsupported block type"; goto done; }
+          off += 3 + (type == 1 ? 1 : block >> 3);
+        }
+      while (!(block & 1));
+      if (h.checksumFlag)
+        {
+          i->check = 1;
+          if (zs_peek (fd, b, 4, off) != 4)
+            { problem = "Error: could not read checksum"; break; }
+          i->sum = bos_le32 (b);
+          off += 4;
+        }
+      i->frames++;
     }
-  i->csize = len;
-  rc = 0;
-  goto done;
-bad:
-  fprintf (stderr, "Error: could not decode frame in file \"%s\" \n", name);
+  if (!problem && off > st.st_size)
+    {
+      if (zs_display >= 1)
+        fprintf (stderr, "Error: seeked to position %llu, which is beyond file size of %llu\n \n",
+                 (unsigned long long) off, i->csize);
+      printf ("File \"%s\" is truncated \n", name);
+    }
+  else rc = 0;
 done:
-  close (fd); free (b);
-  return rc;
+  close (fd);
+  if (!problem) return rc;
+  if (zs_display >= 1) fprintf (stderr, "%s \nError while parsing \"%s\" \n", problem, name);
+  return 1;
 }
 
 /* -lv's sizes: "1.85 KiB (1892 B)", "131 KiB (134021 B)". */
@@ -1568,7 +1904,7 @@ zs_list (int verbose)
 {
   struct zs_info t, i; int n = 0, status = EXECUTION_SUCCESS;
   memset (&t, 0, sizeof t); t.dknown = 1; t.check = 1;
-  if (zs_stdin_input) ZS_ERR ("--list does not support reading from standard input \n");
+  if (zs_stdin_input && (zs_nnames || !isatty (0))) ZS_ERR ("--list does not support reading from standard input \n");
   if (!zs_nnames || zs_stdin_input)
     {
       if (!zs_nnames && zs_display >= 1) fprintf (stderr, "No files given \n");
@@ -1576,10 +1912,11 @@ zs_list (int verbose)
     }
   if (verbose)
     {
-      zs_welcome ();
       for (int f = 0; f < zs_nnames; f++)
         {
-          if (zs_list_one (zs_names[f], &i) < 0) { status = EXECUTION_FAILURE; continue; }
+          int rc = zs_list_one (zs_names[f], &i);
+          if (rc) status = EXECUTION_FAILURE;
+          if (rc < 0) { putchar ('\n'); continue; }
           printf ("%s \n# Zstandard Frames: %u\n", zs_names[f], i.frames);
           if (i.skips) printf ("# Skippable Frames: %u\n", i.skips);
           printf ("DictID: %u\n", i.dict_id);
@@ -1590,14 +1927,17 @@ zs_list (int verbose)
               zs_size_line ("Decompressed Size", i.dsize);
               printf ("Ratio: %.4f\n", i.csize ? (double) i.dsize / (double) i.csize : 0.0);
             }
-          if (i.check) printf ("Check: XXH64 %08x\n\n", i.sum); else printf ("Check: None\n\n");
+          if (i.check && i.frames == 1) printf ("Check: XXH64 %08x\n\n", i.sum);
+          else printf ("Check: %s\n\n", i.check ? "XXH64" : "None");
         }
       return status;
     }
   printf ("Frames  Skips  Compressed  Uncompressed  Ratio  Check  Filename\n");
   for (int f = 0; f < zs_nnames; f++)
     {
-      if (zs_list_one (zs_names[f], &i) < 0) { status = EXECUTION_FAILURE; continue; }
+      int rc = zs_list_one (zs_names[f], &i);
+      if (rc) status = EXECUTION_FAILURE;
+      if (rc < 0) continue;
       zs_list_row (&i, zs_names[f], 0);
       t.frames += i.frames; t.skips += i.skips; t.csize += i.csize; t.dsize += i.dsize;
       t.dknown &= i.dknown; t.check &= i.check; n++;
@@ -1613,6 +1953,9 @@ zs_list (int verbose)
 static int
 zs_add_name (const char *name)
 {
+  size_t bytes = strlen (name) + 1;
+  if (zs_nnames >= (1 << 20) || bytes > (64u << 20) - zs_name_bytes)
+    { ZS_ERR ("file list too large\n"); return -1; }
   if (zs_nnames == zs_names_size)
     {
       int size = zs_names_size ? zs_names_size * 2 : 64;
@@ -1622,6 +1965,7 @@ zs_add_name (const char *name)
     }
   if (name == zs_stdin_arg) zs_names[zs_nnames] = zs_stdin_arg;
   else if (!(zs_names[zs_nnames] = strdup (name))) { builtin_error ("%s", strerror (ENOMEM)); return -1; }
+  zs_name_bytes += bytes;
   zs_nnames++;
   return 0;
 }
@@ -1629,6 +1973,7 @@ zs_add_name (const char *name)
 static void
 zs_free_names (void)
 {
+  zs_name_bytes = 0;
   while (zs_nnames > 0)
     if (zs_names[--zs_nnames] != zs_stdin_arg) free (zs_names[zs_nnames]);
 }
@@ -1636,8 +1981,9 @@ zs_free_names (void)
 /* -r: add the regular files below DIR. Symbolic links are skipped with
    zstd's warning unless -f follows them. */
 static int
-zs_walk (const char *dir, const struct zs_opts *o)
+zs_walk (const char *dir, const struct zs_opts *o, unsigned depth)
 {
+  if (depth > 128) { ZS_ERR ("directory nesting too deep\n"); return -1; }
   DIR *d = opendir (dir); struct dirent *e; int rc = 0;
   if (!d)
     {
@@ -1647,6 +1993,7 @@ zs_walk (const char *dir, const struct zs_opts *o)
   while (rc == 0 && (e = readdir (d)) != NULL)
     {
       char path[PATH_MAX]; struct stat st;
+      if (bos_stopped ()) { rc = -1; break; }
       if (!strcmp (e->d_name, ".") || !strcmp (e->d_name, "..")) continue;
       if (snprintf (path, sizeof path, "%s/%s", dir, e->d_name) >= (int) sizeof path)
         { builtin_error ("%s/%s: name too long", dir, e->d_name); rc = -1; break; }
@@ -1661,7 +2008,7 @@ zs_walk (const char *dir, const struct zs_opts *o)
           /* Never walk through a link: it may lead back up. */
           if (stat (path, &st) < 0 || S_ISDIR (st.st_mode)) continue;
         }
-      if (S_ISDIR (st.st_mode)) rc = zs_walk (path, o);
+      if (S_ISDIR (st.st_mode)) rc = zs_walk (path, o, depth + 1);
       else if (S_ISREG (st.st_mode)) rc = zs_add_name (path);
     }
   closedir (d);
@@ -1673,27 +2020,25 @@ zs_walk (const char *dir, const struct zs_opts *o)
 static int
 zs_read_list (const char *file, const struct zs_opts *o)
 {
-  FILE *fp = fopen (file, "r");
-  size_t cap = 0;
-  char *line = NULL;
-  int any = 0, failed = 0;
-  ssize_t n;
-  if (!fp) goto bad;
-  while ((n = getline (&line, &cap, fp)) > 0)
+  struct stat st;
+  char *list;
+  int rc = 0;
+  if (stat (file, &st) || !S_ISREG (st.st_mode) || st.st_size <= 0 || st.st_size > (50 << 20))
+    goto bad;
+  list = bos_read_file (file, 50u << 20, NULL);
+  if (!list || !*list) { free (list); goto bad; }
+  for (char *line = list; *line && !rc;)
     {
-      struct stat st;
-      char *nul = memchr (line, 0, (size_t) n);
-      if (nul == line) break;
-      if (line[n - 1] == '\n') line[n - 1] = 0;
-      any = 1;
+      char *end = strchr (line, '\n');
+      if (end) *end++ = 0;
       if (o->recursive && !stat (line, &st) && S_ISDIR (st.st_mode))
-        failed = zs_walk (line, o) < 0;
-      else failed = zs_add_name (line) < 0;
-      if (failed || nul) break;
+        rc = zs_walk (line, o, 0);
+      else rc = zs_add_name (line);
+      if (!end) break;
+      line = end;
     }
-  free (line);
-  int error = ferror (fp) || (n < 0 && !feof (fp));
-  if (fclose (fp) == 0 && !error && any) return failed ? -1 : 0;
+  free (list);
+  return rc;
 bad:
   ZS_ERR ("error reading %s \n", file);
   return -1;
@@ -1731,6 +2076,36 @@ zs_u32 (const char *p, unsigned *out)
   if (error == 2)
     fprintf (stderr, "error: numeric value overflows 32-bit unsigned int \n");
   return error != 0;
+}
+
+static int
+zs_size (const char *p, unsigned long long *out)
+{
+  unsigned long long v = 0;
+  for (; *p >= '0' && *p <= '9'; p++)
+    {
+      unsigned digit = *p - '0';
+      if (v > (LLONG_MAX - digit) / 10ULL) goto big;
+      v = v * 10 + digit;
+    }
+  if (*p == 'K' || *p == 'M')
+    {
+      unsigned shift = *p++ == 'K' ? 10 : 20;
+      if (v > (unsigned long long) LLONG_MAX >> shift) goto big;
+      v <<= shift;
+      if (*p == 'i') p++;
+      if (*p == 'B') p++;
+    }
+  if (*p)
+    {
+      fprintf (stderr, "error: only numeric values with optional suffixes K, KB, KiB, M, MB, MiB are allowed \n");
+      return 1;
+    }
+  *out = v;
+  return 0;
+big:
+  fprintf (stderr, "error: numeric value overflows size_t \n");
+  return 1;
 }
 
 static unsigned
@@ -1804,37 +2179,112 @@ zs_show_cparams (const char *name, int level, size_t dict_size)
 /* An option zstd does not know, with its usage unless -q. */
 static const char *zs_name;     /* the name this was run by, for the usage */
 
-static int
-zs_help (void)
+static void
+zs_usage (FILE *f)
 {
-  printf ("Usage: %s [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n"
-          "Compress or decompress the INPUT files, or standard input when there is none.\n\n"
-          "  -d, --decompress  decode zstd, gzip, xz, lzma and lz4 frames in sequence\n"
-          "  -t, --test        check all frames and discard the output\n"
-          "  --format=FORMAT   encode as zstd, gzip, xz, lzma or lz4\n"
-          "  -c, --stdout      write to standard output\n"
-          "  -o OUTPUT         write to OUTPUT\n"
-          "  --[no-]sparse     skip runs of zeros while decoding to a file\n"
-          "  --output-dir-flat DIR  put each result in DIR\n"
-          "  --output-dir-mirror DIR  keep the input paths below DIR\n"
-          "  -# , --fast[=#]   level 1 to 19 (3), or a faster one; --ultra allows 22\n"
-          "  -f, --force       replace outputs and read links\n"
-          "  -k, --keep        keep the input (the default); --rm removes it\n"
-          "  --filelist FILE   read more input names, one per line\n"
-          "  -r                go through directories\n"
-          "  -l, --list        show what compressed files hold\n"
-          "  -D DICT           use a dictionary; --train FILES makes one\n"
-          "  --patch-from=REF  use REF as the text to refer to\n"
-          "  --long[=#], --zstd=..., -T#, -M#\n"
-          "                    window, parameters, threads and memory limit\n"
-          "  -C, --[no-]check  write or verify zstd checksums\n"
-          "  --trace FILE      append zstd frame statistics to FILE\n"
-          "  --[no-]progress   turn decoder progress messages on or off\n"
-          "  -p                prompt and read one byte on completion\n"
-          "  -q, -v            fewer or more messages\n"
-          "  -T#, --threads=#, --single-thread  choose the requested worker count\n"
-          "  -h, -H, --help    this help\n"
-          "  -V, --version     the version\n", zs_name);
+  fprintf (f,
+           "Compress or decompress the INPUT file(s); reads from STDIN if INPUT is `-` or not provided.\n\n"
+           "Usage: %s [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n\n"
+           "Options:\n"
+           "  -o OUTPUT                     Write output to a single file, OUTPUT.\n"
+           "  -k, --keep                    Preserve INPUT file(s). [Default] \n"
+           "  --rm                          Remove INPUT file(s) after successful (de)compression.\n"
+           "\n"
+           "  -#                            Desired compression level, where `#` is a number between 1 and 19;\n"
+           "                                lower numbers provide faster compression, higher numbers yield\n"
+           "                                better compression ratios. [Default: 3]\n\n"
+           "  -d, --decompress              Perform decompression.\n"
+           "  -D DICT                       Use DICT as the dictionary for compression or decompression.\n\n"
+           "  -f, --force                   Disable input and output checks. Allows overwriting existing files,\n"
+           "                                receiving input from the console, printing output to STDOUT, and\n"
+           "                                operating on links, block devices, etc. Unrecognized formats will be\n"
+           "                                passed-through through as-is.\n\n"
+           "  -h                            Display short usage and exit.\n"
+           "  -H, --help                    Display full help and exit.\n"
+           "  -V, --version                 Display the program version and exit.\n"
+           "\n", zs_name);
+}
+
+static int
+zs_help (int full)
+{
+  if (full) printf ("*** Zstandard CLI (%zu-bit) v%s, by Yann Collet ***\n\n", sizeof (void *) * 8, ZSTD_VERSION_STRING);
+  zs_usage (stdout);
+  if (full)
+    printf (
+           "Advanced options:\n"
+           "  -c, --stdout                  Write to STDOUT (even if it is a console) and keep the INPUT file(s).\n\n"
+           "  -v, --verbose                 Enable verbose output; pass multiple times to increase verbosity.\n"
+           "  -q, --quiet                   Suppress warnings; pass twice to suppress errors.\n"
+           "  --trace LOG                   Log tracing information to LOG.\n"
+           "\n"
+           "  --[no-]progress               Forcibly show/hide the progress counter. NOTE: Any (de)compressed\n"
+           "                                output to terminal will mix with progress counter text.\n\n"
+           "  -r                            Operate recursively on directories.\n"
+           "  --filelist LIST               Read a list of files to operate on from LIST.\n"
+           "  --output-dir-flat DIR         Store processed files in DIR.\n"
+           "  --output-dir-mirror DIR       Store processed files in DIR, respecting original directory structure.\n"
+           "\n"
+           "  --[no-]check                  Add XXH64 integrity checksums during compression. [Default: Add, Validate]\n"
+           "                                If `-d` is present, ignore/validate checksums during decompression.\n"
+           "\n"
+           "  --                            Treat remaining arguments after `--` as files.\n"
+           "\n"
+           "Advanced compression options:\n"
+           "  --ultra                       Enable levels beyond 19, up to 22; requires more memory.\n"
+           "  --fast[=#]                    Use to very fast compression levels. [Default: 1]\n"
+           "  --adapt                       Dynamically adapt compression level to I/O conditions.\n"
+           "  --long[=#]                    Enable long distance matching with window log #. [Default: 27]\n"
+           "  --patch-from=REF              Use REF as the reference point for Zstandard's diff engine. \n\n"
+           "  -T#                           Spawn # compression threads. [Default: 1; pass 0 for core count.]\n"
+           "  --single-thread               Share a single thread for I/O and compression (slightly different than `-T1`).\n"
+           "  --auto-threads={physical|logical}\n"
+           "                                Use physical/logical cores when using `-T0`. [Default: Physical]\n\n"
+           "  -B#                           Set job size to #. [Default: 0 (automatic)]\n"
+           "  --rsyncable                   Compress using a rsync-friendly method (`-B` sets block size). \n"
+           "\n"
+           "  --exclude-compressed          Only compress files that are not already compressed.\n\n"
+           "  --stream-size=#               Specify size of streaming input from STDIN.\n"
+           "  --size-hint=#                 Optimize compression parameters for streaming input of approximately size #.\n"
+           "  --target-compressed-block-size=#\n"
+           "                                Generate compressed blocks of approximately # size.\n\n"
+           "  --no-dictID                   Don't write `dictID` into the header (dictionary compression only).\n"
+           "  --[no-]compress-literals      Force (un)compressed literals.\n"
+           "  --[no-]row-match-finder       Explicitly enable/disable the fast, row-based matchfinder for\n"
+           "                                the 'greedy', 'lazy', and 'lazy2' strategies.\n"
+           "\n"
+           "  --format=zstd                 Compress files to the `.zst` format. [Default]\n"
+           "  --format=gzip                 Compress files to the `.gz` format.\n"
+           "  --format=xz                   Compress files to the `.xz` format.\n"
+           "  --format=lzma                 Compress files to the `.lzma` format.\n"
+           "  --format=lz4                 Compress files to the `.lz4` format.\n"
+           "\n"
+           "Advanced decompression options:\n"
+           "  -l                            Print information about Zstandard-compressed files.\n"
+           "  --test                        Test compressed file integrity.\n"
+           "  -M#                           Set the memory usage limit to # megabytes.\n"
+           "  --[no-]sparse                 Enable sparse mode. [Default: Enabled for files, disabled for STDOUT.]\n"
+           "  --[no-]pass-through           Pass through uncompressed files as-is. [Default: %s]\n"
+           "\n"
+           "Dictionary builder:\n"
+           "  --train                       Create a dictionary from a training set of files.\n\n"
+           "  --train-cover[=k=#,d=#,steps=#,split=#,shrink[=#]]\n"
+           "                                Use the cover algorithm (with optional arguments).\n"
+           "  --train-fastcover[=k=#,d=#,f=#,steps=#,split=#,accel=#,shrink[=#]]\n"
+           "                                Use the fast cover algorithm (with optional arguments).\n\n"
+           "  --train-legacy[=s=#]          Use the legacy algorithm with selectivity #. [Default: 9]\n"
+           "  -o NAME                       Use NAME as dictionary name. [Default: dictionary]\n"
+           "  --maxdict=#                   Limit dictionary to specified size #. [Default: 112640]\n"
+           "  --dictID=#                    Force dictionary ID to #. [Default: Random]\n"
+           "\n"
+           "Benchmark options:\n"
+           "  -b#                           Perform benchmarking with compression level #. [Default: 3]\n"
+           "  -e#                           Test all compression levels up to #; starting level is `-b#`. [Default: 1]\n"
+           "  -i#                           Set the minimum evaluation to time # seconds. [Default: 3]\n"
+           "  -B#                           Cut file into independent chunks of size #. [Default: No chunking]\n"
+           "  -S                            Output one benchmark result per input file. [Default: Consolidated result]\n"
+           "  -D dictionary                 Benchmark using dictionary \n",
+           !strcmp (zs_name, "zstdcat") ? "Enabled" : "Disabled");
   return fflush (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
@@ -1842,10 +2292,7 @@ static int
 zs_bad_option (const char *option, int display)
 {
   if (display >= 1) fprintf (stderr, "Incorrect parameter: %s \n", option);
-  if (display >= 2)
-    fprintf (stderr, "Compress or decompress the INPUT files, or standard input when there is none or it is `-'.\n\n"
-             "Usage: %s [OPTIONS...] [INPUT... | -] [-o OUTPUT]\n\n"
-             "`%s --help' lists the options.\n", zs_name, zs_name);
+  if (display >= 2) zs_usage (stderr);
   return EXECUTION_FAILURE;
 }
 
@@ -1881,6 +2328,11 @@ zs_show_version (int display)
   puts ("*** Zstandard CLI (64-bit) v1.5.7, by Yann Collet ***");
   if (display >= 3)
     puts ("*** supports: zstd, zstd legacy v0.5+, gzip, lz4, lzma, xz ");
+  if (display >= 4)
+    printf ("zlib version %s\nlz4 version %s\nlzma version %s\n"
+            "_POSIX_C_SOURCE defined: %ldL\n_POSIX_VERSION defined: %ldL \nPLATFORM_POSIX_VERSION defined: %ldL\n",
+            zlibVersion (), LZ4_versionString (), lzma_version_string (),
+            (long) _POSIX_C_SOURCE, (long) _POSIX_VERSION, (long) _POSIX_VERSION);
   return EXECUTION_SUCCESS;
 }
 
@@ -1903,63 +2355,121 @@ zs_same_names (int n)
   free (base);
 }
 
+/* Reuse contexts and verify the data outside the timed sections. For -bd,
+   never size a buffer from an unchecked frame field. */
 static int
-zs_benchmark (int first, int last, unsigned seconds)
+zs_bench_group (const struct bench_input *b, int first, int last, unsigned seconds,
+                size_t block, int decode, const void *dict, size_t dict_size)
 {
+  size_t chunk = block && block < b->largest ? block : b->largest;
+  size_t plain = b->size, capacity = ZSTD_compressBound (chunk);
   int status = 0;
-  if (!zs_nnames || zs_stdin_input)
+  if (!plain) { if (zs_display >= 1) fputs ("not enough memory for srcBuffer", stderr); return 20; }
+  if (zs_display == 1)
+    printf ("bench %s : input %zu bytes, %u seconds, %zu KB blocks\n", ZSTD_VERSION_STRING, plain, seconds, block >> 10);
+  if (decode)
     {
-      builtin_error ("benchmark requires named input files");
-      return 1;
-    }
-  for (int i = 0; i < zs_nnames; i++)
-    {
-      const char *name = zs_names[i];
-      unsigned char *src;
-      size_t len;
-      if (zs_slurp (name, &src, &len) < 0) { status = 1; continue; }
-      size_t capacity = ZSTD_compressBound (len);
-      void *encoded = capacity ? malloc (capacity) : NULL;
-      void *decoded = malloc (len ? len : 1);
-      if (!encoded || !decoded)
+      unsigned long long n = ZSTD_findDecompressedSize (b->data, b->size);
+      if (n > BENCH_LIMIT)
         {
-          builtin_error ("%s: cannot allocate benchmark buffers", name);
-          status = 1;
+          if (zs_display >= 1)
+            fprintf (stderr, "Error 32 : %s \n", n == ZSTD_CONTENTSIZE_ERROR
+                     ? "Error while trying to assess decompressed size: data may be invalid"
+                     : n == ZSTD_CONTENTSIZE_UNKNOWN ? "Decompressed size cannot be determined: cannot benchmark"
+                     : "Decompressed size exceeds benchmark limit");
+          return 1;
         }
-      else for (int level = first; level <= last; level++)
+      first = last = 0;
+      plain = n;
+      chunk = plain ? plain : 1;
+    }
+  void *encoded = decode ? NULL : malloc (capacity);
+  void *decoded = malloc (chunk);
+  ZSTD_CCtx *cs = decode ? NULL : ZSTD_createCCtx ();
+  ZSTD_DCtx *ds = ZSTD_createDCtx ();
+  if (!decoded || !ds || (!decode && (!encoded || !cs)))
+    { builtin_error ("%s: cannot allocate benchmark buffers", b->name); status = 1; }
+  for (int level = first; level <= last && !status; level++)
+    {
+      double enc = 0, dec = 0;
+      unsigned long runs = 0;
+      size_t bytes;
+      if (zs_display >= 2) printf ("\r%70s\r |-%-17.17s : %9zu -> \r", "", b->name, plain);
+      do
         {
-          double enc = 0, dec = 0;
-          unsigned long iterations = 0;
-          size_t size;
-          do
+          bytes = 0;
+          if (decode)
             {
               double start = bos_now_seconds ();
-              size = ZSTD_compress (encoded, capacity, src, len, level);
-              double middle = bos_now_seconds ();
-              if (ZSTD_isError (size) ||
-                  ZSTD_decompress (decoded, len, encoded, size) != len)
-                break;
-              enc += middle - start;
-              dec += bos_now_seconds () - middle;
-              iterations++;
+              size_t n = ZSTD_decompress_usingDict (ds, decoded, chunk, b->data, b->size, dict, dict_size);
+              dec += bos_now_seconds () - start;
+              bytes = b->size;
+              if (n != plain || bos_stopped ()) status = 1;
             }
-          while (enc + dec < seconds);
-          if (!iterations || ZSTD_isError (size) || memcmp (decoded, src, len))
+          else
             {
-              builtin_error ("%s: benchmark round-trip failed", name);
-              status = 1;
-              break;
+              size_t pos = 0;
+              for (int i = 0; i < b->count && !status; i++)
+                while (pos < b->ends[i])
+                  {
+                    size_t n = b->ends[i] - pos < chunk ? b->ends[i] - pos : chunk;
+                    double start = bos_now_seconds ();
+                    size_t c = ZSTD_compress_usingDict (cs, encoded, capacity, b->data + pos, n, dict, dict_size, level);
+                    double mid = bos_now_seconds ();
+                    if (ZSTD_isError (c) || ZSTD_decompress_usingDict (ds, decoded, n, encoded, c, dict, dict_size) != n)
+                      { status = 1; break; }
+                    dec += bos_now_seconds () - mid;
+                    enc += mid - start;
+                    if (memcmp (decoded, b->data + pos, n) || bos_stopped ()) { status = 1; break; }
+                    bytes += c;
+                    pos += n;
+                  }
             }
-          if (zs_display >= 1)
-            fprintf (stderr, " |-%-18s : %9zu -> %9zu (x%.3f), %7.2f MB/s, %6.1f MB/s  %d#\n",
-                     name, len, size, (double) len / size,
-                     enc > 0 ? len / 1e6 * iterations / enc : 0,
-                     dec > 0 ? len / 1e6 * iterations / dec : 0, level);
+          runs++;
         }
-      free (src);
-      free (encoded);
-      free (decoded);
+      while (!status && enc + dec < seconds);
+      if (status) { ZS_ERR ("%s: benchmark failed\n", b->name); break; }
+      double ratio = bytes ? (double) plain / bytes : 0;
+      double c = enc ? plain / 1e6 * runs / enc : 0, d = dec ? plain / 1e6 * runs / dec : 0;
+      if (zs_display == 1)
+        printf ("-%-2d%12zu (%.3f) %6.2f MB/s %6.1f MB/s  %s\n", level, bytes, ratio, c, d, b->name);
+      else if (zs_display >= 2)
+        {
+          if (!decode)
+            printf (" |-%-17.17s : %9zu -> %9zu (x%.*f), %6.*f MB/s \r",
+                    b->name, plain, bytes, ratio < 10 ? 3 : 2, ratio, c < 100 ? 2 : 1, c);
+          printf (" |-%-17.17s : %9zu -> %9zu (x%.*f), %6.*f MB/s, %6.1f MB/s\r%2d#\n",
+                  b->name, plain, bytes, ratio < 10 ? 3 : 2, ratio, c < 100 ? 2 : 1, c, d, level);
+        }
     }
+  ZSTD_freeCCtx (cs); ZSTD_freeDCtx (ds);
+  free (encoded); free (decoded);
+  return status;
+}
+
+static int
+zs_benchmark (int first, int last, unsigned seconds, unsigned block, const char *dict,
+              int decode, int separate, unsigned percent)
+{
+  int status = 0;
+  char *reference = NULL;
+  size_t dict_size = 0;
+  if (dict && !(reference = bos_read_file (dict, 32u << 20, &dict_size)))
+    {
+      if (zs_display >= 1) fprintf (stderr, "error loading %s : %s \nbenchmark aborted", dict, strerror (errno));
+      return 17;
+    }
+  int count = separate && zs_nnames ? 1 : zs_nnames;
+  for (int i = 0; i < (separate && zs_nnames ? zs_nnames : 1) && !status; i++)
+    {
+      struct bench_input b = { 0 };
+      const char *failed;
+      if (bench_load (&b, count ? (const char *const *) (zs_names + i) : NULL, count, percent, zs_display >= 2, &failed))
+        { if (zs_display >= 1) fputs ("Error loading files", stderr); status = 15; }
+      else status = zs_bench_group (&b, first, last, seconds, block, decode, reference, dict_size);
+      bench_release (&b);
+    }
+  free (reference);
   return status;
 }
 
@@ -1969,30 +2479,39 @@ zs_run (WORD_LIST *list, int cat_mode)
 {
   struct zs_opts o = { .format = &zs_formats[0], .level = ZS_DEFAULT_LEVEL, .decompress = cat_mode, .to_stdout = cat_mode,
                        .force = cat_mode, .check = 1, .stream_size = -1, .pass_through = cat_mode ? 1 : -1 };
-  WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, verbose = 0, train = 0, show_cparams = 0;
+  WORD_LIST *l; int status = EXECUTION_SUCCESS, nfiles = 0, list_mode = 0, ultra = 0, train = 0, show_cparams = 0;
   /* zstd's default display level. -q lowers it, -v raises it; -V reads it
      and returns (r86-a3-001). */
   int display = cat_mode ? 1 : 2, benchmark = 0, progress = 0;
   unsigned threads = 1;
   int single_thread = 0, thread_option = 0, logical = 0, force_console = 0;
-  const char *encode_tuning = NULL;
+  int rsync = 0, dict_level = 3;
+  const char *patch = NULL;
+  unsigned block = 0, dict_id = 0;
+  struct zs_training training = { .params = { .d = 8, .f = 20, .steps = 4, .splitPoint = .75,
+    .accel = 1, .shrinkDictMaxRegression = 1 }, .selectivity = 9 };
+  zs_adapt = 0; zs_min_level = ZSTD_minCLevel (); zs_max_level = ZSTD_maxCLevel ();
   zs_name = cat_mode ? "zstdcat" : this_command_name && (!strcmp (this_command_name, "unzstd")
             || !strcmp (this_command_name, "zstdmt")) ? this_command_name : "zstd";
   if (!strcmp (zs_name, "zstdmt")) { thread_option = 1; threads = 0; }
-  unsigned bench_end = 0, bench_seconds = 3;
-  const char *dict_file = NULL; size_t maxdict = 112640; unsigned long_log = 0;
+  unsigned bench_end = 0, bench_seconds = 3, percent = 50;
+  int separate = 0;
+  const char *dict_file = NULL; unsigned maxdict = 112640; unsigned long_log = 0;
   zs_dict = NULL; zs_dict_size = 0; zs_prefix = 0; zs_memlimit = 0;
   zs_ldm = 0; zs_ldm_log = 0; zs_ncpar = 0; zs_cwlog = 0; zs_no_dictid = 0;
   zs_display = 2; zs_pause = 0;
   zs_tot_in = zs_tot_out = 0; zs_tot_files = 0; zs_nfiles = 0;
   /* ZSTD_CLEVEL: the default level, below the command line's. */
-  const char *env_level = cat_mode ? NULL : getenv ("ZSTD_CLEVEL");
-  if (env_level && *env_level)
+  const char *env_level = getenv ("ZSTD_CLEVEL");
+  if (env_level)
     {
-      char *end; long lv = strtol (env_level, &end, 10);
-      if (*end || end == env_level || lv < -131072 || lv > INT_MAX)
-        fprintf (stderr, "Ignore environment variable setting ZSTD_CLEVEL=%s: not a valid integer value \n", env_level);
-      else o.level = lv > 22 ? 22 : (int) lv;
+      const char *p = env_level + (*env_level == '-' || *env_level == '+');
+      unsigned v;
+      int err = *p >= '0' && *p <= '9' ? zs_count (p, &v, NULL) : 1;
+      if (err || v > INT_MAX)
+        fprintf (stderr, "Ignore environment variable setting ZSTD_CLEVEL=%s: %s \n", env_level,
+                 err == 1 ? "not a valid integer value" : "numeric value too large");
+      else o.level = *env_level == '-' ? -(int) v : (int) v;
     }
 
   /* unzstd is zstd -d. It does not force standard output; -c still does.
@@ -2001,13 +2520,13 @@ zs_run (WORD_LIST *list, int cat_mode)
     o.decompress = 1;
 
   /* Options count wherever they are, up to "--". The operands go into a
-     list of their own, which the next run reuses. */
-  static const char **words;
+     list of their own. */
+  const char **words;
   int nwords = 1, nops = 0, nlists = 0, literal = INT_MAX;
   for (l = list; l; l = l->next) nwords++;
-  const char **more = realloc (words, (size_t) nwords * sizeof *words);
-  if (!more) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
-  words = more;
+  words = malloc ((size_t) nwords * sizeof *words);
+  if (!words) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
+  zs_words = words;
   for (l = list; l; l = l->next)
     {
       char *w = l->word->word; const char *p;
@@ -2033,7 +2552,7 @@ zs_run (WORD_LIST *list, int cat_mode)
       if (strcmp (w, "--decompress") == 0 || strcmp (w, "--uncompress") == 0)
         { list_mode = o.test = 0; o.decompress = 1; continue; }
       if (strcmp (w, "--compress") == 0) { list_mode = o.test = o.decompress = 0; continue; }
-      if (strcmp (w, "--quiet") == 0) { o.quiet = 1; display--; continue; }
+      if (strcmp (w, "--quiet") == 0) { display--; continue; }
       if (!strcmp (w, "--progress")) { progress = 1; continue; }
       if (!strcmp (w, "--no-progress")) { progress = -1; continue; }
       if (strcmp (w, "--no-content-size") == 0) { o.no_content_size = 1; continue; }
@@ -2076,11 +2595,54 @@ zs_run (WORD_LIST *list, int cat_mode)
             }
           continue;
         }
-      if (!strncmp (w, "--stream-size=", 14))
+      if (!strcmp (w, "--patch-from") || !strncmp (w, "--patch-from=", 13))
         {
-          unsigned v;
-          if (zs_u32 (w + 14, &v)) return EXECUTION_FAILURE;
-          o.stream_size = v; continue;
+          if (w[12]) patch = w + 13;
+          else if (zs_following_arg (&l, &patch, display)) return EXECUTION_FAILURE;
+          ultra = 1;
+          continue;
+        }
+      if (!strcmp (w, "--auto-threads") || !strncmp (w, "--auto-threads=", 15))
+        {
+          const char *v;
+          if (w[14]) v = w + 15;
+          else if (zs_following_arg (&l, &v, display)) return EXECUTION_FAILURE;
+          logical = !strcmp (v, "logical");
+          continue;
+        }
+      if (!strncmp (w, "--", 2))
+        {
+          static const char *const numeric[] = { "--stream-size", "--size-hint", "--block-size",
+            "--target-compressed-block-size", "--maxdict", "--dictID", "--memory", "--memlimit", "--threads" };
+          size_t k = 0;
+          for (; k < sizeof numeric / sizeof *numeric; k++)
+            {
+              size_t len = strlen (numeric[k]);
+              /* The CLI matches a prefix, then takes the next word
+                 unless the next character is '='. This also determines
+                 the diagnostic for --memlimit-decompress. */
+              if (strncmp (w, numeric[k], len)) continue;
+              const char *arg;
+              if (w[len] == '=') arg = w + len + 1;
+              else if (zs_following_arg (&l, &arg, display)) return EXECUTION_FAILURE;
+              unsigned v = 0;
+              if (k < 4)
+                {
+                  unsigned long long size;
+                  if (zs_size (arg, &size)) return EXECUTION_FAILURE;
+                  if (k == 0) o.stream_size = size ? (long long) size : -1;
+                  if (k == 1) zs_param (ZSTD_c_srcSizeHint, size > INT_MAX ? INT_MAX : (int) size);
+                  if (k == 2) block = size > INT_MAX ? INT_MAX : (unsigned) size;
+                  if (k == 3) zs_param (ZSTD_c_targetCBlockSize, size > INT_MAX ? INT_MAX : (int) size);
+                }
+              else if (zs_u32 (arg, &v)) return EXECUTION_FAILURE;
+              else if (k == 4) maxdict = v;
+              else if (k == 5) dict_id = v;
+              else if (k == 6 || k == 7) zs_memlimit = v;
+              else { threads = v; thread_option = 1; single_thread = 0; }
+              break;
+            }
+          if (k < sizeof numeric / sizeof *numeric) continue;
         }
       /* r83-a3-010: --[no-]pass-through copies input that is not zstd
          unchanged (or not), whatever -c and -f say; --no-dictID leaves
@@ -2091,76 +2653,38 @@ zs_run (WORD_LIST *list, int cat_mode)
       if (!strcmp (w, "--no-pass-through")) { o.pass_through = 0; continue; }
       if (!strcmp (w, "--no-dictID")) { zs_no_dictid = 1; continue; }
       if (!strcmp (w, "--show-default-cparams")) { show_cparams = 1; continue; }
-      /* Block, literal and scheduling tuning: libzstd's defaults stand, but
-         a malformed size is zstd's error. */
-      if (!strcmp (w, "--compress-literals") || !strcmp (w, "--no-compress-literals")
-          || !strcmp (w, "--priority=rt"))
-        continue;
-      if (!strncmp (w, "--block-size=", 13) || !strncmp (w, "--target-compressed-block-size=", 31))
-        {
-          unsigned v;
-          if (zs_u32 (strchr (w, '=') + 1, &v)) return EXECUTION_FAILURE;
-          continue;
-        }
+      if (!strcmp (w, "--compress-literals") || !strcmp (w, "--no-compress-literals"))
+        { zs_param (ZSTD_c_literalCompressionMode, w[2] == 'n' ? ZSTD_ps_disable : ZSTD_ps_enable); continue; }
+      if (!strcmp (w, "--row-match-finder") || !strcmp (w, "--no-row-match-finder"))
+        { zs_param (ZSTD_c_useRowMatchFinder, w[2] == 'n' ? ZSTD_ps_disable : ZSTD_ps_enable); continue; }
+      if (!strcmp (w, "--priority=rt") || !strcmp (w, "--mmap-dict") || !strcmp (w, "--no-mmap-dict")
+          || !strcmp (w, "--asyncio") || !strcmp (w, "--no-asyncio")) continue;
       if (!strcmp (w, "--single-thread"))
         { single_thread = thread_option = 1; threads = 0; continue; }
-      if (!strncmp (w, "--auto-threads=", 15))
-        { logical = !strcmp (w + 15, "logical"); continue; }
-      if (!strcmp (w, "--threads") || !strncmp (w, "--threads=", 10))
+      if (!strcmp (w, "--rsyncable")) { rsync = 1; continue; }
+      if (!strcmp (w, "--adapt") || !strncmp (w, "--adapt=", 8))
         {
-          const char *arg;
-          if (w[9]) arg = w + 10;
-          else if (zs_following_arg (&l, &arg, display)) return EXECUTION_FAILURE;
-          if (zs_u32 (arg, &threads)) return EXECUTION_FAILURE;
-          thread_option = 1; single_thread = 0;
-          continue;
-        }
-      if (!strcmp (w, "--asyncio") || !strcmp (w, "--no-asyncio")) continue;
-      if (!strncmp (w, "--size-hint=", 12))
-        {
-          unsigned hint;
-          if (zs_u32 (w + 12, &hint)) return EXECUTION_FAILURE;
-          if (zs_ncpar < 16 && hint <= INT_MAX)
+          zs_adapt = 1;
+          if (!w[7]) continue;
+          const char *s = w + 8;
+          for (;;)
             {
-              zs_cpar[zs_ncpar].p = ZSTD_c_srcSizeHint;
-              zs_cpar[zs_ncpar++].v = (int) hint;
+              if (strncmp (s, "min=", 4) && strncmp (s, "max=", 4)) return zs_bad_option (w, display);
+              int *bound = s[1] == 'i' ? &zs_min_level : &zs_max_level;
+              s += 4;
+              int sign = *s == '-' ? -1 : 1;
+              if (sign < 0) s++;
+              unsigned v;
+              if (zs_count (s, &v, &s) || v > INT_MAX) return zs_bad_option (w, display);
+              *bound = sign * (int) v;
+              if (!*s) break;
+              if (*s++ != ',') return zs_bad_option (w, display);
             }
-          continue;
-        }
-      /* These tune the encoder only. A decoder accepts and validates
-         them, but never starts compression workers. */
-      if (!strcmp (w, "--rsyncable") || !strcmp (w, "--adapt") || !strncmp (w, "--adapt=", 8))
-        {
-          if (!strncmp (w, "--adapt=", 8))
-            {
-              const char *s = w + 8;
-              for (;;)
-                {
-                  if (strncmp (s, "min=", 4) && strncmp (s, "max=", 4)) return zs_bad_option (w, display);
-                  s += 4;
-                  if (*s == '-') s++;
-                  size_t digits = strspn (s, "0123456789");
-                  if (!digits) return zs_bad_option (w, display);
-                  s += digits;
-                  if (!*s) break;
-                  if (*s++ != ',') return zs_bad_option (w, display);
-                }
-            }
-          encode_tuning = w;
+          if (zs_min_level > zs_max_level || zs_min_level < ZSTD_minCLevel () || zs_max_level > ZSTD_maxCLevel ())
+            return zs_bad_option (w, display);
           continue;
         }
       if (strcmp (w, "--ultra") == 0) { ultra = 1; continue; }
-      /* The decoder's memory limit (r81-a3-008): --memory=N, --memlimit=N
-         (or the value as the next word), and -MN below. As zstd reads
-         them, other text after the name is a malformed value. */
-      if (!strncmp (w, "--memory", 8) || !strncmp (w, "--memlimit", 10))
-        {
-          const char *v = w + (w[5] == 'o' ? 8 : 10);
-          if (*v == '=') v++;
-          else if (!*v && l->next) { l = l->next; v = l->word->word; }
-          if (zs_u32 (v, &zs_memlimit)) return EXECUTION_FAILURE;
-          continue;
-        }
       /* --long[=N]: compression matches over a 2^N window (r82-a3-001),
          and allows the --ultra levels; a decoder without a memory limit
          takes windows up to 2^N (27 by default), as zstd. */
@@ -2174,32 +2698,36 @@ zs_run (WORD_LIST *list, int cat_mode)
         }
       if (!strncmp (w, "--zstd=", 7))
         {
-          int e = zs_parse_cparams (w);
+          int e = zs_parse_cparams (w, display);
           if (e) return e == -11 ? 11 : EXECUTION_FAILURE;
           continue;
         }
-      if (strcmp (w, "--verbose") == 0) { verbose++; display++; continue; }
-      if (strcmp (w, "--help") == 0) return zs_help ();
+      if (strcmp (w, "--verbose") == 0) { display++; continue; }
+      if (strcmp (w, "--help") == 0) return zs_help (1);
       /* -V/--version with other options, then exit (r86-a3-001).
          --version=anything is not this option. */
       if (strcmp (w, "--version") == 0) return zs_show_version (display);
-      if (strcmp (w, "--train") == 0) { train = 1; continue; }
-      if (strncmp (w, "--maxdict=", 10) == 0)
+      if (!strcmp (w, "--train")) { if (!train) train = ZS_FASTCOVER; continue; }
+      if (!strncmp (w, "--train-", 8))
         {
-          char *end; unsigned long v = strtoul (w + 10, &end, 10);
-          if (*end == 'K') { v <<= 10; end++; } else if (*end == 'M') { v <<= 20; end++; }
-          if (*end == 'i' && end[1] == 'B') end += 2; else if (*end == 'B') end++;
-          if (end == w + 10 || *end) { zs_u32 (w + 10, &(unsigned) { 0 }); return EXECUTION_FAILURE; }
-          maxdict = v; continue;
+          const char *method = w + 8;
+          if (!strncmp (method, "fastcover", 9)) { train = ZS_FASTCOVER; method += 9; }
+          else if (!strncmp (method, "cover", 5)) { train = ZS_COVER; method += 5; }
+          else if (!strncmp (method, "legacy", 6)) { train = ZS_LEGACY; method += 6; }
+          else return zs_bad_option (w, display);
+          if (zs_train_options (&training, train, method)) return zs_bad_option (w, display);
+          continue;
         }
-      if (strncmp (w, "--patch-from=", 13) == 0) { dict_file = w + 13; zs_prefix = 1; continue; }
       if (strncmp (w, "--fast", 6) == 0 && (w[6] == 0 || w[6] == '='))
         {
           /* --fast[=N]: the negative levels (x3-039). */
-          char *end; long lv = w[6] ? strtol (w + 7, &end, 10) : 1;
-          if (w[6] && (*end || end == w + 7 || lv < 1 || lv > 131072))
-            return zs_bad_option (w, display);
-          o.level = (int) -lv; continue;
+          unsigned lv = 1;
+          const char *end;
+          if (w[6] && zs_count (w + 7, &lv, &end)) return zs_u32 (w + 7, &lv);
+          if (!lv) return zs_bad_option (w, display);
+          o.level = lv > (unsigned) -ZSTD_minCLevel () ? ZSTD_minCLevel () : -(int) lv;
+          if (w[6]) dict_level = o.level;
+          continue;
         }
       if (w[1] == '-') return zs_bad_option (w, display);
       /* A leading number is a compression level, and the letters after it
@@ -2215,11 +2743,11 @@ zs_run (WORD_LIST *list, int cat_mode)
           case 'c': o.to_stdout = 1; break;
           case 'f': o.force = force_console = 1; break;
           case 'k': o.remove = 0; break;
-          case 'q': o.quiet = 1; display--; break;
-          case 'v': verbose++; display++; break;
+          case 'q': display--; break;
+          case 'v': display++; break;
           case 'V':
             return zs_show_version (display);
-          case 'h': case 'H': return zs_help ();
+          case 'h': case 'H': return zs_help (*p == 'H');
           case '0': case '1': case '2': case '3': case '4':
           case '5': case '6': case '7': case '8': case '9':
           case 'b': case 'e': case 'i': case 'B': case 'T': case 'M':
@@ -2239,30 +2767,35 @@ zs_run (WORD_LIST *list, int cat_mode)
                   return EXECUTION_FAILURE;
                 }
               if (level || (*p == 'b' && end != p + 1)) o.level = value > 23 ? 23 : (int) value;
+              if (level) dict_level = o.level;
+              if (*p == 'B') block = value;
+              if (*p == 's') training.selectivity = value;
               if (*p == 'b') benchmark = 1;
               if (*p == 'e') bench_end = value;
               if (*p == 'i') bench_seconds = value;
+              if (*p == 'P') percent = value;
               if (*p == 'M') zs_memlimit = value;
               if (*p == 'T') { threads = value; thread_option = 1; single_thread = 0; }
               p = end - 1;
               break;
             }
-          case 'n': case 'S': break;  /* no effect on the decoded stream */
+          case 'n': break;
+          case 'S': separate = 1; break;
           case 'D':
-            if (zs_following_arg (&l, &dict_file, display)) return EXECUTION_FAILURE;
-            zs_prefix = 0; break;
+            if (p[1] == '=') { dict_file = p + 2; p += strlen (p) - 1; }
+            else if (zs_following_arg (&l, &dict_file, display)) return EXECUTION_FAILURE;
+            break;
           case 't': list_mode = 0; o.test = 1; break;
           case 'l': o.test = 0; list_mode = 1; break;
           case 'r': o.recursive = 1; break;
           case 'C': o.check = 1; break;
           case 'o':
-            if (zs_following_arg (&l, &o.outname, display)) return EXECUTION_FAILURE;
+            if (p[1] == '=') { o.outname = p + 2; p += strlen (p) - 1; }
+            else if (zs_following_arg (&l, &o.outname, display)) return EXECUTION_FAILURE;
             o.to_stdout = 0; break;
           default: return zs_bad_option ((char[]) { '-', *p, 0 }, display);
           }
     }
-  if (encode_tuning && !o.decompress && !o.test && !list_mode)
-    return zs_bad_option (encode_tuning, display);
   zs_display = display;
   /* zstd 1.5 skips a symbolic-link operand unless -f says to follow it
      (zstdcat implies -f): a warning each, and status 1 when no operand is
@@ -2277,13 +2810,13 @@ zs_run (WORD_LIST *list, int cat_mode)
       if (!o.force && !is_stdin && lstat (w, &ls) == 0 && S_ISLNK (ls.st_mode)
           && !(stat (w, &fs) == 0 && S_ISFIFO (fs.st_mode)))
         {
-          if (!o.quiet || verbose)
+          if (display >= 2)
             fprintf (stderr, "Warning : %s is a symbolic link, ignoring \n", w);
           continue;
         }
       operands++;
       if (is_stdin) zs_stdin_input = 1;
-      if (o.recursive && !is_stdin && stat (w, &fs) == 0 && S_ISDIR (fs.st_mode)) r = zs_walk (w, &o);
+      if (o.recursive && !is_stdin && stat (w, &fs) == 0 && S_ISDIR (fs.st_mode)) r = zs_walk (w, &o, 0);
       else r = zs_add_name (is_stdin ? zs_stdin_arg : w);
       if (r < 0) status = EXECUTION_FAILURE;
     }
@@ -2299,33 +2832,31 @@ zs_run (WORD_LIST *list, int cat_mode)
   zs_nfiles = nfiles ? nfiles : 1;
   /* As zstd, display level 2 drops to 1 when the output is standard
      output, so -c and a pipe print no summary unless -v (r99-a6-015). */
-  if (!list_mode && !train && !o.test && zs_display == 2
+  if (!list_mode && !train && !benchmark && !o.test && zs_display == 2
       && (o.to_stdout || (o.outname && !strcmp (o.outname, "-"))
           || (!o.outname && (nfiles == 0 || (nfiles == 1 && zs_stdin_input)))))
     zs_display = 1;
   zs_progress = zs_display >= 1 && (progress > 0 ||
-                (!progress && (o.decompress || o.test) && zs_display >= 2 && isatty (STDERR_FILENO)));
+                (!progress && zs_display >= 2 && isatty (STDERR_FILENO)));
   zs_next_update = 0;
-  if (display >= 3 && !list_mode) zs_welcome ();
+  if (display >= 3) zs_welcome ();
   if (threads > 1 && o.decompress && !o.test && !list_mode && display >= 2)
     fprintf (stderr, "Warning : decompression does not support multi-threading\n");
   if (!thread_option && (!o.decompress || o.test || list_mode))
     threads = zs_default_workers (display);
-  if (display >= 4 && !list_mode)
+  if (thread_option && !threads && !single_thread)
     {
-      if (thread_option && !threads && !single_thread)
-        {
-          threads = zs_cpus (logical);
-          fprintf (stderr, "Note: %u %s core(s) detected \n", threads, logical ? "logical" : "physical");
-        }
-      fprintf (stderr, "Compressing with %u worker threads \n", threads);
+      threads = zs_cpus (logical);
+      if (display >= 3) fprintf (stderr, "Note: %u %s core(s) detected \n", threads, logical ? "logical" : "physical");
     }
+  if (display >= 4 && !benchmark) fprintf (stderr, "Compressing with %u worker threads \n", threads);
+  zs_workers = threads > 64 ? 64 : threads;
   /* As zstd: above 19 without --ultra, or above 22 with it, is lowered
      to that maximum with a warning. */
-  if (o.level > (ultra ? 22 : 19))
+  if (!benchmark && !list_mode && !train && o.level > (ultra ? 22 : 19))
     {
       int max = ultra ? 22 : 19;
-      if (!o.quiet || env_level) fprintf (stderr, "Warning : compression level higher than max, reduced to %d \n", max);
+      if (display >= 2) fprintf (stderr, "Warning : compression level higher than max, reduced to %d \n", max);
       o.level = max;
     }
   /* zstdcat follows links and passes plain input through by default,
@@ -2341,6 +2872,12 @@ zs_run (WORD_LIST *list, int cat_mode)
           return EXECUTION_FAILURE;
         }
     }
+  if (patch && dict_file && !list_mode && !train)
+    {
+      if (display >= 1) fprintf (stderr, "error : can't use -D and --patch-from=# at the same time \n");
+      return 1;
+    }
+  if (patch) { dict_file = patch; zs_prefix = 1; }
   zs_ldm_log = long_log;
   if (!zs_cwlog && zs_ldm) zs_cwlog = long_log;
   if (long_log > 31 && (o.decompress || o.test) && !list_mode && !train)
@@ -2348,7 +2885,7 @@ zs_run (WORD_LIST *list, int cat_mode)
       fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
       return 11;
     }
-  if (!zs_memlimit && long_log) zs_memlimit = 1u << (long_log & 31);
+  if (!train && !zs_memlimit && zs_cwlog) zs_memlimit = 1u << (zs_cwlog & 31);
   if (zs_memlimit && zs_memlimit < 1024 && (o.decompress || o.test) && !list_mode && !train)
     {
       /* Below libzstd's smallest window: zstd's own error and status. */
@@ -2357,34 +2894,101 @@ zs_run (WORD_LIST *list, int cat_mode)
     }
   if (benchmark)
     {
-      unsigned max = ultra ? 22 : 19;
+      if (o.format->format != ZS_ZSTD)
+        { if (display >= 1) fputs ("benchmark mode is only compatible with zstd format \n", stderr); return 1; }
+      unsigned max = 22;
+      if (o.level > 22) o.level = 22;
+      if (o.level < ZSTD_minCLevel ()) o.level = ZSTD_minCLevel ();
       if (bench_end > max) bench_end = max;
       int last = (int) bench_end > o.level && bench_end ? (int) bench_end : o.level;
-      return zs_benchmark (o.level, last, bench_seconds);
+      return zs_benchmark (o.level, last, bench_seconds, block, dict_file, o.decompress, separate, percent);
     }
   if (zs_load () < 0) return EXECUTION_FAILURE;
   if (train)
     {
-      if (maxdict < 256 || maxdict > (1UL << 30))
-        { builtin_error ("--maxdict=%zu: invalid dictionary size", maxdict); return EX_USAGE; }
-      return zs_train (o.outname ? o.outname : "dictionary", maxdict, o.quiet);
+      training.params.nbThreads = zs_workers > 4 ? 4 : zs_workers;
+      training.params.zParams = (ZDICT_params_t) { .compressionLevel = dict_level, .dictID = dict_id,
+        .notificationLevel = zs_display > 0 ? (unsigned) zs_display : 0 };
+      return zs_train (o.outname ? o.outname : "dictionary", maxdict, block, train, &training);
     }
-  if (list_mode) return zs_list (verbose);
+  if (list_mode) return zs_list (display > 2);
   if (show_cparams && o.decompress && !o.test)
     {
       fprintf (stderr, "error : can't use --show-default-cparams in decompression mode \n");
       return EXECUTION_FAILURE;
     }
-  if (show_cparams && !o.decompress && !o.test)
+  if (!o.decompress && !o.test)
+    {
+      if (!zs_workers && block && zs_display >= 2)
+        fputs ("Setting block size is useless in single-thread mode \n", stderr);
+      if (!zs_workers && (zs_adapt || rsync))
+        {
+          ZS_ERR ("error 1 : %s mode is not compatible with single thread mode \n \n", zs_adapt ? "Adaptive" : "Rsyncable");
+          return 1;
+        }
+      if (zs_adapt && !zs_cwlog) zs_param (ZSTD_c_windowLog, 23);
+      if (o.level < zs_min_level) o.level = zs_min_level;
+      if (o.level > zs_max_level) o.level = zs_max_level;
+      /* Some static libraries omit the worker pool. In those builds
+         use the serial encoder, including for the default of one worker. */
+      if (zs.handle || ZSTD_cParam_getBounds (ZSTD_c_nbWorkers).upperBound)
+        {
+          zs_param (ZSTD_c_nbWorkers, (int) zs_workers);
+          if (rsync) zs_param (ZSTD_c_rsyncable, 1);
+          if (block) zs_param (ZSTD_c_jobSize, (int) block);
+        }
+      else
+        {
+          if ((threads > 1 || rsync || zs_adapt) && zs_display >= 2)
+            fputs ("zstd: worker support unavailable, using single-thread compression \n", stderr);
+          zs_adapt = 0;
+        }
+      if (dict_file && !patch) zs_param (ZSTD_c_enableDedicatedDictSearch, 1);
+    }
+  if ((show_cparams || display >= 4) && !o.decompress && !o.test)
     {
       struct stat ds;
       size_t dict_size = dict_file && stat (dict_file, &ds) == 0 ? (size_t) ds.st_size : 0;
-      if (!nfiles) zs_show_cparams (zs_stdin_arg, o.level, dict_size);
-      for (int i = 0; i < nfiles; i++) zs_show_cparams (zs_names[i], o.level, dict_size);
+      for (int i = 0; i < (nfiles ? nfiles : 1); i++)
+        {
+          const char *name = nfiles ? zs_names[i] : zs_stdin_arg;
+          if (show_cparams) zs_show_cparams (name, o.level, dict_size);
+          if (display < 4) continue;
+          unsigned long long len = name != zs_stdin_arg && !stat (name, &ds) ? (unsigned long long) ds.st_size : ZSTD_CONTENTSIZE_UNKNOWN;
+          ZSTD_compressionParameters cp = ZSTD_getCParams (o.level, len, dict_size);
+          for (int j = 0; j < zs_ncpar; j++)
+            {
+              int v = zs_cpar[j].v;
+              if (!v) continue;
+              switch (zs_cpar[j].p)
+                {
+                case ZSTD_c_hashLog: cp.hashLog = v; break;
+                case ZSTD_c_chainLog: cp.chainLog = v; break;
+                case ZSTD_c_searchLog: cp.searchLog = v; break;
+                case ZSTD_c_minMatch: cp.minMatch = v; break;
+                case ZSTD_c_targetLength: cp.targetLength = v; break;
+                case ZSTD_c_strategy: cp.strategy = (ZSTD_strategy) v; break;
+                default: break;
+                }
+            }
+          fprintf (stderr, "--zstd=wlog=%u,clog=%u,hlog=%u,slog=%u,mml=%u,tlen=%u,strat=%u\n",
+                   zs_cwlog ? zs_cwlog : cp.windowLog, cp.chainLog, cp.hashLog, cp.searchLog,
+                   cp.minMatch, cp.targetLength, (unsigned) cp.strategy);
+        }
+      if (display >= 4)
+        {
+          fprintf (stderr, "--format=%s --no-sparse%s%s --block-size=%u", o.format->suffix,
+                   zs_no_dictid ? " --no-dictID" : "", o.check ? "" : " --no-check", block);
+          if (zs_adapt) fprintf (stderr, " --adapt=min=%d,max=%d", zs_min_level, zs_max_level);
+          if (rsync) fputs (" --rsyncable", stderr);
+          if (o.stream_size > 0) fprintf (stderr, " --stream-size=%lld", o.stream_size);
+          fprintf (stderr, " --memory=%u --threads=%u%s --%scontent-size\n", ZS_MEMLIMIT (), threads,
+                   o.exclude_compressed ? " --exclude-compressed" : "", o.no_content_size ? "no-" : "");
+        }
     }
-  if (!o.decompress && !o.test && (zs_ldm || zs_ncpar))
+  if (!o.decompress && !o.test && (zs_ldm || zs_ncpar > 1))
     {
-      /* Settings libzstd refuses fail before any output, as in zstd. */
+      /* Check explicit settings before creating any output. */
       ZSTD_CStream *cs = zs.createCStream ();
       if (!cs) { builtin_error ("%s", strerror (ENOMEM)); return EXECUTION_FAILURE; }
       size_t r = zs.initCStream (cs, o.level);
@@ -2392,7 +2996,7 @@ zs_run (WORD_LIST *list, int cat_mode)
       zs.freeCStream (cs);
       if (zs.isError (r))
         {
-          fprintf (stderr, "zstd: error 11 : Parameter is out of bound \n");
+          ZS_ERR ("error 11 : Parameter is out of bound \n");
           return 11;
         }
     }
@@ -2415,8 +3019,30 @@ zs_run (WORD_LIST *list, int cat_mode)
             fprintf (stderr, "zstd: error 31 : Stat failed on dictionary file %s: %s \n", dict_file, strerror (errno));
           return 31;
         }
+      if (!S_ISREG (ds.st_mode)) { ZS_ERR ("error 32 : Dictionary %s must be a regular file. \n", dict_file); return 32; }
+      zs_dict_stat = ds;
+      if (!patch && ds.st_size > (32 << 20))
+        { ZS_ERR ("error 34 : Dictionary file %s is too large (> 33554432 bytes) \n", dict_file); return 34; }
+      if (patch && !o.decompress && !o.test)
+        {
+          struct stat st;
+          long long size = o.stream_size;
+          if (size < 0 && nfiles && !zs_stdin_input && !stat (zs_names[0], &st) && S_ISREG (st.st_mode)) size = st.st_size;
+          if (size < 0) { ZS_ERR ("error 42 : Using --patch-from with stdin requires --stream-size \n"); return 42; }
+          if (size > (1LL << 31)) { ZS_ERR ("error 42 : Can't handle files larger than 2 GB\n \n"); return 42; }
+          unsigned log = 1;
+          while (log < 31 && (1LL << log) <= size) log++;
+          zs_param (ZSTD_c_windowLog, log < 10 ? 10 : (int) log);
+          ZSTD_compressionParameters cp = ZSTD_getCParams (o.level, size, ds.st_size);
+          if (!zs_ldm && log > cp.chainLog - (cp.strategy >= ZSTD_btlazy2))
+            {
+              if (zs_display >= 2) fputs ("long mode automatically triggered\n", stderr);
+              zs_param (ZSTD_c_enableLongDistanceMatching, 1);
+            }
+        }
       if (!(zs_prefix ? zs.CCtx_refPrefix && zs.DCtx_refPrefix : zs.CCtx_loadDictionary && zs.DCtx_loadDictionary))
         { builtin_error ("%s: dictionaries are not in this zstd library", dict_file); return EXECUTION_FAILURE; }
+      if (display >= 4) fprintf (stderr, "Loading %s as dictionary \n", dict_file);
       if (zs_slurp (dict_file, &zs_dict, &zs_dict_size) < 0) return EXECUTION_FAILURE;
     }
   if (o.to_stdout && nfiles > 1 && !o.test)
@@ -2440,7 +3066,6 @@ zs_run (WORD_LIST *list, int cat_mode)
       if (r >= -1) zs_summary_total (o.decompress || o.test);
     }
   if (fflush (stdout) == EOF) status = EXECUTION_FAILURE;
-  free (zs_dict); zs_dict = NULL;
   return status;
 }
 
@@ -2448,13 +3073,20 @@ int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
   int status = zs_run (list, cat_mode);
+  free (zs_dict); zs_dict = NULL; zs_dict_size = 0;
+  zs_free_names ();
+  free (zs_names); zs_names = NULL; zs_names_size = 0;
+  free (zs_words); zs_words = NULL;
+  if (zs.handle) dlclose (zs.handle);
+  memset (&zs, 0, sizeof zs);
+  if (fflush (stdout) == EOF) status = 1;
   if (zs_trace) { fclose (zs_trace); zs_trace = NULL; }
   if (zs_pause && status <= 1)
     {
       char c;
       fflush (stdout);
       fprintf (stderr, "Press enter to continue... \n");
-      while (read (STDIN_FILENO, &c, 1) < 0 && errno == EINTR && !bos_program_is_dead ()) QUIT;
+      while (read (STDIN_FILENO, &c, 1) < 0 && errno == EINTR && !bos_stopped ()) continue;
     }
   return status;
 }
@@ -2491,6 +3123,10 @@ char *zstd_doc[] = {
   "  --output-dir-mirror DIR   recreate input subdirectories in DIR",
   "  -D DICT      compress or decompress with a dictionary",
   "  --train FILE...  build a dictionary from sample files (-o DICT, --maxdict=N)",
+  "  --train-cover, --train-fastcover, --train-legacy  select a trainer",
+  "  --dictID=N   set the dictionary ID, -B# splits input into samples",
+  "  --adapt[=min=N,max=N]   adjust level as compression jobs finish",
+  "  --rsyncable  choose stable job boundaries for similar inputs",
   "  --patch-from=REF  compress relative to REF; decompressing needs REF too",
   "  -lv          per-file details: frames, window, sizes, checksum",
   "  -f           overwrite an existing target",

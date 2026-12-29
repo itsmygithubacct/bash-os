@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "loadable": "ping",
+  "reference": "Debian 13 iputils 20240905, LC_ALL=C. All cases finish during option parsing.",
+  "coverage": [
+    "Pattern output order, timestamp conflicts, identifier and flow label limits, invalid times and missing destinations."
+  ],
+  "exclusions": [
+    "Live echoes require a separate loopback fixture."
+  ],
+  "cases": [
+    {
+      "id": "pattern-order",
+      "kind": "contract",
+      "purpose": "Print the pattern as each option is read, including the final single hex digit.",
+      "script": "ping -p aBC -p 0011 -q -p 02 2>&1",
+      "stdout": "PATTERN: 0xab0c\nPATTERN: 0x0011\nping: usage error: Destination address required\n",
+      "expected_status": 2,
+      "stderr": "empty"
+    },
+    {
+      "id": "timestamp-options",
+      "kind": "contract",
+      "purpose": "Reject incompatible route options in either order and name an invalid timestamp type.",
+      "script": "p() { ping \"$@\" 2>&1 || echo $?; }\np -RT tsonly\np -T tsandaddr -R\np -T bad",
+      "stdout": "ping: only one of -T or -R may be used\n2\nping: only one of -T or -R may be used\n2\nping: invalid timestamp type: bad\n2\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "identifier-and-flow",
+      "kind": "contract",
+      "purpose": "The identifier has 16 bits and the flow label has 20.",
+      "script": "p() { ping \"$@\" 2>&1 || echo $?; }\np -e 65536\np -F 0x100000\np -F axyz\np -e 65535 -F 0xfffff -3",
+      "stdout": "ping: invalid argument: '65536': out of range: 0 <= value <= 65535\n1\nping: flow value is greater than 20 bits: 0x100000\n2\nping: bad value for flowinfo: axyz\n2\nping: usage error: Destination address required\n2\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "linger-overflow",
+      "kind": "contract",
+      "purpose": "Report both the conversion warning and the fatal range error.",
+      "script": "ping -W 1e999 2>&1",
+      "stdout": "ping: option argument contains garbage: \nping: this will become fatal error in the future\nping: bad linger time: 1e999: Numerical result out of range\n",
+      "expected_status": 2,
+      "stderr": "empty"
+    }
+  ]
+}

@@ -50,7 +50,9 @@ def run(job):
             while os.path.getsize(f'{d}/out') == 0 and time.time() < limit:
                 time.sleep(0.1)
             time.sleep(0.1)     # the trap is set now
-            os.kill(p.pid, sig)
+            # ^C goes to all of them. The shell alone would wait for a tool that has
+            # a process of its own, such as jq, as it does for a program.
+            (os.killpg if sig == signal.SIGINT else os.kill)(p.pid, sig)
             try:
                 status = p.wait(8)
             except subprocess.TimeoutExpired:

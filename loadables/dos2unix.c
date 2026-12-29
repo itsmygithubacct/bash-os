@@ -1,7 +1,32 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
 /* dos2unix, unix2dos, mac2unix, unix2mac: change the line ends of text files.
-   Written for bash-os from the manual page and the observed behaviour of
-   dos2unix 7.5.2. */
+   File-mode transitions and selection of the information columns adapted
+   from common.c in dos2unix 7.5.2.
+
+ *   Copyright (C) 2009-2024 Erwin Waterlander
+ *   All rights reserved.
+ *
+ *   Redistribution and use in source and binary forms, with or without
+ *   modification, are permitted provided that the following conditions
+ *   are met:
+ *   1. Redistributions of source code must retain the above copyright
+ *      notice, this list of conditions and the following disclaimer.
+ *   2. Redistributions in binary form must reproduce the above copyright
+ *      notice in the documentation and/or other materials provided with
+ *      the distribution.
+ *
+ *   THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY
+ *   EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ *   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ *   PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE
+ *   FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ *   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+ *   OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ *   BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+ *   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+ *   OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+ *   IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 #include <config.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -31,7 +56,7 @@ struct d2_plan {
     int page, force, quiet, verbose, extra, end_line, keep_date, chown_free;
     int bom_add, bom_keep, wide_keep, to_stdout, pairs, info;
     enum d2_encoding assume;
-    int show[6], all, zero, header, headed, base_only, only_changed;     /* -i */
+    int show[6], zero, header, headed, base_only, only_changed;     /* -i */
     int status;
 };
 
@@ -256,6 +281,17 @@ d2_convert (const struct d2_plan *p, struct d2_source *s, struct d2_target *t, c
         d2_table (p->page ? p->page : 437, p->to_unix, table);
     }
     while (!t->error && !interrupt_state && (c = d2_next (s)) >= 0) {
+        /* Copy a run of printable bytes directly. Stop at every control
+           character so the binary and line-ending rules still see it. */
+        if (!wide && c >= 32 && (p->text == D2_ASCII || s->bom)) {
+            size_t start = s->at - 1;
+            while (s->at < s->have && s->buf[s->at] >= 32) s->at++;
+            size_t len = s->at - start;
+            if (fwrite (s->buf + start, 1, len, t->to) != len) t->error = 1;
+            last = c;
+            after_cr = 0;
+            continue;
+        }
         if (d2_is_binary (c) && !p->force) {
             d2_say (p, wide ? "Binary symbol 0x%04X found at line %u" : "Binary symbol 0x%02X found at line %u", c, line);
             return -1;
@@ -293,13 +329,19 @@ d2_convert (const struct d2_plan *p, struct d2_source *s, struct d2_target *t, c
         after_cr = c != '\r' ? 0 : after_cr == 1 && !p->mac ? 2 : 1;
         last = c;
     }
+    /* Never commit a file with a truncated final UTF-16 character. */
+    if (wide && !t->error && !interrupt_state && !s->error && (t->lead || s->at != s->have)) {
+        t->error = 2;
+        t->why = t->lead ? "error: Invalid surrogate pair. Missing low surrogate."
+                         : "error: Incomplete UTF-16 code unit.";
+    }
     if (p->end_line && !t->error && !interrupt_state && last >= 0 && last != '\n' && !(last == '\r' && to_mac)) {
         if (p->verbose) d2_say (p, "Added line break to last line.");
         if (!p->to_unix) d2_put (t, '\r');
         if (p->to_unix || !p->mac) d2_put (t, '\n');
     }
     if (t->error == 2) {
-        d2_say (p, "%s", t->why);
+        fprintf (stderr, "%s: %s\n", p->name, t->why);
         d2_say (p, "Skipping UTF-16 file %s, an UTF-16 conversion error occurred on line %u.", name, line);
         return 2;
     }
@@ -420,9 +462,12 @@ d2_replace (struct d2_plan *p, struct d2_source *s, const struct stat *st, const
             if (interrupt_state) err = EINTR;
         }
     }
-    if (p->keep_date && !err && fflush (t.to) == 0) {
+    if (p->keep_date && !err) {
         struct timespec when[2] = { st->st_atim, st->st_mtim };
-        futimens (fd, when);
+        if (fflush (t.to) || futimens (fd, when)) {
+            err = errno ? errno : EIO;
+            d2_say (p, "Failed to finish temporary output file %s: %s", temp, strerror (err));
+        }
     }
     if (t.to ? fclose (t.to) : close (fd)) {
         if (!err) {
@@ -448,15 +493,13 @@ d2_replace (struct d2_plan *p, struct d2_source *s, const struct stat *st, const
 }
 
 static void
-d2_header (struct d2_plan *p, int named)
+d2_header (struct d2_plan *p, int named, int eol, int columns)
 {
-    int any = 0;
     if (!p->header || p->headed) return;
     p->headed = 1;
-    for (int i = 0; i < 6; i++) any |= p->show[i];
-    if (any) {
+    if (columns) {
         static const char *const titles[] = { "     DOS", "    UNIX", "     MAC", "  BOM     ", "  TXTBIN", " LASTLN" };
-        for (int i = 0; i < 6; i++) if (p->show[i]) fputs (titles[i], stdout);
+        for (int i = 0; i < 6; i++) if (i == 5 ? eol : p->show[i]) fputs (titles[i], stdout);
         if (named) fputs ("  ", stdout);
     }
     if (named) fputs ("FILE", stdout);
@@ -469,7 +512,7 @@ d2_inform (struct d2_plan *p, struct d2_source *s, const char *name)
 {
     static const char *const marks[] = { "no_bom", "UTF-8", "UTF-16LE", "UTF-16BE" };
     unsigned long count[3] = { 0, 0, 0 };
-    int c, last = -1, binary = 0, columns = 0;
+    int c, last = -1, binary = 0, columns;
     const char *end = "noeol";
 
     while (!interrupt_state && (c = d2_next (s)) >= 0) {
@@ -487,22 +530,22 @@ d2_inform (struct d2_plan *p, struct d2_source *s, const char *name)
         d2_failed (p, s->error);
         return;
     }
-    if (p->all) {
-        for (int i = 0; i < 5; i++) p->show[i] = 1;
-        p->show[5] |= p->end_line && !p->only_changed;
-    }
-    for (int i = 0; i < 6; i++) columns += p->show[i];
+    int eol = p->show[5] || (p->end_line && !p->only_changed);
+    columns = eol;
+    for (int i = 0; i < 5; i++) columns += p->show[i];
     if (p->only_changed) {
         unsigned long n = count[p->to_unix ? p->mac ? 2 : 0 : 1];
-        if ((binary && !p->force) || (!n && !(p->end_line && last != (p->mac && !p->to_unix ? '\r' : '\n')))) return;
+        const char *wanted = p->to_unix ? "unix" : p->mac ? "mac" : "dos";
+        if ((binary && !p->force) || (!n && (!p->end_line || !strcmp (end, wanted)))) return;
     }
-    d2_header (p, name != NULL);
+    d2_header (p, name != NULL, eol, columns);
     for (int i = 0; i < 3; i++) if (p->show[i]) printf ("  %6lu", count[i]);
     if (p->show[3]) printf ("  %-8s", marks[s->bom]);
     if (p->show[4]) printf ("  %-6s", binary ? "binary" : "text");
-    if (p->show[5]) printf (" %-6s", end);
+    if (eol) printf (" %-6s", end);
     if (name) {
         const char *slash = p->base_only ? strrchr (name, '/') : NULL;
+        if (p->base_only && !slash) slash = strrchr (name, '\\');
         printf ("%s%s", columns ? "  " : "", slash ? slash + 1 : name);
     }
     putchar (p->zero ? 0 : '\n');
@@ -525,22 +568,19 @@ d2_file (struct d2_plan *p, struct d2_source *s, const char *in, const char *out
 
     if (in) {
         const char *to = out ? out : in;
-        if (!p->info && !p->to_stdout && !out && p->link == D2_SKIP && d2_is_link (in)) {
-            d2_say (p, "Skipping symbolic link %s.", in);
+        if ((!p->info || out) && !p->to_stdout && p->link == D2_SKIP && d2_is_link (to)) {
+            if (out) d2_say (p, "Skipping %s, output file %s is a symbolic link.", in, out);
+            else d2_say (p, "Skipping symbolic link %s.", in);
             return;
         }
         if (!d2_regular (p, in, &st)) return;
-        if (!p->info && !p->to_stdout && out && d2_is_link (out) && p->link != D2_REPLACE) {
+        if (!p->to_stdout && out && p->link == D2_FOLLOW && d2_is_link (out)) {
             struct stat there;
             int err = stat (out, &there) < 0 ? errno : 0;
-            if (p->link == D2_SKIP) {
-                d2_say (p, "Skipping %s, output file %s is a symbolic link.", in, out);
-                return;
-            }
             if (err || !S_ISREG (there.st_mode)) {
                 if (err) d2_say (p, "%s: %s", out, strerror (err));
                 d2_say (p, "Skipping %s, target of symbolic link %s is not a regular file.", in, out);
-                d2_failed (p, err ? err : 1);
+                p->status = p->quiet || !err ? 1 : err;
                 return;
             }
         }
@@ -552,7 +592,7 @@ d2_file (struct d2_plan *p, struct d2_source *s, const char *in, const char *out
         } else {
             d2_assumed (p);
             d2_begin (s, fd, p->assume);
-            if (p->info) { d2_inform (p, s, in); close (fd); return; }
+            if (p->info && !out) { d2_inform (p, s, in); close (fd); return; }
             if (p->to_stdout) {
                 how = d2_convert (p, s, &t, in);
                 if (how == 1) how = EIO;
@@ -562,7 +602,7 @@ d2_file (struct d2_plan *p, struct d2_source *s, const char *in, const char *out
         }
         if (!how) d2_report (p, s, in, p->to_stdout ? NULL : out);
         else if (how == -1) d2_say (p, "Skipping binary file %s", in);
-        else if (how == -2) d2_failed (p, 1);
+        else if (how == -2) p->status = 1;
         else {
             if (out && !p->to_stdout) d2_say (p, "problems converting file %s to file %s", in, out);
             else d2_say (p, "problems converting file %s", in);
@@ -575,7 +615,8 @@ d2_file (struct d2_plan *p, struct d2_source *s, const char *in, const char *out
     if (p->info) { d2_inform (p, s, NULL); return; }
     how = d2_convert (p, s, &t, "stdin");
     if (how == -1) d2_say (p, "Skipping binary file %s", "stdin");
-    if (how) d2_failed (p, 1);
+    if (how == 2) p->status = 1;
+    else if (how) d2_failed (p, 1);
 }
 
 static void
@@ -608,7 +649,7 @@ d2_usage (const char *name)
            "                        FLAGS: d DOS, u Unix, m Mac, b mark, t text or binary,\n"
            "                        e end of the last line, c only files to be changed,\n"
            "                        h header, p names without folder, 0 zero bytes as ends\n"
-           " -q, --quiet            no messages, and status 0\n"
+           " -q, --quiet            suppress warnings\n"
            " -v, --verbose          count the line breaks\n"
            " -h, --help             show this help\n"
            " -L, --license          show the licence\n"
@@ -635,7 +676,8 @@ d2_info_flags (struct d2_plan *p, const char *flags)
             return 0;
         }
     }
-    if (!any) p->all = 1;
+    if (!any)
+        for (int i = 0; i < 5; i++) p->show[i] = 1;
     return 1;
 }
 
@@ -690,7 +732,7 @@ bos_dos2unix_run (WORD_LIST *list, const char *name, int to_unix, int mac)
         const char *word = list->word->word;
         if (plain || *word != '-') {
             files = 1;
-            if (!p.pairs || p.info) d2_file (&p, s, word, NULL);
+            if (!p.pairs) d2_file (&p, s, word, NULL);
             else if (!waiting) waiting = word;
             else { d2_file (&p, s, waiting, word); waiting = NULL; }
             continue;
@@ -707,7 +749,7 @@ bos_dos2unix_run (WORD_LIST *list, const char *name, int to_unix, int mac)
         if (word[1] >= '0' && word[1] <= '9' && word[2]) {
             char *end;
             long page = strtol (word + 1, &end, 10);
-            if (*end || !d2_page_known (page)) goto usage;
+            if (*end || word[1] == '0' || page > INT_MAX || !d2_page_known (page)) goto usage;
             d2_text_mode (&p, D2_ISO);
             p.page = (int) page;
             continue;
@@ -749,19 +791,28 @@ bos_dos2unix_run (WORD_LIST *list, const char *name, int to_unix, int mac)
             case 'h': d2_usage (name); goto done;
             case 'k': p.keep_date = 1; break;
             case 'L':
-                puts ("This command is part of bash-os and has the MIT licence. It is written anew and\n"
-                      "has no code of the dos2unix of Benjamin Lin, Bernd Johannes Wuebben, Christian\n"
-                      "Wurll and Erwin Waterlander, whose options and messages it follows.");
+                puts ("This command is part of bash-os (MIT). File modes and information flags\n"
+                      "are adapted from dos2unix 7.5.2 by Erwin Waterlander (FreeBSD licence).");
                 goto done;
             case 'l': p.extra = 1; break;
             case 'm': p.bom_add = 1; break;
-            case 'n': p.pairs = 1; p.to_stdout = 0; waiting = NULL; break;
-            case 'O': p.to_stdout = 1; p.pairs = 0; break;
-            case 'o': p.pairs = p.to_stdout = 0; break;
-            case 'q': p.quiet = 1; break;
+            case 'n': case 'o': case 'O': {
+                if (waiting) {
+                    fprintf (stderr, "%s: target of file %s not specified in new-file mode\n", name, waiting);
+                    goto wrong;
+                }
+                p.pairs = key[1] == 'n';
+                p.to_stdout = key[1] == 'O';
+                if (!p.to_stdout) {
+                    p.info = p.zero = p.header = p.base_only = p.only_changed = 0;
+                    memset (p.show, 0, sizeof p.show);
+                }
+                break;
+            }
+            case 'q': p.quiet = 1; p.verbose = 0; break;
             case 'r': p.bom_keep = p.bom_add = 0; break;
             case 'u': p.wide_keep = 1; break;
-            case 'v': p.verbose = 1; break;
+            case 'v': p.verbose = 1; p.quiet = 0; break;
             case 'F': p.link = D2_FOLLOW; break;
             case 'R': p.link = D2_REPLACE; break;
             case 'S': p.link = D2_SKIP; break;
@@ -819,5 +870,5 @@ char *dos2unix_doc[] = {
 
 struct builtin dos2unix_struct = {
     "dos2unix", dos2unix_builtin, BUILTIN_ENABLED, dos2unix_doc,
-    "dos2unix [OPTION]... [FILE]... [-n INFILE OUTFILE]...", 0
+    "dos2unix [OPTION]... [FILE]... [-n IN OUT]...", 0
 };

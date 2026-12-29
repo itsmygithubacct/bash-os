@@ -116,6 +116,15 @@
       "stdout": "0 1\n1 2\nkept\n1\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "selector-only",
+      "kind": "contract",
+      "purpose": "A trailing selector is accepted without a target.",
+      "script": "renice --relative 2 -p -g -u",
+      "expected_status": 0,
+      "stdout": "",
+      "stderr": "empty"
     }
   ]
 }

@@ -80,6 +80,7 @@
 #include "free-list.h"
 #include "env.h"
 #include "write-all.h"
+#include "utility-signal.h"
 #include "bos-gnu-help.h"
 #include "child-wait.h"
 #include "gnu-longopt.h"
@@ -103,24 +104,10 @@ bw_env_bool (const char *name)
   return (s && s[0] == '1' && s[1] == '\0');
 }
 
-/* Return 1 when ttymsg-style writes to PATH are permitted under the
-   "messages enabled" gate (group-write OR other-write). Root bypasses
-   the gate unless BASHWALL_FORCE_MESG=1. Returns 0 when gated off, -1
-   on stat error.  errno is preserved on failure. */
-static int
-bw_messages_enabled (const char *path)
-{
-  struct stat st;
-  if (stat (path, &st) < 0) return -1;
-  if (geteuid () == 0 && !bw_env_bool ("BASHWALL_FORCE_MESG"))
-    return 1;
-  return (st.st_mode & (S_IWGRP | S_IWOTH)) ? 1 : 0;
-}
-
 /* Resolve a bare line name (e.g. "pts/0") to a filesystem path. If RAW
    begins with `/` it is taken verbatim (truncated into OUT if needed).
-   Otherwise prepend $BASHWALL_DEV_DIR + '/'. Returns the length of the
-   path placed into OUT (excluding NUL). */
+   Otherwise prepend $BASHWALL_DEV_DIR + '/'. Returns the required length
+   excluding the terminating NUL. */
 static size_t
 bw_resolve_tty (const char *raw, char *out, size_t outsz)
 {
@@ -131,7 +118,7 @@ bw_resolve_tty (const char *raw, char *out, size_t outsz)
   else
     n = snprintf (out, outsz, "%s/%s", bos_env ("BASHWALL_DEV_DIR", BW_DEV_DIR_DEFAULT), raw);
   if (n < 0) { out[0] = '\0'; return 0; }
-  return (size_t) ((size_t) n < outsz ? (size_t) n : outsz - 1);
+  return (size_t) n;
 }
 
 /* Resolve the calling username for the banner, preferring (in order)
@@ -387,7 +374,7 @@ bw_compose_message (WORD_LIST *args, char **out, size_t *out_len)
           m = n; cap = newcap;
         }
       ssize_t r = read (STDIN_FILENO, m + len, cap - len - 1);
-      if (r < 0) { if (errno == EINTR) continue; free (m); builtin_error ("read: %s", strerror (errno)); return -1; }
+      if (r < 0) { if (errno == EINTR && !bos_stopped ()) continue; free (m); builtin_error ("read: %s", strerror (errno)); return -1; }
       if (r == 0) break;
       len += (size_t) r;
       if (len > BW_MSG_HARDCAP) { free (m); builtin_error ("stdin exceeds hard cap (%d bytes)", BW_MSG_HARDCAP); return -1; }
@@ -806,22 +793,35 @@ wall_builtin (WORD_LIST *list)
     }
   else
     {
-      /* a line ends at a NUL in it, as with Debian's */
-      char *line = NULL;
-      size_t room = 0;
-      ssize_t n;
+      /* A NUL ends visible text until the next newline. Bound even a
+         single unterminated line before formatting it for terminals. */
+      char *line = xmalloc (BW_MSG_HARDCAP);
       int fd = in ? -1 : fcntl (STDIN_FILENO, F_DUPFD_CLOEXEC, 3);
       if (!in && (fd < 0 || !(in = fdopen (fd, "r"))))
         {
           if (fd >= 0) close (fd);
           fd = -1;
         }
-      while (in && (n = getline (&line, &room, in)) >= 0 && text.n < BW_MSG_HARDCAP)
+      size_t n = 0;
+      int discard = 0;
+      for (int ch; in && text.n < BW_MSG_HARDCAP && !bos_stopped ();)
         {
-          QUIT;
-          if (bos_program_is_dead ()) break;
-          bw_add_careful (&text, line, strlen (line), 1);
+          ch = getc_unlocked (in);
+          if (ch == EOF)
+            break;
+          if (!ch)
+            discard = 1;
+          if (!discard)
+            line[n++] = (char) ch;
+          if (ch == '\n' || n == BW_MSG_HARDCAP)
+            {
+              bw_add_careful (&text, line, n, 1);
+              n = 0;
+              discard = 0;
+            }
         }
+      if (n && !bos_stopped ())
+        bw_add_careful (&text, line, n, 1);
       free (line);
       if (in) fclose (in);
     }
@@ -829,6 +829,11 @@ wall_builtin (WORD_LIST *list)
   bw_end_line (&text);
   bos_getopt_free (&g);
 
+  if (bos_stopped ())
+    {
+      free (text.s);
+      return EXECUTION_FAILURE;
+    }
   FILE *utmp = fopen (bos_env ("BASHWALL_UTMP", BW_UTMP_DEFAULT), "re");
   char **seen = NULL;
   size_t seen_n = 0, seen_cap = 0;
@@ -936,13 +941,15 @@ write_builtin (WORD_LIST *list)
     }
 
   char path[PATH_MAX] = {0};
-  bw_resolve_tty (raw, path, sizeof path);
+  if (bw_resolve_tty (raw, path, sizeof path) >= sizeof path)
+    { builtin_error ("%s: %s", raw, strerror (ENAMETOOLONG)); return EXECUTION_FAILURE; }
 
   /* Reject empty / unresolved paths and obvious symlink-escape vectors. */
   if (!path[0]) { builtin_error ("empty TTY"); return EX_USAGE; }
   struct stat st;
   int fd = -1;
-  if (stat (path, &st) < 0)
+  fd = open (path, O_WRONLY | O_APPEND | O_NOCTTY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+  if (fd < 0)
     {
       if (errno != ENOENT || strchr (raw, '/'))
         { builtin_error ("%s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
@@ -954,11 +961,13 @@ write_builtin (WORD_LIST *list)
     }
   else
     {
-      int gate = bw_messages_enabled (path);
-      if (gate < 0)
-        { builtin_error ("stat %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
-      if (gate == 0)
-        { builtin_error ("%s has messages disabled", path); return EXECUTION_FAILURE; }
+      /* Check the opened receiver, and keep it while reading the message. */
+      if (fstat (fd, &st) < 0)
+        { builtin_error ("stat %s: %s", path, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
+      if ((geteuid () || bw_env_bool ("BASHWALL_FORCE_MESG")) && !(st.st_mode & (S_IWGRP | S_IWOTH)))
+        { builtin_error ("%s has messages disabled", path); close (fd); return EXECUTION_FAILURE; }
+      if (fcntl (fd, F_SETFL, fcntl (fd, F_GETFL) & ~O_NONBLOCK) < 0)
+        { builtin_error ("%s: %s", path, strerror (errno)); close (fd); return EXECUTION_FAILURE; }
     }
 
   char *msg = NULL;
@@ -969,9 +978,6 @@ write_builtin (WORD_LIST *list)
   char banner[512];
   size_t banner_len = bw_banner_write (banner, sizeof banner);
 
-  if (fd < 0) fd = open (path, O_WRONLY | O_APPEND | O_NOCTTY);
-  if (fd < 0)
-    { builtin_error ("open %s: %s", path, strerror (errno)); free (msg); return EXECUTION_FAILURE; }
   if (banner_len && bos_write_all (fd, banner, banner_len) < 0)
     { builtin_error ("write %s: %s", path, strerror (errno)); close (fd); free (msg); return EXECUTION_FAILURE; }
   /* Escape control/high bytes (ESC -> ^[, etc.) like util-linux write(1)'s

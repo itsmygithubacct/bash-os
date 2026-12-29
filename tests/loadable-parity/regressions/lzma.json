@@ -3,7 +3,8 @@
   "loadable": "lzma",
   "reference": "Parity cases run the same script under system Bash and Debian lzma.",
   "coverage": [
-    "The .lzma format in both directions, and the messages for other input."
+    "The .lzma format in both directions, and the messages for other input.",
+    "First stream only and forced copy of an unrecognized input."
   ],
   "exclusions": [
     "Help and usage text is not compared: it is written for bash-os."
@@ -22,6 +23,20 @@
         "xz",
         "cat"
       ]
+    },
+    {
+      "id": "single-stream",
+      "kind": "parity",
+      "purpose": "First stream only and forced copy of an unrecognized input.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "requires": [
+        "lzma",
+        "xz",
+        "rm"
+      ],
+      "script": "export LC_ALL=C\nprintf first | xz -Flzma -0 -T1 > a\nprintf second | xz -Flzma -0 -T1 >> a\nlzma -d -c --single-stream a\necho\nprintf plain | lzma -d -cf\necho\nrm a\n"
     }
   ]
 }

@@ -3,6 +3,7 @@
 #include "loadables.h"
 #include "sudoers-json.h"
 #include "sudo-edit-files.h"
+#include "visudo-check.h"
 
 static const char usage_line[]="usage: visudo [-chqsV] [[-f] sudoers ]";
 static int owner,perms,noincludes;
@@ -169,8 +170,7 @@ edit_policy(const char *path)
     sigaction(SIGTERM,&sa,NULL);
     if (stage_file(path,1)<0) goto done;
     policy_source=staged_name;
-    read_policy(path,NULL,0);
-    check_aliases();
+    validate_policy(path,NULL);
     if (!noincludes) {
         for (int i=1;i<pol.nfiles;i++) {
             const char *file=pol.files[i];
@@ -193,8 +193,7 @@ edit_policy(const char *path)
             if (status) { if (status>0) rc=0; goto done; }
         }
         memset(&pol,0,sizeof pol);
-        read_policy(path,NULL,0);
-        check_aliases();
+        validate_policy(path,NULL);
         if (!pol.errors) break;
         int choice=ask_again();
         if (choice=='x') { rc=0; goto done; }
@@ -240,7 +239,7 @@ visudo_main(int argc,char **argv)
         case 'P': perms=1; break;
         case 'q': quiet=1; break;
         case 's': strict=1; break;
-        case 'V': puts("visudo version 1.9.16p2\nvisudo grammar version 50"); return;
+        case 'V': puts("visudo version 1.9.16p2\nvisudo grammar version 50"); finish(0); break;
         case 'x': output=g.optarg; break;
         case 'h':
             puts("visudo - validate or edit sudoers policy\n");
@@ -250,7 +249,7 @@ visudo_main(int argc,char **argv)
                  "-P, --perms   Require mode 0440\n-q, --quiet   Omit diagnostics\n"
                  "-s, --strict   Reject unresolved aliases\n-x, --export=FILE   Write JSON\n"
                  "-h, --help   Show options\n-V, --version   Show versions");
-            return;
+            finish(0); break;
         default: goto usage;
     }
     if (g.noperands>1) goto usage;
@@ -261,8 +260,8 @@ visudo_main(int argc,char **argv)
     if (output) fprintf(stderr,"visudo: the -x option will be removed in a future release\n"
                               "visudo: please consider using the cvtsudoers utility instead\n");
     int pipe_input=same(file,"-");
-    read_policy(pipe_input?"stdin":file,pipe_input?stdin:NULL,0);
-    if (checking) check_aliases();
+    if (checking) validate_policy(pipe_input?"stdin":file,pipe_input?stdin:NULL);
+    else read_policy(pipe_input?"stdin":file,pipe_input?stdin:NULL,0);
     if (pol.errors) finish(1);
     if (output) {
         if (!same(output,"-") && !freopen(output,"w",stdout)) {
@@ -272,6 +271,9 @@ visudo_main(int argc,char **argv)
         write_json();
     } else {
         for (int i=0;i<pol.nfiles;i++) {
+            int seen=0;
+            for (int j=0;j<i;j++) if (same(pol.files[i],pol.files[j])) seen=1;
+            if (seen) continue;
             if (!i && pipe_input) { if (!quiet) puts("stdin: parsed OK"); }
             else check_modes(pol.files[i]);
         }
@@ -282,6 +284,13 @@ usage:
     finish(1);
 }
 
-int visudo_builtin(WORD_LIST *list) { policy_args=list; return bos_run_apart(list,visudo_main); }
+int
+visudo_builtin(WORD_LIST *list)
+{
+    policy_args=list;
+    int rc=bos_run_apart(list,visudo_main);
+    policy_args=NULL;
+    return rc;
+}
 char *visudo_doc[]={"Check or safely edit a sudoers file.",NULL};
 struct builtin visudo_struct={"visudo",visudo_builtin,BUILTIN_ENABLED,visudo_doc,"visudo [-chIOPqsV] [[-f] sudoers]",0};
