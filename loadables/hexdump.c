@@ -1,4 +1,34 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Direct block string printing adapted from OpenBSD hexdump/display.c
+   1.25, with a terminating byte reserved after each input block. */
+/*
+ * Copyright (c) 1989, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* hexdump.c — hexdump(1) compatible builtin.
  *
  *   hexdump [-bcCdovxX] [-e FORMAT] [-f FILE] [-L[WHEN]] [-n LENGTH]
@@ -45,6 +75,7 @@
 #include "gnu-longopt.h"
 #include "closed-stdout.h"
 #include "own-stdin.h"
+#include "finish-output.h"
 
 /* Print-unit kinds: one conversion (or plain text) inside a format unit. */
 enum { PR_TEXT, PR_ADDR, PR_CHAR, PR_INT, PR_UINT, PR_DBL, PR_STR,
@@ -83,11 +114,10 @@ typedef struct {
 typedef struct {
     hd_fs *fs;
     size_t nfs;
-    int blocksize, color;
+    int blocksize, color, simple;
     hd_fu *endfu;       /* the last unit holding %_A, printed at the end */
 } hd_prog;
 
-static const char hd_flagspec[] = ".#-+ 0123456789";
 
 static void
 hd_prog_free (hd_prog *pg)
@@ -199,36 +229,8 @@ hd_add_format (hd_prog *pg, const char *fmt)
     return 0;
 }
 
-/* Bytes one pass of a format string consumes, before its units are split. */
-static int
-hd_fs_size (const hd_fs *fs)
-{
-    long long size = 0;
-    for (size_t i = 0; i < fs->nfu; i++) {
-        const hd_fu *u = &fs->fu[i];
-        if (u->bcnt) { size += (long long) u->bcnt * u->reps; continue; }
-        int bcnt = 0;
-        for (const char *f = u->text; *f; ) {
-            if (*f++ != '%') continue;
-            int prec = 0;
-            while (*f && strchr (hd_flagspec + 1, *f)) f++;
-            if (*f == '.' && isdigit ((unsigned char) f[1])) {
-                prec = (int) strtol (f + 1, (char **) &f, 10);
-            }
-            if (!*f) break;
-            if (strchr ("diouxX", *f)) bcnt += 4;
-            else if (strchr ("efgEG", *f)) bcnt += 8;
-            else if (*f == 's') bcnt += prec;
-            else if (*f == 'c' || (*f == '_' && f[1] && strchr ("cpu", f[1]))) {
-                bcnt++;
-                if (*f == '_') f++;
-            }
-            f++;
-        }
-        size += (long long) bcnt * u->reps;
-    }
-    return size > INT_MAX ? INT_MAX : (int) size;
-}
+/* Bound the two block buffers and leave headroom for signed counts. */
+#define HD_MAX_BLOCK (64 * 1024 * 1024)
 
 static int
 hd_bad_count (const char *conv, size_t len)
@@ -381,17 +383,23 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
             }
             int prec = 0, prec_seen = 0;
             p1++;
-            if (u->bcnt) {
-                while (*p1 && strchr (hd_flagspec, *p1)) p1++;
-            } else {
-                while (*p1 && strchr (hd_flagspec + 1, *p1)) p1++;
-                if (*p1 == '.' && isdigit ((unsigned char) p1[1])) {
-                    prec = (int) strtol (p1 + 1, (char **) &p1, 10);
+            while (*p1 && strchr ("#-+ 0", *p1)) p1++;
+            if (isdigit ((unsigned char) *p1) &&
+                strtol (p1, (char **) &p1, 10) > HD_MAX_BLOCK)
+                return hd_bad_format (u->text);
+            if (*p1 == '.') {
+                p1++;
+                if (isdigit ((unsigned char) *p1)) {
+                    long precision = strtol (p1, (char **) &p1, 10);
+                    if (precision > HD_MAX_BLOCK) return hd_bad_format (u->text);
+                    prec = (int) precision;
                     prec_seen = 1;
                 }
             }
-            if (!*p1 && !u->bcnt) return hd_bad_format (u->text);
-            const char *p2 = *p1 ? p1 + 1 : p1;
+            /* With a byte count Debian diagnoses an unfinished conversion
+               as %A. Do not scan beyond the end of the format. */
+            if (!*p1) return u->bcnt ? hd_bad_conv ("A", 1) : hd_bad_format (u->text);
+            const char *p2 = p1 + 1;
             char cs[4] = { *p1, 0, 0, 0 };
             switch (*p1) {
             case 'c':
@@ -433,7 +441,16 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
                 case 'a':
                     if (p1[1] == 'A') { pg->endfu = u; u->endonly = 1; }
                     pr.kind = PR_ADDR;
-                    if (!p1[2] || !strchr ("dox", p1[2]))
+                    if (!p1[2]) {
+                        /* Debian accepts a bare address and emits nothing. */
+                        pr.kind = PR_TEXT;
+                        pr.fmt = strndup (fp, (size_t) (p1 - fp - 1));
+                        if (!pr.fmt) { builtin_error ("out of memory"); return -1; }
+                        if (hd_push_pr (u, &pr) < 0) return -1;
+                        fp = p2;
+                        continue;
+                    }
+                    if (!strchr ("dox", p1[2]))
                         return hd_bad_conv (p1, p1[2] ? 3 : 2);
                     p2 = p1 + 3;
                     cs[0] = 'l'; cs[1] = 'l'; cs[2] = p1[2];
@@ -449,7 +466,7 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
                 }
                 break;
             default:
-                return hd_bad_conv (p1, *p1 ? 1 : 0);
+                return hd_bad_conv (p1, 1);
             }
             char *colors = NULL;
             if (!strncmp (p2, "_L", 2)) {
@@ -479,9 +496,23 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
             if (colors && hd_colors (&u->pr[u->npr - 1], colors) < 0) return -1;
         }
         if (!u->bcnt)
-            for (size_t k = 0; k < u->npr; k++)
+            for (size_t k = 0; k < u->npr; k++) {
+                if (u->pr[k].bcnt > HD_MAX_BLOCK - u->bcnt)
+                    return hd_bad_format (u->text);
                 u->bcnt += u->pr[k].bcnt;
+            }
+        if (u->reps > HD_MAX_BLOCK || u->bcnt > HD_MAX_BLOCK ||
+            (u->reps && u->bcnt > (HD_MAX_BLOCK - fs->bcnt) / u->reps))
+            return hd_bad_format (u->text);
+        fs->bcnt += u->bcnt * u->reps;
     }
+    if (fs->bcnt > pg->blocksize) pg->blocksize = fs->bcnt;
+    return 0;
+}
+
+static void
+hd_repeat (hd_prog *pg, hd_fs *fs)
+{
     /* A string shorter than the block repeats its last unit to fill it
        when that unit has no explicit count; the last iteration of a
        repeated unit drops one trailing blank. */
@@ -496,19 +527,16 @@ hd_rewrite (hd_prog *pg, hd_fs *fs)
                 last->nospace = (long) len - 1;
         }
     }
-    return 0;
 }
 
 static int
 hd_compile (hd_prog *pg)
 {
     pg->blocksize = 0;
-    for (size_t i = 0; i < pg->nfs; i++) {
-        pg->fs[i].bcnt = hd_fs_size (&pg->fs[i]);
-        if (pg->fs[i].bcnt > pg->blocksize) pg->blocksize = pg->fs[i].bcnt;
-    }
     for (size_t i = 0; i < pg->nfs; i++)
         if (hd_rewrite (pg, &pg->fs[i]) < 0) return -1;
+    for (size_t i = 0; i < pg->nfs; i++)
+        hd_repeat (pg, &pg->fs[i]);
     return 0;
 }
 
@@ -573,15 +601,10 @@ hd_print (hd_pr *pr, const unsigned char *bp, long long address)
         if (pr->bcnt == 4) { float x; memcpy (&x, bp, 4); printf (pr->fmt, (double) x); }
         else { double x; memcpy (&x, bp, 8); printf (pr->fmt, x); }
         break;
-    case PR_STR: {
-        char *s = malloc ((size_t) pr->bcnt + 1);
-        if (!s) break;
-        memcpy (s, bp, (size_t) pr->bcnt);
-        s[pr->bcnt] = '\0';
-        printf (pr->fmt, s);
-        free (s);
+    case PR_STR:
+        /* The count advances the cursor. Only precision limits the text. */
+        printf (pr->fmt, (const char *) bp);
         break;
-    }
     case PR_C: {
         const char *str = NULL;
         char oct[8];
@@ -734,6 +757,43 @@ hd_in_close (hd_in *in)
     in->stdin_f = NULL;
 }
 
+/* The two common layouts can write a complete row in one call. Keep
+   squeezing, skipping and final offsets in the general display loop. */
+static void
+hd_simple (int layout, long long address, const unsigned char *data, size_t n)
+{
+    static const char digit[] = "0123456789abcdef";
+    char row[96];
+    int canonical = layout == 'C';
+    char *p = row + snprintf (row, sizeof row, "%0*llx", canonical ? 8 : 7,
+                              (unsigned long long) address);
+    if (canonical) *p++ = ' ';
+    for (size_t i = 0; i < 16;) {
+        *p++ = ' ';
+        if (canonical) {
+            if (i == 8) *p++ = ' ';
+            *p++ = i < n ? digit[data[i] >> 4] : ' ';
+            *p++ = i < n ? digit[data[i] & 15] : ' ';
+            i++;
+        } else {
+            uint16_t word;
+            memcpy (&word, data + i, sizeof word);
+            for (int shift = 12; shift >= 0; shift -= 4)
+                *p++ = i < n ? digit[(word >> shift) & 15] : ' ';
+            i += 2;
+        }
+    }
+    if (canonical) {
+        memcpy (p, "  |", 3);
+        p += 3;
+        for (size_t i = 0; i < n; i++)
+            *p++ = isprint (data[i]) ? data[i] : '.';
+        *p++ = '|';
+    }
+    *p++ = '\n';
+    fwrite (row, 1, (size_t) (p - row), stdout);
+}
+
 /* Run the program over the input. */
 static void
 hd_display (hd_prog *pg, hd_in *in, int verbose)
@@ -741,11 +801,12 @@ hd_display (hd_prog *pg, hd_in *in, int verbose)
     enum { SQ_FIRST, SQ_WAIT, SQ_DUP, SQ_ALL } sq = verbose ? SQ_ALL : SQ_FIRST;
     size_t bs = (size_t) pg->blocksize;
     if (bs == 0) return;
-    unsigned char *cur = calloc (1, bs), *sav = calloc (1, bs);
-    if (!cur || !sav) { free (cur); free (sav); builtin_error ("out of memory"); return; }
+    unsigned char *cur = calloc (1, bs + 1), *sav = calloc (1, bs + 1);
+    if (!cur || !sav) { free (cur); free (sav); in->rc = EXECUTION_FAILURE; builtin_error ("out of memory"); return; }
     long long address = -1, eaddress = -1;
 
     for (;;) {
+        if (bos_stopped () || ferror (stdout)) break;
         /* Fetch the next block to show. */
         if (address < 0) {
             /* The first block: the skip happens as the input opens. */
@@ -775,6 +836,11 @@ hd_display (hd_prog *pg, hd_in *in, int verbose)
             eaddress = address + (long long) got;
         }
 
+        if (pg->simple && pg->nfs == (pg->simple == 'C' ? 3u : 2u)) {
+            hd_simple (pg->simple, address, cur, got);
+            if (!show) break;
+            continue;
+        }
         for (size_t i = 0; i < pg->nfs; i++) {
             hd_fs *fs = &pg->fs[i];
             const unsigned char *bp = cur;
@@ -782,9 +848,10 @@ hd_display (hd_prog *pg, hd_in *in, int verbose)
             for (size_t j = 0; j < fs->nfu; j++) {
                 hd_fu *u = &fs->fu[j];
                 if (u->endonly) break;
-                for (int cnt = u->reps; cnt && rem >= 0; cnt--) {
+                for (int cnt = u->reps; cnt && rem >= 0 && !ferror (stdout) && !bos_stopped (); cnt--) {
                     for (size_t k = 0; k < u->npr; k++) {
                         hd_pr *pr = &u->pr[k];
+                        if (pr->bcnt > rem) break;
                         if (eaddress >= 0 && a >= eaddress
                             && pr->kind != PR_TEXT && pr->kind != PR_PAD)
                             hd_pad (pr);
@@ -830,6 +897,7 @@ static int
 hd_parse_size (const char *s, long long *out, const char *what)
 {
     const char *p = s;
+    errno = 0;
     while (isspace ((unsigned char) *p)) p++;
     if (!isdigit ((unsigned char) *p)) goto bad;
     errno = 0;
@@ -920,7 +988,9 @@ hd_option (hd_prog *pg, long long *limit, long long *skip, int *verbose,
         builtin_help ();
         return 1;
     case 'V': puts ("hexdump 1.0 (bash-loadable)"); return 1;
-    case 'C': return hd_add_canonical (pg);
+    case 'C':
+        if (!pg->nfs) pg->simple = 'C';
+        return hd_add_canonical (pg);
     case 'v': *verbose = 1; return 0;
     case 'n': return hd_parse_size (arg, limit, "length");
     case 's': return hd_parse_size (arg, skip, "offset");
@@ -1051,10 +1121,12 @@ hexdump_builtin (WORD_LIST *list)
         const char *self = bos_shim_prog_name ("hexdump");
         if ((self && !strcmp (self, "hd"))
             || (this_command_name && !strcmp (this_command_name, "hd")))
-            r = hd_add_canonical (&pg);
-        else
+            pg.simple = 'C', r = hd_add_canonical (&pg);
+        else {
+            pg.simple = 'x';
             r = hd_add_format (&pg, hd_fmt_offset7) < 0
                 || hd_add_format (&pg, "\"%07.7_ax \" 8/2 \"%04x \" \"\\n\"") < 0 ? -1 : 0;
+        }
     }
     if (r < 0 || hd_compile (&pg) < 0) {
         hd_prog_free (&pg);
@@ -1080,7 +1152,7 @@ hexdump_builtin (WORD_LIST *list)
     if (!in.opened && in.rc != EXECUTION_SUCCESS)
         builtin_error ("all input file arguments failed");
     hd_in_close (&in);
-    fflush (stdout);
+    if (!held) in.rc = bos_finish_output (in.rc);
     bos_release_stdout (held);
     hd_prog_free (&pg);
     dispose_words (ops);

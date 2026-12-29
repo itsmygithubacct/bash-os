@@ -33,6 +33,17 @@
       "script": "t() { local s=0; printf \"== %s\\n\" \"$*\"; \"$@\" || s=$?; echo \"rc $s\"; }\nmkdir dir; echo x > f; export TERM=xterm\nt ul -q; t ul --foo; t ul nofile; t ul 'no such'; t ul dir; t ul -t; t ul --t; t ul -t nosuch f; t ul f nofile f\n(unset TERM; t ul f); TERM= t ul f; printf 'a\\033qb\\n' > e; t ul e; printf 'a\\377b\\n' > i; t ul i\nul f >&- || echo \"rc $?\"; ul <&- || echo \"rc $?\"; ul < dir || echo \"rc $?\"; ul < f >&- || echo \"rc $?\"\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "wide-half-steps",
+      "kind": "parity",
+      "purpose": "Check overstrikes in a wide continuation cell and half-line motion after a carriage return.",
+      "requires": [
+        "ul"
+      ],
+      "script": "printf '界\\b界\\n界\\b_\\bX\\nabc\\r\\0339\\0339\\n' | LC_ALL=C.UTF-8 ul -i -t xterm",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

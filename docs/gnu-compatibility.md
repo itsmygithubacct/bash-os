@@ -326,6 +326,13 @@ counts display columns, including tabs, backspaces and wide characters;
 `col` decodes multibyte text before filtering C1 controls. `hexdump` emits no
 offset for empty input or a zero byte count. `hd` is `hexdump` with the
 canonical layout as its default. These comparisons use util-linux.
+`col` keeps the lines that reverse and half-line feeds can return to, 128 unless
+`-l` says otherwise. Its backspaces stop at the start of the line. Debian's go
+further over a wide character, and then lose text or crash. `look` maps its file in
+windows of 8 MiB. In `hexdump` and `hd` a colour that depends on an eight-byte value
+works; Debian's aborts. A format whose block would exceed 64 MiB is refused.
+With `-W`, `column` prints a control character or an invalid byte in a wrapped cell
+once; Debian's can repeat or drop the characters after it.
 `tput -T TERM` reads the compiled terminal descriptions of the system, `TERMINFO`
 and `~/.terminfo`. Seven common terminals are built in for a system without them,
 and the custom text sidecar format still works.

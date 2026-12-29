@@ -33,6 +33,17 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e; set +o pipefail\nexport LC_ALL=C TZ=UTC\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nyes apple | head -c 3000000 > f; mkfifo p\n( exec 3< p; sleep 0.3; : > f; cat <&3 > /dev/null ) &\n{ look a f > p; echo \"rc=$?\"; } 2> /dev/null; wait; echo on\n"
+    },
+    {
+      "id": "dictionary-key",
+      "kind": "parity",
+      "purpose": "Test dictionary ordering with blanks, folded keys, an alternate dictionary override and an unclosed last record.",
+      "requires": [
+        "look"
+      ],
+      "script": "printf 'a b\\nA-b\\na.b\\nabacus\\nba' > words\nlook -adf -t : 'AB:tail' words\nlook -df 'a b' words\nlook ba words",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }

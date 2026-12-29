@@ -59,6 +59,36 @@
       "licence": "MIT",
       "notice": "loadables/common/terminfo-compare.h",
       "source": "ncurses 6.5 (infocmp.c, dump_entry.c, alloc_ttype.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/column.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/column.c",
+      "source": "OpenBSD column.c 1.27 and col.c 1.21, FreeBSD column.c and col.c (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/hexdump.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/hexdump.c",
+      "source": "OpenBSD hexdump display.c 1.25 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/look.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/look.c",
+      "source": "OpenBSD look.c 1.27 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/rev.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/rev.c",
+      "source": "OpenBSD rev.c 1.16 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/ul.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/ul.c",
+      "source": "FreeBSD ul.c (parts adapted; notice at the start of the file)"
     }
   ]
 }

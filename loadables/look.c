@@ -1,4 +1,37 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Key normalization and the transition from binary to linear search
+   adapted from OpenBSD look.c 1.27. */
+/*
+ * Copyright (c) 1991, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * This code is derived from software contributed to Berkeley by
+ * David Hitz of Auspex Systems, Inc.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* look: show the lines of a sorted file that begin with a string. Written for
    bash-os from look(1) and the observed behaviour of util-linux 2.41. */
 #include <config.h>
@@ -18,65 +51,100 @@
 #include "bos-gnu-help.h"
 #include "exported-env.h"
 #include "finish-output.h"
+#include "utility-signal.h"
 
 #define LK_WORDS "/usr/share/dict/words"
 #define LK_WORDS2 "/usr/share/dict/web2"
 
 static WORD_LIST *lk_words;
 static const char *lk_prog;
-static int lk_letters, lk_fold;
+/* Keep offsets, not pointers, across probes. A record may span any number
+   of windows and the entire dictionary need not fit in the address space. */
+typedef struct {
+    int fd, letters, fold, error;
+    off_t size, base;
+    size_t length;
+    const char *data;
+} lk_file;
 
-/* How TEXT, without the characters that do not count, compares with the
-   line at P: below, equal to or above 0. Only the length of TEXT counts. */
-static int
-lk_compare (const char *text, const char *p, const char *end)
-{
-    for (; *text; text++) {
-        while (p < end && *p != '\n' && lk_letters && !isalnum ((unsigned char) *p) && !isblank ((unsigned char) *p))
-            p++;
-        if (p == end || *p == '\n')
-            return 1;
-        int a = (unsigned char) *text, b = (unsigned char) *p++;
-        if (lk_fold) {
-            a = tolower (a);
-            b = tolower (b);
-        }
-        if (a != b)
-            return a - b;
-    }
-    return 0;
-}
+#define LK_WINDOW (8 * 1024 * 1024)
 
 static const char *
-lk_next (const char *p, const char *end)
+lk_at (lk_file *f, off_t pos)
 {
-    const char *n = p < end ? memchr (p, '\n', (size_t) (end - p)) : NULL;
-    return n ? n + 1 : end;
+    if (pos < f->base || pos - f->base >= (off_t) f->length) {
+        if (f->length)
+            munmap ((void *) f->data, f->length);
+        f->base = pos - pos % LK_WINDOW;
+        off_t left = f->size - f->base;
+        f->length = left < LK_WINDOW ? (size_t) left : LK_WINDOW;
+        f->data = mmap (NULL, f->length, PROT_READ, MAP_SHARED, f->fd, f->base);
+        if (f->data == MAP_FAILED) {
+            f->error = errno;
+            f->length = 0;
+            return NULL;
+        }
+    }
+    return f->data + (pos - f->base);
 }
 
-/* Show what fits in DATA; whether there was any. */
 static int
-lk_show (const char *text, const char *data, const char *end)
+lk_compare (lk_file *f, const char *text, off_t pos)
 {
-    const char *low = data, *high = end, *p;
+    while (*text && pos < f->size) {
+        const char *p = lk_at (f, pos);
+        if (!p) return -1;
+        const char *end = f->data + f->length;
+        while (p < end && *text) {
+            int c = (unsigned char) *p++;
+            pos++;
+            if (c == '\n') return 1;
+            if (f->letters && !isalnum (c) && !isblank (c)) continue;
+            if (f->fold) c = tolower (c);
+            int diff = (unsigned char) *text++ - c;
+            if (diff) return diff;
+        }
+    }
+    return *text != 0;
+}
+
+/* Advance through the newline, optionally copying each span to stdout. */
+static off_t
+lk_next (lk_file *f, off_t pos, off_t limit, int show)
+{
+    while (pos < limit && !bos_stopped ()) {
+        const char *p = lk_at (f, pos);
+        if (!p) return limit;
+        size_t n = (size_t) (f->data + f->length - p);
+        if (limit - pos < (off_t) n) n = (size_t) (limit - pos);
+        const char *nl = memchr (p, '\n', n);
+        if (nl) n = (size_t) (nl + 1 - p);
+        if (show && fwrite (p, 1, n, stdout) != n)
+            return limit;
+        pos += n;
+        if (nl) break;
+    }
+    return pos;
+}
+
+static int
+lk_show (lk_file *f, const char *text)
+{
+    off_t low = 0, high = f->size;
     int any = 0;
-    /* Halve the part in which the first one must begin. */
-    while ((p = lk_next (low + (high - low) / 2, end)) < high && high > low) {
-        if (lk_compare (text, p, end) > 0)
+    while (high > low && !bos_stopped () && !f->error) {
+        off_t p = lk_next (f, low + (high - low) / 2, high, 0);
+        if (p == high) break;
+        if (lk_compare (f, text, p) > 0)
             low = p;
         else
             high = p;
     }
-    for (p = low; p < end; p = lk_next (p, end)) {
-        int c = lk_compare (text, p, end);
-        if (c < 0)
-            break;
-        if (!c) {
-            size_t n = (size_t) (lk_next (p, end) - p);
-            any = 1;
-            if (fwrite (p, 1, n, stdout) != n || interrupt_state)
-                break;
-        }
+    while (low < f->size && !bos_stopped () && !f->error) {
+        int c = lk_compare (f, text, low);
+        if (c < 0 || (any && c)) break;
+        if (!c) any = 1;
+        low = lk_next (f, low, f->size, !c);
     }
     return any;
 }
@@ -88,22 +156,22 @@ lk_main (int argc, char **unused)
         { "alternative", BOS_NO_ARG, 'a' }, { "alphanum", BOS_NO_ARG, 'd' }, { "ignore-case", BOS_NO_ARG, 'f' },
         { "terminate", BOS_REQ_ARG, 't' }, { "version", BOS_NO_ARG, 'V' }, { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
     };
-    const char *file = bos_exported ("WORDLIST"), *data;
+    const char *file = bos_exported ("WORDLIST");
     int option, stop = 0, fd, rc = EXECUTION_FAILURE;
     struct stat st;
     char *text = NULL;
     bos_getopt g;
     (void) argc;
     (void) unused;
-    lk_letters = lk_fold = 0;
+    lk_file f = {0};
     if (!file || access (file, R_OK))
         file = LK_WORDS;
     bos_getopt_init (&g, lk_prog, "adft:Vh", longs, lk_words);
     while ((option = bos_getopt_next (&g)) != -1)
         switch (option) {
         case 'a': file = LK_WORDS2; break;
-        case 'd': lk_letters = 1; break;
-        case 'f': lk_fold = 1; break;
+        case 'd': f.letters = 1; break;
+        case 'f': f.fold = 1; break;
         case 't': stop = (unsigned char) *g.optarg; break;
         case 'V':
             puts ("look from util-linux 2.41 (bash-os)");
@@ -124,16 +192,16 @@ lk_main (int argc, char **unused)
     if (g.noperands == 2)
         file = g.operands[1];
     else
-        lk_letters = lk_fold = 1;
+        f.letters = f.fold = 1;
     text = savestring (g.operands[0]);
     char *cut = stop ? strchr (text, stop) : NULL;
     if (cut)
         cut[1] = '\0';
-    if (lk_letters) {
+    if (f.letters || f.fold) {
         char *to = text;
         for (const char *from = text; *from; from++)
-            if (isalnum ((unsigned char) *from) || isblank ((unsigned char) *from))
-                *to++ = *from;
+            if (!f.letters || isalnum ((unsigned char) *from) || isblank ((unsigned char) *from))
+                *to++ = f.fold ? (char) tolower ((unsigned char) *from) : *from;
         *to = '\0';
     }
     fd = open (file, O_RDONLY | O_CLOEXEC);
@@ -143,15 +211,20 @@ lk_main (int argc, char **unused)
             close (fd);
         goto done;
     }
-    data = mmap (NULL, (size_t) st.st_size, PROT_READ, MAP_SHARED, fd, 0);
-    if (data == MAP_FAILED)
-        builtin_error ("%s: %s", file, strerror (errno));
-    else {
-        rc = lk_show (text, data, data + st.st_size) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
-        munmap ((void *) data, (size_t) st.st_size);
-    }
+    f.fd = fd;
+    f.size = st.st_size;
+    if (!f.size)
+        f.error = EINVAL;
+    if (lk_show (&f, text) && !f.error)
+        rc = EXECUTION_SUCCESS;
+    if (f.error)
+        builtin_error ("%s: %s", file, strerror (f.error));
+    if (f.length)
+        munmap ((void *) f.data, f.length);
     close (fd);
 done:
+    free (text);
+    bos_getopt_free (&g);
     _exit (bos_finish_output (rc));
 }
 
@@ -162,7 +235,10 @@ look_builtin (WORD_LIST *list)
 {
     lk_prog = bos_shim_prog_name ("look");
     lk_words = list;
-    return bos_run_apart_output (list, lk_main);
+    int rc = bos_run_apart_output (list, lk_main);
+    lk_words = NULL;
+    lk_prog = NULL;
+    return rc;
 }
 
 char *look_doc[] = {

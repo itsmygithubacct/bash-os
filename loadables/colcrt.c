@@ -24,6 +24,7 @@
 #include "gnu-longopt.h"
 #include "closed-stdout.h"
 #include "wide-input.h"
+#include "utility-signal.h"
 
 #define CC_COLUMNS 132
 
@@ -89,14 +90,20 @@ cc_back (cc_state *s, int n)
 static int
 cc_stream (cc_state *s, FILE *in)
 {
-    int error;
+    int error = 0;
     wint_t c;
 
     cc_clear (s);
     s->printed = 0;
     if (s->half_lines)
         putchar ('\n');
-    while ((c = bos_read_wide (in, &error)) != WEOF) {
+    /* A truncated character is an error if it is the entire input. */
+    int first = getc (in);
+    if (first != EOF)
+        ungetc (first, in);
+    int seen = 0;
+    while (!bos_stopped () && !ferror (stdout) && (c = bos_read_wide (in, &error)) != WEOF) {
+        seen = 1;
         if (c == L'\n') {
             if (s->col)
                 cc_flush (s, 1);
@@ -133,6 +140,8 @@ cc_stream (cc_state *s, FILE *in)
         } else if (iswprint (c))
             s->text[s->col++] = (wchar_t) c;
     }
+    if (!seen && first != EOF && !error && feof (in))
+        error = EILSEQ;
     if (error) {
         fflush (stdout);
         builtin_error ("fgetwc() failed: %s", strerror (error));

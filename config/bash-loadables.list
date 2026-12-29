@@ -112,7 +112,7 @@ dnsdomainname|dnsdomainname [-a | -A | -d | -f | -i | -I | -s | -y]
 domainname|domainname [-b] [NAME | -F FILE]
 nisdomainname|nisdomainname [-b] [NAME | -F FILE]
 ypdomainname|ypdomainname [-b] [NAME | -F FILE]
-rev|rev
+rev|rev [OPTION] [FILE...]
 fold|fold
 comm|comm
 paste|paste [-s] [-z] [-d DELIM] [FILE...]
@@ -535,13 +535,13 @@ pr|pr [OPTION]... [FILE]...
 tac|Concatenate and print files in reverse (last record first)
 numfmt|numfmt [OPTION]... [NUMBER]...
 ptx|Produce a permuted index of file contents
-column|column [-xL] [-c WIDTH] [-t [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]
-col|col [OPTION]...
+column|column [-xL] [-c WIDTH] [-t [-m] [-s SEPSTR] [-o OUTSTR] [-N NAMES] [-dLe] [-l NUM] [-R|-H|-O|-T|-W|-E COLS] [-r COL -i COL -p COL]] [-J -N NAMES [-n NAME]] [FILE...]
+col|col [-bfhpx] [-l NUM]
 colrm|colrm [START [END]]
 colcrt|colcrt [-] [-2] [FILE...]
 expr|Evaluate POSIX expr(1) expressions
-hexdump|hexdump [OPTION]... [FILE]...
-hd|hd [OPTION]... [FILE]...
+hexdump|hexdump [options] [FILE...]
+hd|hd [options] [FILE...]
 xxd|xxd [OPTIONS] [INFILE [OUTFILE]]
 bashclear|bashclear [-x] [-T TERM] | -V | --version | --help
 clear|clear [-x] [-T TERM] | -V | --version | --help

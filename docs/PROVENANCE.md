@@ -108,6 +108,11 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/fdupes.c` | MIT, project code with parts adapted from fdupes 2.3.2 by Adrian Lopez; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/terminfo-expand.h`, `loadables/common/terminfo-source.h`, `loadables/common/terminfo-check.h`, `loadables/common/terminfo-print.h`, `loadables/common/terminfo-compare.h`, `loadables/tabs.c` | MIT, project code with parts adapted from ncurses 6.5 by Thomas E. Dickey and the Free Software Foundation, under the MIT licence of ncurses; notices at the start of the files; registered in `config/vendored-files.json` |
 | `loadables/ncdu.c` | MIT, project code with parts adapted from ncdu 1.22 by Yorhel; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/column.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD column.c 1.27 and col.c 1.21, FreeBSD column.c and col.c; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/hexdump.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD hexdump display.c 1.25; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/look.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD look.c 1.27; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/rev.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD rev.c 1.16; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ul.c` | MIT, project code with BSD-3-Clause parts adapted from FreeBSD ul.c; notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

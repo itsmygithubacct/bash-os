@@ -1,4 +1,35 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Restoring the line extent after vertical motion and stepping past
+   wide cells adapted from FreeBSD ul.c (supplied revision, SHA-256
+   780ba5e0f8a0708629633a53ccc05a82cbea0e3938cd73721e13ed9b6dc24845). */
+/*
+ * Copyright (c) 1980, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* ul.c — show backspaced underlines and bold text with the terminal's own
    sequences, as util-linux ul.
 
@@ -25,6 +56,8 @@
 #include "gnu-longopt.h"
 #include "closed-stdout.h"
 #include "wide-input.h"
+#include "utility-signal.h"
+#include "ucs-width.h"
 
 /* tinfo.c */
 extern int bt_compiled_lookup (const char *term, const char *cap,
@@ -49,6 +82,7 @@ typedef struct {
 typedef struct {
     char *cap[UL_NCAPS];
     int overstrikes;            /* the terminal shows the text as it is */
+    int failed;                 /* could not grow the line */
     int indicated;              /* -i */
     ul_cell *line;
     size_t cap_cells, col, used;
@@ -155,8 +189,7 @@ ul_flush (ul_state *u)
 
     for (size_t i = 0; i < u->used; i++) {
         const ul_cell *cell = &u->line[i];
-        if (cell->width < 0)
-            continue;
+
         if (!u->indicated) {
             ul_change_mode (u, mode, cell->mode);
             mode = cell->mode;
@@ -167,6 +200,8 @@ ul_flush (ul_state *u)
             ul_put (u, UL_CUF1);
         else
             putchar (' ');
+        if (cell->width > 1)
+            i += (size_t) cell->width - 1;
     }
     ul_change_mode (u, mode, 0);
     putchar ('\n');
@@ -195,7 +230,12 @@ ul_room (ul_state *u, size_t end)
     size_t n = end > u->cap_cells * 2 ? end : u->cap_cells * 2;
     if (n < 256)
         n = 256;
-    u->line = xrealloc (u->line, n * sizeof *u->line);
+    ul_cell *line = reallocarray (u->line, n, sizeof *line);
+    if (!line) {
+        u->failed = 1;
+        return;
+    }
+    u->line = line;
     memset (u->line + u->cap_cells, 0, (n - u->cap_cells) * sizeof *u->line);
     u->cap_cells = n;
 }
@@ -204,6 +244,7 @@ static void
 ul_move (ul_state *u, size_t col)
 {
     ul_room (u, col);
+    if (u->failed) return;
     u->col = col;
     if (col > u->used)
         u->used = col;
@@ -215,12 +256,13 @@ ul_move (ul_state *u, size_t col)
 static void
 ul_character (ul_state *u, wchar_t c)
 {
-    int width = wcwidth (c);
+    int width = bos_wcwidth (c);
 
     if (width < 0)
         width = 1;
     ul_room (u, u->col + 3);
-    while (u->col && u->line[u->col].width < 0)
+    if (u->failed) return;
+    while (c == L'_' && u->col && u->line[u->col].width < 0)
         u->col--;
     ul_cell *cell = &u->line[u->col];
     if (c == L'_') {
@@ -233,14 +275,14 @@ ul_character (ul_state *u, wchar_t c)
         ul_move (u, u->col + (size_t) cell->width);
         return;
     }
-    if (!cell->c || cell->c == L'_') {
-        int mode = u->mode | (cell->c ? UL_UNDER : 0);
+    if (!cell->c || cell->width < 0 || cell->c == L'_') {
+        int mode = u->mode | (cell->c == L'_' ? UL_UNDER : 0);
         cell->c = c;
         cell->width = (signed char) width;
         for (int i = 0; i < width; i++) {
             cell[i].mode = (char) mode;
             if (i)
-                cell[i].c = c, cell[i].width = -1;
+                cell[i].width = -1;
         }
         u->used = u->col + (size_t) width;
     } else if (cell->c == c) {
@@ -249,9 +291,7 @@ ul_character (ul_state *u, wchar_t c)
             cell[i].mode |= UL_BOLD | u->mode;
         u->used = u->col + (size_t) width;
     } else {
-        u->used = u->col + (size_t) width;
-        ul_room (u, u->used);
-        cell = &u->line[u->col];
+        u->used = u->col + (size_t) (width > cell->width ? width : cell->width);
         width = cell->width;
         for (int i = 0; i < width; i++)
             cell[i].mode = (char) u->mode;
@@ -263,14 +303,15 @@ ul_character (ul_state *u, wchar_t c)
 static void
 ul_reverse (ul_state *u)
 {
-    size_t col = u->col;
+    size_t col = u->col, used = u->used;
 
     u->up++;
     ul_flush (u);
     ul_put (u, UL_CUU1);
     ul_put (u, UL_CUU1);
     u->up++;
-    ul_move (u, col);
+    u->col = col;
+    u->used = used;
 }
 
 /* The character after an escape; 0 when it is not known. */
@@ -296,11 +337,12 @@ ul_escape (ul_state *u, wint_t c)
             u->half = 0;
             u->mode &= ~UL_RAISED;
         } else if (u->half < 0) {
-            size_t col = u->col;
+            size_t col = u->col, used = u->used;
             u->half = 0;
             u->mode &= ~UL_LOWERED;
             ul_flush (u);
-            ul_move (u, col);
+            u->col = col;
+            u->used = used;
         } else {
             u->half = -1;
             u->mode |= UL_LOWERED;
@@ -316,15 +358,21 @@ ul_escape (ul_state *u, wint_t c)
 static int
 ul_stream (ul_state *u, FILE *in)
 {
-    int error, c_out;
+    int error = 0, c_out;
     wint_t c;
 
     if (u->overstrikes) {
-        while ((c_out = getc (in)) != EOF)
+        while (!bos_stopped () && !ferror (stdout) && (c_out = getc (in)) != EOF)
             putchar (c_out);
         return EXECUTION_SUCCESS;
     }
-    while ((c = bos_read_wide (in, &error)) != WEOF)
+    /* A truncated character is an error if it is the entire input. */
+    int first = getc (in);
+    if (first != EOF)
+        ungetc (first, in);
+    int seen = 0;
+    while (!bos_stopped () && !ferror (stdout) && (c = bos_read_wide (in, &error)) != WEOF) {
+        seen = 1;
         switch (c) {
         case L'\b':
             if (u->col)
@@ -361,6 +409,13 @@ ul_stream (ul_state *u, FILE *in)
             if (iswprint (c))
                 ul_character (u, (wchar_t) c);
         }
+        if (u->failed) {
+            builtin_error ("out of memory");
+            return EXECUTION_FAILURE;
+        }
+    }
+    if (!seen && first != EOF && !error && feof (in))
+        error = EILSEQ;
     if (error) {
         fflush (stdout);
         builtin_error ("fgetwc() failed: %s", strerror (error));

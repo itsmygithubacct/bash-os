@@ -1,4 +1,70 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Field splitting and row storage adapted from OpenBSD column.c 1.27
+   and FreeBSD column.c (supplied revision, SHA-256
+   1884e3501fa72b89462733c1fb5396e0a7c892a9de9c4df1012fc2f49f7f9450). */
+/*
+ * Copyright (c) 1989, 1993, 1994
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
+/* Half-line buffering, flushing and shift handling adapted from OpenBSD
+   col.c 1.21. Wide glyph handling adapted from FreeBSD col.c (supplied
+   revision, SHA-256
+   f0b220906a78f4c762167fb8f87d1202eff5dc9cd690d1ef6d1827c92dbdde03). */
+/*
+ * Copyright (c) 1990, 1993, 1994
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * This code is derived from software contributed to Berkeley by
+ * Michael Rendell of the Memorial University of Newfoundland.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* column.c — bundled column(1) / col(1) / colrm(1) bash loadable.
  *
  * Phase MISSING_LOADABLES T2 of bash-os (ML-T2-11).
@@ -41,29 +107,10 @@
  *      the -N header, -e repeats it every LINES rows, -L keeps blank lines,
  *      and -r/-i/-p draw a tree from child and parent ID columns.
  *
- *   col [-bfhpx] [-l NUM]   (standard input only)
- *      Preserve CTL-H (backspace) overstrike sequences by default. With
- *      -b the backspace and the preceding character are both removed. A
- *      backspace goes back over the whole of a wide character.
- *      Escape pairs, including ESC-7 (reverse linefeed), are dropped by
- *      this focused filter. Invalid
- *      multibyte bytes (in the C locale every byte above 127) are escaped as
- *      \xNN; other control characters are dropped.
- *
- *   colrm [START [END]]
- *      Remove display columns START..END (1-based, inclusive). Tabs advance
- *      to eight-column stops, backspaces retreat one column, and multibyte
- *      characters use their locale display widths. Partially removed tabs
- *      and wide characters leave spaces for the surviving cells. A zero
- *      START passes input through; END zero means through end-of-line.
- *
  * Source counterparts (read for spec shape, not vendored):
  *   research/refs/util-linux/text-utils/column.c
  *   research/refs/util-linux/text-utils/col.c
  *   research/refs/util-linux/text-utils/colrm.c
- *
- * --- LICENSE ---
- * MIT License — same boilerplate as binhex.c / bashfold.c.
  */
 
 #include <config.h>
@@ -79,6 +126,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include <wchar.h>
+#include <wctype.h>
 #include <langinfo.h>
 #include <sys/ioctl.h>
 
@@ -90,7 +138,8 @@
 #include "gnu-longopt.h"
 #include "mb-valid.h"
 #include "ucs-width.h"
-#include "own-stdin.h"
+#include "wide-input.h"
+#include "finish-output.h"
 
 
 /* ===================================================================
@@ -129,7 +178,8 @@ bcol_open (const char *path, FILE **in_stdin)
 static ssize_t
 bcol_getline (FILE *fp, char **out, size_t *cap)
 {
-  ssize_t len = bos_program_is_dead () ? 0 : getdelim (out, cap, '\n', fp);
+  if (bos_stopped ()) return 0;
+  ssize_t len = getdelim (out, cap, '\n', fp);
   if (ferror (fp) || (len < 0 && !feof (fp)))
     return -1;
   return len < 0 ? 0 : len;
@@ -139,7 +189,7 @@ bcol_getline (FILE *fp, char **out, size_t *cap)
 static int
 bcol_blank (const char *line, size_t len)
 {
-  for (size_t i = 0; i < len; i++)
+  for (size_t i = 0; i < len && line[i]; i++)
     if (!isspace ((unsigned char) line[i]))
       return 0;
   return 1;
@@ -151,7 +201,9 @@ bcol_blank (const char *line, size_t len)
 
 typedef struct
 {
-  char **fields;    /* malloc'd field strings */
+  char **fields;
+  char *storage;    /* data cells share one editable copy of the record */
+  char *branch;     /* tree label with its prefix */
   int n;            /* count */
   int cap;          /* capacity */
 } bcol_row;
@@ -159,7 +211,12 @@ typedef struct
 static void
 bcol_row_free (bcol_row *r)
 {
-  bos_free_list (r->fields, r->n);
+  if (r->storage)
+    free (r->fields);
+  else
+    bos_free_list (r->fields, r->n);
+  free (r->storage);
+  free (r->branch);
   r->fields = NULL;
   r->n = 0;
   r->cap = 0;
@@ -170,12 +227,21 @@ bcol_row_push (bcol_row *r, const char *s, size_t len)
 {
   if (r->n >= r->cap)
     {
-      int ncap = r->cap ? r->cap * 2 : 8;
+      if (r->cap > INT_MAX / 2)
+        return -1;
+      int ncap = r->cap ? r->cap * 2 : 4;
       char **nf = realloc (r->fields, (size_t) ncap * sizeof (*nf));
       if (!nf)
         return -1;
       r->fields = nf;
       r->cap = ncap;
+    }
+  if (r->storage)
+    {
+      char *cell = (char *) s;
+      if (len) cell[len] = '\0';
+      r->fields[r->n++] = len ? cell : "";
+      return 0;
     }
   char *copy = malloc (len + 1);
   if (!copy)
@@ -196,6 +262,11 @@ static wchar_t *bcol_wseps;
 static size_t
 bcol_sep_at (const char *s, size_t len, size_t *step)
 {
+  if ((unsigned char) *s < 128)
+    {
+      *step = 1;
+      return *s && wcschr (bcol_wseps, (wchar_t) *s) != NULL;
+    }
   wchar_t wc;
   int valid;
   size_t n = bcol_character (s, len, &wc, &valid);
@@ -212,7 +283,11 @@ static int
 bcol_split (const char *line, size_t len, int sflag, long limit, bcol_row *out)
 {
   size_t i = 0, step;
-  len = strnlen (line, len);    /* util-linux reads a line up to a NUL */
+  len = strnlen (line, len);
+  out->storage = strndup (line, len);
+  if (!out->storage)
+    return -1;
+  line = out->storage;
   if (!sflag)
     {
       while (i < len && bcol_sep_at (line + i, len - i, &step))
@@ -226,6 +301,8 @@ bcol_split (const char *line, size_t len, int sflag, long limit, bcol_row *out)
             j += step;
           if (bcol_row_push (out, line + i, j - i) != 0)
             return -1;
+          if (j < len)
+            j += step;
           while (j < len && bcol_sep_at (line + j, len - j, &step))
             j += step;
           i = j;
@@ -257,6 +334,8 @@ static ssize_t
 bcol_encode_invalid (char **line, size_t *cap, size_t len)
 {
   size_t i = 0, bad = 0;
+  while (i < len && (unsigned char) (*line)[i] < 128)
+    i++;
   while (i < len)
     {
       wchar_t wc;
@@ -268,6 +347,8 @@ bcol_encode_invalid (char **line, size_t *cap, size_t len)
     }
   if (!bad)
     return (ssize_t) len;
+  if (bad > (SIZE_MAX - len - 1) / 3)
+    { errno = ENOMEM; return -1; }
   char *out = malloc (len + 3 * bad + 1);
   if (!out)
     return -1;
@@ -286,6 +367,7 @@ bcol_encode_invalid (char **line, size_t *cap, size_t len)
         o += (size_t) sprintf (out + o, "\\x%02x", c);
       i += n;
     }
+  out[o] = 0;
   free (*line);
   *line = out;
   *cap = len + 3 * bad + 1;
@@ -318,6 +400,12 @@ bcol_width (const char *s)
     {
       wchar_t wc;
       int valid;
+      if (s[i] >= ' ' && s[i] <= '~')
+        {
+          width++;
+          i++;
+          continue;
+        }
       size_t next = bcol_ansi (s, len, i);
       if (next != i)
         {
@@ -333,7 +421,7 @@ bcol_width (const char *s)
 }
 
 /* util-linux JSON string: quote and backslash escaped, C0 controls as \b
-   \f \n \r \t or \u00XX, DEL dropped, and a byte that is not a valid
+   \f \n \r \t or \u00XX, DEL retained, and a byte that is not a valid
    character in the locale written as the text \\xNN. Names (LOWER) are
    folded to ASCII lower case. */
 static void
@@ -356,7 +444,7 @@ bcol_json_string (const char *s, int lower)
               else
                 printf ("\\u%04x", c);
             }
-          else if (c != 0x7f)
+          else
             putchar (lower && c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
           i++;
           continue;
@@ -436,7 +524,7 @@ bcol_columns (const char *spec, const bcol_row *names, int n_cols,
                && len > digits + 1)
         {
           long a = strtol (p, NULL, 10), b = strtol (p + digits + 1, NULL, 10);
-          from = a < 1 ? 0 : (int) (a - 1);
+          from = a < 1 ? 0 : a > n_cols ? n_cols : (int) (a - 1);
           to = b > n_cols ? n_cols - 1 : (int) (b - 1);
           if (from > to)
             from = 0, to = -1;
@@ -482,14 +570,13 @@ struct bcol_attr {
   enum bcol_json_type json;
 };
 
-/* One JSON array level: the objects from START along NEXT, at INDENT,
-   each followed by a "children" array when FIRST names a child. */
+/* Follow parent links to close nested arrays without recursing on input. */
 static void
 bcol_json_level (bcol_row *rows, int start, int indent, const bcol_row *names,
-                 const int *vis, int n_vis, int last, const int *first,
+                 const int *vis, const int *up, int last, const int *first,
                  const int *next, const struct bcol_attr *attrs)
 {
-  for (int r = start, k = 0; r >= 0; r = next[r], k++)
+  for (int r = start, k = 0; !bos_stopped () && !ferror (stdout);)
     {
       printf ("%*s%s\n", indent, "", k ? "},{" : "{");
       if (last < 0)
@@ -526,18 +613,30 @@ bcol_json_level (bcol_row *rows, int start, int indent, const bcol_row *names,
       if (kids)
         {
           printf ("%*s\"children\": [\n", indent + 3, "");
-          bcol_json_level (rows, first[r], indent + 6, names, vis, n_vis, last, first, next, attrs);
+          r = first[r];
+          indent += 6;
+          k = 0;
+          continue;
+        }
+      while (next[r] < 0)
+        {
+          printf ("%*s}\n", indent, "");
+          if (!up || up[r] < 0)
+            return;
+          r = up[r];
+          indent -= 6;
           printf ("%*s]\n", indent + 3, "");
         }
+      r = next[r];
+      k = 1;
     }
-  printf ("%*s}\n", indent, "");
 }
 
 /* util-linux JSON: the rows from ROOT along NEXT, and with --tree each
    row's children (FIRST) nested in a "children" array. */
 static void
 bcol_json (bcol_row *rows, int n_rows, const bcol_row *names, const char *tname,
-           const int *vis, int n_vis, int root, const int *first, const int *next,
+           const int *vis, int n_vis, int root, const int *first, const int *next, const int *up,
            const struct bcol_attr *attrs)
 {
   if (n_rows == 0 || root < 0)
@@ -549,7 +648,7 @@ bcol_json (bcol_row *rows, int n_rows, const bcol_row *names, const char *tname,
   fputs ("{\n   ", stdout);
   bcol_json_string (tname, 1);
   fputs (": [\n", stdout);
-  bcol_json_level (rows, root, 6, names, vis, n_vis, last, first, next, attrs);
+  bcol_json_level (rows, root, 6, names, vis, up, last, first, next, attrs);
   fputs ("   ]\n}\n", stdout);
 }
 
@@ -583,11 +682,10 @@ bcol_term_size (int lines)
   return 80;
 }
 
-/* Bytes of S (LEN) that fit in MAXW display columns; *WIDTH gets their
-   width. At least one character is taken when ATLEAST is set, so that a
-   wrapped cell always advances. */
+/* Controls in a clipped segment become replacement characters. In a
+   single-byte locale that replacement is unavailable. */
 static size_t
-bcol_cut (const char *s, size_t len, size_t maxw, size_t *width, int atleast)
+bcol_cut (const char *s, size_t len, size_t maxw, size_t *width, size_t *replace)
 {
   size_t i = 0, used = 0;
   while (i < len)
@@ -602,8 +700,15 @@ bcol_cut (const char *s, size_t len, size_t maxw, size_t *width, int atleast)
         }
       size_t n = bcol_character (s + i, len - i, &wc, &valid);
       int x = valid ? bos_wcwidth (wc) : 1;
+      if (x < 0 && used < maxw)
+        {
+          if (MB_CUR_MAX == 1)
+            { *width = 0; return 0; }
+          (*replace)++;
+          x = 1;
+        }
       size_t cw = x > 0 ? (size_t) x : 0;
-      if (used + cw > maxw && !(atleast && i == 0))
+      if ((used == maxw && x < 0) || used + cw > maxw)
         break;
       used += cw;
       i += n;
@@ -674,21 +779,31 @@ bcol_width_stats (const bcol_row *rows, int n_rows, int column, double *dev)
   return avg;
 }
 
-/* The visible columns from the widest-varying (by mean width plus three
-   standard deviations) to the narrowest; of equal ones the later first.
-   AVG and DEV get the statistics of each. */
+/* Sort by mean plus three standard deviations. Ties go to the later
+   column first. Very wide tables must not require a quadratic sort. */
+typedef struct
+{
+  double avg, dev;
+  int index;
+} bcol_stat;
+
+static int
+bcol_compare_width (const void *a, const void *b)
+{
+  const bcol_stat *x = a, *y = b;
+  double u = x->avg + 3 * x->dev, v = y->avg + 3 * y->dev;
+  return u == v ? y->index - x->index : u > v ? -1 : 1;
+}
+
 static void
-bcol_by_width (int *order, double *avg, double *dev, int n,
-               const bcol_row *rows, int n_rows, const int *vis)
+bcol_by_width (bcol_stat *order, int n, const bcol_row *rows, int n_rows, const int *vis)
 {
   for (int i = 0; i < n; i++)
     {
-      avg[i] = bcol_width_stats (rows, n_rows, vis[i], &dev[i]);
-      int j = i;
-      for (; j > 0 && avg[order[j - 1]] + 3 * dev[order[j - 1]] <= avg[i] + 3 * dev[i]; j--)
-        order[j] = order[j - 1];
-      order[j] = i;
+      order[i].index = i;
+      order[i].avg = bcol_width_stats (rows, n_rows, vis[i], &order[i].dev);
     }
+  qsort (order, (size_t) n, sizeof *order, bcol_compare_width);
 }
 
 /* Take BY cells from column I, but no more than it can give (its minimum
@@ -720,7 +835,7 @@ bcol_narrow (size_t *w, const size_t *minw, int i, size_t by, size_t *total, siz
 static void
 bcol_fit (size_t *w, const size_t *minw, const size_t *cellw, int n, size_t seplen,
           size_t width, const char *red, const char *noext, int last_right,
-          const bcol_row *rows, int n_rows, const int *vis)
+          const bcol_row *rows, int n_rows, const int *vis, bcol_stat *order)
 {
   if (n == 0)
     return;
@@ -729,16 +844,14 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *cellw, int n, size_t sepl
     total += w[i];
   if (total <= width)
     return;
-  double avg[n], dev[n];
-  int order[n];
-  bcol_by_width (order, avg, dev, n, rows, n_rows, vis);
+  bcol_by_width (order, n, rows, n_rows, vis);
   for (int pass = 0; pass < 3; pass++)
     for (int k = 0; k < n && total > width; k++)
       {
-        int i = order[k], varies = avg[i] < 2.2 * dev[i];
+        int i = order[k].index, varies = order[k].avg < 2.2 * order[k].dev;
         if (pass == 0 ? k > 0 || !red[i] : !noext[i] || (pass == 1 && !varies))
           continue;
-        size_t target = (size_t) (avg[i] + dev[i]);
+        size_t target = (size_t) (order[k].avg + order[k].dev);
         if (w[i] > target)
           bcol_narrow (w, minw, i, w[i] - target, &total, width, 1);
       }
@@ -747,12 +860,12 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *cellw, int n, size_t sepl
       {
         before = total;
         for (int k = 0; k < n && total > width; k++)
-          if (red[order[k]] && (all || avg[order[k]] < 2.2 * dev[order[k]]))
-            bcol_narrow (w, minw, order[k], k ? 1 : 3, &total, width, 0);
+          if (red[order[k].index] && (all || order[k].avg < 2.2 * order[k].dev))
+            bcol_narrow (w, minw, order[k].index, k ? 1 : 3, &total, width, 0);
       }
   for (int k = 0; k < n && total < width; k++)
     {
-      int i = order[k];
+      int i = order[k].index;
       if (noext[i] && w[i] < cellw[i])
         {
           size_t add = cellw[i] - w[i] < width - total ? cellw[i] - w[i] : width - total;
@@ -768,7 +881,7 @@ bcol_fit (size_t *w, const size_t *minw, const size_t *cellw, int n, size_t sepl
    visiting them from the widest-varying to the narrowest. */
 static void
 bcol_maxout (size_t *w, const int *vis, int n, size_t seplen, size_t width,
-             const bcol_row *rows, int n_rows)
+             const bcol_row *rows, int n_rows, bcol_stat *order)
 {
   if (n <= 0)
     return;
@@ -777,12 +890,10 @@ bcol_maxout (size_t *w, const int *vis, int n, size_t seplen, size_t width,
     total += w[i];
   if (total >= width)
     return;
-  double avg[n], dev[n];
-  int order[n];
-  bcol_by_width (order, avg, dev, n, rows, n_rows, vis);
-  while (total < width)
-    for (int k = 0; k < n && total < width; k++)
-      w[order[k]]++, total++;
+  bcol_by_width (order, n, rows, n_rows, vis);
+  size_t extra = width - total;
+  for (int k = 0; k < n; k++)
+    w[order[k].index] += extra / n + ((size_t) k < extra % n);
 }
 
 /* Go on with a row on a new line, at its column N: the cells before that
@@ -793,7 +904,7 @@ bcol_next_line (int n, const size_t *w, const char *outsep)
   putchar ('\n');
   for (int i = 0; i < n; i++)
     {
-      for (size_t p = 0; p < w[i]; p++) putchar (' ');
+      for (size_t p = 0; p < w[i] && !ferror (stdout) && !bos_stopped (); p++) putchar (' ');
       fputs (outsep, stdout);
     }
 }
@@ -805,31 +916,45 @@ bcol_next_line (int n, const size_t *w, const char *outsep)
 static void
 bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
                 const char *right, const char *trunc, const char *wrap,
-                const char *outsep, int fill_last)
+                const char *outsep, int fill_last, size_t *off)
 {
-  size_t off[n_vis ? n_vis : 1];
+  size_t *length = off + n_vis, *width = length + n_vis;
   for (int i = 0; i < n_vis; i++)
-    off[i] = 0;
-  for (int line = 0, more = 1; more; line++)
+    {
+      const char *s = bcol_field (row, vis[i]);
+      off[i] = 0;
+      length[i] = strlen (s);
+      width[i] = bcol_width (s);
+    }
+  for (size_t line = 0, more = 1; more && !ferror (stdout) && !bos_stopped (); line++)
     {
       more = 0;
       for (int i = 0; i < n_vis; i++)
         {
           int k = vis[i];
           const char *field = bcol_field (row, k);
-          size_t len = strlen (field), cellw = bcol_width (field);
+          size_t len = length[i], cellw = width[i];
           int last = i + 1 == n_vis;
           const char *seg = "";
           size_t seglen = 0, segw = 0;
+          size_t replace = 0;
           /* Only the first line of a wrapped cell is right-aligned. */
           int to_right = right[k] && line == 0;
-          if (wrap[k] && !trunc[k] && cellw > w[i])
+          if (wrap[k] && !trunc[k] && (line || cellw > w[i]))
             {
               if (off[i] < len)
                 {
                   seg = field + off[i];
-                  seglen = bcol_cut (seg, len - off[i], w[i], &segw, 1);
-                  off[i] += seglen;
+                  if (cellw <= w[i])
+                    seglen = len - off[i], segw = cellw;
+                  else
+                    seglen = bcol_cut (seg, len - off[i], w[i], &segw, &replace);
+                  /* A continuation that cannot be converted in the C
+                     locale is printed verbatim. Advance in source bytes. */
+                  if (line && !seglen && MB_CUR_MAX == 1)
+                    seglen = len - off[i], segw = cellw;
+                  width[i] -= segw - replace;
+                  off[i] = seglen ? off[i] + seglen : len;
                   if (off[i] < len)
                     more = 1;
                 }
@@ -838,24 +963,38 @@ bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
             {
               seg = field;
               if (trunc[k] && cellw > w[i])
-                seglen = bcol_cut (field, len, w[i], &segw, 0);
+                seglen = bcol_cut (field, len, w[i], &segw, &replace);
               else
                 seglen = len, segw = cellw;
+              off[i] = len;
             }
           size_t pad = segw < w[i] ? w[i] - segw : 0;
           if (to_right && (seglen || !last || fill_last))
-            for (size_t p = 0; p < pad; p++) putchar (' ');
-          fwrite (seg, 1, seglen, stdout);
+            for (size_t p = 0; p < pad && !ferror (stdout) && !bos_stopped (); p++) putchar (' ');
+          if (!replace)
+            fwrite (seg, 1, seglen, stdout);
+          else
+            for (size_t j = 0; j < seglen;)
+              {
+                wchar_t wc;
+                int valid;
+                size_t n = bcol_character (seg + j, seglen - j, &wc, &valid);
+                if (valid && bos_wcwidth (wc) < 0)
+                  bos_write_wide (0xfffd, stdout);
+                else
+                  fwrite (seg + j, 1, n, stdout);
+                j += n;
+              }
           if (last)
             {
               /* -m pads the last column too. */
               if (fill_last && segw > w[i] && !to_right)
                 {
                   bcol_next_line (i, w, outsep);
-                  for (size_t p = 0; p < w[i]; p++) putchar (' ');
+                  for (size_t p = 0; p < w[i] && !ferror (stdout) && !bos_stopped (); p++) putchar (' ');
                 }
               if (fill_last && !to_right)
-                for (size_t p = 0; p < pad; p++) putchar (' ');
+                for (size_t p = 0; p < pad && !ferror (stdout) && !bos_stopped (); p++) putchar (' ');
               break;
             }
           if (segw > w[i] && !to_right)
@@ -864,7 +1003,7 @@ bcol_print_row (const bcol_row *row, const int *vis, int n_vis, const size_t *w,
               continue;
             }
           if (!to_right)
-            for (size_t p = 0; p < pad; p++) putchar (' ');
+            for (size_t p = 0; p < pad && !ferror (stdout) && !bos_stopped (); p++) putchar (' ');
           fputs (outsep, stdout);
         }
       putchar ('\n');
@@ -1072,8 +1211,6 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
 
   /* The separators are characters of the locale. */
   {
-    free (bcol_wseps);
-    bcol_wseps = NULL;
     mbstate_t st = {0};
     const char *src = seps;
     size_t n = mbsrtowcs (NULL, &src, 0, &st);
@@ -1156,14 +1293,16 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
                 }
               if (n_items >= cap_items)
                 {
+                  if (cap_items > INT_MAX / 2)
+                    { errno = EOVERFLOW; got = -1; break; }
                   int nc = cap_items ? cap_items * 2 : 16;
                   char **ni = realloc (items, (size_t) nc * sizeof (*ni));
-                  if (!ni) { rc = EXECUTION_FAILURE; free (line); goto columnar_cleanup; }
+                  if (!ni) { rc = EXECUTION_FAILURE; free (line); if (fp != in_stdin) fclose (fp); goto columnar_cleanup; }
                   items = ni;
                   cap_items = nc;
                 }
               char *copy = malloc ((size_t) got + 1);
-              if (!copy) { rc = EXECUTION_FAILURE; free (line); goto columnar_cleanup; }
+              if (!copy) { rc = EXECUTION_FAILURE; free (line); if (fp != in_stdin) fclose (fp); goto columnar_cleanup; }
               memcpy (copy, line, (size_t) got);
               copy[got] = '\0';
               items[n_items++] = copy;
@@ -1189,19 +1328,28 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
             colstep = maxw + (size_t) use_spaces;
           else
             colstep = maxw ? ((maxw + 8) & ~(size_t) 7) : 8;
-          int n_cols = (int) ((size_t) output_width / colstep);
+          size_t fit = colstep ? (size_t) output_width / colstep : 1;
+          if (maxw >= output_width)
+            fit = 1;
+          else if (spaced && colstep)
+            {
+              if (!fit && !xflag) fit = 1;
+              if (output_width % colstep >= maxw) fit++;
+            }
+          else if (!fit && xflag && colstep)
+            fit = (size_t) n_items;
+          int n_cols = fit > (size_t) n_items ? n_items : (int) fit;
           if (n_cols < 1) n_cols = 1;
-          if (n_cols > n_items) n_cols = n_items;
-          int n_rows = (n_items + n_cols - 1) / n_cols;
+          int n_rows = 1 + (n_items - 1) / n_cols;
 
-          for (int r = 0; r < n_rows; r++)
+          for (int r = 0; r < n_rows && !bos_stopped () && !ferror (stdout); r++)
             {
               size_t pos = 0;   /* display column reached, in tab mode */
               for (int c = 0; c < n_cols; c++)
                 {
                   int idx = xflag ? (r * n_cols + c) : (c * n_rows + r);
-                  if (idx >= n_items)
-                    continue;
+                  if (idx >= n_items || ferror (stdout) || bos_stopped ())
+                    break;
                   if (!spaced)
                     {
                       /* Tab up to the column's start, a tab stop. */
@@ -1212,17 +1360,10 @@ bcol_column (WORD_LIST *list, bos_getopt *g)
                   fputs (items[idx], stdout);
                   if (spaced)
                     {
-                      int more = 0;
-                      for (int nc = c + 1; nc < n_cols; nc++)
-                        {
-                          int nidx = xflag ? (r * n_cols + nc) : (nc * n_rows + r);
-                          if (nidx < n_items)
-                            { more = 1; break; }
-                        }
-                      if (more)
+                      if (c + 1 < n_cols && idx + (xflag ? 1 : n_rows) < n_items)
                         {
                           size_t pad = colstep - bcol_width (items[idx]);
-                          for (size_t sp = 0; sp < pad; sp++)
+                          for (size_t sp = 0; sp < pad && !ferror (stdout) && !bos_stopped (); sp++)
                             putchar (' ');
                         }
                     }
@@ -1249,6 +1390,8 @@ columnar_cleanup:
   int *first = NULL, *next = NULL, *up = NULL, *tail = NULL, *byparent = NULL;
   size_t *colw = NULL, *w = NULL, *minw = NULL, *natural = NULL, *cellw = NULL;
   char *prefix = NULL;
+  bcol_stat *stats = NULL;
+  size_t *segments = NULL;
   int n_streams = n_files ? n_files : 1;
   FILE *in_stdin = NULL;
 
@@ -1280,7 +1423,7 @@ columnar_cleanup:
             {
               got = bcol_encode_invalid (&line, &cap, (size_t) got);
               if (got < 0)
-                { rc = EXECUTION_FAILURE; free (line); goto cleanup; }
+                { rc = EXECUTION_FAILURE; free (line); if (fp != in_stdin) fclose (fp); goto cleanup; }
               if (line[got - 1] == '\n')
                 got--;
               /* -L keeps a whitespace-only line as a row without cells. */
@@ -1290,25 +1433,25 @@ columnar_cleanup:
             }
           if (n_rows >= cap_rows)
             {
+              if (cap_rows > INT_MAX / 2)
+                { errno = EOVERFLOW; got = -1; break; }
               int nc = cap_rows ? cap_rows * 2 : 16;
               bcol_row *nr = realloc (rows, (size_t) nc * sizeof (*nr));
-              if (!nr) { rc = EXECUTION_FAILURE; free (line); goto cleanup; }
+              if (!nr) { rc = EXECUTION_FAILURE; free (line); if (fp != in_stdin) fclose (fp); goto cleanup; }
               rows = nr;
               cap_rows = nc;
             }
-          rows[n_rows].fields = NULL;
-          rows[n_rows].n = 0;
-          rows[n_rows].cap = 0;
+          rows[n_rows] = (bcol_row){0};
           if (header)
             {
               header = 0;
               for (int k = 0; k < names.n; k++)
                 if (bcol_row_push (&rows[n_rows], names.fields[k], strlen (names.fields[k])) != 0)
-                  { n_rows++; rc = EXECUTION_FAILURE; free (line); goto cleanup; }
+                  { n_rows++; rc = EXECUTION_FAILURE; free (line); if (fp != in_stdin) fclose (fp); goto cleanup; }
             }
           else if (!blank
                    && bcol_split (line, (size_t) got, sflag, limit, &rows[n_rows]) != 0)
-            { n_rows++; rc = EXECUTION_FAILURE; free (line); goto cleanup; }
+            { n_rows++; rc = EXECUTION_FAILURE; free (line); if (fp != in_stdin) fclose (fp); goto cleanup; }
           /* Count the names and retained rows, skipping discarded blanks. */
           if (jflag && rows[n_rows].n > names.n)
             {
@@ -1348,6 +1491,8 @@ columnar_cleanup:
       rc = unopened & 255;
       goto cleanup;
     }
+  if (!n_rows)
+    goto cleanup;
   int n_data = n_rows - hdr;
   int total = n_cols > names.n ? n_cols : names.n;
   size_t slots = (size_t) total + 1;
@@ -1358,7 +1503,7 @@ columnar_cleanup:
   wrap = calloc (slots, 1);
   noext = calloc (slots, 1);
   red = calloc (slots, 1);
-  vis = malloc (slots * sizeof (*vis));
+  vis = calloc (slots, sizeof (*vis));
   first = malloc (((size_t) n_rows + 1) * sizeof (*first));
   next = malloc (((size_t) n_rows + 1) * sizeof (*next));
   if (!hidden || !right || !seen || !trunc || !wrap || !noext || !red || !vis || !first || !next)
@@ -1431,7 +1576,7 @@ columnar_cleanup:
           int lo = 0, hi = n_data;
           while (lo < hi)
             {
-              int mid = (lo + hi) / 2;
+              int mid = lo + (hi - lo) / 2;
               if (strcmp (bcol_field (&data[byparent[mid]], pc), id) < 0)
                 lo = mid + 1;
               else
@@ -1526,18 +1671,23 @@ columnar_cleanup:
                       while (data[x].n <= tc)
                         if (bcol_row_push (&data[x], "", 0) != 0)
                           break;
-                      if (data[x].n > tc)
+                      size_t olen = strlen (bcol_field (&data[x], tc));
+                      char *cell = data[x].n > tc ? malloc (plen + olen + 1) : NULL;
+                      if (!cell)
                         {
-                          size_t olen = strlen (data[x].fields[tc]);
-                          char *cell = malloc (plen + olen + 1);
-                          if (cell)
-                            {
-                              memcpy (cell, prefix, plen);
-                              memcpy (cell + plen, data[x].fields[tc], olen + 1);
-                              free (data[x].fields[tc]);
-                              data[x].fields[tc] = cell;
-                            }
+                          free (sorted);
+                          free (stack);
+                          builtin_error ("out of memory");
+                          rc = EXECUTION_FAILURE;
+                          goto cleanup;
                         }
+                      memcpy (cell, prefix, plen);
+                      memcpy (cell + plen, data[x].fields[tc], olen + 1);
+                      if (data[x].storage)
+                        data[x].branch = cell;
+                      else
+                        free (data[x].fields[tc]);
+                      data[x].fields[tc] = cell;
                     }
                   sorted[out++] = data[x];
                   /* Children in order: push them last first. */
@@ -1561,7 +1711,7 @@ columnar_cleanup:
     {
       if (rc == EXECUTION_SUCCESS)
         bcol_json (rows, n_rows, &names, tname ? tname : "table", vis, n_vis,
-                   root, table_spec[BCOL_TREE] ? first : NULL, next, nattrs ? attrs : NULL);
+                   root, table_spec[BCOL_TREE] ? first : NULL, next, up, nattrs ? attrs : NULL);
       goto cleanup;
     }
   /* -L rows without a single cell: util-linux prints nothing and fails. */
@@ -1581,7 +1731,9 @@ columnar_cleanup:
   minw = calloc (slots, sizeof (*minw));
   natural = calloc (slots, sizeof (*natural));
   cellw = calloc (slots, sizeof (*cellw));
-  if (!colw || !w || !minw || !natural || !cellw)
+  stats = calloc (slots, sizeof (*stats));
+  segments = calloc (slots, 3 * sizeof (*segments));
+  if (!stats || !segments || !colw || !w || !minw || !natural || !cellw)
     {
       builtin_error ("out of memory");
       rc = EXECUTION_FAILURE;
@@ -1605,13 +1757,18 @@ columnar_cleanup:
       minw[i] = hdr ? bcol_width (bcol_field (&rows[0], k)) : 0;
       if (minw[i] < 1)
         minw[i] = 1;
-      for (int r = hdr; r < n_rows; r++)
+      cellw[i] = colw[k];
+      if (hdr && colw[k] == minw[i])
         {
-          size_t cw = bcol_width (bcol_field (&rows[r], k));
-          if (cw > cellw[i])
-            cellw[i] = cw;
+          cellw[i] = 0;
+          for (int r = hdr; r < n_rows; r++)
+            {
+              size_t cw = bcol_width (bcol_field (&rows[r], k));
+              if (cw > cellw[i]) cellw[i] = cw;
+            }
         }
-      noext_vis[i] = any_noext ? noext[k] : i + 1 == n_vis;
+      /* The implicit -E applies before -O rearranges the columns. */
+      noext_vis[i] = any_noext ? noext[k] : k + 1 == total;
       red[i] = trunc[k] || wrap[k] || noext_vis[i];
     }
   if (maxout && n_vis && output_width > 0)
@@ -1624,7 +1781,7 @@ columnar_cleanup:
     }
   if (n_vis && output_width > 0)
     bcol_fit (w, minw, cellw, n_vis, strlen (outsep), (size_t) output_width, red, noext_vis,
-              maxout || right[vis[n_vis - 1]], rows + hdr, n_rows - hdr, vis);
+              maxout || right[vis[n_vis - 1]], rows + hdr, n_rows - hdr, vis, stats);
   if (maxout && output_width > 0)
     {
       int visible = 0;
@@ -1639,15 +1796,15 @@ columnar_cleanup:
   /* -m widens the table to the output width. */
   if (maxout && output_width > 0)
     bcol_maxout (w, vis, n_vis, strlen (outsep), (size_t) output_width,
-                 rows + hdr, n_rows - hdr);
+                 rows + hdr, n_rows - hdr, stats);
 
   long page = header_repeat && hdr ? bcol_term_size (1) : 0;
-  for (int r = 0; r < n_rows; r++)
+  for (int r = 0; r < n_rows && !ferror (stdout) && !bos_stopped (); r++)
     {
       int d = r - hdr;
       if (page && d > 0 && d % page == 0)
-        bcol_print_row (&rows[0], vis, n_vis, w, right, trunc, wrap, outsep, maxout);
-      bcol_print_row (&rows[r], vis, n_vis, w, right, trunc, wrap, outsep, maxout);
+        bcol_print_row (&rows[0], vis, n_vis, w, right, trunc, wrap, outsep, maxout, segments);
+      bcol_print_row (&rows[r], vis, n_vis, w, right, trunc, wrap, outsep, maxout, segments);
     }
 
 cleanup:
@@ -1669,6 +1826,8 @@ cleanup:
   free (natural);
   free (cellw);
   free (prefix);
+  free (stats);
+  free (segments);
   if (in_stdin)
     fclose (in_stdin);
   bcol_row_free (&names);
@@ -1685,6 +1844,11 @@ column_builtin (WORD_LIST *list)
   bos_getopt g;
   int held = bos_hold_stdout ();
   int rc = bcol_column (list, &g);
+  free (bcol_wseps);
+  bcol_wseps = NULL;
+  bcol_sort_rows = NULL;
+  bcol_sort_col = 0;
+  if (!held) rc = bos_finish_output (rc);
   bos_getopt_free (&g);
   bos_release_stdout (held);
   return rc;
@@ -1695,6 +1859,12 @@ column_builtin (WORD_LIST *list)
 static size_t
 bcol_character (const char *s, size_t len, wchar_t *wc, int *valid)
 {
+  if ((unsigned char) *s < 128)
+    {
+      *wc = *s;
+      *valid = 1;
+      return 1;
+    }
   mbstate_t state = {0};
   size_t n = mbrtowc (wc, s, len, &state);
   /* musl's C locale maps the high bytes to characters of its own. */
@@ -1709,185 +1879,357 @@ bcol_character (const char *s, size_t len, wchar_t *wc, int *valid)
  * col verb.
  * =================================================================== */
 
-/* Each line is laid out on a grid of screen cells, as util-linux col does:
-   a carriage return or backspace moves the cursor back, a space only moves
-   it, and runs of blank cells come out as tabs unless -x (a6-070). With -b
-   the last glyph at a position wins; otherwise every glyph drawn there is
-   kept and written as an overstrike (first, backspace, next). Offsets into
-   the input line keep each character's encoded bytes whole. */
-struct col_glyph {
-  const char *bytes;
-  size_t len;
-  char escaped;
-  int width;
-};
+/* Keep only occupied half-lines. A plain ASCII line stays compact until a
+   reverse feed brings the cursor back to it. */
+typedef struct
+{
+  size_t column;
+  wchar_t wc;
+  signed char width, alt;
+} col_glyph;
 
-struct col_cell {
-  const char *bytes;
-  size_t len;
-  int width;
-  char escaped;
-  size_t nunder;
-  struct col_glyph *under;
-};
+typedef struct col_line
+{
+  struct col_line *prev, *next;
+  int64_t number;
+  char *plain;
+  col_glyph *glyph;
+  size_t n, cap;
+  int unsorted;
+} col_line;
+
+typedef struct
+{
+  col_line *head, *tail;
+  int64_t line, high, floor, printed, limit;
+  size_t cursor;
+  int back, alt, last_alt, warned, fine, pass, overwrite, spaces;
+  int before;       /* a backspace over a wide character went past column 0 */
+} col_page;
 
 static void
-col_clear_cell (struct col_cell *c)
+col_blanks (int64_t count, int fine)
 {
-  free (c->under);
-  memset (c, 0, sizeof *c);
+  int half = fine && (count & 1);
+  int64_t lines = (count + !fine) / 2;
+  for (int64_t i = 0; i < lines && !ferror (stdout) && !bos_stopped (); i++)
+    putchar ('\n');
+  if (half)
+    fputs (lines ? "\0339" : "\0339\r", stdout);
 }
 
-/* Write GLYPH at cell C, keeping what was there underneath unless -b. */
+/* Equal columns retain input order, including zero-width characters. */
 static int
-col_put (struct col_cell *c, int overwrite, struct col_glyph glyph, int width)
+col_compare (const void *a, const void *b)
 {
-  if (!overwrite && (c->bytes || c->escaped) && c->width > 0)
+  const col_glyph *x = *(const col_glyph *const *) a;
+  const col_glyph *y = *(const col_glyph *const *) b;
+  if (x->column != y->column)
+    return x->column < y->column ? -1 : 1;
+  return (x > y) - (x < y);
+}
+
+static void
+col_shift (col_page *p, int alt)
+{
+  if (alt != p->last_alt)
     {
-      struct col_glyph *u = reallocarray (c->under, c->nunder + 1, sizeof *u);
-      if (!u) return -1;
-      u[c->nunder++] = (struct col_glyph){ c->bytes, c->len, c->escaped, c->width };
-      c->under = u;
+      putchar (alt ? '\016' : '\017');
+      p->last_alt = alt;
     }
-  else if (overwrite && c->under)
+}
+
+static int
+col_write (col_page *p, const col_line *l)
+{
+  col_glyph **order = NULL;
+  if (l->unsorted)
     {
-      free (c->under);
-      c->under = NULL;
-      c->nunder = 0;
+      order = reallocarray (NULL, l->n, sizeof *order);
+      if (!order)
+        return -1;
+      for (size_t i = 0; i < l->n; i++)
+        order[i] = l->glyph + i;
+      qsort (order, l->n, sizeof *order, col_compare);
     }
-  c->bytes = glyph.bytes;
-  c->len = glyph.len;
-  c->escaped = glyph.escaped;
-  c->width = width;
+  col_blanks (l->number - p->printed, p->fine);
+  p->printed = l->number;
+  if (l->plain)
+    {
+      col_shift (p, 0);
+      fputs (l->plain, stdout);
+    }
+  size_t pos = 0;
+  for (size_t i = 0; i < l->n && !ferror (stdout) && !bos_stopped ();)
+    {
+      size_t first = i, at = (order ? order[i] : l->glyph + i)->column;
+      do
+        i++;
+      while (i < l->n && (order ? order[i] : l->glyph + i)->column == at);
+      if (p->overwrite)
+        first = i - 1;
+      int tabs = !p->spaces && at > pos && at - pos > 1;
+      while (pos < at && !ferror (stdout))
+        {
+          size_t gap = 8 - pos % 8;
+          if (tabs && gap <= at - pos)
+            putchar ('\t'), pos += gap;
+          else
+            putchar (' '), pos++;
+        }
+      for (size_t k = first; k < i; k++)
+        {
+          const col_glyph *g = order ? order[k] : l->glyph + k;
+          col_shift (p, g->alt);
+          if (g->wc < 128)
+            putchar (g->wc);
+          else
+            bos_write_wide (g->wc, stdout);
+          if (k + 1 < i)
+            {
+              for (int j = 0; j < g->width; j++)
+                putchar ('\b');
+            }
+          else
+            {
+              pos += g->width;
+              /* A partial overlap cannot be emitted without backspacing. */
+              if (p->overwrite && i < l->n && g->width > 1
+                  && at + g->width > (order ? order[i] : l->glyph + i)->column)
+                goto finished;
+            }
+        }
+    }
+finished:
+  free (order);
   return 0;
 }
 
 static void
-col_write_glyph (const char *bytes, size_t len, char escaped, int *last)
+col_pop (col_page *p)
 {
-  if (escaped) { putchar (escaped); *last = (unsigned char) escaped; }
-  else if (bytes) { fwrite (bytes, 1, len, stdout); *last = (unsigned char) bytes[len - 1]; }
+  col_line *l = p->head;
+  p->head = l->next;
+  if (p->head)
+    p->head->prev = NULL;
+  else
+    p->tail = NULL;
+  free (l->plain);
+  free (l->glyph);
+  free (l);
+}
+
+static col_line *
+col_current (col_page *p)
+{
+  int64_t at = p->line + (!p->fine && (p->line & 1));
+  if (p->floor && at < p->floor)
+    {
+      if (!p->warned)
+        builtin_error ("warning: can't back up %s.", p->line < 0 ? "past first line" : "-- line already flushed");
+      p->warned = 1;
+      p->line += p->floor - at;
+      at = p->floor;
+    }
+  if (at - p->floor >= p->limit + 32)
+    {
+      p->floor = at - p->limit;
+      while (p->head && p->head->number < p->floor)
+        {
+          if (col_write (p, p->head) < 0)
+            return NULL;
+          col_pop (p);
+        }
+    }
+  col_line *prev = p->head && at < p->head->number ? NULL : p->tail;
+  while (prev && prev->number > at)
+    prev = prev->prev;
+  if (prev && prev->number == at)
+    return prev;
+  col_line *l = calloc (1, sizeof *l);
+  if (!l)
+    return NULL;
+  l->number = at;
+  l->prev = prev;
+  l->next = prev ? prev->next : p->head;
+  if (l->next)
+    l->next->prev = l;
+  else
+    p->tail = l;
+  if (prev)
+    prev->next = l;
+  else
+    p->head = l;
+  if (at < p->printed)
+    p->printed = at;
+  return l;
 }
 
 static int
-col_line (const char *line, size_t len, int overwrite, int spaces, int *last)
+col_add (col_page *p, col_line *l, wchar_t wc, int width)
 {
-  struct col_cell *cells = NULL;
-  size_t cap = 0, cursor = 0, used = 0, back = 1;
-  int newline = len && line[len - 1] == '\n', rc = 0;
-  for (size_t pos = 0; pos < len - newline; )
+  if (l->n == l->cap)
+    {
+      size_t cap = l->cap ? l->cap * 2 : 32;
+      if (l->plain)
+        cap += strlen (l->plain);
+      col_glyph *v = reallocarray (l->glyph, cap, sizeof *v);
+      if (!v)
+        return -1;
+      l->glyph = v;
+      l->cap = cap;
+      if (l->plain)
+        {
+          for (size_t i = 0; l->plain[i]; i++)
+            if (l->plain[i] != ' ')
+              v[l->n++] = (col_glyph){ i, l->plain[i], 1, 0 };
+          free (l->plain);
+          l->plain = NULL;
+        }
+    }
+  if (l->n && p->cursor < l->glyph[l->n - 1].column)
+    l->unsorted = 1;
+  l->glyph[l->n++] = (col_glyph){ p->cursor, wc, width, p->alt };
+  if (width > 0) p->cursor += width;
+  p->back = width;
+  return 0;
+}
+
+static int
+col_input (col_page *p, const char *s, size_t len)
+{
+  col_line *l = NULL;
+  size_t end = len - (s[len - 1] == '\n');
+  if (!p->alt && !p->cursor && end && s[end - 1] != ' ')
+    {
+      size_t i = 0;
+      while (i < end && s[i] >= ' ' && s[i] <= '~'
+             && !(s[i] == ' ' && i && s[i - 1] == ' '))
+        i++;
+      if (i == end)
+        {
+          l = col_current (p);
+          if (!l)
+            return -1;
+          if (!l->plain && !l->n)
+            {
+              l->plain = strndup (s, end);
+              if (!l->plain)
+                return -1;
+              p->cursor = end;
+              p->back = 1;
+              s += end;
+              len -= end;
+            }
+        }
+    }
+  for (size_t i = 0; i < len && !bos_stopped ();)
     {
       wchar_t wc;
       int valid;
-      const char *bytes = line + pos;
-      size_t n = bcol_character (bytes, len - newline - pos, &wc, &valid);
-      pos += n;
-      /* A character cut short by the end of the input is dropped. */
-      if (!valid && !newline && mbrtowc (NULL, bytes, line + len - bytes, &(mbstate_t){ 0 }) == (size_t) -2)
-        break;
-      if (valid && wc == 0x1b)
-        {
-          if (pos < len - newline)
-            pos += bcol_character (line + pos, len - newline - pos, &wc, &valid);
-          continue;
-        }
-      /* Other control characters are left out. */
-      if (valid && bos_wcwidth (wc) < 0 && (wc < 8 || wc > 15)) continue;
-      if (valid && wc == 0) continue;
-      if (valid && wc == '\t') { cursor += 8 - cursor % 8; continue; }
-      if (valid && (wc == '\f' || wc == '\v')) continue;
-      if (valid && wc == '\r') { cursor = 0; continue; }
-      if (valid && wc == '\b') { cursor -= cursor < back ? cursor : back; continue; }
-      if (valid && wc == ' ') { cursor++; continue; }
-      int width = valid ? bos_wcwidth (wc) : 4;
-      if (width == 0) continue;
-      if (width < 1) width = 1;
-      back = valid ? (size_t) width : 1;   /* what a backspace goes over */
-      if (cursor + width > cap)
-        {
-          size_t needed = cursor + width;
-          size_t next = needed > cap * 2 ? needed : cap * 2;
-          struct col_cell *buf = reallocarray (cells, next, sizeof *cells);
-          if (!buf) { rc = -1; break; }
-          memset (buf + cap, 0, (next - cap) * sizeof *buf);
-          cells = buf; cap = next;
-        }
-      /* With -b, remove any previously drawn wide glyph touched by the new
-         one; otherwise both are kept as an overstrike. */
-      for (size_t i = cursor; overwrite && i < cursor + width && i < used; i++)
-        {
-          size_t start = i;
-          while (start && cells[start].width < 0) start--;
-          if (cells[start].width > 1)
-            {
-              int w = cells[start].width;
-              for (int k = 0; k < w; k++)
-                col_clear_cell (cells + start + k);
-            }
-        }
+      size_t n = bcol_character (s + i, len - i, &wc, &valid);
       if (!valid)
         {
-          char escaped[5];
-          snprintf (escaped, sizeof escaped, "\\x%02x", (unsigned char)*bytes);
-          for (int i = 0; i < 4; i++)
-            if (col_put (&cells[cursor++], overwrite, (struct col_glyph){ .escaped = escaped[i] }, 1) < 0)
-              rc = -1;
+          if (mbrtowc (NULL, s + i, len - i, &(mbstate_t){0}) == (size_t) -2)
+            break;
+          char escape[5];
+          snprintf (escape, sizeof escape, "\\x%02x", (unsigned char) s[i++]);
+          if (!l && !(l = col_current (p)))
+            return -1;
+          for (int k = 0; k < 4; k++)
+            if (col_add (p, l, escape[k], 1) < 0)
+              return -1;
+          continue;
         }
-      else
+      i += n;
+      switch (wc)
         {
-          int below = cells[cursor].width;
-          if (col_put (&cells[cursor++], overwrite, (struct col_glyph){ bytes, n, 0, width }, width) < 0)
-            rc = -1;
-          for (int i = 1; i < width; i++)
-            cells[cursor++].width = -1;
-          /* What is left of a wider glyph below is blank. */
-          for (int i = width; !overwrite && i < below; i++)
-            cells[cursor - width + i].width = 0;
-        }
-      if (cursor > used) used = cursor;
-    }
-  while (used && !cells[used - 1].width)
-    used--;
-  for (size_t i = 0; rc == 0 && i < used; )
-    {
-      struct col_cell *c = &cells[i];
-      if (!c->bytes && !c->escaped && !c->width)
-        {
-          size_t end = i + 1;
-          while (end < used && !cells[end].width) end++;
-          while (i < end)
+        case '\b':
+          if (p->cursor)
             {
-              size_t gap = 8 - i % 8;
-              if (!spaces && gap > 1 && gap <= end - i) { putchar ('\t'); i += gap; }
-              else { putchar (' '); i++; }
+              if (p->back < 0)
+                p->cursor++;
+              else if (p->cursor < (size_t) p->back)
+                p->cursor = 0, p->before = 1;
+              else
+                p->cursor -= (size_t) p->back;
             }
-          *last = ' ';
+          continue;
+        case '\r': p->cursor = 0; p->before = 0; continue;
+        case '\t': p->cursor += 8 - p->cursor % 8; continue;
+        case '\016': p->alt = 1; continue;
+        case '\017': p->alt = 0; continue;
+        case '\v': p->line -= 2; l = NULL; continue;
+        case '\n':
+          p->cursor = 0;
+          p->before = 0;
+          p->line += 2;
+          if (p->line > p->high)
+            p->high = p->line;
+          l = NULL;
+          continue;
+        case '\033':
+          if (i == len)
+            continue;
+          i += bcol_character (s + i, len - i, &wc, &valid);
+          if (wc == 7) p->line -= 2;
+          if (wc == 8) p->line--;
+          if (wc == 9 && ++p->line > p->high) p->high = p->line;
+          l = NULL;
+          continue;
         }
-      else
+      int w = wc >= ' ' && wc <= '~' ? 1 : bos_wcwidth (wc);
+      if (iswspace (wc))
         {
-          for (size_t k = 0; k < c->nunder; k++)
-            {
-              col_write_glyph (c->under[k].bytes, c->under[k].len, c->under[k].escaped, last);
-              for (int b = c->under[k].width > 1 ? c->under[k].width : 1; b > 0; b--)
-                putchar ('\b');
-              *last = '\b';
-            }
-          col_write_glyph (c->bytes, c->len, c->escaped, last);
-          i++;
+          if (w > 0) p->cursor += w;
+          continue;
         }
+      if (!p->pass && !iswgraph (wc))
+        continue;
+      if (!l && !(l = col_current (p)))
+        return -1;
+      if (col_add (p, l, wc, w) < 0)
+        return -1;
     }
-  for (size_t i = 0; i < cap; i++)
-    free (cells[i].under);
-  free (cells);
-  if (rc < 0) return -1;
-  if (newline) { putchar ('\n'); *last = '\n'; }
   return 0;
+}
+
+static int
+col_filter (col_page *p, FILE *in)
+{
+  char *line = NULL;
+  size_t cap = 0;
+  ssize_t got;
+  int rc = 0;
+  while (!ferror (stdout) && !bos_stopped () && (got = bcol_getline (in, &line, &cap)) > 0)
+    if (col_input (p, line, (size_t) got) < 0)
+      { rc = -1; break; }
+  free (line);
+  if (!rc && (p->high || p->cursor || p->before))
+    {
+      while (p->head && !ferror (stdout) && !bos_stopped ())
+        {
+          if (col_write (p, p->head) < 0)
+            { rc = -1; break; }
+          col_pop (p);
+        }
+      col_shift (p, 0);
+      int64_t last = p->printed < 0 ? 0 : p->printed;
+      int64_t blanks = p->high - last + (p->high & 1);
+      if (p->high >= last)
+        col_blanks (blanks ? blanks : 2, p->fine);
+    }
+  while (p->head)
+    col_pop (p);
+  if (rc)
+    builtin_error ("out of memory");
+  return rc ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 static int
 bcol_col (WORD_LIST *list)
 {
-  int bflag = 0, spaces = 0;
+  col_page page = { .limit = 256, .back = 1 };
   static const struct bos_longopt longopts[] = {
     { "no-backspaces", BOS_NO_ARG, 'b' },
     { "fine", BOS_NO_ARG, 'f' },
@@ -1905,20 +2247,18 @@ bcol_col (WORD_LIST *list)
   for (int c; rc < 0 && (c = bos_getopt_next (&g)) != -1;)
     switch (c)
       {
-      case 'b': bflag = 1; break;
-      case 'h': spaces = 0; break;
-      case 'x': spaces = 1; break;
-      /* -l/--lines sets util-linux's buffer size and -p/--pass and
-         -f/--fine adjust its control handling; lines here are laid out
-         whole, so they are accepted and need no state (a6-070). */
-      case 'f':
-      case 'p':
-        break;
+      case 'b': page.overwrite = 1; break;
+      case 'h': page.spaces = 0; break;
+      case 'x': page.spaces = 1; break;
+      case 'f': page.fine = 1; break;
+      case 'p': page.pass = 1; break;
       case 'l':
         {
           unsigned long lines;
           if (bcol_number (g.optarg, "bad -l", &lines) < 0)
             rc = EXECUTION_FAILURE;
+          else
+            page.limit = (int64_t) lines * 2;
           break;
         }
       case 'H':
@@ -1943,23 +2283,10 @@ bcol_col (WORD_LIST *list)
   if (rc >= 0)
     return rc;
 
-  /* util-linux col terminates its output: an input whose last line has no
-     newline still gets one, and empty input none. It takes a failed read
-     for the end of the input. */
-  int last = -1;
   FILE *in = bos_own_stdin ();
   if (!in)
     return EXECUTION_SUCCESS;
-  rc = EXECUTION_SUCCESS;
-  char *line = NULL;
-  size_t cap = 0;
-  ssize_t got;
-  while ((got = bcol_getline (in, &line, &cap)) > 0)
-    if (col_line (line, (size_t) got, bflag, spaces, &last) < 0)
-      { builtin_error ("out of memory"); rc = EXECUTION_FAILURE; break; }
-  free (line);
-  if (last != -1 && last != '\n')
-    putchar ('\n');
+  rc = col_filter (&page, in);
   fclose (in);
   return rc;
 }
@@ -1969,6 +2296,7 @@ col_builtin (WORD_LIST *list)
 {
   int held = bos_hold_stdout ();
   int rc = bcol_col (list);
+  if (!held) rc = bos_finish_output (rc);
   bos_release_stdout (held);
   return rc;
 }
@@ -2006,7 +2334,7 @@ colrm_builtin (WORD_LIST *list)
   char *line = NULL;
   size_t cap = 0;
   ssize_t got;
-  int rc = EXECUTION_SUCCESS;
+  int rc = EXECUTION_SUCCESS, seen = 0;
   FILE *in = bos_own_stdin ();
   if (!in)
     {
@@ -2022,9 +2350,10 @@ colrm_builtin (WORD_LIST *list)
       if (text_len < (size_t) got)
         {
           got = (ssize_t) text_len;
-          if (!partial)
+          if (!partial || (!seen && !text_len))
             rc = EXECUTION_FAILURE;
         }
+      seen = 1;
       if (start == 0)
         {
           fwrite (line, 1, (size_t) got, stdout);
@@ -2179,15 +2508,15 @@ char *col_doc[] = {
   "  -b, --no-backspaces  keep only the last character drawn at each column",
   "  -x, --spaces         write blank runs as spaces, not tabs",
   "  -h, --tabs           write blank runs as tabs (the default)",
-  "  -l, --lines NUM      accepted; util-linux's line buffer size",
-  "  -p, --pass           accepted; unknown controls are passed through",
-  "  -f, --fine           accepted; half-line motions",
+  "  -l, --lines NUM      keep NUM lines for reverse feeds",
+  "  -p, --pass           pass unknown controls through",
+  "  -f, --fine           preserve half-line motions",
   "  -H, --help     show usage",
   "  -V, --version  show version",
   "",
   "Carriage returns and backspaces move back on the line; without -b the",
-  "characters drawn at one column come out as overstrikes. Escape pairs",
-  "and other control characters are dropped.",
+  "characters drawn at one column come out as overstrikes. Vertical tabs",
+  "and ESC followed by control-G, H or I move between lines.",
   "Invalid multibyte bytes (all above 127 in the C locale) show as \\xNN.",
   (char *) NULL
 };

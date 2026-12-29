@@ -438,6 +438,24 @@ All notable changes to bash-os are recorded here. Versions follow
   colours, attributes and names of the user. Broken lines, comments, left-out
   items and wrong separators in a source are read as ncurses reads them.
 - `toe -s` compares the values of entries, not their files.
+- `col` moves between lines: vertical tabs, reverse and half-line feeds, shifted
+  character sets, `-f`, `-l` and `-p` work instead of being accepted and ignored.
+  It is about 15 times as fast on plain text.
+- `column` splits a line in one copy instead of one allocation for each field:
+  `-t` is about 8 times as fast on a large file and takes less memory, filling
+  columns about 15 times. Wide tables, long `--tree` chains and cells with control
+  characters no longer need a stack or a time that grows with the input, and
+  the column that gives way to a narrow width is chosen before `-O` reorders.
+- `hexdump` and `hd` write their usual layouts 5 and 6 times as fast. `%s` prints
+  up to the end of the block as in util-linux, a bare `%_a` is accepted, and a
+  format with a huge width, count or repeat is refused.
+- `look` searches files larger than the address space through a window of 8 MiB.
+- `rev`, `ul` and `colcrt` report an input that is only the start of a character.
+  `ul` keeps the length of a line over reverse feeds and underlines wide
+  characters whole.
+- `col`, `column`, `hexdump`, `look`, `rev` and `ul` stop at Ctrl-C and at an
+  output that cannot be written. Parts of all six are adapted from the BSD
+  sources of FreeBSD and OpenBSD.
 
 ### Changed
 
