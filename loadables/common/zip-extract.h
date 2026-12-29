@@ -112,6 +112,11 @@ uz_place (const char *name, int *parents, int *is_folder)
                     to = v;
                 }
             }
+            /* Removing control bytes can itself turn a component into "..". */
+            if (!last && !strcmp (part, "..") && !uz.outside) {
+                *parents = 1;
+                to = part;
+            }
             if (last && (!strcmp (part, ".") || !strcmp (part, "..")))
                 for (char *c = part; *c; c++) *c = '_';
             if (!last && to > part) *to++ = '/';

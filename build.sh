@@ -24,7 +24,7 @@ source config/loadables.sh
 
 die(){ echo "build.sh: $*" >&2; exit 1; }
 BASHOS_VERSION=$(<VERSION)
-[[ $BASHOS_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION must be MAJOR.MINOR.PATCH"
+[[ $BASHOS_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || die "VERSION must be MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH.FIX"
 say(){ echo "build.sh: $*"; }
 usage(){
   cat <<'HELP'

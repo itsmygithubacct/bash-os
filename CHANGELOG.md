@@ -2,6 +2,7 @@
 
 All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
+A fourth number is for a release with nothing but an urgent repair.
 
 ## 0.1.13 — unreleased
 
@@ -654,6 +655,16 @@ All notable changes to bash-os are recorded here. Versions follow
   is a tenth faster.
 - The random numbers, terminal handling and word lists of the games are written once;
   a game with `--seed` is the same as before.
+
+## 0.1.12.1 — 2026-12-29
+
+### Security
+
+- `unzip` could write files outside the target folder. A folder name in the
+  archive such as `.`, a control character and `.` became `..` when the
+  control characters were taken out, after the check for `..`. Such a part of
+  a name is left out now, with a warning, as in Debian. 0.1.12 is the only
+  release with this fault: earlier ones have no `unzip`.
 
 ## 0.1.12 — 2026-12-27
 

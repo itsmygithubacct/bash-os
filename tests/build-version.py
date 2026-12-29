@@ -12,7 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 binary = Path(sys.argv[1])
 version = (ROOT / 'VERSION').read_text().strip()
-assert re.fullmatch(r'\d+\.\d+\.\d+', version), f'VERSION is not MAJOR.MINOR.PATCH: {version!r}'
+assert re.fullmatch(r'\d+\.\d+\.\d+(\.\d+)?', version), f'VERSION is not MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH.FIX: {version!r}'
 
 manifest = json.loads(binary.with_name(binary.name + '.manifest.json').read_text())
 assert manifest.get('bashos_version') == version, \
