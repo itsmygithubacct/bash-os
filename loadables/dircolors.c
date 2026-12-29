@@ -16,7 +16,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -573,152 +573,38 @@ dircolors_read (const char *path, int csh, int ls)
   return 0;
 }
 
-/* Two spellings of one option share a kind, so a prefix of both is that
-   option. A prefix of two kinds is ambiguous. None of them take =VALUE.
-   Returns 1 for help, 2 for version, 0 when a flag was set, -1 when the
-   word is not one option, -2 when the diagnostic is already printed. */
 static int
-dircolors_long (const char *word, int *database, int *lscolors,
-                int *shell, int *csh)
+dircolors_run (bos_getopt *g)
 {
-  const char *body = word + 2;
-  const char *eq = strchr (body, '=');
-  size_t n = eq ? (size_t) (eq - body) : strlen (body);
-  static const struct { const char *name; int kind; } names[] = {
-    {"help", 1},
-    {"version", 2},
-    {"sh", 3},
-    {"bourne-shell", 3},
-    {"csh", 4},
-    {"c-shell", 4},
-    {"print-database", 5},
-    {"print-ls-colors", 6},
-    {NULL, 0}
-  };
-  int kind = 0, conflict = 0;
+  int database = 0, lscolors = 0, shell = 0, csh = 0, c;
+  const char *file;
 
-  if (n == 0)
-    return -1;
-  for (int i = 0; names[i].name; i++)
-    {
-      if (strncmp (names[i].name, body, n) != 0 || strlen (names[i].name) < n)
-        continue;
-      if (strlen (names[i].name) == n)
-        {
-          kind = names[i].kind;
-          conflict = 0;
-          break;
-        }
-      if (!kind)
-        kind = names[i].kind;
-      else if (kind != names[i].kind)
-        conflict = 1;
-    }
-  if (!kind || conflict)
-    return -1;
-  if (eq)
-    {
-      bos_shim_bad_option (word, 0, "dircolors");
-      return -2;
-    }
-  if (kind == 1)
-    return 1;
-  if (kind == 2)
-    return 2;
-  if (kind == 3)
-    {
-      *shell = 1;
-      *csh = 0;
-    }
-  else if (kind == 4)
-    {
-      *shell = 1;
-      *csh = 1;
-    }
-  else if (kind == 5)
-    *database = 1;
-  else
-    *lscolors = 1;
-  return 0;
-}
-
-int
-dircolors_builtin (WORD_LIST *list)
-{
-  int database = 0, lscolors = 0, shell = 0, csh = 0, ended = 0, operands = 0;
-  int posix = getenv ("POSIXLY_CORRECT") != NULL;
-  const char *file = NULL;
-  WORD_LIST *p;
-
-  for (p = list; p; p = p->next)
-    {
-      const char *w = p->word->word;
-      if (!ended && !strcmp (w, "--"))
-        {
-          ended = 1;
-          continue;
-        }
-      if (!ended && w[0] == '-' && w[1] && !(posix && operands))
-        {
-          if (w[1] == '-')
-            {
-              int kind = dircolors_long (w, &database, &lscolors, &shell, &csh);
-              if (kind == -2)
-                return EXECUTION_FAILURE;
-              if (kind < 0)
-                {
-                  bos_shim_bad_option (w, 0, "dircolors");
-                  return EXECUTION_FAILURE;
-                }
-              if (kind == 1)
-                {
-                  if (!bos_gnu_help ("dircolors"))
-                    {
-                      puts ("Usage: dircolors [OPTION]... [FILE]");
-                      puts ("Print a command that sets LS_COLORS for this terminal.");
-                    }
-                  return EXECUTION_SUCCESS;
-                }
-              if (kind == 2)
-                {
-                  printf ("dircolors (bash-os) %s\n", dist_version ? dist_version : "");
-                  return EXECUTION_SUCCESS;
-                }
-            }
-          else
-            {
-              for (const char *s = w + 1; *s; s++)
-                {
-                  if (*s == 'b')
-                    {
-                      shell = 1;
-                      csh = 0;
-                    }
-                  else if (*s == 'c')
-                    {
-                      shell = 1;
-                      csh = 1;
-                    }
-                  else if (*s == 'p')
-                    database = 1;
-                  else
-                    {
-                      bos_shim_bad_option (w, *s, "dircolors");
-                      return EXECUTION_FAILURE;
-                    }
-                }
-            }
-          continue;
-        }
-      if (operands)
-        {
-          builtin_error ("extra operand %s", bos_q (w));
-          bos_shim_try_help ("dircolors");
-          return EXECUTION_FAILURE;
-        }
-      file = w;
-      operands = 1;
-    }
+  while ((c = bos_getopt_next (g)) != -1)
+    switch (c)
+      {
+      case 'b': case 'c':
+        shell = 1;
+        csh = c == 'c';
+        break;
+      case 'p':
+        database = 1;
+        break;
+      case BOS_OPT_FIRST:
+        lscolors = 1;
+        break;
+      case BOS_OPT_HELP:
+        if (!bos_gnu_help ("dircolors"))
+          {
+            puts ("Usage: dircolors [OPTION]... [FILE]");
+            puts ("Print a command that sets LS_COLORS for this terminal.");
+          }
+        return EXECUTION_SUCCESS;
+      case BOS_OPT_VERSION:
+        printf ("dircolors (bash-os) %s\n", dist_version ? dist_version : "");
+        return EXECUTION_SUCCESS;
+      default:
+        return EXECUTION_FAILURE;
+      }
 
   if ((database || lscolors) && shell)
     {
@@ -734,10 +620,17 @@ dircolors_builtin (WORD_LIST *list)
       bos_shim_try_help ("dircolors");
       return EXECUTION_FAILURE;
     }
-  if (database && operands)
+  file = g->noperands ? g->operands[0] : NULL;
+  if (database && file)
     {
       builtin_error ("extra operand %s", bos_q (file));
       fputs ("file operands cannot be combined with --print-database (-p)\n", stderr);
+      bos_shim_try_help ("dircolors");
+      return EXECUTION_FAILURE;
+    }
+  if (g->noperands > 1)
+    {
+      builtin_error ("extra operand %s", bos_q (g->operands[1]));
       bos_shim_try_help ("dircolors");
       return EXECUTION_FAILURE;
     }
@@ -751,6 +644,27 @@ dircolors_builtin (WORD_LIST *list)
   if (!shell && !lscolors && dircolors_from_shell (&csh) < 0)
     return EXECUTION_FAILURE;
   return dircolors_read (file, csh, lscolors) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+}
+
+int
+dircolors_builtin (WORD_LIST *list)
+{
+  static const struct bos_longopt options[] = {
+    { "bourne-shell", BOS_NO_ARG, 'b' },
+    { "sh", BOS_NO_ARG, 'b' },
+    { "csh", BOS_NO_ARG, 'c' },
+    { "c-shell", BOS_NO_ARG, 'c' },
+    { "print-database", BOS_NO_ARG, 'p' },
+    { "print-ls-colors", BOS_NO_ARG, BOS_OPT_FIRST },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
+  bos_getopt g;
+  bos_getopt_init (&g, bos_shim_prog_name ("dircolors"), "bcp", options, list);
+  int status = dircolors_run (&g);
+  bos_getopt_free (&g);
+  return status;
 }
 
 char *dircolors_doc[] = {

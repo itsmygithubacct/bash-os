@@ -275,9 +275,27 @@ uniq_main (bos_getopt *g)
     bu_group_mode grouping = BU_GROUP_NONE;
     bu_all_mode all_mode = BU_ALL_NONE;
     bu_opts o = {0, 0, (size_t) -1, '\n'};
+    const char *file[2] = { "-", "-" };
+    int files = 0;
 
+    /* A legacy +N and -s compete in command-line order. After "--"
+       even a numeric +N is a filename. */
+    g->in_order = 1;
     while ((c = bos_getopt_next (g)) != -1)
         switch (c) {
+        case BOS_OPERAND:
+            if (!g->ended && bu_is_plus_number (g->optarg)) {
+                if (bu_size_arg (g->optarg + 1, BU_MSG_SKIP, &o.skip_chars) != 0)
+                    return EXECUTION_FAILURE;
+            } else if (files < 2) {
+                file[files++] = g->optarg;
+                if (g->posix) g->ended = 1;
+            } else {
+                builtin_error ("extra operand %s", bos_q (g->optarg));
+                bos_try_help ("uniq");
+                return EXECUTION_FAILURE;
+            }
+            break;
         /* Obsolete POSIX "-N" → skip N fields (like -f N). Digits
            accumulate (so -12 == skip 12); a digit after a new-form -f
            resets the count first, matching GNU uniq. */
@@ -313,22 +331,6 @@ uniq_main (bos_getopt *g)
         default: return EXECUTION_FAILURE;
         }
 
-    /* A "+N" before "--" is not a file but skips N characters, as -s N. */
-    const char *file[2] = { "-", "-" };
-    int files = 0;
-    for (int i = 0; i < g->noperands; i++) {
-        const char *w = g->operands[i];
-        if (i < g->nbefore && !(g->posix && files) && bu_is_plus_number (w)) {
-            if (bu_size_arg (w + 1, BU_MSG_SKIP, &o.skip_chars) != 0) return EXECUTION_FAILURE;
-        } else if (files < 2)
-            file[files++] = w;
-        else {
-            /* GNU checks the operand count before opening anything. */
-            builtin_error ("extra operand %s", bos_q (w));
-            bos_try_help ("uniq");
-            return EXECUTION_FAILURE;
-        }
-    }
     if (grouping != BU_GROUP_NONE && (cflag || dflag || all_repeated || uflag)) {
         builtin_error ("--group is mutually exclusive with -c/-d/-D/-u");
         bos_try_help ("uniq");

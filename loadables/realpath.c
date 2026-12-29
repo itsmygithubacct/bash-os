@@ -27,14 +27,14 @@ enum { REALPATH_TO = BOS_OPT_FIRST, REALPATH_BASE };
 static const struct bos_longopt realpath_options[] = {
     { "canonicalize-existing", BOS_NO_ARG, 'e' },
     { "canonicalize-missing", BOS_NO_ARG, 'm' },
-    { "logical", BOS_NO_ARG, 'L' },
-    { "physical", BOS_NO_ARG, 'P' },
-    { "quiet", BOS_NO_ARG, 'q' },
     { "relative-to", BOS_REQ_ARG, REALPATH_TO },
     { "relative-base", BOS_REQ_ARG, REALPATH_BASE },
+    { "quiet", BOS_NO_ARG, 'q' },
     { "strip", BOS_NO_ARG, 's' },
     { "no-symlinks", BOS_NO_ARG, 's' },
     { "zero", BOS_NO_ARG, 'z' },
+    { "logical", BOS_NO_ARG, 'L' },
+    { "physical", BOS_NO_ARG, 'P' },
     { "help", BOS_NO_ARG, BOS_OPT_HELP },
     { "version", BOS_NO_ARG, BOS_OPT_VERSION },
     { NULL, 0, 0 }

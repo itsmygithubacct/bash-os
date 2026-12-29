@@ -38,8 +38,8 @@ char *mkfifo_doc[] = {
 };
 
 static const struct bos_longopt mkfifo_options[] = {
-    { "mode",    BOS_REQ_ARG, 'm' },
     { "context", BOS_OPT_ARG, 'Z' },
+    { "mode",    BOS_REQ_ARG, 'm' },
     { "help",    BOS_NO_ARG,  BOS_OPT_HELP },
     { "version", BOS_NO_ARG,  BOS_OPT_VERSION },
     { NULL, 0, 0 }

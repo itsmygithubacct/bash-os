@@ -856,5 +856,6 @@ check 'compile HTTP header checks' "$CC" -std=c11 -O2 -Wall -Wextra tests/http-h
 check 'locate the response body across partial reads' "$scratch/httphead"
 check 'peer validation over local TLS and SMTP' python3 tests/tls-client.py out/bash out/bash-static
 check 'utility options and diagnostics' python3 tests/debian-utility-options.py out/bash
+check 'long options and operand order' python3 tests/shared-longopts.py out/bash
 printf '\nrun: %s passed, %s failed\n' "$pass" "$fail"
 [[ $fail == 0 ]]

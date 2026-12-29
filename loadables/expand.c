@@ -36,6 +36,7 @@
 #include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "tablist.h"
 #include "stdbuf-mode.h"
 #include "bos-gnu-help.h"
@@ -46,12 +47,6 @@ typedef struct {
     uintmax_t every;
     int initial_only;
 } bx_opts;
-
-static int
-bx_parse_tablist (const char *s, bx_opts *o)
-{
-    return bos_tabs_parse (&o->tabs, s);
-}
 
 /* Return the padding, without overflowing when forming the next column. */
 static uintmax_t
@@ -193,82 +188,38 @@ overflow:
     return EXECUTION_FAILURE;
 }
 
-/* Match unambiguous GNU long-option prefixes without accepting suffixes. */
-static int
-bx_long_option (const char *word, const char *name, size_t length)
-{
-    return length && length <= strlen (name) && !strncmp (word, name, length);
-}
-
 extern char *expand_doc[];
 
-/* Collect operands while parsing options, so options after filenames work too.
-   POSIXLY_CORRECT retains the conventional stop-at-first-operand behavior. */
 static int
-bx_options (WORD_LIST *list, bx_opts *o, const char **files, size_t *n_files)
+bx_options (bos_getopt *g, bx_opts *o)
 {
-    int operands_only = 0, badc = 0;
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        if (operands_only || w[0] != '-' || !w[1]) {
-            files[(*n_files)++] = w;
-            if (getenv ("POSIXLY_CORRECT")) operands_only = 1;
-            continue;
+    int c;
+    while ((c = bos_getopt_next (g)) != -1) {
+        switch (c) {
+        case 'i':
+            o->initial_only = 1;
+            break;
+        case 't':
+            if (bos_tabs_parse (&o->tabs, g->optarg) < 0) return -1;
+            break;
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9': {
+            /* The first digit and the rest of this word form one tab list. */
+            char digit[2] = { (char) c, '\0' };
+            if (bos_tabs_parse (&o->tabs, g->optarg ? g->optarg - 1 : digit) < 0)
+                return -1;
+            break;
         }
-        if (!strcmp (w, "--")) { operands_only = 1; continue; }
-        if (w[1] == '-') {
-            const char *name = w + 2, *eq = strchr (name, '=');
-            size_t length = eq ? (size_t) (eq - name) : strlen (name);
-            if (bx_long_option (name, "tabs", length)) {
-                const char *value;
-                if (eq) value = eq + 1;
-                else {
-                    if (!list->next) goto missing;
-                    list = list->next;
-                    value = list->word->word;
-                }
-                if (bx_parse_tablist (value, o) < 0) return -1;
-            } else if (bx_long_option (name, "initial", length)) {
-                if (eq) {
-                    builtin_error ("option '--initial' doesn't allow an argument");
-                    bos_shim_try_help ("expand");
-                    return -1;
-                }
-                o->initial_only = 1;
-            }
-            else if (!eq && bx_long_option (name, "help", length)) {
-                if (!bos_gnu_help ("expand"))
-                  for (char **line = expand_doc; *line; line++) puts (*line);
-                return 1;
-            } else if (!eq && bx_long_option (name, "version", length)) {
-                printf ("expand (bash-os builtin, Bash %s)\n", shell_version_string ());
-                return 1;
-            } else goto unknown;
-            continue;
+        case BOS_OPT_HELP:
+            if (!bos_gnu_help ("expand"))
+                for (char **line = expand_doc; *line; line++) puts (*line);
+            return 1;
+        case BOS_OPT_VERSION:
+            printf ("expand (bash-os builtin, Bash %s)\n", shell_version_string ());
+            return 1;
+        default:
+            return -1;
         }
-        for (const char *cp = w + 1; *cp; cp++) {
-            if (*cp == 'i') o->initial_only = 1;
-            else if (*cp == 't') {
-                const char *value = cp + 1;
-                if (!*value) {
-                    if (!list->next) goto missing;
-                    list = list->next;
-                    value = list->word->word;
-                }
-                if (bx_parse_tablist (value, o) < 0) return -1;
-                break;
-            } else if (*cp >= '0' && *cp <= '9') {
-                if (bx_parse_tablist (cp, o) < 0) return -1;
-                break;
-            } else { badc = (unsigned char) *cp; goto unknown; }
-        }
-        continue;
-missing:
-        bos_shim_missing_arg (w[1] == '-' ? "--tabs" : w, 't', "expand");
-        return -1;
-unknown:
-        bos_shim_bad_option (w, badc, "expand");
-        return -1;
     }
     if (bos_tabs_finish (&o->tabs) < 0)
         return -1;
@@ -282,18 +233,27 @@ unknown:
 int
 expand_builtin (WORD_LIST *list)
 {
+    static const struct bos_longopt longopts[] = {
+        { "tabs", BOS_REQ_ARG, 't' },
+        { "initial", BOS_NO_ARG, 'i' },
+        { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+        { NULL, 0, 0 }
+    };
     bx_opts o = { 0 };
-    size_t argc = 0, n_files = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argc++;
-    const char **files = xmalloc ((argc + 1) * sizeof *files);
-    int parsed = bx_options (list, &o, files, &n_files);
+    bos_getopt g;
+    bos_getopt_init (&g, bos_shim_prog_name ("expand"),
+                     "it:0::1::2::3::4::5::6::7::8::9::", longopts, list);
+    int parsed = bx_options (&g, &o);
     if (parsed) {
         free (o.tabs.stops);
-        free (files);
+        bos_getopt_free (&g);
         if (parsed < 0) return EXECUTION_FAILURE;
         return fflush (stdout) == EOF || ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
     }
 
+    char **files = g.operands;
+    size_t n_files = g.noperands;
     int rc = EXECUTION_SUCCESS;
     bx_state state = { .name = "-" };
     bx_output output;
@@ -351,7 +311,7 @@ expand_builtin (WORD_LIST *list)
         rc = EXECUTION_FAILURE;
     }
     free (o.tabs.stops);
-    free (files);
+    bos_getopt_free (&g);
     return rc;
 }
 

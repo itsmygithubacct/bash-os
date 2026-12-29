@@ -52,6 +52,7 @@
 #include "utility-signal.h"
 #include "name-error.h"
 #include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
 
@@ -549,30 +550,21 @@ bnl_open_fd (const char *name)
     return !strcmp (name, "-") ? STDIN_FILENO : open (name, O_RDONLY);
 }
 
-static void
-bnl_release (bnl_opts *o, const char **files)
-{
-    free (files);
-    if (o->body_re_compiled) regfree (&o->body_re);
-    if (o->header_re_compiled) regfree (&o->header_re);
-    if (o->footer_re_compiled) regfree (&o->footer_re);
-}
-
-static const struct { const char *name; int opt; int arg; } bnl_long[] = {
-    { "header-numbering",     'h', 1 },
-    { "body-numbering",       'b', 1 },
-    { "footer-numbering",     'f', 1 },
-    { "starting-line-number", 'v', 1 },
-    { "line-increment",       'i', 1 },
-    { "no-renumber",          'p', 0 },
-    { "join-blank-lines",     'l', 1 },
-    { "number-separator",     's', 1 },
-    { "number-width",         'w', 1 },
-    { "number-format",        'n', 1 },
-    { "section-delimiter",    'd', 1 },
-    { "help",                 'H', 0 },
-    { "version",              'V', 0 },
-    { NULL,                   0,   0 }
+static const struct bos_longopt bnl_long[] = {
+    { "header-numbering",     BOS_REQ_ARG, 'h' },
+    { "body-numbering",       BOS_REQ_ARG, 'b' },
+    { "footer-numbering",     BOS_REQ_ARG, 'f' },
+    { "starting-line-number", BOS_REQ_ARG, 'v' },
+    { "line-increment",       BOS_REQ_ARG, 'i' },
+    { "no-renumber",          BOS_NO_ARG,  'p' },
+    { "join-blank-lines",     BOS_REQ_ARG, 'l' },
+    { "number-separator",     BOS_REQ_ARG, 's' },
+    { "number-width",         BOS_REQ_ARG, 'w' },
+    { "number-format",        BOS_REQ_ARG, 'n' },
+    { "section-delimiter",    BOS_REQ_ARG, 'd' },
+    { "help",                 BOS_NO_ARG,  BOS_OPT_HELP },
+    { "version",              BOS_NO_ARG,  BOS_OPT_VERSION },
+    { NULL, 0, 0 }
 };
 
 int
@@ -584,11 +576,8 @@ nl_builtin (WORD_LIST *list)
     bnl_input in;
     char *line = NULL;
     size_t cap = 0;
-    const char **files = NULL;
-    size_t nwords = 0, nfiles = 0, k;
-    int end_of_options = 0, rc = EXECUTION_SUCCESS;
-    int applied, hint = 0;      /* Report recoverable option errors, then give one hint. */
-    WORD_LIST *l;
+    bos_getopt g;
+    int c, hint = 0, rc = EXECUTION_SUCCESS;
 
     memset (&o, 0, sizeof o);
     o.body = BNL_NONEMPTY;
@@ -604,121 +593,48 @@ nl_builtin (WORD_LIST *list)
     o.delim = "\\:";
     o.delim_len = 2;
 
-    for (l = list; l; l = l->next)
-        nwords++;
-    if (nwords) {
-        files = malloc (nwords * sizeof *files);
-        if (!files) {
-            builtin_error ("%s", strerror (ENOMEM));
-            return EXECUTION_FAILURE;
-        }
-    }
-
-    /* nl(1) parses with getopt_long, which permutes: an option may follow an
-       operand, long names may be abbreviated when unambiguous, and "--" ends
-       the options. */
-    for (l = list; l; l = l->next) {
-        const char *w = l->word->word;
-
-        if (end_of_options || w[0] != '-' || w[1] == '\0') {
-            files[nfiles++] = w;
-            if (getenv ("POSIXLY_CORRECT")) end_of_options = 1;
+    bos_getopt_init (&g, "nl", "b:d:f:h:i:l:n:ps:v:w:", bnl_long, list);
+    /* Report each recoverable error, then give a single usage hint. */
+    g.no_hint = 1;
+    while ((c = bos_getopt_next (&g)) != -1) {
+        if (c == BOS_OPT_ERROR) {
+            hint = 1;
             continue;
         }
-        if (w[1] == '-') {
-            const char *name = w + 2, *eq, *val;
-            size_t len;
-            int match = -1, matches = 0, i;
-
-            if (*name == '\0') { end_of_options = 1; continue; }
-            eq = strchr (name, '=');
-            len = eq ? (size_t) (eq - name) : strlen (name);
-            for (i = 0; len && bnl_long[i].name; i++) {
-                if (strncmp (bnl_long[i].name, name, len) != 0)
-                    continue;
-                if (strlen (bnl_long[i].name) == len) { match = i; matches = 1; break; }
-                match = i;
-                matches++;
-            }
-            if (matches == 0) {
-                builtin_error ("unrecognized option '%s'", w);
-                hint = 1;
-                continue;
-            }
-            if (matches > 1) {
-                char names[256];
-                size_t at = 0;
-                names[0] = '\0';
-                for (i = 0; bnl_long[i].name; i++)
-                    if (!strncmp (bnl_long[i].name, name, len))
-                        at += (size_t) snprintf (names + at, sizeof names - at, " '--%s'",
-                                                 bnl_long[i].name);
-                builtin_error ("option '%s' is ambiguous; possibilities:%s", w, names);
-                hint = 1;
-                continue;
-            }
-            if (!bnl_long[match].arg && eq) {
-                builtin_error ("option '--%s' doesn't allow an argument", bnl_long[match].name);
-                hint = 1;
-                continue;
-            }
-            if (bnl_long[match].opt == 'H' || bnl_long[match].opt == 'V') {
-                bl_output_init (&out, stdout);
-                if (bnl_long[match].opt == 'H')
-                    bnl_print_help (&out);
-                else {
-                    const char version[] = "nl (bash-os) 1.0\n";
-                    bl_output_write (&out, version, sizeof version - 1);
-                }
-                bl_output_flush (&out);
-                if (out.error)
-                    builtin_error ("write error: %s", strerror (out.error));
-                bnl_release (&o, files);
-                return out.error ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-            }
-            if (!bnl_long[match].arg) {
-                o.no_reset = 1;         /* the only argument-free option */
-                continue;
-            }
-            if (eq)
-                val = eq + 1;
-            else if (l->next) { l = l->next; val = l->word->word; }
+        if (c == BOS_OPT_HELP || c == BOS_OPT_VERSION) {
+            bl_output_init (&out, stdout);
+            if (c == BOS_OPT_HELP)
+                bnl_print_help (&out);
             else {
-                builtin_error ("option '--%s' requires an argument", bnl_long[match].name);
-                hint = 1;
-                continue;
+                const char version[] = "nl (bash-os) 1.0\n";
+                bl_output_write (&out, version, sizeof version - 1);
             }
-            if ((applied = bnl_apply (&o, bnl_long[match].opt, val)) == BNL_FATAL)
-                goto refused;
-            hint |= applied < 0;
+            bl_output_flush (&out);
+            if (out.error) {
+                builtin_error ("write error: %s", strerror (out.error));
+                rc = EXECUTION_FAILURE;
+            }
+            goto done;
+        }
+        if (c == 'p') {
+            o.no_reset = 1;
             continue;
         }
-        for (const char *p = w + 1; *p; p++) {
-            const char *val;
-            if (*p == 'p') { o.no_reset = 1; continue; }
-            if (!strchr ("bdfhilnsvw", *p)) {
-                builtin_error ("invalid option -- '%c'", *p);
-                hint = 1;
-                continue;
-            }
-            if (p[1])
-                val = p + 1;
-            else if (l->next) { l = l->next; val = l->word->word; }
-            else {
-                builtin_error ("option requires an argument -- '%c'", *p);
-                hint = 1;
-                continue;
-            }
-            if ((applied = bnl_apply (&o, *p, val)) == BNL_FATAL)
-                goto refused;
-            hint |= applied < 0;
-            break;                      /* the rest of the word was the value */
+        int applied = bnl_apply (&o, c, g.optarg);
+        if (applied == BNL_FATAL) {
+            rc = EXECUTION_FAILURE;
+            goto done;
         }
+        hint |= applied < 0;
+    }
+    if (hint) {
+        bos_shim_try_help ("nl");
+        rc = EXECUTION_FAILURE;
+        goto done;
     }
 
-    if (hint)
-        goto usage;
-
+    char **files = g.operands;
+    int nfiles = g.noperands, k;
     st.counter = o.start;
     st.blanks = 0;
     st.section = BNL_BODY;
@@ -729,8 +645,8 @@ nl_builtin (WORD_LIST *list)
     in.data = malloc (BNL_INPUT_SIZE);
     if (!in.data) {
         builtin_error ("%s", strerror (ENOMEM));
-        bnl_release (&o, files);
-        return EXECUTION_FAILURE;
+        rc = EXECUTION_FAILURE;
+        goto done;
     }
 
     bl_output_init (&out, stdout);
@@ -772,14 +688,12 @@ nl_builtin (WORD_LIST *list)
         builtin_error ("write error: %s", strerror (out.error));
         rc = EXECUTION_FAILURE;
     }
-    bnl_release (&o, files);
+done:
+    bos_getopt_free (&g);
+    if (o.body_re_compiled) regfree (&o.body_re);
+    if (o.header_re_compiled) regfree (&o.header_re);
+    if (o.footer_re_compiled) regfree (&o.footer_re);
     return rc;
-
-usage:
-    bos_shim_try_help ("nl");
-refused:
-    bnl_release (&o, files);
-    return EXECUTION_FAILURE;
 }
 
 char *nl_doc[] = {
