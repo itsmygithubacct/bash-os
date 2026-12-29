@@ -119,6 +119,30 @@
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/ssh-keygen.c",
       "source": "OpenSSH 10.0p1 (sshkey.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/less.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/less.c",
+      "source": "less 668 (Less License) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/lesskey.h",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/common/lesskey.h",
+      "source": "less 668 (lesskey_parse.c, Less License) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/lesskey.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/lesskey.c",
+      "source": "less 668 (lesskey.c, Less License) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/lessecho.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/lessecho.c",
+      "source": "less 668 (lessecho.c, Less License) (parts adapted; notice at the start of the file)"
     }
   ]
 }

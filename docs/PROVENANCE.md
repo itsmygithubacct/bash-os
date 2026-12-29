@@ -118,6 +118,10 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/common/sftp-session.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (sftp.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/sftp-client.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (sftp.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/ssh-keygen.c` | MIT, project code with BSD-2-Clause parts adapted from OpenSSH 10.0p1 (sshkey.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/less.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/lesskey.h` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lesskey_parse.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/lesskey.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lesskey.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/lessecho.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lessecho.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

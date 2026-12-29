@@ -469,6 +469,18 @@ All notable changes to bash-os are recorded here. Versions follow
   long or holds a NUL, instead of running part of it. `sftp` and `scp` check the
   values of `-X`. `ssh-agent` and `ssh-keyscan` check their options as OpenSSH
   does. Parts of these commands are adapted from the source of OpenSSH 10.0p1.
+- `less` opens a large file at once and reads on as needed: the first page of
+  200 MB takes 3 ms instead of 240 and 12 MB of memory instead of 288, and a search
+  through it a third of the time. With `-R` a search finds text across changes of
+  colour. Prompts, the values of options, `LESSOPEN` and `LESSCLOSE`, following a
+  pipe, and key files work as in less 668. As there, options end at the first file
+  name.
+- The history file of `less` is replaced as a whole, so that a full disk cannot
+  empty it. A link to it stays a link, and one to `/dev/null` keeps history off.
+  `--no-histdups` takes out older copies.
+- `lesskey` compares versions and reads directives and comments as less 668 does,
+  and `lessecho` takes characters as numbers. Parts of the three commands are
+  adapted from the source of less 668 under the Less License.
 
 ### Changed
 

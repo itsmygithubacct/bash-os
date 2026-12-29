@@ -1,4 +1,30 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Control lines, comment boundaries and version tests adapted from
+   lesskey_parse.c, less 668.
+
+   Copyright (C) 1984-2024  Mark Nudelman
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+   2. Redistributions in binary form must reproduce the above copyright
+      notice in the documentation and/or other materials provided with
+      the distribution.
+
+   THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY
+   EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+   IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+   PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE
+   FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+   CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT
+   OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+   BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE
+   OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+   IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
 /* The source form of lesskey files, as lesskey(1) describes it, made into
    the three sections of the binary form. lesskey writes them to a file,
    less uses them at once.
@@ -300,14 +326,13 @@ lk_version (lk_source *s, char *p)
     }
     if (*++p == '=') equal = 1, p++;
     p = lk_skip (p);
-    char *digits = p + (*p == '-');
-    if (*digits < '0' || *digits > '9')
+    char *end;
+    long v = strtol (p, &end, 10);
+    if (end == p)
     {
         lk_error (s, "non-numeric version number in #version line", "", "");
         return NULL;
     }
-    char *end;
-    long v = strtol (p, &end, 10);
     int yes = op == '=' ? LK_VERSION == v : op == '!' ? LK_VERSION != v
               : (equal && LK_VERSION == v) || (op == '<' ? LK_VERSION < v : LK_VERSION > v);
     return yes ? end : NULL;
@@ -317,8 +342,8 @@ lk_version (lk_source *s, char *p)
 static void
 lk_cut_comment (char *p)
 {
-    for (; *p && *p != '#'; p++)
-        if (*p == '\\' && p[1]) p++;
+    char *start = p;
+    while (*p && (*p != '#' || (p > start && p[-1] == '\\'))) p++;
     *p = '\0';
 }
 
@@ -333,7 +358,8 @@ lk_read (lk_source *s, FILE *f)
     {
         s->line++;
         line[strcspn (line, "\r\n")] = '\0';
-        char *p = lk_skip (line);
+        /* Only a directive in column one changes the current table. */
+        char *p = line;
         if (!strncmp (p, "#version", 8))
         {
             p = lk_version (s, p + 8);
@@ -346,9 +372,10 @@ lk_read (lk_source *s, FILE *f)
         else if (!strncmp (p, "#stop", 5))
         {
             unsigned char stop[2] = { 0, LK_STOP };
-            if (section != LK_VAR) lk_put (s, &s->section[section], stop, 2);
+            lk_put (s, &s->section[section], stop, 2);
             continue;
         }
+        p = lk_skip (p);
         lk_cut_comment (p);
         if (!*p) continue;
         if (section == LK_VAR) lk_variable (s, p);

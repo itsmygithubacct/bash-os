@@ -21,7 +21,7 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `zgrep`, `xzgrep`, `lzgrep`, `bzgrep`, `zstdgrep`, and the `e` and `f` names of the first four | Search compressed files with the options of `grep`. Files that are not compressed are searched as they are. `bzgrep` takes several `-e` options and an empty pattern, which Debian's script does not handle. |
 | `zmore`, `zless`, `xzmore`, `xzless`, `lzmore`, `lzless`, `bzmore`, `bzless`, `zstdless` | Page compressed files, and files that are not compressed, with `more` and `less`. The options of the ones with `less` are those of `less`, except for `bzless`, which takes files only. `PAGER` names another command for `zmore` and `xzmore`. `bzmore` and `bzless` take every argument as the name of a file, where Debian's hand a name that starts with `-` to `bzip2` as an option. |
 | `lesskey` | Turns a file of key bindings into the binary form of old versions of `less`, as less 668 does. `less` reads such a file itself: all actions, keys and sequences of keys, strings after an action, `#line-edit`, `#env`, `#stop` and `#version`. Differs: a section of more than 4095 bytes is refused before the old output is touched, where Debian's `lesskey` leaves five bytes of it; `+=` adds to the variable that it names, where Debian's adds to the last one. For a key that is bound to `invalid`, `less` does nothing; Debian's falls back to its own command. |
-| `lessecho` | As in less 668. |
+| `lessecho` | As in less 668, with characters as octal, decimal and hexadecimal numbers. |
 | `lesspipe`, `lessfile` | The kinds of files, the output and the exit statuses of the commands that Debian has with less 668, also `~/.lessfilter`. They call the same programs with the same arguments; what is a builtin here needs no program. Differences: other words when a program is missing; a `.doc` file that is text in UTF-8 or Latin-1 is shown without `catdoc`; a name that starts with `-` is a file; `lessfile` prints the name of its file once also with a filter, and as LESSCLOSE it removes only files with a name that it gives. |
 | `dir`, `vdir` | Both take all `ls` options. Like coreutils 9.7, `dir` defaults to `ls -Cb` and `vdir` to `ls -lb`, even with redirected output. |
 | `arch`, `factor` | `arch` prints the same machine name as `uname -m`. `factor` accepts integers of any size as arguments or on standard input. Use `-h` for exponents, as in coreutils 9.7. |
@@ -444,6 +444,10 @@ version it names is not that of ncdu.
 This also applies to paths supplied by process substitution, such as
 `less -f <(printf 'one\n')`. A pipe to standard input needs no `-f`.
 With redirected output, `less` concatenates files without separator headers.
+It keeps the lines that `--modelines` looks at, where Debian's `less` loses them,
+and reports a `LESSCLOSE` that it cannot use for the last file as well. A history
+file that is a link stays one. An option with a wrong value is named in full, also
+when it was given abbreviated.
 File-open errors appear on stdout, later operands are still read, and
 file-open errors alone leave status 0, matching less 668. Alongside the
 [regression cases](../tests/loadable-parity/regressions/less.json), terminal

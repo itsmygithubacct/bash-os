@@ -215,7 +215,7 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "unset LESS LESSOPEN LESSCLOSE LESS_LINES LESS_COLUMNS LESSKEY LESSKEYIN LESSKEY_CONTENT XDG_CONFIG_HOME\nexport HOME=$PWD LESSHISTFILE=- WORD=foo\nfor ((i = 1; i < 101; i++)); do echo \"line$i foo\"; done > f\nshow() {\n  printf \"$1\" > .lesskey\n  printf \"$2\" | script record -E never -c 'less f; echo \"rc=$?\"' -O log > /dev/null\n  page=; IFS= read -r -d '' page < log || :\n  shift 2\n  for x; do case $page in *\"$x\"*) printf '%s: yes  ' \"$x\" ;; *) printf '%s: no  ' \"$x\" ;; esac; done\n  page=${page##*rc=}; echo \"rc=${page%%[!0-9]*}\"\n}\nshow 'x quit \\\\5\\n' x\nshow 'gg goto-end\\nz quit \\\\2\\n' ggz line100\nshow 'x forw-search e70\\\\n\\nz quit\\n' xz 'line75 foo' line99\nshow 'x goto-line\\nz quit\\n' 50xz line50 line80\nshow '#version > 700 x quit\\n#version >= 594 y quit \\\\3\\n' xy\nshow 'x goto-end\\n#stop\\n' Gx line100\nshow '\\\\kd quit \\\\4\\n' '\\033[B'\nshow '\\\\eu quit \\\\6\\n' '\\033u'\nshow '#env\\nN=x\\nLESS=-${N/x/M}\\nLESS+=S\\n' q 'lines 1-'\nshow '#env\\nLESSOPEN=|echo hi ${WORD/oo/ar}\\n' q 'hi far' line1\nshow 'x nope\\n' ' q' 'line 1: unknown action: \"nope\"'\nshow 'x pshell echo is-%%f\\\\n\\nz quit\\n' 'x z' is-f '#done'\nrm -f .lesskey log f\n",
+      "script": "unset LESS LESSOPEN LESSCLOSE LESS_LINES LESS_COLUMNS LESSKEY LESSKEYIN LESSKEY_CONTENT XDG_CONFIG_HOME\nexport HOME=$PWD LESSHISTFILE=- WORD=foo\nfor ((i = 1; i < 101; i++)); do echo \"line$i foo\"; done > f\nshow() {\n  printf \"$1\" > .lesskey\n  printf \"$2\" | script record -E never -c 'less f; echo \"rc=$?\"' -O log > /dev/null\n  page=; IFS= read -r -d '' page < log || :\n  shift 2\n  for x; do case $page in *\"$x\"*) printf '%s: yes  ' \"$x\" ;; *) printf '%s: no  ' \"$x\" ;; esac; done\n  page=${page##*rc=}; echo \"rc=${page%%[!0-9]*}\"\n}\nshow 'x quit \\\\5\\n' x\nshow 'gg goto-end\\nz quit \\\\2\\n' ggz line100\nshow 'x forw-search e70\\\\n\\nz quit\\n' xz 'line75 foo' line99\nshow 'x goto-line\\nz quit\\n' 50xz line50 line80\nshow '#version > 700 x quit\\n#version >= 594 y quit \\\\3\\n' xy\nshow 'x goto-end\\n#stop\\n' Gx line100\nshow '\\\\kd quit \\\\4\\n' '\\033[B'\nshow '\\\\eu quit \\\\6\\n' '\\033u'\nshow '#env\\nN=x\\nLESS=-${N/x/M}\\nLESS+=S\\n' q 'lines 1-'\nshow '#env\\nLESSOPEN=|echo hi ${WORD/oo/ar} %%s\\n' q 'hi far' line1\nshow 'x nope\\n' ' q' 'line 1: unknown action: \"nope\"'\nshow 'x pshell echo is-%%f\\\\n\\nz quit\\n' 'x z' is-f '#done'\nrm -f .lesskey log f\n",
       "stdout": "rc=5\nline100: yes  rc=2\nline75 foo: yes  line99: no  rc=0\nline50: yes  line80: no  rc=0\nrc=3\nline100: yes  rc=0\nrc=4\nrc=6\nlines 1-: yes  rc=0\nhi far: yes  line1: no  rc=0\nline 1: unknown action: \"nope\": yes  rc=0\nis-f: yes  #done: yes  rc=0\n"
     },
     {
@@ -228,6 +228,41 @@
       "expected_status": 0,
       "stderr": "empty",
       "script": "unset LESS LESSOPEN LESSCLOSE\necho hi > f; ln -s /dev/null n; mkfifo p; mkdir d\nless /dev/null; echo $?; less n f nofile d | cat; less -f /dev/null f; LESS=-f less n; less /dev/null -; less p < /dev/null; echo $?; less <(echo sub) | tr -d 0-9; less -f <(echo sub); less /dev/stdin < f; echo hi | less /dev/null -"
+    },
+    {
+      "id": "option-arguments",
+      "kind": "parity",
+      "purpose": "Ambiguous names, uppercase initials, flag assignments, missing values and dollar separators in a cluster.",
+      "requires": [
+        "less"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "script": "unset LESS LESSOPEN LESSCLOSE\nprintf 'in\\n' > data\nless --li --F --FORCE --+ignore-case --no-init=3 data\nless -x < data\nless --window < data\nless --pattern -- data\nless '-Phello$@' data\nless --search-options='^nw' data\nless --quotes=abc data\nless --lesskey-content=broken data\nless --lesskey-src=absent data"
+    },
+    {
+      "id": "preprocessor-order",
+      "kind": "parity",
+      "purpose": "A pipe preprocessor can handle a directory, escapes a percent sign and supplies a dash to its close hook.",
+      "requires": [
+        "less",
+        "mkdir",
+        "cat"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "script": "unset LESS LESSSECURE\nmkdir d\nLESSOPEN='|echo %% %s' LESSCLOSE='echo %s %s > result' less d\ncat result\nprintf 'content\\n' > data\nLESSOPEN='echo data; echo unused; : %s' less d"
+    },
+    {
+      "id": "key-tables-and-preprocessors",
+      "kind": "parity",
+      "purpose": "Old command tables, truncated sections, secure mode and a preprocessor missing its filename placeholder.",
+      "requires": [
+        "less"
+      ],
+      "expected_status": 0,
+      "stderr": "exact",
+      "script": "unset LESS LESSSECURE LESSOPEN LESSCLOSE\nprintf 'Z\\000\\020' > old\nprintf '\\000M+Gc\\055\\000Z\\000\\020xEnd' > bad\nprintf 'Z quit\\n' > keys\nprintf 'body\\n' > data\nless -k old data\nless -k bad data\nLESSSECURE=1 less --lesskey-src=keys data\nLESSSECURE='' less --lesskey-src=keys data\nLESSOPEN='|echo missing' less data"
     }
   ]
 }
