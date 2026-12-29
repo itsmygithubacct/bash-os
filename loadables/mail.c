@@ -1365,8 +1365,7 @@ bm_expand_cmd (WORD_LIST *args)
 
 /* ---- outbound SMTP delivery (deliver-fd) --------------------------- */
 
-#include "_mbedtls_ssl.h"
-#include "_mbedtls_x509_crt.h"
+#include "tls-client.h"
 #include "_mbedtls_net_sockets.h"
 #include "_mbedtls_error.h"
 #include "_mbedtls_crypto.h"
@@ -1486,21 +1485,15 @@ bm_starttls (bm_smtp *c, int verify_peer, const char *ca_path, const char *peer_
         {
           if (access ("/etc/bash-os/mail/trust.d/tls-ca/ca.pem", R_OK) == 0)
             ca_real = "/etc/bash-os/mail/trust.d/tls-ca/ca.pem";
-          else if (access ("/etc/ssl/cert.pem", R_OK) == 0)
-            ca_real = "/etc/ssl/cert.pem";
-          else if (access ("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0)
-            ca_real = "/etc/ssl/certs/ca-certificates.crt";
+          else
+            ca_real = bos_tls_system_ca ();
         }
       if (!ca_real || mbedtls_x509_crt_parse_file (&c->ca, ca_real) < 0)
         { builtin_error ("deliver-fd: relay_verify=peer but no usable CA bundle"); return -1; }
     }
-  if (mbedtls_ssl_config_defaults (&c->conf, MBEDTLS_SSL_IS_CLIENT,
-                                   MBEDTLS_SSL_TRANSPORT_STREAM,
-                                   MBEDTLS_SSL_PRESET_DEFAULT) != 0)
+  if (bos_tls_client_config (&c->conf, &c->ca,
+          verify_peer ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE) != 0)
     return -1;
-  mbedtls_ssl_conf_authmode (&c->conf,
-      verify_peer ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE);
-  mbedtls_ssl_conf_ca_chain (&c->conf, &c->ca, NULL);
   if (mbedtls_ssl_setup (&c->ssl, &c->conf) != 0) return -1;
   if (peer_name && *peer_name) mbedtls_ssl_set_hostname (&c->ssl, peer_name);
   mbedtls_ssl_set_bio (&c->ssl, &c->fd, bm_bio_send, bm_bio_recv, NULL);

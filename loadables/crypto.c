@@ -2437,9 +2437,8 @@ bc_set_socket_timeout_ms (int fd, int timeout_ms)
  * client. mbedTLS is now the only TLS backend.                    *
  * ============================================================== */
 
-#include "_mbedtls_ssl.h"
+#include "tls-client.h"
 #include "_mbedtls_ssl_ciphersuites.h"
-#include "_mbedtls_x509_crt.h"
 #include "_mbedtls_net_sockets.h"
 #include "_mbedtls_error.h"
 #include "_mbedtls_crypto.h"
@@ -2539,15 +2538,9 @@ bc_tls_handshake (int sock, const char *sni, const char *ca_path, int insecure,
       return -1;
   }
 
-  /* Trust anchors. Auto-load /etc/ssl/cert.pem (full+ inheritance) when
-     -c is unset. */
   const char *ca_real = ca_path;
-  if (!ca_real && !insecure) {
-      if (access ("/etc/ssl/cert.pem", R_OK) == 0)
-          ca_real = "/etc/ssl/cert.pem";
-      else if (access ("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0)
-          ca_real = "/etc/ssl/certs/ca-certificates.crt";
-  }
+  if (!ca_real && !insecure)
+      ca_real = bos_tls_system_ca ();
   if (ca_real) {
       int ca_rc = mbedtls_x509_crt_parse_file (ca, ca_real);
       if (ca_rc < 0) {
@@ -2564,15 +2557,11 @@ bc_tls_handshake (int sock, const char *sni, const char *ca_path, int insecure,
       return -1;
   }
 
-  if (mbedtls_ssl_config_defaults (conf, MBEDTLS_SSL_IS_CLIENT,
-                                   MBEDTLS_SSL_TRANSPORT_STREAM,
-                                   MBEDTLS_SSL_PRESET_DEFAULT) != 0) {
+  if (bos_tls_client_config (conf, ca,
+          insecure ? MBEDTLS_SSL_VERIFY_NONE : MBEDTLS_SSL_VERIFY_REQUIRED) != 0) {
       builtin_error ("tls-mbedtls: config_defaults failed");
       return -1;
   }
-  mbedtls_ssl_conf_authmode (conf,
-      insecure ? MBEDTLS_SSL_VERIFY_NONE : MBEDTLS_SSL_VERIFY_REQUIRED);
-  mbedtls_ssl_conf_ca_chain (conf, ca, NULL);
   if (bc_tls_more.min_version)
       mbedtls_ssl_conf_min_tls_version (conf, (mbedtls_ssl_protocol_version) bc_tls_more.min_version);
   if (bc_tls_more.max_version)
@@ -3048,13 +3037,7 @@ bc_nts_ke_run (const char *host_port, const char *ca_path, const char *sni,
       goto cleanup_tls;
   }
 
-  const char *ca_real = ca_path;
-  if (!ca_real) {
-      if (access ("/etc/ssl/cert.pem", R_OK) == 0)
-          ca_real = "/etc/ssl/cert.pem";
-      else if (access ("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0)
-          ca_real = "/etc/ssl/certs/ca-certificates.crt";
-  }
+  const char *ca_real = ca_path ? ca_path : bos_tls_system_ca ();
   if (!ca_real) {
       builtin_error ("nts-ke: no trust anchors. Pass -c CA_PEM or install /etc/ssl/cert.pem.");
       goto cleanup_tls;
@@ -3064,14 +3047,10 @@ bc_nts_ke_run (const char *host_port, const char *ca_path, const char *sni,
       builtin_error ("nts-ke: failed to parse CA bundle %s (rc=%d)", ca_real, ca_rc);
       goto cleanup_tls;
   }
-  if (mbedtls_ssl_config_defaults (&conf, MBEDTLS_SSL_IS_CLIENT,
-                                   MBEDTLS_SSL_TRANSPORT_STREAM,
-                                   MBEDTLS_SSL_PRESET_DEFAULT) != 0) {
+  if (bos_tls_client_config (&conf, &ca, MBEDTLS_SSL_VERIFY_REQUIRED) != 0) {
       builtin_error ("nts-ke: config_defaults failed");
       goto cleanup_tls;
   }
-  mbedtls_ssl_conf_authmode (&conf, MBEDTLS_SSL_VERIFY_REQUIRED);
-  mbedtls_ssl_conf_ca_chain (&conf, &ca, NULL);
   mbedtls_ssl_conf_min_tls_version (&conf, MBEDTLS_SSL_VERSION_TLS1_3);
   static const char *const nts_alpn[] = { "ntske/1", NULL };
   if (mbedtls_ssl_conf_alpn_protocols (&conf, nts_alpn) != 0) {
