@@ -69,6 +69,7 @@ devices or profiles. Both commands also report additions and removals.
 
 ```sh
 nmcli connection add type ethernet ifname eth0 con-name office ip4 192.0.2.5/24
+nmcli --ask connection add type ethernet
 nmcli connection modify office +ipv4.dns 192.0.2.1
 nmcli connection up office               # also down, clone, delete, reload, load
 nmcli --ask connection up wlan           # asks for the passwords that are needed
@@ -105,10 +106,15 @@ an error. Leaving the question unanswered lets the service restore the
 previous settings when the timer expires. A timeout of zero disables that
 timer.
 
-Work still to come includes `agent`, `connection edit`, `import`,
-`export` and the questions for
-missing arguments to `connection add`. With
-`--offline`, `--ask` is refused.
+`nmcli --ask connection add` asks for the connection type and the settings
+that go with it. You can supply some of them on the command line. Press
+Enter to keep a default or end a list of addresses. Invalid answers can
+be tried again. EOF at an unanswered question or a NUL byte cancels the
+request before a profile is sent. Password answers stay hidden, even with
+redirected input, unless you use `--show-secrets`. With `--offline`,
+`--ask` is refused.
+
+Work still to come includes `agent`, `connection edit`, `import` and `export`.
 
 | Exit status | Meaning |
 |---|---|
@@ -188,6 +194,7 @@ status and every call that the service got. `change.own` has what differs on
 purpose. `watch.py` runs monitors while another client changes the same
 network, and checks what happens when the service or a profile disappears.
 It also checks 29 completion requests on a service that rejects changes and
-requests for secrets.
+requests for secrets. Interactive additions cover required and optional
+settings, retries, repeating an address, password masking and cancellation.
 `tests/run.sh` builds `out/bash-nmcli` for these tests. The two
 that use the private bus need `dbus-daemon` and a C compiler.

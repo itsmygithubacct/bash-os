@@ -556,8 +556,9 @@ nv_put (const struct nm_conn *c, const char *secrets, struct nb_out *o)
             struct nm_conn *t = nm_conn_new ();
             nm_setting_add (t, s->section);
             nm_put (t, setting, "config", nm_text (c, setting, "config"));
-            nm_team_open (t, setting);
-            nv_values (&t->setting[0], NULL, o);
+            /* A failed parse leaves the original config intact. It was
+               already sent above, so only write successfully parsed parts. */
+            if (!nm_team_open (t, setting)) nv_values (&t->setting[0], NULL, o);
             nm_conn_free (t);
         }
         if (!secrets) nv_always (c, s, o);

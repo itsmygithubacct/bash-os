@@ -46,8 +46,9 @@ def stop(p):
 @contextmanager
 def network(read_only=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        def start(argv):
-            proc = stack.enter_context(sp.Popen(argv, env=env, stdout=sp.PIPE, stdin=sp.PIPE, bufsize=0))
+        def start(argv, stderr=None):
+            proc = stack.enter_context(sp.Popen(argv, env=env, stdout=sp.PIPE, stdin=sp.PIPE,
+                                                stderr=stderr, bufsize=0))
             stack.callback(stop, proc)
             return proc
 
@@ -67,8 +68,8 @@ def network(read_only=False):
                 raise AssertionError((args, p.returncode, p.stderr))
             return p.stdout
 
-        def watch(*args):
-            p = start(CLIENT + list(args))
+        def watch(*args, stderr=None):
+            p = start(CLIENT + list(args), stderr)
             # The client sets up signal delivery before requesting its snapshot.
             expect(world, 'snapshot\n')
             return p
@@ -82,7 +83,7 @@ def network(read_only=False):
         bus = start(['dbus-daemon', '--nofork', '--nosyslog', '--print-address=1', '--config-file=' + str(config)])
         expect(bus, address)
         world = service()
-        yield watch, run, world, service
+        yield watch, run, world, service, Path(tmp) / 'calls'
         if read_only and (world.poll() is not None or (Path(tmp) / 'calls').stat().st_size):
             raise AssertionError('completion did more than read public properties')
 
@@ -135,7 +136,7 @@ def completions(run):
 with network(read_only=True) as (_, run, *_):
     completions(run)
 
-with network() as (watch, run, world, service):
+with network() as (watch, run, world, service, _):
     p = watch('monitor')
     expect(p, 'NetworkManager is running\n')
     run('general', 'hostname', 'lab')
@@ -203,3 +204,37 @@ for remove in (False, True):
         assert (b'new name' in names) == (not remove)
 
 print('Three monitors and two interactive clones')
+
+
+def add(words, answers, status=0, retry=False):
+    with network() as (watch, _, _, _, calls):
+        p = watch('--ask', 'connection', 'add', *words, stderr=sp.PIPE)
+        out, err = p.communicate(answers, timeout=TIMEOUT)
+        assert p.returncode == status, (words, p.returncode)
+        assert bool(err) == retry, (words, err)
+        log = calls.read_bytes()
+        if status:
+            assert not log, 'cancelling a question changed a profile'
+        else:
+            assert log.count(b' AddConnection ') == 1, log
+        return out, log
+
+
+out, log = add([], b'bad-type\nethernet\t\neth4\ny\n\n\nbad\n1380\ny\n192.0.2.2/24\n'
+                   b'192.0.2.3/24\n\n192.0.2.1\nn\nn\n', retry=True)
+assert out.count(b'Connection type: ') == 2 and out.count(b'MTU [auto]: ') == 2
+assert out.count(b'IPv4 address (IP[/plen]) [none]: ') == 3
+assert b'"mtu"=u 1380' in log and b'192.0.2.2' in log and b'192.0.2.3' in log
+assert b'"gateway"=s "192.0.2.1"' in log and b'"interface-name"=s "eth4"' in log
+
+out, log = add(['type', 'team', 'ifname', 'team7'], b'\nopaque\nn\nn\nn\n')
+assert b'Interface name [team7]: ' in out
+assert log.count(b'"config"=s "opaque"') == 1
+
+out, log = add(['type', 'gsm', 'ifname', 'cell0'], b'y\nsubscriber\nsample-answer\n\nn\nn\nn\n')
+assert b'Password [none]: ' in out and b'sample-answer' not in out
+assert b'"password"=s "sample-answer"' in log
+
+for answers in (b'', b'wifi\n', b'ethernet\neth7\ny\n', b'dummy\nexample\n\0\nn\nn\nn\n'):
+    add([], answers, status=1)
+print('Three interactive adds and four cancellations')

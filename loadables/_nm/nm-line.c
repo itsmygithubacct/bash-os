@@ -463,6 +463,8 @@ nm_line_modify (struct nm_conn *c, char **word, struct nm_known *known, struct n
     return 0;
 }
 
+#include "nm-add.h"
+
 int
 nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize)
 {
@@ -481,10 +483,15 @@ nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_b
         } else if (nl_change (&n, word[0], word[1])) return -1;
         word += 2;
     }
-    if (!n.typed) return nl_no (&n, "what 'type' of connection to add is not given");
-    for (size_t i = 0; i < NL_SHORTS; i++)
-        for (size_t k = 0; nl_shorts[i].need && !n.given[i] && k < NL_TYPES; k++)
-            if (n.asked[k] && !strcmp (nl_types[k].name, nl_shorts[i].section)) return nl_no (&n, "'%s' has to be given for this type", nl_shorts[i].word);
+    int typed = n.typed, ask = known && known->question, rc;
+    if (ask) {
+        if ((rc = nl_ask_required (&n))) return rc;
+    } else {
+        if (!typed) return nl_no (&n, "what 'type' of connection to add is not given");
+        for (size_t i = 0; i < NL_SHORTS; i++)
+            for (size_t k = 0; nl_shorts[i].need && !n.given[i] && k < NL_TYPES; k++)
+                if (n.asked[k] && !strcmp (nl_types[k].name, nl_shorts[i].section)) return nl_no (&n, "'%s' has to be given for this type", nl_shorts[i].word);
+    }
     nl_usual_device (&n);
     nl_methods (&n);
     if ((t = nl_type_of (&n)) && (!(id = nm_text (c, "connection", "id")) || !*id)) {
@@ -498,6 +505,10 @@ nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_b
     }
     if (known) known->save = save;
     if (!nm_text (c, "connection", "uuid")) { nm_new_uuid (text); nm_put (c, "connection", "uuid", text); }
+    int normalized = 0;
+    if (ask && (rc = nl_ask_optional (&n, typed, &normalized))) return rc;
+    if (known && !nl_normalize (c) && !normalized)
+        nm_value_clear (nm_setting_get (c, "connection"), nm_prop_named (nm_section_named ("connection"), "uuid"));
     return 0;
 }
 

@@ -687,7 +687,21 @@ ne_make (struct nc *n, const struct nm_conn *c, int save, const char *old)
 struct nm_known
 ne_known (struct nc *n)
 {
-    return (struct nm_known) { ne_controller, ne_taken, ne_vpn, n, 1 };
+    return (struct nm_known) { ne_controller, ne_taken, ne_vpn, n, 1, NULL };
+}
+
+static char *
+ne_question (void *data, const char *prompt, int visible)
+{
+    struct nc *n = data;
+    struct ne x;
+    char *line;
+
+    ne_begin (&x, n);
+    x.question = 1;
+    line = ni_line (&x, prompt, NULL, visible || n->secrets);
+    ne_free (&x);
+    return line;
 }
 
 int
@@ -696,21 +710,15 @@ ne_add (struct nc *n, char **word)
     struct nm_known known = ne_known (n);
     struct nm_buf say = { 0 };
     struct nm_conn *c = nm_conn_new ();
-    char err[512] = "", unused[512];
-    int rc = nm_line_add (c, word, &known, &say, err, sizeof err) ? NC_USAGE : 0;
+    char err[512] = "";
+    int rc;
 
+    if (n->ask) known.question = ne_question;
+    rc = nm_line_add (c, word, &known, &say, err, sizeof err);
     if (say.n) fwrite (say.s, 1, say.n, stdout);
-    if (rc) nc_error ("%s", err);
-    else {
-        if (nm_conn_check (c, unused, sizeof unused)) {
-            /* the service is to say what is wrong with it, so it gets what was typed and no more */
-            nm_conn_free (c);
-            c = nm_conn_new ();
-            nm_line_add (c, word, &known, NULL, unused, sizeof unused);
-            nm_value_clear (nm_setting_get (c, "connection"), nm_prop_named (nm_section_named ("connection"), "uuid"));
-        }
-        rc = ne_make (n, c, known.save, NULL);
-    }
+    if (rc == -2) rc = NC_FAILED;
+    else if (rc) { nc_error ("%s", err); rc = NC_USAGE; }
+    else rc = ne_make (n, c, known.save, NULL);
     free (say.s);
     nm_conn_free (c);
     return rc;

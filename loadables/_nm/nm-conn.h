@@ -85,6 +85,8 @@ struct nm_known {
     int (*vpn) (void *data, const char *name, char uuid[37]);         /* the profile with this id or uuid: 1 a VPN, 2 another one, 0 there is none */
     void *data;
     int save;                                                        /* what `save` says, or 1 */
+    /* For an interactive add only. Return an owned answer, or NULL to cancel. */
+    char *(*question) (void *data, const char *prompt, int visible);
 };
 int nm_line_modify (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize);
 int nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize);

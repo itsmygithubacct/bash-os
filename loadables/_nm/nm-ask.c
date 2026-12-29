@@ -182,6 +182,9 @@ ni_line (struct ne *x, const char *prompt, const char *start, int open)
         if (tty && (c == was.c_cc[VERASE] || c == '\b' || c == 127)) { ni_back (&b); continue; }
         if (tty && c == was.c_cc[VKILL]) { while (b.n) ni_back (&b); continue; }
         if ((x->checkpoint || x->question) && !c) break;
+        /* TAB is an editing key, even with a redirected question. Do
+           not turn a complete type into an invalid one by appending it. */
+        if (x->question && open && c == '\t') continue;
         if (!c || b.n > 4096 || (tty && (unsigned char) c < ' ')) continue;
         nm_buf_add (&b, &c, 1);
         /* a sign of several bytes is shown when the last one is there */
