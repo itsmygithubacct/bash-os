@@ -348,7 +348,7 @@ class TargetPane(Pane):
     def __init__(self, settings, role):
         super().__init__(settings, role)
         self.state, self.pending, self.job, self.last = 'off', False, None, None
-        self.shell, self.used, self.stream = None, set(), None
+        self.shell, self.tree, self.used, self.stream = None, None, set(), None
         self.replacing = False
 
     def begin(self):
@@ -371,6 +371,7 @@ class TargetPane(Pane):
         token = secrets.token_hex(16)
         self.stream = Stream(token, self.settings.capture * 4 // 3 + 4096)
         self.state, self.pending, self.shell, self.last = 'connecting', False, None, None
+        self.tree = None
         self.note(f'connecting to {self.settings.labels[self.role]}, Ctrl-C gives up')
         init = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'target-init.bash')
         self.start(self.settings.adapter + ['connect', self.role],
@@ -378,6 +379,7 @@ class TargetPane(Pane):
 
     def ended(self, status):
         self.state, self.pending = 'off', False
+        self.tree = None
         self.show(PLAIN_SCREEN)
         self.finish('ended')
         if self.replacing:
@@ -419,7 +421,9 @@ class TargetPane(Pane):
         if kind == 'hello':
             if self.state == 'connecting' and self.shell is None:
                 if r[1:2] == ['1']:
-                    self.shell = ' '.join(r[2:]) or 'unknown'
+                    self.shell = (r[2] if len(r) > 2 else '') or 'unknown'
+                    if len(r) == 4 and re.fullmatch('[0-9a-f]{40}', r[3]):
+                        self.tree = r[3]
                 else:
                     self.note('the target has another version of target-init.bash; install the current one', RED)
         elif self.shell is None:
@@ -561,6 +565,7 @@ class TargetPane(Pane):
         op = m['op']
         if op == 'status':
             client.send({'state': self.state, 'pending': self.pending, 'conn': self.conn, 'shell': self.shell,
+                         'tree': self.tree,
                          'last': self.last, 'exit': self.exit, 'since': self.since,
                          'job': self.job.n if self.job else None})
         elif op == 'connect':

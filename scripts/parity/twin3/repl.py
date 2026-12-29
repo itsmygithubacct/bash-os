@@ -13,7 +13,7 @@ from textsafe import visible
 RED, GREEN, YELLOW, DIM, OFF = '\033[31m', '\033[32m', '\033[33m', '\033[2m', '\033[0m'
 HELP = """\
 A line goes to the shells of all targets in use. A word after : is for the explorer.
-  :status              targets, coding agent, timeout and log
+  :status              targets, source trees, coding agent, timeout and log
   :use NAME... | all   which targets get the next commands (debian, bash-os, pogo)
   :timeout [SECONDS]   time limit of a command
   :paste               type several lines as one command, end with a line of one dot
@@ -48,6 +48,9 @@ def summary(record, labels, limit=None):
     """What to say about a finished command, as a list of lines."""
     n, results = record['n'], record['results']
     out = []
+    trees = record.get('trees', {})
+    if trees.get('bash-os') and trees.get('pogo') and trees['bash-os'] != trees['pogo']:
+        out.append(f'{YELLOW}#{n} Bash OS targets have different source trees, see :status{OFF}')
     for role, r in results.items():
         if r['status'] != 'done':
             why = f' ({visible(r["reason"])})' if r.get('reason') else ''
@@ -254,7 +257,8 @@ class Bar:
             shell = f'  Bash {visible(s["shell"])}' if s.get('shell') else ''
             used = '' if role in self.targets else '  (not in use)'
             state = {'off': 'not connected'}.get(s['state'], s['state'])
-            print(f'{role:8} {state}{more}{shell}{used}')
+            tree = f'  tree {s["tree"]}' if s.get('tree') else ''
+            print(f'{role:8} {state}{more}{shell}{tree}{used}')
         try:
             a = self.engine.agent()
             print(f'agent    {a["agent"] or "none running"}')

@@ -146,6 +146,8 @@ class Log:
         for role, what in record['differs'].items():
             if what:
                 out.append(f'{labels[role]} differs in {", ".join(what)}.\n')
+        for role, tree in record.get('trees', {}).items():
+            out.append(f'\n{labels[role]} source tree `{tree}`.\n')
         for role, r in record['results'].items():
             if r['status'] != 'done':
                 out.append(f'\n**{labels[role]}** {WORDS.get(r["status"], r["status"])}.\n')

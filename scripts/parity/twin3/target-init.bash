@@ -109,6 +109,11 @@ __t3_prompt() {
 }
 
 PROMPT_COMMAND=__t3_prompt
-__t3_say "hello;1;${BASH_VERSION//[^0-9A-Za-z. ()_-]/}"
+if [[ ${TWIN3_TREE-} =~ ^[0-9a-f]{40}$ ]]; then
+    __t3_say "hello;1;${BASH_VERSION//[^0-9A-Za-z. ()_-]/};$TWIN3_TREE"
+else
+    __t3_say "hello;1;${BASH_VERSION//[^0-9A-Za-z. ()_-]/}"
+fi
+unset TWIN3_TREE
 
 fi

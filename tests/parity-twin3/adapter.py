@@ -47,6 +47,7 @@ if words[0] == 'connect' and len(words) == 2:
     os.chdir(home)
     shell = '/bin/bash' if target == 'debian' else mode('shell', '/bin/bash')
     os.execve(shell, ['bash', '--noprofile', '--rcfile', os.environ['TWIN3_INIT'], '-i'], {
+        'TWIN3_TREE': mode(target + '.tree', '' if target == 'debian' else 'a' * 40),
         'TWIN3_TOKEN': os.environ['TWIN3_TOKEN'], 'TERM': os.environ['TERM'], 'HOME': str(home),
         'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'PS1': '$ ', 'WHERE': target, 'HISTFILE': '/dev/null',
         'KIND': 'debian' if target == 'debian' else 'bash-os'})

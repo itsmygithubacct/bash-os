@@ -46,7 +46,7 @@ A word after `:` is for the explorer:
 
 | Command | Effect |
 | --- | --- |
-| `:status` | Targets, agent, timeout and log |
+| `:status` | Targets, running source trees when known, agent, timeout and log |
 | `:use NAME...`, `:use all` | Choose the targets of the next commands |
 | `:timeout [SECONDS]` | Time limit of a command |
 | `:paste` | Type several lines as one command, ended by a line with one dot |
@@ -161,6 +161,13 @@ and passes bytes both ways unchanged, with its own terminal in raw mode as
 `ssh -tt` does it. It ends when that shell ends or cannot be
 reached, and never offers another one. The init file reports the token from
 inside the target. Before that nothing typed is passed on, except Ctrl-C.
+
+The adapter can set `TWIN3_TREE` to the 40 lowercase hexadecimal digits
+of the Git tree that built the executable it starts. The init file reports
+it once and unsets it. Both `:status` and the `status` command show this
+value until the connection ends. Command logs include the tree IDs and
+the explorer warns if the two Bash OS shells report different trees.
+Selecting another build only changes the ID after a reconnect.
 
 Output is collected in `/tmp/twin3-UID` on the target, or below the folder in
 `TWIN3_SCRATCH` if the adapter sets that in the target's environment. A small

@@ -76,6 +76,9 @@ class Engine:
                 raise Problem('not sent. ' + '. '.join(reasons))
             n = self.log.number()
             record = {'n': n, 'time': now(), 'source': self.source, 'command': command}
+            # These are the connections checked by the send request, even if
+            # the adapter has since selected a new build for the next shell.
+            record['trees'] = {r: states[r]['tree'] for r in roles if states[r].get('tree')}
             message = {'op': 'send', 'id': wire.new_id(n), 'n': n, 'command': command, 'timeout': timeout,
                        'capture': None if live else self.settings.capture}
             results, links = {}, {}

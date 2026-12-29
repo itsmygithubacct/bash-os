@@ -406,6 +406,28 @@ class Window(unittest.TestCase):
         self.assertIn('``````\n\\x1b[31m`````pogo\n``````', text)
 
     # Builds ----------------------------------------------------------------------------
+    def test_running_trees(self):
+        both = {'bash-os': 'a' * 40, 'pogo': 'a' * 40}
+        self.assertEqual(self.run_all('true')['trees'], both)
+        self.assertEqual(self.out('echo "${TWIN3_TREE-none}"'), b'none\n')
+        change = self.dir / 'pogo.tree'
+        try:
+            change.write_text('b' * 40)
+            self.assertEqual(self.run_all('true')['trees'], both)
+            self.ask('pogo', 'connect')
+            self.ready('pogo')
+            self.assertIn('tree ' + 'b' * 40, self.cli('status'))
+            self.assertIn('different source trees', self.cli('run', 'true'))
+            self.assertEqual(self.run_all('true')['trees'], {**both, 'pogo': 'b' * 40})
+            change.write_text('bad;tree')
+            self.ask('pogo', 'connect')
+            self.ready('pogo')
+            self.assertNotIn('pogo', self.run_all('true')['trees'])
+        finally:
+            change.unlink(missing_ok=True)
+            self.ask('pogo', 'connect')
+            self.ready('pogo')
+
     def test_builds(self):
         before = {r: self.ask(r)['conn'] for r in ('agent', *settings_module.TARGETS)}
         (self.dir / 'build.status').write_text('6')

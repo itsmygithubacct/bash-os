@@ -103,7 +103,8 @@ def main():
     if a.action == 'status':
         for role in TARGETS:
             s = engine.status(role)
-            print(role, s['state'] + (' (unsent text)' if s.get('pending') else ''))
+            tree = f' tree {s["tree"]}' if s.get('tree') else ''
+            print(role, s['state'] + (' (unsent text)' if s.get('pending') else '') + tree)
         print('agent', engine.agent()['agent'] or 'none')
     elif a.action in ('rebuild', 'update'):
         extra = [a.source] if a.action == 'update' and a.source else []
