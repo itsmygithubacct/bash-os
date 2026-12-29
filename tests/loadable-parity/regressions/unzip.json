@@ -6,17 +6,7 @@
     "Lists, extraction, tests and output",
     "Files that are there already",
     "Stored, deflated, Deflate64, bzip2, shrunk and imploded data, and the old cipher",
-    "Names that lead out of the folder, and archives whose files share data",
-    {
-      "id": "control-dots",
-      "kind": "contract",
-      "purpose": "A name that becomes \"..\" without its control characters stays in the target folder.",
-      "expected_status": 0,
-      "stderr": "empty",
-      "timeout": 15,
-      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nmkdir in out\ncd in\nmkdir $'.\\001.'\necho x >$'.\\001./one'\necho y >two\nzip -qX ../z $'.\\001./one' two\ncd ..\nunzip -oq z -d out/deep\necho \"status $?\"\nunzip -o z -d out/deep\necho \"status $?\"\nfind out -type f | sort\n",
-      "stdout": "status 0\nArchive:  z.zip\nwarning:  skipped \"../\" path component(s) in .^A./one\n extracting: out/deep/one            \n extracting: out/deep/two            \nstatus 1\nout/deep/one\nout/deep/two\n"
-    }
+    "Names that lead out of the folder, and archives whose files share data"
   ],
   "exclusions": [
     "The wording of -h, -hh and -v without an archive"
@@ -111,6 +101,16 @@
       "timeout": 15,
       "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nprintf 'one\\r\\ntwo\\r' >a\ntouch -d '2020-01-02 03:04:06 UTC' a\nzip -qX z a\nunzip -ll z\nunzip -v-l z\nunzip -aap z | od -An -tx1\nunzip -eoq z -d out\ncmp a out/a && echo same\n",
       "stdout": "Archive:  z.zip\n Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n--------  ------  ------- ---- ---------- ----- --------  ----\n       9  Stored        9   0% 2020-01-02 03:04 a625c2a4  a\n--------          -------  ---                            -------\n       9                9   0%                            1 file\nArchive:  z.zip\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n        9  2020-01-02 03:04   a\n---------                     -------\n        9                     1 file\n 6f 6e 65 0a 74 77 6f 0a\nsame\n"
+    },
+    {
+      "id": "control-dots",
+      "kind": "contract",
+      "purpose": "A name that becomes \"..\" without its control characters stays in the target folder.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nmkdir in out\ncd in\nmkdir $'.\\001.'\necho x >$'.\\001./one'\necho y >two\nzip -qX ../z $'.\\001./one' two\ncd ..\nunzip -oq z -d out/deep\necho \"status $?\"\nunzip -o z -d out/deep\necho \"status $?\"\nfind out -type f | sort\n",
+      "stdout": "status 0\nArchive:  z.zip\nwarning:  skipped \"../\" path component(s) in .^A./one\n extracting: out/deep/one            \n extracting: out/deep/two            \nstatus 1\nout/deep/one\nout/deep/two\n"
     }
   ]
 }

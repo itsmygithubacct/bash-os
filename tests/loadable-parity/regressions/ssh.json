@@ -7,17 +7,7 @@
     "Documented known-hosts add and verify contracts using relative fixture files",
     "OpenSSH known_hosts filtering for plain, hashed, comma-separated alias, and absent entries",
     "OpenSSH known_hosts removal and resulting file state",
-    "The command line of OpenSSH's client: messages, settings of -G, lists of -Q, sessions, host keys, forwardings, shared connections and concurrent bulk data",
-    {
-      "id": "message-bytes",
-      "kind": "contract",
-      "purpose": "Control characters and bytes above 127 are shown as octal numbers in messages.",
-      "expected_status": 0,
-      "stderr": "empty",
-      "timeout": 15,
-      "script": "set +e\nexport LC_ALL=C.UTF-8 HOME=$PWD\nexec 2>&1\nfor word in $'Port=\\303\\251' $'LogLevel=\\033[1m\\\\' $'Port=\\2332J'; do\n    ssh -F none -G -o \"$word\" host\ndone\n",
-      "stdout": "command-line line 0: Bad port '\\303\\251'.\r\ncommand-line line 0: unsupported log level '\\033[1m\\\\'\r\ncommand-line line 0: Bad port '\\2332J'.\r\n"
-    }
+    "The command line of OpenSSH's client: messages, settings of -G, lists of -Q, sessions, host keys, forwardings, shared connections and concurrent bulk data"
   ],
   "exclusions": [
     "Only loopback connections to the sshd builtin are made; no external host, installed credentials, PTY or system service is used.",
@@ -426,6 +416,16 @@
       "expected_status": 0,
       "stdout": "controlmaster autoask\nserveraliveinterval 300\nconnecttimeout 12\nrekeylimit 1048576 3600\n",
       "stderr": "empty"
+    },
+    {
+      "id": "message-bytes",
+      "kind": "contract",
+      "purpose": "Control characters and bytes above 127 are shown as octal numbers in messages.",
+      "expected_status": 255,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C.UTF-8 HOME=$PWD\nexec 2>&1\nfor word in $'Port=\\303\\251' $'LogLevel=\\033[1m\\\\' $'Port=\\2332J'; do\n    ssh -F none -G -o \"$word\" host\ndone\n",
+      "stdout": "command-line line 0: Bad port '\\303\\251'.\r\ncommand-line line 0: unsupported log level '\\033[1m\\\\'\r\ncommand-line line 0: Bad port '\\2332J'.\r\n"
     }
   ]
 }
