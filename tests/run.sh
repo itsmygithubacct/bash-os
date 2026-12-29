@@ -593,6 +593,8 @@ else
 fi
 INC=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins")
 if [[ -f "$BT/config.h" ]] && command -v "$CC" >/dev/null; then
+  check 'build locale cache fixture' "$CC" -std=c11 -Wall -Wextra tests/text-collate-cache.c -o "$scratch/collate-cache"
+  check 'release collating locales between commands' "$scratch/collate-cache"
   check 'build P-256 arithmetic fixture' "$CC" -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 tests/p256-m-check.c -o "$scratch/p256-m-check"
   check 'P-256 arithmetic and ECDH' "$scratch/p256-m-check"
   check 'nano wait unit generate' python3 tests/astra-nano-wait.py loadables/nano.c "$scratch/nano-wait.c"

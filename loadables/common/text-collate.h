@@ -40,21 +40,26 @@ tc_init (void)
     const char *v = tc_name ();
     locale_t l;
 
-    if (!v || strlen (v) >= sizeof cached)
-        return tc_locale = (locale_t) 0, 0;
-    if (tc_locale && !strcmp (cached, v))
+    if (tc_locale && v && !strcmp (cached, v))
         return 1;
-    if (!(l = newlocale (LC_COLLATE_MASK, v, (locale_t) 0)))
-        return tc_locale = (locale_t) 0, 0;
+    /* A builtin can switch to byte order and back in one process. Drop
+       the old locale on every cache miss, including the early returns. */
+    if (tc_locale) {
+        freelocale (tc_locale);
+        tc_locale = (locale_t) 0;
+    }
+    if (!v || strlen (v) >= sizeof cached)
+        return 0;
+    /* The shell can reuse the buffer returned by getenv. */
+    strcpy (cached, v);
+    if (!(l = newlocale (LC_COLLATE_MASK, cached, (locale_t) 0)))
+        return 0;
     /* A locale that keeps code point order needs no strcoll. */
     if (strcoll_l ("a", "B", l) > 0) {
         freelocale (l);
-        return tc_locale = (locale_t) 0, 0;
+        return 0;
     }
-    if (tc_locale)
-        freelocale (tc_locale);
     tc_locale = l;
-    strcpy (cached, v);
     return 1;
 }
 
