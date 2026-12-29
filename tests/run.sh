@@ -852,5 +852,7 @@ check 'preserve authority inputs and reset reply fields' "$scratch/privcmd-legac
 check 'process viewers read stat fields after complex names' python3 tests/proc-stat-viewers.py out/bash
 check 'compile DNS name and record checks' "$CC" -std=gnu11 -O2 -Iloadables/common tests/dns-wire.c -o "$scratch/dnswire"
 check 'read DNS labels, pointers and records' "$scratch/dnswire"
+check 'compile HTTP header checks' "$CC" -std=c11 -O2 -Wall -Wextra tests/http-head.c -o "$scratch/httphead"
+check 'locate the response body across partial reads' "$scratch/httphead"
 printf '\nrun: %s passed, %s failed\n' "$pass" "$fail"
 [[ $fail == 0 ]]

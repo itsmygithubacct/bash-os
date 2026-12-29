@@ -89,6 +89,7 @@
 #include "base64.h"
 #include "command-run.h"
 #include "dns-label.h"
+#include "http-framing.h"
 #include "md5-digest.h"
 #include "_mbedtls_sha256.h"
 #include "utility-signal.h"
@@ -4272,20 +4273,11 @@ bc_feed_body (struct bc_stream *s, const unsigned char *p, size_t n)
   if (s->length >= 0 && s->took >= s->length) s->stop = 1;
 }
 
-/* The length of a head with its empty line, 0 while it is not complete. */
-static size_t
-bc_head_length (const unsigned char *p, size_t n)
-{
-  for (size_t i = 0; i + 1 < n; i++)
-    if (p[i] == '\n' && p[i + 1] == '\n') return i + 2;
-    else if (p[i] == '\n' && p[i + 1] == '\r' && i + 2 < n && p[i + 2] == '\n') return i + 3;
-  return 0;
-}
-
 static void
 bc_feed (struct bc_stream *s, const unsigned char *p, size_t n)
 {
   if (s->r->headers) { bc_feed_body (s, p, n); return; }
+  size_t checked = s->nhead;
   unsigned char *more = realloc (s->head, s->nhead + n);
   if (!more) { bc_no_answer (s, 27, "Out of memory"); return; }
   s->head = more;
@@ -4301,7 +4293,7 @@ bc_feed (struct bc_stream *s, const unsigned char *p, size_t n)
           bc_feed_body (s, s->head, s->nhead);
           return;
         }
-      size_t len = bc_head_length (s->head, s->nhead);
+      size_t len = bos_http_head_length (s->head, checked, s->nhead, BOS_HTTP_ALLOW_LF);
       if (len > BCURL_HEADER_MAX || (!len && s->nhead > BCURL_HEADER_MAX))
         { bc_no_answer (s, 56, "Too large response headers"); return; }
       if (!len) return;
@@ -4320,6 +4312,7 @@ bc_feed (struct bc_stream *s, const unsigned char *p, size_t n)
       bc_take_head (s, len);
       s->nhead -= len;
       memmove (s->head, s->head + len, s->nhead);
+      checked = 0;
     }
 }
 

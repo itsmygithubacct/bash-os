@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "http-framing.h"
 
 /* Response header size cap (matches httpd's BHD_MAX_HEADER policy).
  * response_body_cmd rejects any HTTP response whose header block exceeds
@@ -251,13 +252,9 @@ response_body_cmd (WORD_LIST *args)
       return EXECUTION_FAILURE;
     }
   int status = (buf[9] - '0') * 100 + (buf[10] - '0') * 10 + buf[11] - '0';
-  size_t body = got;
-  int sep_found = 0;
   size_t search_end = got > BHH_MAX_HEADER ? BHH_MAX_HEADER : got;
-  for (size_t i = 0; i + 4 <= search_end && i + 3 < got; i++)
-    if (buf[i] == '\r' && buf[i+1] == '\n' && buf[i+2] == '\r' && buf[i+3] == '\n')
-      { body = i + 4; sep_found = 1; break; }
-  if (!sep_found)
+  size_t body = bos_http_head_length (buf, 0, search_end, BOS_HTTP_CRLF);
+  if (!body)
     {
       builtin_error ("response-body: no header/body separator found");
       free (buf);

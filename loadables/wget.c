@@ -38,6 +38,7 @@
 #include "command-run.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
+#include "http-framing.h"
 #include "md5-digest.h"
 #include "shim-prog-name.h"
 
@@ -1313,7 +1314,7 @@ wg_read_head (size_t *len)
                 *head = plain ? *head : 0;
                 return head;
             }
-            if (head[l - 1] == '\n' && l > 2 && (head[l - 2] == '\n' || (head[l - 2] == '\r' && head[l - 3] == '\n'))) {
+            if (l > 2 && bos_http_head_length (head, l - 1, l, BOS_HTTP_ALLOW_LF)) {
                 wg_c.at++;
                 head[l - (head[l - 2] == '\r' ? 2 : 1)] = 0;
                 return head;

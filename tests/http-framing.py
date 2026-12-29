@@ -119,6 +119,34 @@ class FramingTests(unittest.TestCase):
                              'rc=$?; [[ $rc == 1 && $status == original ]]', source, target)
             self.assertEqual(readonly.returncode, 0, readonly.stderr)
 
+    def test_response_keeps_chunk_framing_and_trailers(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, target = Path(temporary) / "response", Path(temporary) / "body"
+            wire = b"6;part=1\r\na\r\n\r\nb\r\n1\r\n\x00\r\n0\r\nX-End: yes\r\n\r\n"
+            source.write_bytes(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                               b"Trailer: X-End\r\n\r\n" + wire)
+            result = shell('http response-body "$1" -o "$2"', source, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_bytes(), wire)
+
+    def test_response_requires_complete_crlf_separator_within_limit(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, target = Path(temporary) / "response", Path(temporary) / "body"
+            prefix = b"HTTP/1.1 200 OK\r\nX-Pad: ".ljust(16384 - 4, b"x")
+            source.write_bytes(prefix + b"\r\n\r\n")
+            target.write_bytes(b"old")
+            result = shell('http response-body "$1" -o "$2"', source, target)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_bytes(), b"")
+            for ending in (b"\n\n", b"\n\r\n", b"\r\n\n", b"\r\n\r", b"x\r\n\r\n"):
+                with self.subTest(ending=ending):
+                    source.write_bytes(prefix + ending)
+                    target.write_bytes(b"old")
+                    result = shell('http response-body "$1" -o "$2"', source, target)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn(b"no header/body separator found", result.stderr)
+                    self.assertEqual(target.read_bytes(), b"old")
+
 
 if __name__ == "__main__":
     unittest.main()
