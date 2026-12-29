@@ -3,9 +3,8 @@
  *
  *   numfmt [OPTION]... [NUMBER]...
  *
- * The same command as "coreutils numfmt": the code is in
- * common/numfmt-core.h, which coreutils.c includes too, so each builds
- * without the other. Written for bash-os from the coreutils manual and the
+ * Shares common/numfmt-core.h with "coreutils numfmt". Either command
+ * builds on its own. Written for bash-os from the coreutils manual and the
  * observed behaviour of GNU coreutils 9.7 numfmt.
  */
 
@@ -15,49 +14,7 @@
 #  include <unistd.h>
 #endif
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
-#include <stdint.h>
-#include <inttypes.h>
-#include <ctype.h>
-#include <float.h>
-#include <stdarg.h>
-#include <langinfo.h>
-#include <limits.h>
-
 #include "loadables.h"
-#include "gnu-quote.h"
-#include "gnu-longopt.h"
-
-/* The helpers numfmt-core.h expects, as coreutils.c has them. */
-
-static char *
-bcu_strdup (const char *s)
-{
-  size_t n = strlen (s) + 1;
-  char *p = xmalloc (n);
-  memcpy (p, s, n);
-  return p;
-}
-
-/* "PROG: message" on stderr, after flushing standard output. */
-static void bcu_err (const char *prog, const char *fmt, ...)
-  __attribute__ ((format (printf, 2, 3)));
-static void
-bcu_err (const char *prog, const char *fmt, ...)
-{
-  va_list ap;
-  fflush (stdout);
-  fprintf (stderr, "%s: ", prog);
-  va_start (ap, fmt);
-  vfprintf (stderr, fmt, ap);
-  va_end (ap);
-  fputc ('\n', stderr);
-  fflush (stderr);
-}
-
 #include "numfmt-core.h"
 
 int

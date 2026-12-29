@@ -1,10 +1,27 @@
 /* SPDX-License-Identifier: MIT */
-/* numfmt-core.h: the numfmt command, shared by coreutils.c ("coreutils
-   numfmt") and numfmt.c (the numfmt builtin). The including file supplies
-   bcu_err and bcu_strdup, and the system headers coreutils.c includes. Everything here is static. */
+/* The numfmt builtin and the "coreutils numfmt" verb share this command. */
 #ifndef BASH_OS_NUMFMT_CORE_H
 #define BASH_OS_NUMFMT_CORE_H
 
+#include "runtime.h"
+
+BOS_SHARED int bcu_numfmt_cmd (WORD_LIST *list);
+
+/* Modules supply their own copy. In the shell only _runtime/numfmt.c
+   supplies the command, using the other runtime helpers by reference. */
+#if defined (BOS_BODIES) || defined (BOS_NUMFMT_HERE)
+#include <ctype.h>
+#include <errno.h>
+#include <float.h>
+#include <inttypes.h>
+#include <langinfo.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "gnu-longopt.h"
+#include "gnu-quote.h"
 #include "own-stdin.h"
 
 /* ===================================================================
@@ -21,10 +38,21 @@
 
 extern char *this_command_name;
 
-/* numfmt runs as "coreutils numfmt", so the shell does not know the name
-   it reports: builtin_error would put the script's "FILE: line N: " in
-   front. Print GNU's plain "numfmt: message" instead. */
-#define builtin_error(...) bcu_err ("numfmt", __VA_ARGS__)
+/* Both entry points report "numfmt: message" without a script location. */
+static void bcu_nf_error (const char *fmt, ...)
+  __attribute__ ((format (printf, 1, 2)));
+static void
+bcu_nf_error (const char *fmt, ...)
+{
+  va_list ap;
+  fflush (stdout);
+  fputs ("numfmt: ", stderr);
+  va_start (ap, fmt);
+  vfprintf (stderr, fmt, ap);
+  va_end (ap);
+  fputc ('\n', stderr);
+  fflush (stderr);
+}
 
 typedef enum { BCU_SCALE_NONE, BCU_SCALE_AUTO, BCU_SCALE_SI, BCU_SCALE_IEC, BCU_SCALE_IEC_I } bcu_scale_t;
 typedef enum { BCU_ROUND_UP, BCU_ROUND_DOWN, BCU_ROUND_FROM_ZERO, BCU_ROUND_TO_ZERO, BCU_ROUND_NEAREST } bcu_round_t;
@@ -58,6 +86,7 @@ typedef struct {
   size_t radix_len;
   int stop;                  /* an abort-mode conversion error was reported */
   int debug;                 /* --debug: warn about likely misuse */
+  int lossy;                 /* current field may have lost precision */
 } bcu_numfmt_t;
 
 static const char *const bcu_nf_from_names[] = { "none", "auto", "si", "iec", "iec-i", NULL };
@@ -78,7 +107,7 @@ static void
 bcu_nf_error_quoted (const char *fmt, const char *arg)
 {
   char *q = bos_quote (arg);
-  builtin_error (fmt, q ? q : arg);
+  bcu_nf_error (fmt, q ? q : arg);
   free (q);
 }
 
@@ -157,7 +186,7 @@ static int
 bcu_nf_add_range (bcu_numfmt_t *nf, uintmax_t lo, uintmax_t hi)
 {
   bcu_nf_range *grown = realloc (nf->fields, (nf->nfields + 1) * sizeof *grown);
-  if (!grown) { builtin_error ("out of memory"); return -1; }
+  if (!grown) { bcu_nf_error ("out of memory"); return -1; }
   nf->fields = grown;
   nf->fields[nf->nfields].lo = lo;
   nf->fields[nf->nfields].hi = hi;
@@ -194,7 +223,7 @@ bcu_nf_parse_fields (bcu_numfmt_t *nf, const char *spec)
             }
           if (*p == '-')
             {
-              builtin_error ("invalid field range");
+              bcu_nf_error ("invalid field range");
               return bcu_nf_try ();
             }
         }
@@ -210,7 +239,7 @@ bcu_nf_parse_fields (bcu_numfmt_t *nf, const char *spec)
             hi = UINTMAX_MAX;
           else if (hi < first)
             {
-              builtin_error ("invalid decreasing range");
+              bcu_nf_error ("invalid decreasing range");
               return bcu_nf_try ();
             }
           if (bcu_nf_add_range (nf, first, hi) < 0) return EXECUTION_FAILURE;
@@ -225,10 +254,10 @@ bcu_nf_parse_fields (bcu_numfmt_t *nf, const char *spec)
     }
   return EXECUTION_SUCCESS;
 from_one:
-  builtin_error ("fields are numbered from 1");
+  bcu_nf_error ("fields are numbered from 1");
   return bcu_nf_try ();
 too_large:
-  builtin_error ("field number is too large");
+  bcu_nf_error ("field number is too large");
   return bcu_nf_try ();
 }
 
@@ -245,7 +274,7 @@ bcu_nf_parse_format (bcu_numfmt_t *nf, const char *fmt)
       if (!fmt[i])
         {
           q = bos_quote (fmt);
-          builtin_error ("format %s has no %% directive", q ? q : fmt);
+          bcu_nf_error ("format %s has no %% directive", q ? q : fmt);
           free (q);
           return EXECUTION_FAILURE;
         }
@@ -276,7 +305,7 @@ bcu_nf_parse_format (bcu_numfmt_t *nf, const char *fmt)
   if (!fmt[i])
     {
       q = bos_quote (fmt);
-      builtin_error ("format %s ends in %%", q ? q : fmt);
+      bcu_nf_error ("format %s ends in %%", q ? q : fmt);
       free (q);
       return EXECUTION_FAILURE;
     }
@@ -288,7 +317,7 @@ bcu_nf_parse_format (bcu_numfmt_t *nf, const char *fmt)
       if (errno == ERANGE || prec < 0 || isblank ((unsigned char) fmt[i]) || fmt[i] == '+')
         {
           q = bos_quote (fmt);
-          builtin_error ("invalid precision in format %s", q ? q : fmt);
+          bcu_nf_error ("invalid precision in format %s", q ? q : fmt);
           free (q);
           return EXECUTION_FAILURE;
         }
@@ -298,7 +327,7 @@ bcu_nf_parse_format (bcu_numfmt_t *nf, const char *fmt)
   if (fmt[i] != 'f')
     {
       q = bos_quote (fmt);
-      builtin_error ("invalid format %s, directive must be %%[0]['][-][N][.][N]f", q ? q : fmt);
+      bcu_nf_error ("invalid format %s, directive must be %%[0]['][-][N][.][N]f", q ? q : fmt);
       free (q);
       return EXECUTION_FAILURE;
     }
@@ -308,28 +337,24 @@ bcu_nf_parse_format (bcu_numfmt_t *nf, const char *fmt)
     if (fmt[i] == '%' && fmt[i + 1] != '%')
       {
         q = bos_quote (fmt);
-        builtin_error ("format %s has too many %% directives", q ? q : fmt);
+        bcu_nf_error ("format %s has too many %% directives", q ? q : fmt);
         free (q);
         return EXECUTION_FAILURE;
       }
   if (prefix_len)
     {
-      nf->fmt_prefix = bcu_strdup (fmt);
+      nf->fmt_prefix = savestring (fmt);
       nf->fmt_prefix[prefix_len] = '\0';
     }
   if (fmt[suffix_pos])
-    nf->fmt_suffix = bcu_strdup (fmt + suffix_pos);
+    nf->fmt_suffix = savestring (fmt + suffix_pos);
   return EXECUTION_SUCCESS;
 }
-
-/* Set by bcu_nf_parse_number: the integer or the fraction part had more
-   significant digits than a long double keeps (GNU's --debug warning). */
-static int bcu_nf_lossy;
 
 /* Parse [-]DIGITS[.DIGITS][blanks][SUFFIX[i]]. PRECISION is the number of
    fraction digits, or 0 once a scale suffix was applied. */
 static bcu_nf_err
-bcu_nf_parse_number (const bcu_numfmt_t *nf, const char *s, long double *out,
+bcu_nf_parse_number (bcu_numfmt_t *nf, const char *s, long double *out,
                      size_t *precision, const char **rest)
 {
   const char *p = s;
@@ -337,14 +362,14 @@ bcu_nf_parse_number (const bcu_numfmt_t *nf, const char *s, long double *out,
   int negative = 0, digits = 0, any = 0;
   *precision = 0;
   *rest = s;
-  bcu_nf_lossy = 0;
+  nf->lossy = 0;
   if (*p == '-') { negative = 1; p++; }
   for (; isdigit ((unsigned char) *p); p++)
     {
       int d = *p - '0';
       any = 1;
       if (v != 0 || d) digits++;
-      if (digits > BCU_NF_UNSCALED_DIGITS) bcu_nf_lossy = 1;
+      if (digits > BCU_NF_UNSCALED_DIGITS) nf->lossy = 1;
       if (digits > BCU_NF_MAX_DIGITS) return BCU_NF_OVERFLOW;
       v = v * 10 + d;
     }
@@ -360,7 +385,7 @@ bcu_nf_parse_number (const bcu_numfmt_t *nf, const char *s, long double *out,
         {
           int d = *p - '0';
           if (frac != 0 || d) fdigits++;
-          if (fdigits > BCU_NF_UNSCALED_DIGITS) bcu_nf_lossy = 1;
+          if (fdigits > BCU_NF_UNSCALED_DIGITS) nf->lossy = 1;
           if (fdigits > BCU_NF_MAX_DIGITS) return BCU_NF_OVERFLOW;
           frac = frac * 10 + d;
         }
@@ -413,7 +438,7 @@ bcu_nf_report (const bcu_numfmt_t *nf, bcu_nf_err e, const char *text, const cha
     case BCU_NF_TRAILING:
       {
         char *a = bos_quote (text), *b = bos_quote (rest);
-        builtin_error ("invalid suffix in input %s: %s", a ? a : text, b ? b : rest);
+        bcu_nf_error ("invalid suffix in input %s: %s", a ? a : text, b ? b : rest);
         free (a);
         free (b);
         break;
@@ -524,7 +549,7 @@ bcu_nf_field (bcu_numfmt_t *nf, char *text, uintmax_t field)
       bcu_nf_report (nf, e, p, rest);
       goto invalid;
     }
-  if (bcu_nf_lossy && nf->debug)
+  if (nf->lossy && nf->debug)
     bcu_nf_error_quoted ("large input value %s: possible precision loss", p);
   if (nf->from_unit != 1 || nf->to_unit != 1)
     val = val * nf->from_unit / nf->to_unit;
@@ -538,22 +563,22 @@ bcu_nf_field (bcu_numfmt_t *nf, char *text, uintmax_t field)
       if (nf->inval != BCU_INVAL_IGNORE)
         {
           if (used)
-            builtin_error ("value/precision too large to be printed: '%Lg/%zu' (consider using --to)", val, used);
+            bcu_nf_error ("value/precision too large to be printed: '%Lg/%zu' (consider using --to)", val, used);
           else
-            builtin_error ("value too large to be printed: '%Lg' (consider using --to)", val);
+            bcu_nf_error ("value too large to be printed: '%Lg' (consider using --to)", val);
         }
       goto invalid;
     }
   if (exponent > BCU_NF_MAX_DIGITS - 1)
     {
       if (nf->inval != BCU_INVAL_IGNORE)
-        builtin_error ("value too large to be printed: '%Lg' (cannot handle values > 999Q)", val);
+        bcu_nf_error ("value too large to be printed: '%Lg' (cannot handle values > 999Q)", val);
       goto invalid;
     }
   char *out = bcu_nf_render (nf, val, used);
   if (!out)
     {
-      builtin_error ("failed to prepare value '%Lf' for printing", val);
+      bcu_nf_error ("failed to prepare value '%Lf' for printing", val);
       nf->stop = 1;
       return 0;
     }
@@ -662,7 +687,7 @@ bcu_numfmt_run (bos_getopt *g, bcu_numfmt_t *nf)
       case 'd':
         if (g->optarg[0] && g->optarg[1])
           {
-            builtin_error ("the delimiter must be a single character");
+            bcu_nf_error ("the delimiter must be a single character");
             return EXECUTION_FAILURE;
           }
         nf->delimiter = (unsigned char) g->optarg[0];
@@ -670,7 +695,7 @@ bcu_numfmt_run (bos_getopt *g, bcu_numfmt_t *nf)
       case 'l':
         if (field_seen++)
           {
-            builtin_error ("multiple field specifications");
+            bcu_nf_error ("multiple field specifications");
             return EXECUTION_FAILURE;
           }
         if (bcu_nf_parse_fields (nf, g->optarg) != EXECUTION_SUCCESS) return EXECUTION_FAILURE;
@@ -706,35 +731,35 @@ bcu_numfmt_run (bos_getopt *g, bcu_numfmt_t *nf)
 
   if (format && nf->grouping)
     {
-      builtin_error ("--grouping cannot be combined with --format");
+      bcu_nf_error ("--grouping cannot be combined with --format");
       return EXECUTION_FAILURE;
     }
   if (format && bcu_nf_parse_format (nf, format) != EXECUTION_SUCCESS)
     return EXECUTION_FAILURE;
   if (nf->grouping && nf->to != BCU_SCALE_NONE)
     {
-      builtin_error ("grouping cannot be combined with --to");
+      bcu_nf_error ("grouping cannot be combined with --to");
       return EXECUTION_FAILURE;
     }
   nf->auto_padding = nf->padding == 0 && nf->delimiter < 0;
   /* --debug warnings, in GNU numfmt's order and words (G214). */
   if (nf->debug && nf->from == BCU_SCALE_NONE && nf->to == BCU_SCALE_NONE
       && !nf->grouping && nf->padding == 0 && !format)
-    builtin_error ("no conversion option specified");
+    bcu_nf_error ("no conversion option specified");
   if (nf->debug && nf->grouping)
     {
       const char *sep = nl_langinfo (THOUSEP);
       if (!sep || !*sep)
-        builtin_error ("grouping has no effect in this locale");
+        bcu_nf_error ("grouping has no effect in this locale");
     }
   if (nf->debug && header && g->noperands)
-    builtin_error ("--header ignored with command-line input");
+    bcu_nf_error ("--header ignored with command-line input");
 
   int valid = 1;
   if (g->noperands)
     for (int i = 0; i < g->noperands && !nf->stop; i++)
       {
-        char *copy = bcu_strdup (g->operands[i]);
+        char *copy = savestring (g->operands[i]);
         valid &= bcu_nf_line (nf, copy, 1);
         free (copy);
       }
@@ -743,7 +768,7 @@ bcu_numfmt_run (bos_getopt *g, bcu_numfmt_t *nf)
       FILE *in = bos_own_stdin ();
       if (!in)
         {
-          builtin_error ("stdin: %s", strerror (errno));
+          bcu_nf_error ("stdin: %s", strerror (errno));
           return EXECUTION_FAILURE;
         }
       char *line = NULL;
@@ -765,19 +790,19 @@ bcu_numfmt_run (bos_getopt *g, bcu_numfmt_t *nf)
       fclose (in);
       if (read_error)
         {
-          builtin_error ("error reading input");
+          bcu_nf_error ("error reading input");
           return EXECUTION_FAILURE;
         }
     }
   if (nf->debug && !valid && !nf->stop)
-    builtin_error ("failed to convert some of the input numbers");
+    bcu_nf_error ("failed to convert some of the input numbers");
   if (nf->stop) return 2;
   if (!valid && (nf->inval == BCU_INVAL_ABORT || nf->inval == BCU_INVAL_FAIL)) return 2;
   return EXECUTION_SUCCESS;
 }
 
 /* Diagnostics carry the program name GNU numfmt prints. */
-static int
+BOS_SHARED int
 bcu_numfmt_cmd (WORD_LIST *list)
 {
   static const struct bos_longopt longopts[] = {
@@ -826,6 +851,5 @@ bcu_numfmt_cmd (WORD_LIST *list)
   free (nf.fmt_suffix);
   return rc;
 }
-#undef builtin_error
-
+#endif
 #endif
