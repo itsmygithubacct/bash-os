@@ -1,0 +1,11 @@
+{
+  "adapter": ["/path/to/adapter"],
+  "agents": {
+    "claude": ["claude"],
+    "codex": ["codex"]
+  },
+  "agent": null,
+  "workdir": "/path/to/checkout",
+  "timeout": 60,
+  "bar_rows": 8
+}
