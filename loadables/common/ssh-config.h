@@ -1,4 +1,18 @@
-/* SPDX-License-Identifier: MIT AND ISC */
+/* SPDX-License-Identifier: MIT AND ISC AND SSH-OpenSSH */
+/* Match criteria, argument checks and forwarding syntax adapted from OpenSSH 10.0p1
+   readconf.c and changed for Bash OS. */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * Functions for reading the configuration files.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ */
 /* Domain, IPQoS and tunnel parsing adapted from OpenSSH 10.0p1 misc.c.
    Network validation adapted from OpenSSH 10.0p1 addr.c and addrmatch.c. */
 /*
@@ -108,13 +122,13 @@ enum {
    (NULL: not listed) and, for a choice, the words and what each counts as. */
 #define OC_OPTIONS(X) \
     X (Port, OK_OTHER, "22", 0) \
-    X (AddressFamily, OK_ONE_OF, "any", "any inet inet6 unspec=any") \
+    X (AddressFamily, OK_ONE_OF, "any", "any inet inet6") \
     X (BatchMode, OK_YES, "no", 0) \
     X (CanonicalizeFallbackLocal, OK_YES, "yes", 0) \
     X (CanonicalizeHostname, OK_ONE_OF, "false", "true false yes=true no=false always") \
     X (CheckHostIP, OK_YES, "no", 0) \
     X (Compression, OK_ONE_OF, "no", "yes no") \
-    X (ControlMaster, OK_ONE_OF, "false", "true false yes=true no=false auto ask autoask=auto-ask auto-ask") \
+    X (ControlMaster, OK_ONE_OF, "false", "true false yes=true no=false auto ask autoask") \
     X (EnableSSHKeysign, OK_YES, "no", 0) \
     X (ClearAllForwardings, OK_YES, "no", 0) \
     X (ExitOnForwardFailure, OK_YES, "no", 0) \
@@ -249,7 +263,7 @@ static const struct { const char *name; enum oc_key key; } oc_aliases[] = {
     { "PubkeyAcceptedKeyTypes", O_PubkeyAcceptedAlgorithms },
     { "HostbasedKeyTypes", O_HostbasedAcceptedAlgorithms },
     { "SmartcardDevice", O_PKCS11Provider },
-    { "Identity", O_IdentityFile }, { "IdentityFile2", O_IdentityFile },
+    { "IdentityFile2", O_IdentityFile },
     { "KeepAlive", O_TCPKeepAlive },
     { "ProtocolKeepAlives", O_ServerAliveInterval },
     { "SetupTimeOut", O_ConnectTimeout },
@@ -268,6 +282,11 @@ struct oc_forward {
 
 static struct {
     struct oc_values value[OC_COUNT];
+    struct oc_forwards {
+        struct oc_forward *v;
+        int n;
+    } local, remote;
+    int rekey_time_set;
     char *given;                        /* the host of the command line */
     char *name;                         /* what `Host' lines are compared with */
     char *command;                      /* and the command */
@@ -305,9 +324,22 @@ oc_say (int level, const char *format, ...)
         closelog ();
         return;
     }
-    dprintf (oc.log ? fileno (oc.log) : 2, "%s%s%s", level == OC_DEBUG ? "debug1: " :
-             level == OC_DEBUG2 ? "debug2: " : level == OC_DEBUG3 ? "debug3: " : "", text,
-             oc.log ? "\n" : "\r\n");
+    char shown[sizeof text * 4], *to = shown;
+    for (const unsigned char *p = (const unsigned char *) text; *p; p++) {
+        if (*p == '\\')
+            *to++ = '\\';
+        /* A byte above 127 could also begin a control sequence. */
+        if (*p > 127 || (iscntrl (*p) && !strchr ("\t\n\b\a\r", *p))) {
+            *to++ = '\\';
+            *to++ = '0' + (*p >> 6);
+            *to++ = '0' + ((*p >> 3) & 7);
+            *to++ = '0' + (*p & 7);
+        } else
+            *to++ = *p;
+    }
+    *to = 0;
+    dprintf (oc.log ? fileno (oc.log) : 2, "%s%s\r\n", level == OC_DEBUG ? "debug1: " :
+             level == OC_DEBUG2 ? "debug2: " : level == OC_DEBUG3 ? "debug3: " : "", shown);
 }
 
 #define oc_die(...) do { oc_say (OC_FATAL, __VA_ARGS__); oc_end (255); } while (0)
@@ -319,12 +351,14 @@ oc_add (enum oc_key key, const char *text)
 {
     struct oc_values *o = &oc.value[key];
     /* Files read twice must not give the same twice. */
-    if (key == O_IdentityFile || key == O_CertificateFile || key == O_LocalForward || key == O_RemoteForward ||
-        key == O_DynamicForward || (key == O_SendEnv && oc.final_pass))
+    if (key == O_IdentityFile || key == O_CertificateFile)
         for (int i = 0; i < o->n; i++)
             if (!strcmp (o->v[i], text))
                 return;
-    o->v = realloc (o->v, (o->n + 2) * sizeof *o->v);
+    char **more = realloc (o->v, (o->n + 2) * sizeof *o->v);
+    if (!more)
+        oc_die ("Out of memory");
+    o->v = more;
     o->v[o->n++] = sk_fmt ("%s", text);
     o->v[o->n] = NULL;
 }
@@ -533,17 +567,23 @@ oc_expand (const char *text, const char *letters, int env)
         if (env && p[0] == '$' && p[1] == '{') {
             size_t n = strcspn (p + 2, "}");
             char *name = sk_dup (p + 2, n);
-            if (!p[2 + n])
-                oc_die ("environment variable '%s' missing closing '}'", p + 2);
-            const char *value = getenv (name);
+            const char *value = p[2 + n] ? getenv (name) : NULL;
             if (!value) {
-                oc_say (OC_ERROR, "vdollar_percent_expand: env var ${%s} has no value", name);
+                if (!p[2 + n])
+                    oc_say (OC_ERROR, "vdollar_percent_expand: environment variable '%s' missing closing '}'", name);
+                else
+                    oc_say (OC_ERROR, "vdollar_percent_expand: env var ${%s} has no value", name);
+                if (!letters) {
+                    free (name);
+                    free (out);
+                    return NULL;
+                }
                 oc_die ("invalid environment variable expansion");
             }
             piece = sk_fmt ("%s", value);
             free (name);
             p += n + 3;
-        } else if (*p == '%') {
+        } else if (letters && *p == '%') {
             char c = p[1];
             snprintf (port, sizeof port, "%s", oc_get (O_Port));
             const char *user = oc.user ? oc.user : oc_get (O_User) ? oc_get (O_User) : oc.me;
@@ -615,6 +655,33 @@ oc_path (const char *text)
     return b;
 }
 
+/* Keep the escape in its input form until the session or -G needs it. */
+static int
+oc_escape (const char *word)
+{
+    if (!strcmp (word, "none"))
+        return -1;
+    if (*word && !word[1])
+        return (unsigned char) *word;
+    if (*word == '^' && word[1] >= 64 && (unsigned char) word[1] < 128 && !word[2])
+        return word[1] & 31;
+    return -2;
+}
+
+static void
+oc_show_escape (void)
+{
+    int c = oc_escape (oc_get (O_EscapeChar));
+    if (c < 0)
+        puts ("escapechar none");
+    else if (c == ' ')
+        printf ("escapechar \\%03o\n", c);
+    else if (c < 32 || c == 127)
+        printf ("escapechar \\^%c\n", c ^ 64);
+    else
+        printf ("escapechar %s%c\n", c == '\\' ? "\\" : "", c);
+}
+
 /* ---- forwardings ---- */
 
 /* The part of a forwarding at *TEXT up to a colon; a path takes in `/'. */
@@ -638,13 +705,19 @@ oc_forward_part (char **text, int *path)
             return NULL;
         }
     } else {
-        n = 0;
-        while (p[n] && p[n] != ':')
-            *path |= p[n++] == '/';
-        out = sk_dup (p, n);
-        p += n;
+        /* Compact in one pass. A quoted colon belongs to this field. */
+        char *start = p, *end = p;
+        while (*p && *p != ':') {
+            if (*p == '\\') {
+                if (!*++p)
+                    return NULL;
+            } else if (*p == '/')
+                *path = 1;
+            *end++ = *p++;
+        }
+        out = sk_dup (start, end - start);
     }
-    *text = *p ? p + 1 : NULL;
+    *text = *p && p[1] ? p + 1 : NULL;
     return out;
 }
 
@@ -658,6 +731,9 @@ oc_parse_forward (const char *spec, struct oc_forward *f, int dynamic, int remot
     for (; at && n < 4 && good; n++)
         good = (part[n] = oc_forward_part (&at, &path[n])) != NULL;
     good = good && !at && n;
+    /* A pair ending in a socket is a fixed forward, even under -D. */
+    if (dynamic && n == 2 && path[1])
+        dynamic = 0;
     int i = 0;
     if (good && path[0]) {
         f->listen = part[0];
@@ -686,9 +762,20 @@ oc_parse_forward (const char *spec, struct oc_forward *f, int dynamic, int remot
         if (good) {
             f->to = part[i];
             f->to_port = ssh_option_port (part[i + 1]);
-            good = f->to_port && *f->to;
+            good = f->to_port != 0;
         }
     }
+    size_t path_max = sizeof ((struct sockaddr_un *) 0)->sun_path;
+    if (good && f->listen && strlen (f->listen) >= (f->listen_port == -1 ? path_max : NI_MAXHOST))
+        good = 0;
+    if (good && f->to && strlen (f->to) >= (f->to_port == -1 ? path_max : NI_MAXHOST))
+        good = 0;
+    if (!good)
+        f->listen = f->to = NULL;
+    for (int j = 0; j < n; j++)
+        if (part[j] != f->listen && part[j] != f->to)
+            free (part[j]);
+    free (copy);
     return good;
 }
 
@@ -698,17 +785,67 @@ oc_forward_side (const char *host, int port)
     return port == -1 ? sk_fmt ("%s", host) : host ? sk_fmt ("[%s]:%d", host, port) : sk_fmt ("%d", port);
 }
 
-/* Take a forwarding over into the options; 0 when it is wrong. */
+/* Keep the parsed endpoints. A second pass may repeat a forwarding with
+   different quoting or with a service name in place of the port. */
+static void
+oc_keep_forward (struct oc_forward *f, int remote)
+{
+    struct oc_forwards *list = remote ? &oc.remote : &oc.local;
+    for (int i = 0; i < list->n; i++) {
+        struct oc_forward *p = &list->v[i];
+        if (p->listen_port == f->listen_port && p->to_port == f->to_port &&
+            (p->listen == f->listen || (p->listen && f->listen && !strcmp (p->listen, f->listen))) &&
+            (p->to == f->to || (p->to && f->to && !strcmp (p->to, f->to)))) {
+            free (f->listen);
+            free (f->to);
+            return;
+        }
+    }
+    struct oc_forward *more = realloc (list->v, (list->n + 1) * sizeof *more);
+    if (!more)
+        oc_die ("Out of memory");
+    list->v = more;
+    list->v[list->n++] = *f;
+}
+
+/* Expand variables before splitting fields, percent tokens only in paths
+   after the final host and port are known. */
 static int
-oc_add_forward (enum oc_key key, const char *spec)
+oc_add_forward (const char *spec, int dynamic, int remote, int set)
 {
     struct oc_forward f;
-    int remote = key == O_RemoteForward;
-    if (!oc_parse_forward (spec, &f, key == O_DynamicForward, remote) &&
-        !(remote && oc_parse_forward (spec, &f, 1, 1)))
+    char *expanded = oc_expand (spec, NULL, 1);
+    if (!expanded)
         return 0;
-    oc_add (key, spec);
-    return 1;
+    int good = oc_parse_forward (expanded, &f, dynamic > 0, remote);
+    if (!good && dynamic < 0)
+        good = oc_parse_forward (expanded, &f, 1, remote);
+    free (expanded);
+    if (good && set)
+        oc_keep_forward (&f, remote);
+    else if (good) {
+        free (f.listen);
+        free (f.to);
+    }
+    return good;
+}
+
+static void
+oc_forward_paths (struct oc_forwards *list)
+{
+    for (int i = 0; i < list->n; i++) {
+        struct oc_forward *f = &list->v[i];
+        if (f->listen_port == -1) {
+            char *path = oc_expand (f->listen, OC_SIGNS, 0);
+            free (f->listen);
+            f->listen = path;
+        }
+        if (f->to_port == -1) {
+            char *path = oc_expand (f->to, OC_SIGNS, 0);
+            free (f->to);
+            f->to = path;
+        }
+    }
 }
 
 /* USER@HOST:PORT, HOST and ssh://… into parts; 0 when wrong. */
@@ -741,7 +878,7 @@ oc_parse_place (const char *text, char **user, char **host, int *port)
         colon = strchr (p, ':');
         *host = colon ? sk_dup (p, colon - p) : sk_fmt ("%s", p);
     }
-    if (colon) {
+    if (colon && (url || colon[1])) {
         *port = ssh_option_port (colon + 1);
         if (!*port)
             return 0;
@@ -781,7 +918,7 @@ oc_good_jump (const char *text)
         size_t n = strcspn (p, ",");
         char *one = sk_dup (p, n), *user, *host;
         int port;
-        if ((strchr (one, '/') && strncasecmp (one, "ssh://", 6)) || !oc_parse_place (one, &user, &host, &port))
+        if ((strchr (one, '/') && strncmp (one, "ssh://", 6)) || !oc_parse_place (one, &user, &host, &port))
             return 0;
         if (!oc_good_host (host)) {
             oc_say (OC_ERROR, "parse_jump: invalid hostname \"%s\"", host);
@@ -956,27 +1093,44 @@ static int
 oc_match (char **words, int n, const struct oc_place *at)
 {
     int result = 1, attributes = 0;
-    if (!n) {
-        (void) oc_wrong (at, "no argument after keyword \"match\"");
-        return -2;
-    }
+    if (!n)
+        return oc_say (OC_ERROR, "One or more attributes required for Match"), -1;
     for (int i = 0; i < n; i++) {
-        const char *name = words[i];
+        char *name = words[i];
         int not = *name == '!', hit = 0;
         name += not;
         attributes++;
         if (!strcasecmp (name, "all")) {
             if (i != n - 1 || attributes > 2)
-                return oc_say (OC_ERROR, "%s line %d: 'all' cannot be combined with other Match attributes",
-                               at->file, at->line), -1;
+                return oc_say (OC_ERROR, "%s line %d: '%s' cannot be combined with other Match attributes",
+                               at->file, at->line, words[i]), -1;
             hit = 1;
         } else if (!strcasecmp (name, "canonical") || !strcasecmp (name, "final")) {
             oc.wants_final |= !strcasecmp (name, "final");
             hit = oc.final_pass;
         } else {
-            if (i + 1 >= n)
-                return oc_say (OC_ERROR, "%s line %d: missing argument for Match '%s'", at->file, at->line, name), -1;
-            const char *list = words[++i], *subject = NULL, *host = oc_get (O_Hostname);
+            /* Only these attributes take the inline name=pattern form. */
+            static const char *const inline_names[] = {
+                "host", "originalhost", "user", "localuser", "localnetwork", "version", "tagged", "command", "exec"
+            };
+            char *eq = strchr (name, '=');
+            const char *list = NULL, *subject = NULL, *host = oc_get (O_Hostname);
+            if (eq)
+                for (size_t j = 0; j < sizeof inline_names / sizeof *inline_names; j++) {
+                    size_t len = strlen (inline_names[j]);
+                    if (len == (size_t) (eq - name) && !strncasecmp (name, inline_names[j], len)) {
+                        *eq = 0;
+                        list = eq + 1;
+                        break;
+                    }
+                }
+            if (!list && i + 1 >= n)
+                return oc_say (OC_ERROR, "%s line %d: missing argument for Match '%s'", at->file, at->line, words[i]), -1;
+            if (!list)
+                list = words[++i];
+            int empty_ok = !strcasecmp (name, "tagged") || !strcasecmp (name, "command");
+            if ((!*list && !empty_ok) || *list == '#')
+                return oc_say (OC_ERROR, "Missing Match criteria for %s", name), -1;
             char *made = NULL;
             if (!strcasecmp (name, "host"))
                 subject = host && !oc.final_pass ? (made = oc_expand (host, "h", 0)) : oc.name;
@@ -992,7 +1146,7 @@ oc_match (char **words, int n, const struct oc_place *at)
                 subject = oc.command ? oc.command : "";
             else if (!strcasecmp (name, "sessiontype"))
                 subject = oc_is (O_SessionType, "none") ? "none" : oc_is (O_SessionType, "subsystem") ? "subsystem" :
-                          oc.command ? "exec" : "shell";
+                          oc.command && *oc.command ? "exec" : "shell";
             else if (!strcasecmp (name, "version"))
                 subject = SC_VERSION;
             else if (!strcasecmp (name, "exec")) {
@@ -1013,7 +1167,7 @@ oc_match (char **words, int n, const struct oc_place *at)
                     free (low);
                     free (patterns);
                 } else
-                    hit = oc_patterns (subject, list);
+                    hit = empty_ok && !*subject ? !*list : oc_patterns (subject, list);
             }
             free (made);
         }
@@ -1070,10 +1224,40 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
     }
     /* The words of the line that the option takes. */
     int used = 1;
-    const char *word = words[0];
+    const char *word = n ? words[0] : "";
     char *value = NULL;
-    if (!n && key != O_Match)
-        return oc_wrong (at, "no argument after keyword \"%s\"", low);
+    /* A comment can consume all arguments. A quoted empty word still
+       counts as one, and the diagnostic depends on the option type. */
+    if (!*word) {
+        if (o->kind == OK_YES || o->kind == OK_ONE_OF || key == O_AddKeysToAgent)
+            oc_say (OC_ERROR, "%s line %d: missing argument.", at->file, at->line);
+        if (o->kind == OK_NUMBER)
+            return oc_wrong (at, "integer value missing.");
+        if (o->kind == OK_TIME)
+            return oc_wrong (at, "missing time value.");
+        if (key == O_ForwardAgent)
+            return oc_wrong (at, "missing argument.");
+        if (key == O_ControlPersist || key == O_StreamLocalBindMask)
+            return oc_wrong (at, "Missing %s argument.", o->name);
+        if (o->kind == OK_WORD || o->kind == OK_PATH || o->kind == OK_NAMES || key == O_Port ||
+            key == O_IdentityFile || key == O_CertificateFile || key == O_FingerprintHash || key == O_EscapeChar ||
+            key == O_TunnelDevice || key == O_RekeyLimit || key == O_LocalForward || key == O_DynamicForward ||
+            key == O_RemoteForward)
+            return oc_wrong (at, "Missing argument.");
+        if (!n) {
+            if (key == O_SendEnv || key == O_SetEnv || key == O_CanonicalDomains || key == O_ChannelTimeout ||
+                key == O_CanonicalizePermittedCNAMEs)
+                oc_die ("%s line %d: no %s specified", at->file, at->line, low);
+            if (key == O_PermitRemoteOpen)
+                oc_die ("%s line %d: missing %s specification", at->file, at->line, low);
+            if (key == O_ObscureKeystrokeTiming)
+                return oc_wrong (at, "missing argument");
+            if (key == O_LogLevel || key == O_SyslogFacility)
+                word = "<NONE>";
+            else if (o->kind == OK_YES || o->kind == OK_ONE_OF || key == O_IPQoS)
+                word = "(null)";
+        }
+    }
     switch (o->kind) {
     case OK_YES:
     case OK_ONE_OF:
@@ -1083,29 +1267,49 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         break;
     case OK_WORD:
     case OK_PATH:
-        value = sk_fmt ("%s", word);
-        if (key == O_ForwardAgent) {
-            char *choice = oc_choose (word, "yes no true=yes false=no");
-            value = choice ? choice : value;
+        if (key == O_ForwardAgent || key == O_IdentityAgent) {
+            char *check = oc_expand (word, NULL, 1);
+            if (!check)
+                return oc_wrong (at, "Invalid environment expansion %s.", word);
+            free (check);
+            if (word[0] == '$' && word[1] != '{' &&
+                (!word[1] || word[1 + strspn (word + 1, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")]))
+                return oc_wrong (at, "Invalid environment name %s.", word);
         }
+        if (key == O_ForwardAgent)
+            value = oc_choose (word, "yes no true=yes false=no");
+        if (!value)
+            value = sk_fmt ("%s", word);
         break;
     case OK_LINE:
-        value = sk_fmt ("%s", rest);
+        if (key == O_VersionAddendum && strchr (rest, '\r'))
+            oc_die ("%s line %d: Invalid %s argument", at->file, at->line, low);
+        if (key == O_ProxyCommand && oc_text (O_ProxyJump))
+            set = 0;
+        value = sk_fmt ("%s", rest + strspn (rest, " \t="));
         used = n;
         break;
     case OK_WORDS:
     case OK_PATHS:
     case OK_ADD:
         if (key == O_IdentityFile || key == O_CertificateFile) {
+            if (set && oc.value[key].n >= 100)
+                return oc_wrong (at, "Too many %s files specified (max 100).",
+                                 key == O_IdentityFile ? "identity" : "certificate");
             value = sk_fmt ("%s", word);
             break;
         }
         for (int i = 0; i < n; i++) {
-            if (key == O_SendEnv && strchr (words[i], '='))
+            if (key == O_SendEnv && (!*words[i] || strchr (words[i], '=')))
                 return oc_wrong (at, "Invalid environment name.");
-            if ((key == O_CanonicalDomains || key == O_GlobalKnownHostsFile || key == O_UserKnownHostsFile) &&
-                n > 1 && !strcasecmp (words[i], "none"))
+            if (!*words[i] && key != O_CanonicalDomains)
+                return oc_wrong (at, "keyword %s empty argument", low);
+            if (set && !oc.value[key].n && i >= 32 && (key == O_GlobalKnownHostsFile || key == O_UserKnownHostsFile))
+                return oc_wrong (at, "too many %s entries.", low);
+            if (key != O_SendEnv && n > 1 && !strcasecmp (words[i], "none"))
                 return oc_wrong (at, "keyword %s \"none\" argument must appear alone.", low);
+            if (key != O_SendEnv && key != O_LogVerbose && !strcasecmp (words[i], "none"))
+                strcpy (words[i], "none");
             if (key == O_CanonicalDomains && strcasecmp (words[i], "none")) {
                 if (!*words[i])
                     return oc_wrong (at, "empty domain name");
@@ -1154,7 +1358,8 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         long seconds = strcmp (word, "none") ? oc_time (word) : -2;
         if (seconds == -1)
             return oc_wrong (at, "invalid time value.");
-        value = seconds == -2 ? sk_fmt ("%s", key == O_ConnectTimeout ? "none" : o->usual) : sk_fmt ("%ld", seconds);
+        if (seconds >= 0)
+            value = sk_fmt ("%ld", seconds);
         break;
     }
     case OK_NAMES: {
@@ -1210,11 +1415,15 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             if (!strncmp (word, "interval:", 9)) {
                 char *stop;
                 long gap = strtol (word + 9, &stop, 10);
+                if (!word[9])
+                    return oc_wrong (at, "integer value missing.");
                 if (stop == word + 9 || *stop)
                     return oc_wrong (at, "integer value invalid.");
-                if (gap <= 0 || gap > 1000)
+                if (gap < 0 || gap > INT_MAX)
+                    return oc_wrong (at, "integer value too %s.", gap < 0 ? "small" : "large");
+                if (gap == 0 || gap > 1000)
                     return oc_wrong (at, "value out of range.");
-                value = sk_fmt ("%ld", gap);
+                value = gap == 20 ? sk_fmt ("yes") : sk_fmt ("%ld", gap);
             } else if (!strcmp (word, "yes") || !strcmp (word, "true"))
                 value = sk_fmt ("yes");
             else if (!strcmp (word, "no") || !strcmp (word, "false"))
@@ -1227,22 +1436,17 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         case O_DynamicForward:
         case O_LocalForward:
         case O_RemoteForward: {
-            char *spec = sk_fmt ("%s", word);
-            if (key == O_LocalForward && n < 2)
+            char *spec;
+            if (key == O_LocalForward && (n < 2 || !*words[1]))
                 return oc_wrong (at, "Missing target argument.");
-            if (key != O_DynamicForward && n > 1) {
-                spec = sk_fmt ("%s:%s", word, words[1]);
+            int target = key != O_DynamicForward && n > 1 && *words[1];
+            if (key != O_DynamicForward && n > 1)
                 used = 2;
-            }
-            char *full = oc_expand (spec, OC_SIGNS, 1);
-            struct oc_forward f;
-            int dynamic = key == O_DynamicForward || used == 1;
-            if (!oc_parse_forward (full, &f, dynamic, key == O_RemoteForward))
+            spec = target ? sk_fmt ("%s:%s", word, words[1]) : sk_fmt ("%s", word);
+            int good = oc_add_forward (spec, !target, key == O_RemoteForward, set);
+            free (spec);
+            if (!good)
                 return oc_wrong (at, "Bad forwarding specification.");
-            if (used < n)
-                return oc_wrong (at, "keyword %s extra arguments at end of line", low);
-            if (set)
-                oc_add (key, full);
             set = 0;
             break;
         }
@@ -1269,22 +1473,30 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             for (int i = 0; i < n; i++) {
                 const char *w = key == O_CanonicalizePermittedCNAMEs ? oc_lower (words[i]) : words[i];
                 int one = !strcasecmp (w, "none") || (key == O_PermitRemoteOpen && !strcasecmp (w, "any"));
-                if (one && n == 1)
-                    ;
+                if (one && n != 1)
+                    return oc_wrong (at, "keyword %s \"%s\" argument must appear alone.", low,
+                                     key == O_PermitRemoteOpen ? w : "none");
+                if (one) {
+                    if (key == O_ChannelTimeout)
+                        w = "none";
+                } else if (key == O_CanonicalizePermittedCNAMEs && !strcmp (w, "*"))
+                    w = "*:*";
                 else if (key == O_ChannelTimeout) {
                     const char *eq = strchr (w, '=');
                     if (!eq || eq == w || oc_time (eq + 1) < 0)
-                        return oc_wrong (at, "invalid channel timeout %s", w);
+                        oc_die ("%s line %d: invalid channel timeout %s", at->file, at->line, w);
                 } else if (key == O_CanonicalizePermittedCNAMEs) {
                     const char *colon = strchr (w, ':');
                     if (!colon || !colon[1])
                         return oc_wrong (at, "Invalid permitted CNAME \"%s\"", w);
                 } else {
                     const char *colon = strrchr (w, ':');
-                    if (strchr (w, '/'))
-                        return oc_wrong (at, "missing host in %s", low);
-                    if (!colon || strchr (w, ':') != colon || (!ssh_option_port (colon + 1) && strcmp (colon + 1, "*")))
-                        return oc_wrong (at, "bad port number in %s", low);
+                    const char *end = *w == '[' ? strchr (w, ']') : NULL;
+                    if (strchr (w, '/') || (*w == '[' && (!end || (end[1] && end[1] != ':'))))
+                        oc_die ("%s line %d: missing host in %s", at->file, at->line, low);
+                    if (!colon || (end ? end + 1 != colon : strchr (w, ':') != colon) ||
+                        (!ssh_option_port (colon + 1) && strcmp (colon + 1, "*")))
+                        oc_die ("%s line %d: bad port number in %s", at->file, at->line, low);
                 }
                 if (set && first)
                     oc_add (key, w);
@@ -1298,7 +1510,10 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             if (choice && !strcmp (choice, "confirm") && n > 1) {
                 if (oc_time (words[1]) < 0)
                     return oc_wrong (at, "invalid time value.");
-                choice = sk_fmt ("confirm %ld", oc_time (words[1]));
+                if (oc_time (words[1])) {
+                    free (choice);
+                    choice = sk_fmt ("confirm %ld", oc_time (words[1]));
+                }
                 used = 2;
             }
             if (!choice && n == 1 && oc_time (word) >= 0)
@@ -1313,7 +1528,8 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                 return oc_wrong (at, "Bad tun device.");
             break;
         case O_ControlPersist: {
-            value = oc_choose (word, "yes no true=yes false=no");
+            value = !strcmp (word, "yes") || !strcmp (word, "true") ? sk_fmt ("yes") :
+                    !strcmp (word, "no") || !strcmp (word, "false") ? sk_fmt ("no") : NULL;
             long seconds = value ? 0 : oc_time (word);
             if (!value && seconds < 0)
                 return oc_wrong (at, "Bad ControlPersist argument.");
@@ -1322,12 +1538,9 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             break;
         }
         case O_EscapeChar: {
-            char *escape = !strcmp (word, "none") ? sk_fmt ("none") : *word && !word[1] ? sk_fmt ("%s", word) :
-                *word == '^' && !word[2] && (unsigned char) word[1] >= 64 && (unsigned char) word[1] < 128 ?
-                sk_fmt ("\\^%c", toupper ((unsigned char) word[1])) : NULL;
-            if (!escape)
+            if (oc_escape (word) == -2)
                 return oc_wrong (at, "Bad escape character.");
-            value = escape;
+            value = sk_fmt ("%s", word);
             break;
         }
         case O_IPQoS: {
@@ -1375,6 +1588,14 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                     return oc_wrong (at, "invalid time value.");
                 used = 2;
             }
+            /* The first byte limit and first explicit interval win independently. */
+            if (set && n > 1 && strcmp (words[1], "none") && !oc.rekey_time_set) {
+                oc.rekey_time_set = 1;
+                if (oc.value[key].n) {
+                    bytes = strtoll (oc_get (key), NULL, 10);
+                    oc_drop (key);
+                }
+            }
             value = sk_fmt ("%lld %ld", bytes, seconds);
             break;
         }
@@ -1388,7 +1609,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         }
         case O_ProxyJump:
             used = n;
-            value = sk_dup (rest, strcspn (rest, " \t"));
+            value = sk_dup (rest, strcspn (rest, " \t#"));
             if (strcasecmp (value, "none") && !oc_good_jump (value))
                 return oc_wrong (at, "Invalid ProxyJump \"%s\"", rest);
             if (oc.value[O_ProxyCommand].n)
@@ -1401,24 +1622,27 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             int hit = 0;
             if (key == O_Host) {
                 for (int i = 0; i < n; i++) {
+                    if (!*words[i])
+                        return oc_wrong (at, "keyword %s empty argument", low);
                     int not = words[i][0] == '!';
                     if (oc_pattern (oc.name, words[i] + not, strlen (words[i] + not))) {
+                        if (!hit)
+                            word = words[i];
                         hit = !not;
                         if (not)
                             break;
                     }
                 }
             } else {
+                oc_say (OC_DEBUG2, "checking match for '%s' host %s originally %s", rest, oc.name, oc.given);
                 hit = oc_match (words, n, at);
-                if (hit == -2)
-                    return 0;
                 if (hit < 0)
                     return oc_wrong (at, "Bad Match condition");
+                oc_say (OC_DEBUG2, "match %sfound", hit ? "" : "not ");
             }
             *active = hit && !at->inactive;
-            if (hit)
-                oc_say (OC_DEBUG, "%s line %d: Applying options for %s", at->file, at->line,
-                        key == O_Host ? word : "Match");
+            if (*active && key == O_Host)
+                oc_say (OC_DEBUG, "%s line %d: Applying options for %.100s", at->file, at->line, word);
             used = n;
             set = 0;
             break;
@@ -1526,27 +1750,32 @@ oc_list (void)
         const struct oc_option *o = &oc_options[i];
         const struct oc_values *v = &oc.value[i];
         char *name = oc_lower (o->name);
+        if (i == O_EscapeChar) {
+            oc_show_escape ();
+            free (name);
+            continue;
+        }
         if (i == O_CanonicalizePermittedCNAMEs) {
             free (name);
             name = sk_fmt ("canonicalizePermittedcnames");
         }
         if (i == O_LocalForward || i == O_RemoteForward || i == O_DynamicForward) {
-            /* A local forwarding to a path shows as a dynamic one as well. */
-            for (int j = 0; i == O_DynamicForward && j < oc.value[O_LocalForward].n; j++) {
-                struct oc_forward f;
-                if (oc_parse_forward (oc.value[O_LocalForward].v[j], &f, 0, 0) && f.to_port == -1)
-                    printf ("%s %s\n", name, oc_forward_side (f.listen, f.listen_port));
-            }
-            for (int j = 0; j < v->n; j++) {
-                struct oc_forward f;
-                int remote = i == O_RemoteForward;
-                if (i == O_DynamicForward || !oc_parse_forward (v->v[j], &f, 0, remote))
-                    oc_parse_forward (v->v[j], &f, 1, remote);
-                char *from = oc_forward_side (f.listen, f.listen_port);
-                char *to = f.dynamic ? sk_fmt ("[socks]:0") : oc_forward_side (f.to, f.to_port);
-                printf (i == O_DynamicForward ? "%s %s\n" : "%s %s %s\n", name, from, to);
+            const struct oc_forwards *list = i == O_RemoteForward ? &oc.remote : &oc.local;
+            for (int j = 0; j < list->n; j++) {
+                const struct oc_forward *f = &list->v[j];
+                /* A local forwarding to a path shows as a dynamic one as well. */
+                if ((i == O_DynamicForward && !f->dynamic && f->to_port != -1) ||
+                    (i == O_LocalForward && f->dynamic))
+                    continue;
+                char *from = oc_forward_side (f->listen, f->listen_port);
+                printf ("%s %s", name, from);
                 free (from);
-                free (to);
+                if (i != O_DynamicForward) {
+                    char *to = f->dynamic ? sk_fmt ("[socks]:0") : oc_forward_side (f->to, f->to_port);
+                    printf (" %s", to);
+                    free (to);
+                }
+                putchar ('\n');
             }
         } else if (o->kind == OK_ADD || i == O_SetEnv)
             for (int j = 0; j < v->n; j++)

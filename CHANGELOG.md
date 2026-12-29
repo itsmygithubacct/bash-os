@@ -627,6 +627,12 @@ All notable changes to bash-os are recorded here. Versions follow
   that is missing is reported at once. Options of `-Y`, times of `-V` and RFC 4716 files are checked as in OpenSSH.
 - `sshd` takes spans such as `1m30s` for `LoginGraceTime`, and answers every refused login after a minimum time, so
   that the time tells less about accounts. Parts of these commands are adapted from OpenSSH 10.0p1.
+- `ssh` turns off port forwarding, not only passwords and the agent, when it goes on with a host key that changed
+  or was revoked (`StrictHostKeyChecking=no`), and ends with `ExitOnForwardFailure`. `~C` opens a line for
+  forwardings with `EnableEscapeCommandline yes`. Sessions of a shared connection cannot suspend it any more.
+- `ssh` reads `Match` with `name=pattern`, repeated options, quoted forwardings and names to complete
+  (`CanonicalizeHostname`) as OpenSSH does, also for `-G`. A new log file of `-E` can be read by its owner only.
+  Parts are adapted from OpenSSH 10.0p1.
 
 ### Changed
 

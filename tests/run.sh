@@ -325,6 +325,7 @@ check 'locale comparisons by comm and join under memory pressure' python3 tests/
 check 'random sort keys in the active locale' python3 tests/sort-random-locale.py out/bash
 check 'several sessions on one ssh connection' python3 tests/sshd-sessions.py out/bash
 check 'ssh exec hands its output on' python3 tests/ssh-exec.py out/bash
+check 'the escapes of ssh on a terminal, and forwardings from its command line' python3 tests/ssh-terminal-escapes.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
 check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash
 check 'sshd session streams and pty belong to the user (r93-a3-002)' bash tests/r93-a3-002.sh out/bash

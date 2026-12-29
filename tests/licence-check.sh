@@ -17,7 +17,8 @@ combined={'MIT AND ISC', 'MIT AND BSD-2-Clause', 'MIT AND BSD-3-Clause',
           'MIT AND 0BSD', 'MIT AND Zlib', 'MIT AND curl', 'MIT AND ISC AND BSD-3-Clause',
           'MIT AND Info-ZIP',
           'MIT AND bzip2-1.0.6',
-          'MIT AND SSH-OpenSSH AND BSD-2-Clause', 'MIT AND SSH-OpenSSH AND ISC'}
+          'MIT AND SSH-OpenSSH AND BSD-2-Clause', 'MIT AND SSH-OpenSSH AND ISC',
+          'MIT AND ISC AND SSH-OpenSSH'}
 for directory in Path('loadables').glob('_*'):
     if directory.is_dir() and directory.name not in manifest:
         problems.append(f'unregistered helper: {directory}')
