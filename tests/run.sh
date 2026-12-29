@@ -854,6 +854,7 @@ check 'the stop key at a prompt' python3 tests/interactive-stop-key.py out/bash
 check 'the browser of ncdu' python3 tests/ncdu-browser.py out/bash
 check 'the screen of fdupes' python3 tests/fdupes-screen.py out/bash
 check 'terminal setup, tab stops and clearing' python3 tests/terminal-setup.py out/bash
+check 'nc under back pressure in both directions' python3 tests/nc-duplex.py out/bash
 check 'less with large files, prompts, colours, history and live pipes' python3 tests/less-index-prompts.py out/bash
 check 'sftp batch files against the read-only server' python3 tests/sftp-batch.py out/bash
 check 'colours of hexdump on a terminal' python3 tests/hexdump-colors.py out/bash

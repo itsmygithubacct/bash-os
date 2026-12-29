@@ -481,6 +481,16 @@ All notable changes to bash-os are recorded here. Versions follow
 - `lesskey` compares versions and reads directives and comments as less 668 does,
   and `lessecho` takes characters as numbers. Parts of the three commands are
   adapted from the source of less 668 under the Less License.
+- `ping` runs until it is stopped when neither a count nor a deadline is given, as
+  Debian's does; it used to stop after five. It takes the timestamp options of
+  iputils, counts late and duplicate replies, reports ICMP errors with their
+  sender, and prints a running summary on SIGQUIT. A `-T` before a numeric address
+  or traceroute options still traces the route.
+- `nc` moves both directions of a connection independently. A reader that did not
+  keep up used to stop the other direction as well. It takes every quit timer,
+  and refuses wrong TTL and type-of-service values in Debian's words.
+  Parts of `ping` and `nc` are adapted from the BSD sources of iputils and
+  OpenBSD netcat.
 
 ### Changed
 

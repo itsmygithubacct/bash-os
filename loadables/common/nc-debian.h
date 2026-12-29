@@ -1,6 +1,33 @@
-/* SPDX-License-Identifier: MIT */
-/* The command line of the nc that Debian installs (OpenBSD netcat 1.229-1).
-   Written for bash-os from its manual page and its observed behaviour. */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Debian nc. The poll loop, TOS handling and help are adapted from
+   netcat-openbsd 1.229, netcat.c, with Debian's observed option meanings. */
+/*
+ * Copyright (c) 2001 Eric Jackson <ericj@monkey.org>
+ * Copyright (c) 2015 Bob Beck.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright
+ *   notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *   notice, this list of conditions and the following disclaimer in the
+ *   documentation and/or other materials provided with the distribution.
+ * 3. The name of the author may not be used to endorse or promote products
+ *   derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 #ifndef BOS_NC_DEBIAN_H
 #define BOS_NC_DEBIAN_H
 
@@ -9,10 +36,8 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <netinet/ip.h>
-#include <sys/prctl.h>
-#include <sys/wait.h>
 #include <termios.h>
-#include "child-wait.h"
+#include "run-apart.h"
 #include "gai-text.h"
 #include "base64.h"
 
@@ -115,11 +140,12 @@ nd_tos (const char *text)
         { "throughput", 0x08 }
     };
     for (size_t i = 0; i < sizeof names / sizeof *names; i++)
-        if (!strcasecmp (names[i].name, text))
+        if (!strcmp (names[i].name, text))
             return names[i].value;
     char *end;
-    long n = strtol (text, &end, 0);
-    if (end == text || n < 0 || n > 255)
+    int hex = text[0] == '0' && text[1] == 'x';
+    long n = strtol (text, &end, hex ? 16 : 10);
+    if (end == text || (!hex && *end) || n < 0 || n > 255)
         nd_die ("illegal tos value %s", text);
     return n;
 }
@@ -289,24 +315,31 @@ nd_line_ends (const unsigned char *in, size_t n, unsigned char *out, int *last)
 static void
 nd_transfer (int fd)
 {
-    static unsigned char raw[ND_BUFFER], to_net[2 * ND_BUFFER], from_net[ND_BUFFER];
+    unsigned char raw[ND_BUFFER], to_net[2 * ND_BUFFER], from_net[ND_BUFFER];
+    size_t n_out = 0, at_out = 0;
     size_t n_net = 0, at_net = 0;
-    int in_open = !nd.no_stdin, net_open = 1, out_open = 1, shut = 0, last = 0;
-    long received = 0;
+    int in_open = !nd.no_stdin, net_open = 1, shut = 0, last = 0;
+    struct stat output;
+    size_t write_size = !fstat (STDOUT_FILENO, &output) && !S_ISFIFO (output.st_mode) ? ND_BUFFER : PIPE_BUF;
+    unsigned long long received = 0;
     long long next_line = 0;
     for (;;) {
         long long now = bos_now_ms ();
         int sent_all = !in_open && at_net == n_net && now >= next_line;
         /* With -q a listener does not wait for the other side. */
-        if (sent_all && (!net_open || (nd.quit >= 0 && (nd.listen || nd.udp))))
+        if (at_out == n_out && sent_all && (!net_open || (nd.quit >= 0 && (nd.listen || nd.udp))))
             return;
         /* Debian's nc notices the missing input of -d when something comes. */
         if (sent_all && !shut && (!nd.no_stdin || received) && (nd.half || nd.quit >= 0)) {
             shutdown (fd, SHUT_WR);
             shut = 1;
         }
-        struct pollfd p[2] = { { .fd = in_open && at_net == n_net ? STDIN_FILENO : -1, .events = POLLIN },
-                               { .fd = fd, .events = net_open ? POLLIN : 0 } };
+        /* Keep each direction moving independently under back pressure. */
+        struct pollfd p[] = {
+            { .fd = in_open && at_net == n_net ? STDIN_FILENO : -1, .events = POLLIN },
+            { .fd = fd, .events = net_open && at_out == n_out ? POLLIN : 0 },
+            { .fd = at_out < n_out ? STDOUT_FILENO : -1, .events = POLLOUT }
+        };
         long long limit = nd.wait >= 0 ? now + nd.wait : -1;
         int own = 0;                    /* the limit is the time of the next line */
         if (next_line > now) {
@@ -315,9 +348,12 @@ nd_transfer (int fd)
         } else if (at_net < n_net)
             p[1].events |= POLLOUT;
         /* A listener whose caller is done sends what is there, and ends. */
-        if (!net_open && nd.listen && at_net == n_net)
+        if (!net_open && nd.listen && at_net == n_net && at_out == n_out)
             limit = own = 0;
-        int ready = poll (p, 2, limit < 0 ? -1 : limit > now ? (int) (limit - now) : 0);
+        if (!p[1].events)
+            p[1].fd = -1;
+        int delay = limit < 0 ? -1 : limit <= now ? 0 : limit - now > INT_MAX ? INT_MAX : (int) (limit - now);
+        int ready = poll (p, 3, delay);
         if (ready < 0 && errno == EINTR)
             continue;
         if (ready < 0)
@@ -327,40 +363,66 @@ nd_transfer (int fd)
                 continue;
             return;
         }
-        if (p[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
-            ssize_t got = net_open ? read (fd, from_net, sizeof from_net) : 0;
-            if (got < 0 && (errno == EINTR || errno == EAGAIN))
-                got = 0;
-            else if (got < 0 && nd.udp)
-                return;
-            else if (got <= 0 && !(nd.udp && !got)) {
-                /* Nothing can be sent either after an error or a reset. */
-                if (got < 0 || !net_open || p[1].revents & (POLLERR | POLLNVAL))
-                    return;
+        if (p[2].revents) {
+            /* A pipe may have just PIPE_BUF bytes free after POLLOUT. */
+            size_t n = n_out - at_out;
+            ssize_t written = write (STDOUT_FILENO, from_net + at_out, n > write_size ? write_size : n);
+            if (written > 0)
+                at_out += written;
+            else if (!written || (errno != EINTR && errno != EAGAIN)) {
+                at_out = n_out = 0;
                 net_open = 0;
+                shutdown (fd, SHUT_RD);
             }
-            if (got > 0) {
+        }
+        if ((p[1].events & POLLIN) && (p[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+            ssize_t got = recv (fd, from_net, sizeof from_net, MSG_DONTWAIT);
+            if (got < 0 && (errno == EINTR || errno == EAGAIN))
+                continue;
+            if (got < 0 || (!got && !nd.udp)) {
+                net_open = 0;
+                if (got < 0)
+                    in_open = 0;
+            } else {
+                n_out = got;
+                at_out = 0;
                 if (nd.telnet)
                     nd_refuse (fd, from_net, got);
-                if (out_open && bnc_write_all (STDOUT_FILENO, from_net, got, 0)) {
-                    out_open = net_open = 0;
-                    shutdown (fd, SHUT_RD);
-                }
-                if (++received >= nd.most && nd.most > 0)
-                    return;
+                if (++received == (unsigned long long) nd.most)
+                    net_open = in_open = 0;
             }
+        }
+        if (p[1].revents & (POLLERR | POLLNVAL | POLLHUP) && !(p[1].revents & POLLOUT)) {
+            in_open = 0;
+            at_net = n_net;
         }
         if (p[1].revents & POLLOUT && at_net < n_net) {
             size_t n = n_net - at_net;
-            if (nd.interval > 0) {
-                unsigned char *end = memchr (to_net + at_net, '\n', n);
-                if (end)
-                    n = end + 1 - (to_net + at_net);
+            const unsigned char *data = to_net + at_net;
+            int crlf = 0;
+            if (nd.udp && nd.crlf) {
+                /* Debian writes a replacement CRLF separately. Each
+                   such write is a datagram, even for consecutive LFs. */
+                const unsigned char *lf = memchr (data, '\n', n);
+                if (lf) {
+                    int prev = lf == to_net ? last : lf[-1];
+                    if (prev == '\r') n = lf - data + 1;
+                    else if (lf != data) n = lf - data;
+                    else {
+                        data = (const unsigned char *) "\r\n";
+                        n = 2;
+                        crlf = 1;
+                    }
+                }
+            } else if (nd.interval > 0) {
+                const unsigned char *end = memchr (data, '\n', n);
+                if (end) n = end - data + 1;
             }
-            ssize_t sent = send (fd, to_net + at_net, n, MSG_NOSIGNAL | MSG_DONTWAIT);
-            if (sent > 0)
-                at_net += sent;
-            else if (sent < 0 && errno != EINTR && errno != EAGAIN) {
+            ssize_t sent = send (fd, data, n, MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (sent > 0) {
+                at_net += crlf ? 1 : (size_t) sent;
+                if (nd.udp && nd.crlf && at_net == n_net) last = to_net[n_net - 1];
+            } else if (sent < 0 && errno != EINTR && errno != EAGAIN) {
                 if (nd.udp && errno == ENOBUFS)
                     continue;
                 if (!net_open || nd.udp)
@@ -373,18 +435,16 @@ nd_transfer (int fd)
             if (nd.interval > 0 && sent > 0)
                 next_line = bos_now_ms () + nd.interval;
         }
-        if (p[0].revents) {
-            ssize_t got = read (STDIN_FILENO, raw, sizeof raw);
+        if (in_open && p[0].revents) {
+            int convert = nd.crlf && !nd.udp;
+            ssize_t got = read (STDIN_FILENO, convert ? raw : to_net, ND_BUFFER);
             if (got < 0 && (errno == EINTR || errno == EAGAIN))
                 continue;
             if (got <= 0)
                 in_open = 0;
             else {
                 at_net = 0;
-                if (nd.crlf)
-                    n_net = nd_line_ends (raw, got, to_net, &last);
-                else
-                    memcpy (to_net, raw, n_net = got);
+                n_net = convert ? nd_line_ends (raw, got, to_net, &last) : (size_t) got;
             }
         }
     }
@@ -539,7 +599,16 @@ nd_reach_by_proxy (const char *host, const char *port, const char *port_text)
     struct in_addr v4;
     struct in6_addr v6;
     int number = atoi (port), n = 0;
-    snprintf (at, sizeof at, "%s", nd.proxy_at);
+    if (strlen (nd.proxy_at) >= sizeof at)
+        nd_die ("hostname too long");
+    strcpy (at, nd.proxy_at);
+    if (*at == '[') {
+        char *end = strchr (at, ']');
+        if (!end)
+            nd_die ("missing closing bracket in proxy");
+        if (end[1] && end[1] != ':')
+            nd_die ("garbage proxy port delimiter");
+    }
     if (*at == '[' && (colon = strchr (at, ']'))) {
         memmove (at, at + 1, strlen (at));
         *--colon = '\0';
@@ -617,6 +686,8 @@ nd_reach_by_proxy (const char *host, const char *port, const char *port_text)
         int v6_host = strchr (host, ':') != NULL;
         n = snprintf (line, sizeof line, "CONNECT %s%s%s:%s HTTP/1.0\r\n", v6_host ? "[" : "", host, v6_host ? "]" : "",
                       port_text);
+        if (n < 0 || (size_t) n >= sizeof line || strpbrk (host, "\r\n"))
+            nd_die ("invalid destination");
         nd_proxy_write (fd, line, n);
         if (password) {
             char both[600], coded[804];
@@ -648,6 +719,8 @@ struct nd_ports { int *list; size_t n, room; };
 static void
 nd_add_port (struct nd_ports *ports, int port)
 {
+    if (ports->n >= 65535)
+        nd_die ("too many ports");
     if (ports->n == ports->room)
         ports->list = xrealloc (ports->list, (ports->room = ports->room * 2 + 16) * sizeof *ports->list);
     ports->list[ports->n++] = port;
@@ -811,9 +884,7 @@ nd_reach_unix (const char *path)
         /* It needs a name for the answers. */
         const char *name = nd.source;
         if (!name) {
-            const char *base = getenv ("TMPDIR");
-            nd.tmp_dir = xmalloc ((base ? strlen (base) : 4) + 32);
-            sprintf (nd.tmp_dir, "%s/nc-XXXXXX", base && *base ? base : "/tmp");
+            nd.tmp_dir = savestring ("/tmp/nc-XXXXXX");
             if (!mkdtemp (nd.tmp_dir)) {
                 free (nd.tmp_dir);
                 nd.tmp_dir = NULL;
@@ -884,53 +955,57 @@ nd_help (void)
 {
     fputs ("OpenBSD netcat (Debian patchlevel 1.229-1)\n", stderr);
     fputs (nd_usage_text, stderr);
-    fputs ("\tOptions:\n"
-           "\t\t-4, -6\t\tOnly IPv4, or only IPv6\n"
-           "\t\t-b\t\tLet UDP packets go to broadcast addresses\n"
-           "\t\t-C\t\tEnd the lines that are sent with CR and LF\n"
-           "\t\t-D\t\tTurn on debugging of the socket\n"
-           "\t\t-d\t\tDo not read standard input\n"
-           "\t\t-F\t\tHand the connected socket to standard output\n"
-           "\t\t-h\t\tShow this text\n"
-           "\t\t-I, -O length\tSize of the receive or send buffer\n"
-           "\t\t-i interval\tSeconds between the lines that are sent\n"
-           "\t\t-k\t\tWith -l: wait for the next connection after one ends\n"
-           "\t\t-l\t\tWait for a connection\n"
-           "\t\t-M, -m ttl\tHops for sent packets, and the fewest for received ones\n"
-           "\t\t-N\t\tClose the sending side at the end of standard input\n"
-           "\t\t-n\t\tDo not look up names\n"
-           "\t\t-P proxyuser\tName to log in at the proxy\n"
-           "\t\t-p port\t\tUse this port on this side\n"
-           "\t\t-q secs\t\tEnd this long after the end of standard input\n"
-           "\t\t-r\t\tTake the ports in random order\n"
-           "\t\t-s sourceaddr\tUse this address on this side\n"
-           "\t\t-T keyword\tType of service\n"
-           "\t\t-t\t\tRefuse the options that TELNET asks for\n"
-           "\t\t-U\t\tUse a Unix socket\n"
-           "\t\t-u\t\tUse UDP\n"
-           "\t\t-v\t\tSay more\n"
-           "\t\t-W recvlimit\tEnd after receiving this many packets\n"
-           "\t\t-w timeout\tSeconds to connect, and to wait when nothing happens\n"
-           "\t\t-X proto\tKind of proxy: 4, 5 (SOCKS) or connect\n"
-           "\t\t-x addr[:port]\tConnect by this proxy\n"
-           "\t\t-Z\t\tUse DCCP\n"
-           "\t\t-z\t\tOnly connect, and send nothing\n"
-           "\tA port may be a number, a name or a range: low-high\n", stderr);
+    fputs ("\tCommand Summary:\n"
+           "\t\t-4\t\tUse IPv4\n"
+           "\t\t-6\t\tUse IPv6\n"
+           "\t\t-b\t\tAllow broadcast\n"
+           "\t\t-C\t\tSend CRLF as line-ending\n"
+           "\t\t-D\t\tEnable the debug socket option\n"
+           "\t\t-d\t\tDetach from stdin\n"
+           "\t\t-F\t\tPass socket fd\n"
+           "\t\t-h\t\tThis help text\n"
+           "\t\t-I length\tTCP receive buffer length\n"
+           "\t\t-i interval\tDelay interval for lines sent, ports scanned\n"
+           "\t\t-k\t\tKeep inbound sockets open for multiple connects\n"
+           "\t\t-l\t\tListen mode, for inbound connects\n"
+           "\t\t-M ttl\t\tOutgoing TTL / Hop Limit\n"
+           "\t\t-m minttl\tMinimum incoming TTL / Hop Limit\n"
+           "\t\t-N\t\tShutdown the network socket after EOF on stdin\n"
+           "\t\t-n\t\tSuppress name/port resolutions\n"
+           "\t\t-O length\tTCP send buffer length\n"
+           "\t\t-P proxyuser\tUsername for proxy authentication\n"
+           "\t\t-p port\t\tSpecify local port for remote connects\n"
+           "\t\t-q secs\t\tquit after EOF on stdin and delay of secs\n"
+           "\t\t-r\t\tRandomize remote ports\n"
+           "\t\t-S\t\tEnable the TCP MD5 signature option\n"
+           "\t\t-s sourceaddr\tLocal source address\n"
+           "\t\t-T keyword\tTOS value\n"
+           "\t\t-t\t\tAnswer TELNET negotiation\n"
+           "\t\t-U\t\tUse UNIX domain socket\n"
+           "\t\t-u\t\tUDP mode\n"
+           "\t\t-V rtable\tSpecify alternate routing table\n"
+           "\t\t-v\t\tVerbose\n"
+           "\t\t-W recvlimit\tTerminate after receiving a number of packets\n"
+           "\t\t-w timeout\tTimeout for connects and final net reads\n"
+           "\t\t-X proto\tProxy protocol: \"4\", \"5\" (SOCKS) or \"connect\"\n"
+           "\t\t-x addr[:port]\tSpecify proxy address and port\n"
+           "\t\t-Z\t\tDCCP mode\n"
+           "\t\t-z\t\tZero-I/O mode [used for scanning]\n"
+           "\tPort numbers can be individual or ranges: lo-hi [inclusive]\n", stderr);
     nd_end (0);
 }
 
 static void
-nd_main (WORD_LIST *list)
+nd_main (char **args)
 {
     static const char takes_value[] = "IiMmOPpqsTVWwXx";
     const char *proxy_kind = NULL;
-    char *words[4096];
+    char **words = args;
     int n = 0, stop = 0, posix = getenv ("POSIXLY_CORRECT") != NULL;
-    for (; list; list = list->next) {
-        char *word = list->word->word;
+    for (; *args; args++) {
+        char *word = *args;
         if (stop || word[0] != '-' || !word[1]) {
-            if (n < 4095)
-                words[n++] = word;
+            words[n++] = word;
             stop |= posix;
             continue;
         }
@@ -944,8 +1019,8 @@ nd_main (WORD_LIST *list)
                 char *option = p;
                 if (p[1])
                     value = p + 1;
-                else if (list->next)
-                    value = (list = list->next)->word->word;
+                else if (args[1])
+                    value = *++args;
                 else {
                     nd_tell ("option requires an argument -- '%c'", *option);
                     nd_usage ();
@@ -968,8 +1043,10 @@ nd_main (WORD_LIST *list)
             case 'm': {
                 char *end;
                 long n = strtol (value, &end, 10);
-                if (!*value || *end || n < 0)
+                if (!*value || *end)
                     nd_die ("%s is invalid", *p == 'M' ? "ttl" : "minttl");
+                if (n < 0)
+                    nd_die ("%s is too small", *p == 'M' ? "ttl" : "minttl");
                 if (n > 255)
                     nd_die ("%s is too large", *p == 'M' ? "ttl" : "minttl");
                 *(*p == 'M' ? &nd.ttl : &nd.min_ttl) = n;
@@ -980,7 +1057,7 @@ nd_main (WORD_LIST *list)
             case 'O': nd.out_room = nd_number (value, 1, 65536 << 14, "TCP send window"); break;
             case 'P': nd.proxy_user = value; break;
             case 'p': nd.source_port = value; break;
-            case 'q': nd.quit = nd_number (value, INT_MIN, INT_MAX / 1000, "quit timer") * 1000; break;
+            case 'q': nd.quit = nd_number (value, INT_MIN, INT_MAX, "quit timer") * 1000; break;
             case 'r': nd.random = 1; break;
             case 'S': nd_die ("TCP MD5 signatures are not supported"); break;
             case 's': nd.source = value; break;
@@ -1014,9 +1091,16 @@ nd_main (WORD_LIST *list)
     words[n] = NULL;
     const char *host = words[0], *port = NULL;
     int unix_socket = nd.family == AF_UNIX;
-    if (nd.dccp && nd.udp)
-        nd_die ("cannot use -u and -Z");
+    if (nd.dccp && unix_socket && (n || nd.listen))
+        nd_die ("cannot use -Z and -U");
     if (unix_socket) {
+        if (nd.pass_fd && (n || nd.listen))
+            nd_die ("cannot use -F and -U");
+        if (nd.listen && !n && nd.source) {
+            host = nd.source;
+            nd.source = NULL;
+            n = 1;
+        }
         if (nd.source && !(nd.udp && !nd.listen))
             nd_usage ();
         if (n > 1 || nd.source_port)
@@ -1038,6 +1122,7 @@ nd_main (WORD_LIST *list)
         if (n < 2)
             nd_die ("missing port number");
     }
+    if (nd.udp) nd.dccp = 0;
     if (nd.listen && nd.zero)
         nd_die ("cannot use -z and -l");
     if (nd.keep && !nd.listen)
@@ -1060,8 +1145,6 @@ nd_main (WORD_LIST *list)
     }
     if (unix_socket) {
         int fd = nd_reach_unix (host);
-        if (nd.pass_fd)
-            nd_pass (fd);
         if (!nd.zero)
             nd_session (fd);
         nd_end (0);
@@ -1069,14 +1152,19 @@ nd_main (WORD_LIST *list)
     nd_call (host, words + 1);
 }
 
-static int
-nd_run (WORD_LIST *list)
+static void
+nd_run (int argc, char **argv)
 {
+    (void) argc;
+    /* Do not let a socket reuse a closed standard descriptor. */
+    for (int i = 0; i <= STDERR_FILENO; i++)
+        if (fcntl (i, F_GETFD) < 0 && open ("/dev/null", O_RDONLY) < 0)
+            _exit (1);
     memset (&nd, 0, sizeof nd);
     nd.fds[0] = nd.fds[1] = nd.fds[2] = nd.tos = nd.ttl = nd.min_ttl = -1;
     nd.wait = nd.quit = -1;
     if (!setjmp (nd.out))
-        nd_main (list);
+        nd_main (argv + 1);
     for (int i = 0; i < 3; i++)
         if (nd.fds[i] >= 0)
             close (nd.fds[i]);
@@ -1089,59 +1177,13 @@ nd_run (WORD_LIST *list)
         free (nd.tmp_dir);
     }
     fflush (stderr);
-    return nd.status;
+    _exit (nd.status);
 }
 
-/* Without a child: signals end this process as they end any program, unless
-   the script has a trap for them. */
-static int
-nd_run_here (WORD_LIST *list)
-{
-    static const int numbers[] = { SIGHUP, SIGINT, SIGTERM };
-    struct sigaction before[3], usual = { .sa_handler = SIG_DFL };
-    int changed[3] = { 0 };
-    for (int i = 0; i < 3; i++)
-        if (!sigaction (numbers[i], NULL, &before[i]) && before[i].sa_handler != SIG_IGN &&
-            !signal_is_trapped (numbers[i]))
-            changed[i] = !sigaction (numbers[i], &usual, NULL);
-    int status = nd_run (list);
-    for (int i = 0; i < 3; i++)
-        if (changed[i])
-            sigaction (numbers[i], &before[i], NULL);
-    return status;
-}
-
-/* A child does the work, so that ^C ends it and not the shell. A process
-   that the shell started for this command alone, as for `nc -l 1 &', does it
-   itself: a signal to it must reach nc. */
 static int
 nd_command (WORD_LIST *list)
 {
-    fflush (stdout);
-    if (subshell_environment & (SUBSHELL_ASYNC | SUBSHELL_PIPE) || find_variable ("BASHOS_SHIM_COMMAND"))
-        return nd_run_here (list);
-    bos_child_wait guard;
-    if (bos_child_wait_begin (&guard) < 0) {
-        builtin_error ("cannot guard SIGCHLD: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    pid_t shell = getpid (), pid = fork ();
-    if (!pid) {
-        bos_child_wait_child (&guard);
-        /* `bash -c "nc -l 1"' is nc itself elsewhere: when that process is
-           ended, nothing may go on listening. */
-        if (prctl (PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid () != shell)
-            _exit (128 + SIGTERM);
-        _exit (nd_run (list));
-    }
-    int status = 1 << 8;
-    if (pid < 0)
-        builtin_error ("fork: %s", strerror (errno));
-    else
-        while (bos_waitpid (pid, &status, 0) < 0 && errno == EINTR)
-            ;
-    bos_child_wait_end (&guard);
-    return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
+    return bos_run_apart (list, nd_run);
 }
 
 #endif

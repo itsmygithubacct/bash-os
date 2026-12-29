@@ -143,6 +143,18 @@
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/lessecho.c",
       "source": "less 668 (lessecho.c, Less License) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/ping.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/ping.c",
+      "source": "ping of iputils 20240905 (ping.c, ping_common.c, ping6_common.c, node_info.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/nc-debian.h",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/common/nc-debian.h",
+      "source": "OpenBSD netcat 1.229 (netcat.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }
