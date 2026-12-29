@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#define ZSTD_STATIC_LINKING_ONLY
 #include <zstd.h>
 #include <limits.h>
 #include <stdint.h>
@@ -60,6 +61,20 @@ static int fault_rename (const char *src, const char *dst)
   if (publish_fault) { publish_fault = 0; errno = EIO; return -1; } return rename (src, dst); }
 static int fault_unlink (const char *p)
 { if (remove_fault && strcmp (p, "input") == 0) { remove_fault = 0; errno = EACCES; return -1; } return unlink (p); }
+/* Each run of zstd fills its table of library functions again, so the ones
+   that a check replaces are taken from here. */
+static ZSTD_CStream *(*lib_createCStream) (void) = ZSTD_createCStream;
+static size_t (*lib_initCStream) (ZSTD_CStream *, int) = ZSTD_initCStream;
+static size_t (*lib_compressStream2) (ZSTD_CStream *, ZSTD_outBuffer *, ZSTD_inBuffer *, ZSTD_EndDirective) = ZSTD_compressStream2;
+static size_t (*lib_endStream) (ZSTD_CStream *, ZSTD_outBuffer *) = ZSTD_endStream;
+static ZSTD_DStream *(*lib_createDStream) (void) = ZSTD_createDStream;
+static size_t (*lib_decompressStream) (ZSTD_DStream *, ZSTD_outBuffer *, ZSTD_inBuffer *) = ZSTD_decompressStream;
+#define ZSTD_createCStream lib_createCStream
+#define ZSTD_initCStream lib_initCStream
+#define ZSTD_compressStream2 lib_compressStream2
+#define ZSTD_endStream lib_endStream
+#define ZSTD_createDStream lib_createDStream
+#define ZSTD_decompressStream lib_decompressStream
 #define malloc fault_malloc
 #define read fault_read
 #define write fault_write
@@ -93,6 +108,9 @@ static size_t init_cs_error (ZSTD_CStream *cs, int level)
 { (void) cs; (void) level; return (size_t) -1; }
 static size_t end_stalled (ZSTD_CStream *cs, ZSTD_outBuffer *ob)
 { (void) cs; (void) ob; return 1; }
+/* Take the input as a worker would, and never give anything for it. */
+static size_t compress_stalled (ZSTD_CStream *cs, ZSTD_outBuffer *ob, ZSTD_inBuffer *ib, ZSTD_EndDirective end)
+{ (void) cs; (void) ob; (void) end; ib->pos = ib->size; return 1; }
 static int no_temps (void)
 {
   int clean = 1; struct dirent *e; DIR *d = opendir (".");
@@ -117,19 +135,20 @@ int main (void)
   put ("sentinel", "old destination", 15); put ("dest", "old destination", 15);
   for (int i = 0; i < 2; i++)
     { allocation = i; CHECK (compress_input () == 1 && intact (), "buffer allocation failure keeps source/destination, no temporary"); }
-  ZSTD_CStream *(*saved_cs)(void) = zs.createCStream;
-  zs.createCStream = no_cs;
+  ZSTD_CStream *(*saved_cs)(void) = lib_createCStream;
+  lib_createCStream = no_cs;
   CHECK (compress_input () == 1 && intact (), "compression context allocation failure is atomic");
-  zs.createCStream = saved_cs;
-  size_t (*saved_init)(ZSTD_CStream *, int) = zs.initCStream;
-  zs.initCStream = init_cs_error;
+  lib_createCStream = saved_cs;
+  size_t (*saved_init)(ZSTD_CStream *, int) = lib_initCStream;
+  lib_initCStream = init_cs_error;
   /* A libzstd error while compressing is zstd's error 11 (r99-a6-007). */
   CHECK (compress_input () == 11 && intact (), "compression initialization error is atomic, error 11");
-  zs.initCStream = saved_init;
-  size_t (*saved_end)(ZSTD_CStream *, ZSTD_outBuffer *) = zs.endStream;
-  zs.endStream = end_stalled;
+  lib_initCStream = saved_init;
+  size_t (*saved_end)(ZSTD_CStream *, ZSTD_outBuffer *) = lib_endStream;
+  size_t (*saved_compress)(ZSTD_CStream *, ZSTD_outBuffer *, ZSTD_inBuffer *, ZSTD_EndDirective) = lib_compressStream2;
+  lib_endStream = end_stalled; lib_compressStream2 = compress_stalled;
   CHECK (compress_input () == 1 && intact (), "encoder no-progress guard is atomic");
-  zs.endStream = saved_end;
+  lib_endStream = saved_end; lib_compressStream2 = saved_compress;
   read_fault = 2; CHECK (compress_input () == 1 && intact (), "read error is atomic");
   write_fault = 2; CHECK (compress_input () == 1 && intact (), "write ENOSPC is atomic");
   write_fault = 3; CHECK (compress_input () == 1 && intact (), "zero-byte write fails without spinning");
@@ -143,14 +162,14 @@ int main (void)
   read_fault = write_fault = 1;
   CHECK (run (0, "-d", "-o", "back", "good.zst", (char *) 0) == 0 && same ("back", "original"), "short I/O and EINTR decode round-trips");
   short_io = 0;
-  ZSTD_DStream *(*saved_ds)(void) = zs.createDStream;
-  zs.createDStream = no_ds;
+  ZSTD_DStream *(*saved_ds)(void) = lib_createDStream;
+  lib_createDStream = no_ds;
   CHECK (run (0, "-df", "--rm", "-o", "dest", "good.zst", (char *) 0) == 1 && intact () && size_of ("good.zst") > 0, "decoder context allocation failure keeps files");
-  zs.createDStream = saved_ds;
-  size_t (*saved_decode)(ZSTD_DStream *, ZSTD_outBuffer *, ZSTD_inBuffer *) = zs.decompressStream;
-  zs.decompressStream = stalled;
+  lib_createDStream = saved_ds;
+  size_t (*saved_decode)(ZSTD_DStream *, ZSTD_outBuffer *, ZSTD_inBuffer *) = lib_decompressStream;
+  lib_decompressStream = stalled;
   CHECK (run (0, "-df", "--rm", "-o", "dest", "good.zst", (char *) 0) == 1 && intact (), "decoder no-progress guard is atomic");
-  zs.decompressStream = saved_decode;
+  lib_decompressStream = saved_decode;
   publish_fault = 1;
   CHECK (run (0, "-o", "new", "input", (char *) 0) == 1 && size_of ("new") < 0 && no_temps (), "link publication error leaves no destination");
   race_target = 1;

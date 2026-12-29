@@ -47,15 +47,17 @@ bash-os is assembled from these sources:
   through the printf format coreutils would use. `tests/seq-parity.sh` holds
   it to byte-identical output and exit status with coreutils 9.7. It replaces
   bash's own GPL seq loadable in every variant, including the pure list.
-- **Written for bash-os** (MIT): `zstd` and `zstdcat`, the subset of zstd(1) a
-  script uses, using the linked libzstd so compression also works in static
-  executables. `BASHOS_ZSTD_LIB` optionally loads a compatible shared library
-  at first use; an unavailable override fails cleanly. The implementation
-  uses zstd(1)'s file semantics:
-  the source is kept unless `--rm`, no overwrite without `-f`, the target
-  takes the source's mode and mtime. `tests/zstd-check.sh` checks it against
-  the host's zstd both ways; `tests/zstd-host.c` runs the buffer paths under
-  the sanitizers.
+- **Written for bash-os** (MIT), with parts of Zstandard 1.5.7 (BSD-3-Clause):
+  `zstd` and `zstdcat`, over the linked libzstd, so compression also works in
+  static executables. Listing, compression options, dictionary training and the
+  limits of file lists and benchmarks are adapted from its programs, with the
+  notice in `loadables/zstd.c`. `BASHOS_ZSTD_LIB` optionally loads a compatible
+  shared library at first use; an unavailable override fails cleanly.
+  `tests/zstd-check.sh` checks them against the host's zstd both ways;
+  `tests/zstd-host.c` runs the buffer paths under the sanitizers.
+- **Written for bash-os** (MIT): `lz4`, over the vendored liblz4. Its options and
+  messages follow what Debian's program does; the source of that program, which
+  is under the GPL, was not used.
 - **Written for bash-os** (MIT): `ptx`, the permuted index: GNU and
   traditional (-G) modes, field fitting with head/tail wrapping and the
   truncation flag, dumb, roff and TeX output, -A/-r references and the -i,
@@ -138,6 +140,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/cron.c` | MIT, project code with ISC parts adapted from OpenBSD cron (do_command.c 1.63, database.c 1.38, cron.c 1.82); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/crontab.c` | MIT, project code with ISC parts adapted from OpenBSD cron (crontab.c 1.97); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/cron-table.h` | MIT, project code with ISC parts adapted from OpenBSD cron (env.c 1.34, misc.c 1.72); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/zstd.c` | MIT, project code with BSD-3-Clause parts adapted from Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

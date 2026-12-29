@@ -103,7 +103,8 @@ def main():
         p = subprocess.run([BINARY, '-c', script], env=ENV, capture_output=True)
         check(p.returncode == 0 and Path('repeat.back').read_bytes() == data, '30 repeated success/error calls in one empty-PATH shell')
         # Prove output starts before EOF and named publication waits for EOF.
-        noise = random.Random(21).randbytes(2 * 1024**2)
+        # A worker takes several MiB as one job, as zstd's own do.
+        noise = random.Random(21).randbytes(16 * 1024**2)
         p = subprocess.Popen([BINARY, '-c', 'PATH=; zstd -1 -c -'], env=ENV, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         # Drain stdout concurrently while feeding input, keeping the input open.
         import threading
@@ -114,7 +115,7 @@ def main():
                 if not b:
                     break
                 chunks.append(b)
-        reader = threading.Thread(target=drain)
+        reader = threading.Thread(target=drain, daemon=True)
         reader.start()
         p.stdin.write(noise); p.stdin.flush()
         deadline = time.monotonic() + 10

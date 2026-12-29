@@ -542,6 +542,13 @@ All notable changes to bash-os are recorded here. Versions follow
   its owner, mode and links, and has the options `-l`, `-N` and `-x`; `crontab -x`
   refuses unknown names. `cron next` finds a date years ahead at once. Parts are
   adapted from OpenBSD's cron.
+- `zstd` compresses with workers (`-T`), `--adapt`, `--rsyncable` and `--patch-from`,
+  trains dictionaries with each of the four methods, and lists archives of any size
+  without reading them whole. Its frames have the same bytes as those of zstd 1.5.7.
+  `unzstd` and `zstdcat` share this. Parts are adapted from the source of zstd.
+- `lz4` compresses with several threads, links blocks (`-BD`), goes through folders
+  (`-r`), writes sparse files and measures with `-b`. When it fails it keeps the file
+  that was to be overwritten, unless that has several names or another owner.
 
 ### Changed
 

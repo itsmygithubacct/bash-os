@@ -239,6 +239,12 @@
       "licence": "MIT AND ISC",
       "notice": "loadables/common/cron-table.h",
       "source": "OpenBSD cron (env.c 1.34, misc.c 1.72) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/zstd.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/zstd.c",
+      "source": "Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

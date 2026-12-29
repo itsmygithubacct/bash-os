@@ -323,6 +323,10 @@ operations and enabled rendering of unobserved flag bits remain unqualified.
 behavior. It reads [mixed streams](zstd.md) of zstd, gzip, xz, lzma and lz4 frames. `unzstd` is `zstd -d`.
 It writes a named file back and keeps the compressed input unless asked to
 remove it. `-c` writes standard output. `zstdmt` compresses like `zstd`. `pzstd` writes the frames of Debian's pzstd, one after the other on one thread; `-p` chooses their size. `lz4c` compresses and decompresses like `lz4`.
+`lz4` does not overwrite its own input. With damaged input it writes what was decoded
+before the damage, and an incomplete skippable frame is an error; Debian's may lose
+the first and accepts the second. `zstd` accepts `--asyncio`, `--mmap-dict` and
+`--priority=rt` without effect and does not have `--max`.
 
 `column` preserves ragged-row padding and accepts zero output width. `colrm`
 counts display columns, including tabs, backspaces and wide characters;
