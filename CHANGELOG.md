@@ -614,6 +614,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `unzip` no longer leaves the target folder when a name turns into `..` only after its control characters are
   removed, and does not make a link whose text is damaged. Ctrl-C, TERM and HUP end the password question of
   `zip`, `unzip`, `funzip` and `zipcloak`, and the terminal shows typed text again.
+- `bzip2 --exponential` keeps the block size, `bzcat -t` tests standard input, a repeated `--` is accepted, and
+  files work whose new name is just short enough for the filesystem. `bzip2recover` is about seven times as
+  fast, takes names with spaces and tells read errors from the end of the file. Parts of both are adapted from bzip2 1.0.8.
+- `bzmore` and `bzless` keep the messages of `bzip2` out of the pages, and give the terminal back as it was when a
+  signal ends the question for the next file. `bzgrep` puts names before lines of any length without holding them in memory.
 
 ### Changed
 

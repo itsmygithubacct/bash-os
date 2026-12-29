@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "loadable": "bzip2recover",
+  "reference": "Output recorded with Debian 13 in the reference VM.",
+  "coverage": [
+    "Only the block number is padded with zeroes. The folder and basename retain their spaces.",
+    "The marker limit is checked before any blocks are written."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "space-in-path",
+      "kind": "contract",
+      "purpose": "Only the block number is padded with zeroes. The folder and basename retain their spaces.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir 'two words'\nprintf abc | bzip2 > 'two words/a b'\nbzip2recover 'two words/a b' 2>&1\nbzcat 'two words/rec00001a b.bz2'\necho\nbzip2recover 'two words' 2>&1 || echo \"status $?\"\n",
+      "stdout": "bzip2recover 1.0.8: extracts blocks from damaged .bz2 files.\nbzip2recover: searching for block boundaries ...\n   block 1 runs from 80 to 219\nbzip2recover: splitting into blocks\n   writing block 1 to `two words/rec00001a b.bz2' ...\nbzip2recover: finished\nabc\nbzip2recover 1.0.8: extracts blocks from damaged .bz2 files.\nbzip2recover: searching for block boundaries ...\nbzip2recover: I/O error reading `two words', possible reason follows.\nbzip2recover: Is a directory\nbzip2recover: warning: output file(s) may be incomplete.\nstatus 1\n"
+    },
+    {
+      "id": "many-markers",
+      "kind": "contract",
+      "purpose": "The marker limit is checked before any blocks are written.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '1AY&SY' > marker\nfor ((i=0; i<16; i++)); do cat marker marker > more; mv more marker; done\nbzip2recover marker 2>&1 | tail -3 || echo \"status $?\"\ntest ! -e rec00001marker.bz2\n",
+      "stdout": "bzip2recover: `marker' appears to contain more than 50000 blocks\nbzip2recover: and cannot be handled.  To fix, increase\nbzip2recover: BZ_MAX_HANDLED_BLOCKS in bzip2recover.c, and recompile.\nstatus 1\n"
+    }
+  ]
+}

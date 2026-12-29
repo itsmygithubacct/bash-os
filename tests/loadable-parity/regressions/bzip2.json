@@ -101,6 +101,24 @@
         "rm"
       ],
       "script": "export LC_ALL=C\nprintf sample > a\nbzip2 --fast -9 -c a - > stream\nhead -c 4 stream\necho\nbzip2 --decompress -zc stream\necho\nprintf junk >> stream\nbzip2 -tvv stream 2>&1\nbzip2 -tq stream 2>&1\necho \"status $?\"\nrm stream\n"
+    },
+    {
+      "id": "work-factor",
+      "kind": "contract",
+      "purpose": "The sort work factor leaves both the chosen block size and the stream format intact.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf sample > f\nbzip2 -1 --exponential -c f | head -c 4\necho\nBZIP2='-1 -k' BZIP=-2 bzip2 -c -- -- f | head -c 4\necho\nbzip2 -svv --best -c f > s 2> log\ncat log\nhead -c 4 s\necho\n",
+      "stdout": "BZh1\nBZh2\n  f:       \n    block 1: crc = 0x8d0c1504, combined CRC = 0x8d0c1504, size = 6\n    final combined CRC = 0x8d0c1504\n    0.143:1, 56.000 bits/byte, -600.00% saved, 6 in, 42 out.\nBZh2\n"
+    },
+    {
+      "id": "limits-and-links",
+      "kind": "contract",
+      "purpose": "A long basename leaves room for the suffix. A dangling output link survives force.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf -v n '%0251d' 1\nprintf data > \"$n\"\nbzip2 -k \"$n\"\nbzip2 -dc \"$n.bz2\"\necho\nprintf data > x\nln -s absent x.bz2\nbzip2 -f x 2>&1 || echo \"status $?\"\ntest -L x.bz2 && test -f x && echo kept\n",
+      "stdout": "data\nbzip2: Can't create output file x.bz2: File exists.\nstatus 1\nkept\n"
     }
   ]
 }

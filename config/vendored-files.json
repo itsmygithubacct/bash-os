@@ -558,6 +558,22 @@
       "source": "UnZip 6.0 (extract.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 61,
       "notice_sha256": "a89ad19d8f9d47380befc63b027a6c170ce659653d7acb3453fe8a1c8f2e9c56"
+    },
+    {
+      "path": "loadables/bzip2.c",
+      "licence": "MIT AND bzip2-1.0.6",
+      "notice": "loadables/bzip2.c",
+      "source": "bzip2 1.0.8 (bzip2.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 40,
+      "notice_sha256": "274e2ee395c1c34148bba2d92f298588631363f4651f699e997868ee41a81104"
+    },
+    {
+      "path": "loadables/bzip2recover.c",
+      "licence": "MIT AND bzip2-1.0.6",
+      "notice": "loadables/bzip2recover.c",
+      "source": "bzip2 1.0.8 (bzip2recover.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 59,
+      "notice_sha256": "f21e27aae988541a2b3e8e2719649ba440c6ef0e22240db0da7bb7170a0ad195"
     }
   ]
 }

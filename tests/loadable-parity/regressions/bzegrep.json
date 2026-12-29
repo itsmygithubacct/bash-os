@@ -48,6 +48,15 @@
         "bzip2",
         "head"
       ]
+    },
+    {
+      "id": "prefix-and-context",
+      "kind": "contract",
+      "purpose": "Context, matches and counts from multiple inputs with suffix lookup.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'hi\\none\\nhi\\ntwo\\n' | bzip2 > a.bz2\nprintf 'end\\n' | bzip2 > b.bz2\nbzegrep -A1 hi a b || echo \"status $?\"\nbzegrep -c hi a b || echo \"status $?\"\nbzegrep -H hi a\n",
+      "stdout": "a.bz2:hi\na.bz2:one\na.bz2:hi\na.bz2:two\nstatus 1\na.bz2:2\nb.bz2:0\nstatus 1\na.bz2:hi\na.bz2:hi\n"
     }
   ]
 }

@@ -15,7 +15,8 @@ allowed={'MIT','ISC','Public domain','Apache-2.0','LGPL-2.1','LGPL-2.1-or-later'
 # Only the registered combinations used by adapted command sources.
 combined={'MIT AND ISC', 'MIT AND BSD-2-Clause', 'MIT AND BSD-3-Clause',
           'MIT AND 0BSD', 'MIT AND Zlib', 'MIT AND curl', 'MIT AND ISC AND BSD-3-Clause',
-          'MIT AND Info-ZIP'}
+          'MIT AND Info-ZIP',
+          'MIT AND bzip2-1.0.6'}
 for directory in Path('loadables').glob('_*'):
     if directory.is_dir() and directory.name not in manifest:
         problems.append(f'unregistered helper: {directory}')

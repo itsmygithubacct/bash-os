@@ -20,5 +20,5 @@ char *bunzip2_doc[] = {
 
 struct builtin bunzip2_struct = {
     "bunzip2", bunzip2_builtin, BUILTIN_ENABLED, bunzip2_doc,
-    "bunzip2 [-fkqsc] [FILE...]", 0
+    "bunzip2 [-cdfkLqstvVz123456789] [FILE...]", 0
 };

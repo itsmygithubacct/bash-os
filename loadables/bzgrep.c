@@ -21,25 +21,40 @@ bg_regular (const char *file)
     return stat (file, &st) == 0 && S_ISREG (st.st_mode);
 }
 
-/* Copy the output of grep in FD, naming FILE on each line. REPLACE puts the
-   name in place of the one that grep wrote. */
+/* With context, even separators and nonmatching lines get a colon.
+   Keep memory bounded when grep produces a line with no newline. */
 static int
 bg_copy (FILE *in, const char *file, int replace)
 {
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t n;
-    while ((n = getdelim (&line, &cap, '\n', in)) > 0) {
-        const char *text = line, *colon = replace ? memchr (line, ':', (size_t) n) : NULL;
-        if (colon) {
-            n -= colon + 1 - text;
-            text = colon + 1;
+    char buf[16384];
+    int first = 1;
+    size_t n;
+    while (!bos_stopped () && (n = fread (buf, 1, sizeof buf, in))) {
+        const char *end = buf + n, *text = buf;
+        while (text < end) {
+            const char *nl = memchr (text, '\n', end - text);
+            const char *next = nl ? nl + 1 : end;
+            /* A read can split grep's standard-input prefix. Refill from
+               the start of this line so its colon is in the same chunk. */
+            if (first && replace && !nl && text != buf && n == sizeof buf) {
+                if (fseeko (in, text - end, SEEK_CUR))
+                    return 2;
+                break;
+            }
+            if (first) {
+                const char *colon = replace ? memchr (text, ':', next - text) : NULL;
+                if (!replace || colon)
+                    printf ("%s:", file);
+                if (colon)
+                    text = colon + 1;
+            }
+            size_t len = (size_t) (next - text);
+            if (fwrite (text, 1, len, stdout) != len)
+                return 2;
+            first = nl != NULL;
+            text = next;
         }
-        if (!replace || colon)
-            printf ("%s:", file);
-        fwrite (text, 1, (size_t) n, stdout);
     }
-    free (line);
     return fflush (stdout) || ferror (in) ? 2 : 0;
 }
 
@@ -93,9 +108,9 @@ bashos_bzgrep_run (WORD_LIST *list, int matcher)
                 bos_args_add (&args, w);
             }
             if (!list->next) {
-                if (w[1] == 'e' || w[1] == 'f')
-                    from_option = 0;
-                break;
+                builtin_error ("%s: option requires an argument", w);
+                free (args.v);
+                return 2;
             }
             list = list->next;
             bos_args_add (&args, list->word->word);
@@ -123,7 +138,7 @@ bashos_bzgrep_run (WORD_LIST *list, int matcher)
     }
 
     int several = list && list->next, streams = !list;
-    for (; (list || streams) && !interrupt_state; list = list ? list->next : NULL) {
+    for (; (list || streams) && !bos_stopped (); list = list ? list->next : NULL) {
         const char *file = streams ? NULL : list->word->word;
         char *longer = NULL;
         int name_lines = !streams && (with_filename || (several && !no_filename));
@@ -181,6 +196,7 @@ bashos_bzgrep_run (WORD_LIST *list, int matcher)
             break;
     }
     free (args.v);
+    QUIT;
     if (fflush (stdout) && rc < 2)
         rc = 2;
     return rc;

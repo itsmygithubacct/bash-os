@@ -178,6 +178,8 @@ describes the binary and text copies.
 | `loadables/common/zip-tool.h` | MIT, project code with Info-ZIP parts adapted from Zip 3.0 (zipcloak.c, zipnote.c, zipsplit.c and fileio.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/zip-show.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (zipinfo.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/zip-extract.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (extract.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/bzip2.c` | MIT, project code with bzip2-1.0.6 parts adapted from bzip2 1.0.8 (bzip2.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/bzip2recover.c` | MIT, project code with bzip2-1.0.6 parts adapted from bzip2 1.0.8 (bzip2recover.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

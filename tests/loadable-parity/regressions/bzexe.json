@@ -43,6 +43,15 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD\nset +e +o pipefail\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\nmk () { printf '#!/bin/sh\\necho \"$# ${0##*/}\"; for x; do echo \"<$x>\"; done; if read -r x; then echo \"$x\"; fi; exit 3\\n' > \"$1\"; chmod \"$2\" \"$1\"; }\ns () { rm -f gz[0-9]*; for x in *; do printf '   %s %s\\n' \"$x\" \"$(stat -c '%a %h %F' \"$x\")\"; done; }\nTMPDIR=$PWD/tmp; export TMPDIR; mkdir tmp\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e 's/unchanged\\.$/unchanged/' -e 's/would depend/might depend/' -e '/^$/d' -e '/^gzip: stdin/d'; }\nmk u 4755; mk g 2755; mk sed 755; mk m 644; mkdir dir\nt bzexe u; t bzexe g; t bzexe sed; t bzexe nosuch; t bzexe dir\nrm -r tmp dir\nrm -f *; :\n"
+    },
+    {
+      "id": "operands",
+      "kind": "contract",
+      "purpose": "No arguments print usage. A missing file and setuid file are reported on standard output.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "bzexe || echo \"status $?\"\nbzexe -d || echo \"status $?\"\nbzexe missing || echo \"status $?\"\nprintf data > f\nchmod 4755 f\nbzexe f\n",
+      "stdout": "compress executables. original file foo is renamed to foo~\nusage: bzexe [-d] files...\n   -d  decompress the executables\nstatus 1\nbzexe: missing not a file\nstatus 1\nbzexe: f has setuid permission, unchanged\n"
     }
   ]
 }

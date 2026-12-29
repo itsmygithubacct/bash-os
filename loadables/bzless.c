@@ -3,12 +3,12 @@
 #include <config.h>
 #include "loadables.h"
 
-extern int bashos_zmore_each (WORD_LIST *list, int xz, const char *program);
+extern int bashos_bzmore_each (WORD_LIST *list, char *program);
 
 int
 bzless_builtin (WORD_LIST *list)
 {
-    return bashos_zmore_each (list, 0, "less");
+    return bashos_bzmore_each (list, "less");
 }
 
 char *bzless_doc[] = {
