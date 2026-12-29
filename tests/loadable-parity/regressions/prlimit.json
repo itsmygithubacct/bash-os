@@ -1,20 +1,18 @@
 {
   "version": 1,
   "loadable": "prlimit",
-  "reference": "The runnable contract expectations use Bash's documented type -t and help builtins plus the declared prlimit synopsis and help text in the pinned loadable contract. GNU util-linux prlimit and Linux RLIMIT/prlimit semantics are the intended independent oracle for deferred operation coverage; no operation oracle was invoked here.",
+  "reference": "The Bash OS interface and the fixture shell's ulimit values, with util-linux as the reference for parity cases.",
   "coverage": [
     "Bash identifies prlimit as a builtin with type -t.",
     "Bash detailed help exposes the documented query, set, range, output-format, and command-mode synopsis.",
     "Bash brief help exposes the documented command summary.",
-    "Deferred: resource queries and text/raw/JSON formatting.",
-    "Deferred: limit parsing, set behavior, and validation in a disposable target.",
-    "Deferred: selected-PID behavior and permission/missing-target errors.",
-    "Deferred: child command inheritance, exit propagation, and exec failure behavior."
+    "Queries of the fixture shell, raw columns and JSON.",
+    "Complete and partial changes, repeated flags, input errors and the resource option count.",
+    "Command inheritance and exit status, including a missing executable and a signal."
   ],
   "exclusions": [
-    "No prlimit operation was executed: query, set, selected-PID, or command mode.",
-    "No GNU util-linux operation comparison was run; operation cases remain deferred under the task's safety instruction.",
-    "The suite does not test effects on the host shell or any host process."
+    "Operations are confined to the test shell and its disposable children. No unrelated process is targeted.",
+    "Permission changes, other users and privileged operations are outside this fixture."
   ],
   "cases": [
     {
@@ -46,27 +44,43 @@
     },
     {
       "id": "query-output-formats",
-      "purpose": "Cover current-process and selected-PID reads, including default text, raw columns, JSON, resource selection, and unlimited-value rendering.",
-      "kind": "deferred",
-      "reason": "The task explicitly excludes prlimit operations from execution. A future fixture needs a disposable Linux VM or controlled syscall mock with a worker initialized to fixed RLIMIT values; compare the builtin's selected-resource, all-resource, raw, and JSON output to GNU util-linux prlimit or an independent encoder, including unlimited values."
+      "kind": "contract",
+      "purpose": "Read the fixture shell through a raw query and a JSON query with its explicit PID.",
+      "script": "ulimit -Sn 59\nulimit -Hn 85\nprlimit --pid \"$$\" --raw --noheadings -o RESOURCE,SOFT,HARD --nofile\nprlimit --pid \"$$\" --json --nofile | sed \"s/\\\"pid\\\":$$/\\\"pid\\\":0/\"",
+      "expected_status": 0,
+      "stdout": "NOFILE 59 85\n{\"pid\":0,\"resource\":\"NOFILE\",\"soft\":\"59\",\"hard\":\"85\"}\n",
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "limit-set-and-validation",
-      "purpose": "Cover numeric and unlimited limits, SOFT:HARD and partial-range forms, soft-greater-than-hard rejection, invalid values, and preservation of unspecified sides.",
-      "kind": "deferred",
-      "reason": "The task explicitly excludes limit-setting operations. A future fixture needs a disposable process whose limits can be initialized, changed, read back, and discarded, or a controlled prlimit64 syscall mock. It must verify only that expendable target's limits change and that malformed or invalid requests do not alter them."
+      "kind": "contract",
+      "purpose": "Exactly 64 options fit. The next one must fail without applying the earlier changes.",
+      "script": "set +e\nprlimit -p \"$$\" --nofile=70:90\nargs=()\nfor ((i=0; i<64; i++)); do args+=(--nofile=65:); done\nprlimit -p \"$$\" \"${args[@]}\"\nulimit -Sn\nprlimit -p \"$$\" --nofile=60: \"${args[@]}\" 2>/dev/null || echo rejected\nulimit -Sn\nulimit -Hn",
+      "expected_status": 0,
+      "stdout": "65\nrejected\n65\n90\n",
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "pid-target-and-errors",
-      "purpose": "Cover explicit --pid selection, invalid and nonexistent PIDs, and permission errors without touching unrelated processes.",
-      "kind": "deferred",
-      "reason": "Meaningful cross-PID checks require controlled process identities and target lifetimes. A future fixture needs same-UID and restricted disposable workers in a private PID namespace or a syscall mock, so GNU util-linux and the builtin see stable targets and EPERM/ESRCH cases without referencing host PIDs."
+      "kind": "contract",
+      "purpose": "Read one known process and reject a malformed PID and one outside the Linux PID range.",
+      "script": "set +e\nulimit -Sn 57\nprlimit --pid \"$$\" --raw --noheadings -o SOFT --nofile\nfor p in 2147483647 x; do\n  prlimit --pid \"$p\" --nofile 2>/dev/null || echo rejected\ndone\nulimit -Sn",
+      "expected_status": 0,
+      "stdout": "57\nrejected\nrejected\n57\n",
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "command-mode-child",
-      "purpose": "Cover command-mode limit inheritance, parent-state preservation, child exit/signal propagation, and exec failure status.",
-      "kind": "deferred",
-      "reason": "Command mode forks, changes a child's resource limit, and execs a command. A future fixture needs a disposable VM or controlled syscall/process mock plus a private reporting helper to verify inherited limits, parent preservation, and status mapping without involving host commands or processes."
+      "kind": "contract",
+      "purpose": "Command mode passes the new limits to the child, returns its status and leaves the parent alone.",
+      "script": "set +e\nulimit -Sn 72\nprlimit --nofile=58:64 /bin/sh -c 'ulimit -Sn; ulimit -Hn; exit 29'\necho \"exit $?\"\n{ prlimit --nofile=58:64 /bin/sh -c 'kill -TERM \"$$\"'; } 2>/dev/null\necho \"signal $?\"\nprlimit --nofile=58:64 ./missing-prlimit-executable 2>/dev/null\necho \"missing $?\"\nulimit -Sn",
+      "expected_status": 0,
+      "stdout": "58\n64\nexit 29\nsignal 143\nmissing 127\n72\n",
+      "stderr": "empty",
+      "timeout": 15
     },
     {
       "id": "pass9-option-errors",
@@ -128,6 +142,35 @@
       "stdout": "rc 0\n60 70\nrc 0\nkept\n40\n80\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "partial-limits-in-order",
+      "kind": "contract",
+      "purpose": "Each omitted field retains the value from the preceding update. Read both limits independently with ulimit.",
+      "script": "prlimit -p \"$$\" --nofile=48:96 -n:80\nulimit -Sn\nulimit -Hn\nprlimit -p \"$$\" --resource nofile 056: --nofile=:72\nulimit -Sn\nulimit -Hn\nprlimit -p \"$$\" -n=60\nulimit -Sn\nulimit -Hn",
+      "expected_status": 0,
+      "stdout": "48\n80\n56\n72\n60\n60\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "reject-before-setting",
+      "kind": "contract",
+      "purpose": "A malformed later option must prevent an earlier valid change, including overflow on either side of a colon.",
+      "script": "prlimit -p \"$$\" --nofile=64:96\nfor bad in : 1:2:3 ' -1' 48:64x Unlimited 18446744073709551616: :18446744073709551616; do\n  rc=0\n  prlimit -p \"$$\" --nofile=40:80 \"--nofile=$bad\" || rc=$?\n  [[ $rc == 1 ]] || exit 1\ndone\nulimit -Sn\nulimit -Hn",
+      "expected_status": 0,
+      "stdout": "64\n96\n",
+      "stderr": "exact",
+      "stderr_text": "prlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\n"
+    },
+    {
+      "id": "range-after-completion",
+      "kind": "contract",
+      "purpose": "Validate partial limits against the retained side. Both infinity spellings exceed a finite hard limit.",
+      "script": "prlimit -p \"$$\" --nofile=48:80\nfor spec in :47 81: -1: unlimited:80; do\n  rc=0\n  prlimit -p \"$$\" \"--nofile=$spec\" || rc=$?\n  [[ $rc == 1 ]] || exit 1\ndone\nulimit -Sn\nulimit -Hn",
+      "expected_status": 0,
+      "stdout": "48\n80\n",
+      "stderr": "exact",
+      "stderr_text": "prlimit: the soft limit NOFILE cannot exceed the hard limit\nprlimit: the soft limit NOFILE cannot exceed the hard limit\nprlimit: the soft limit NOFILE cannot exceed the hard limit\nprlimit: the soft limit NOFILE cannot exceed the hard limit\n"
     }
   ]
 }

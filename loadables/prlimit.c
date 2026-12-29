@@ -174,12 +174,12 @@ bpl_find_short_alias (char opt)
 
 typedef struct {
   const bpl_res *res;
-  const char *spec;
+  enum { BPL_QUERY, BPL_SOFT, BPL_HARD, BPL_BOTH } change;
+  struct rlimit limits;
 } bpl_request;
 
 static int
-bpl_select_resource (bpl_request *selected, int *nselected,
-                     const char *name, const char *spec)
+bpl_select_resource (bpl_request *selected, int *nselected, const char *name)
 {
   const bpl_res *res = bpl_find_res (name);
   if (!res)
@@ -192,7 +192,7 @@ bpl_select_resource (bpl_request *selected, int *nselected,
       builtin_error ("too many resource options");
       return EX_USAGE;
     }
-  selected[(*nselected)++] = (bpl_request){ res, spec };
+  selected[(*nselected)++] = (bpl_request){ .res = res };
   return EXECUTION_SUCCESS;
 }
 
@@ -205,118 +205,54 @@ bpl_format_limit (char *buf, size_t bufsz, rlim_t v)
     snprintf (buf, bufsz, "%llu", (unsigned long long) v);
 }
 
-/* Bits recording which side(s) of a SOFT:HARD spec were given explicitly;
- * an omitted side is later filled from the resource's current limit, to
- * match prlimit(1)'s `:hard` / `soft:` partial-range forms. */
-#define BPL_SOFT (1 << 0)
-#define BPL_HARD (1 << 1)
-
+/* END points at the separator or the terminating null. */
 static int
-bpl_parse_limit_value (const char *s, rlim_t *out)
+bpl_limit_field (const char *start, const char *end, rlim_t *value)
 {
-  char *end = NULL;
-  const unsigned char *p;
-  unsigned long long v;
-  if (strcmp (s, "unlimited") == 0 || strcmp (s, "-1") == 0)
-    { *out = RLIM_INFINITY; return 0; }
-  if (*s == '\0')
+  char *tail;
+  unsigned long long n;
+
+  if ((end - start == 2 && !memcmp (start, "-1", 2))
+      || (end - start == 9 && !memcmp (start, "unlimited", 9)))
+    {
+      *value = RLIM_INFINITY;
+      return 0;
+    }
+  if (!isdigit ((unsigned char) *start))
     return -1;
-  for (p = (const unsigned char *) s; *p; p++)
-    if (*p < '0' || *p > '9')
-      return -1;
   errno = 0;
-  v = strtoull (s, &end, 10);
-  if (errno || !end || *end != '\0' || (unsigned long long) (rlim_t) v != v)
+  n = strtoull (start, &tail, 10);
+  if (errno || tail != end || (rlim_t) n != n)
     return -1;
-  *out = (rlim_t) v;
+  *value = (rlim_t) n;
   return 0;
 }
 
-/* Parse a SOFT[:HARD] spec. *found records which sides were explicit
- * (BPL_SOFT/BPL_HARD); an empty side ("soft:" or ":hard") leaves the
- * corresponding rlimit field untouched for the caller to fill from the
- * current limit. Mirrors prlimit(1)'s get_range(). */
+/* Parse all options before applying any changes. Only a colon allows
+   either limit to retain its current value. */
 static int
-bpl_parse_limit_pair (const char *s, struct rlimit *lim, int *found)
+bpl_parse_limits (bpl_request *request, const char *spec)
 {
-  char *copy = strdup (s);
-  char *colon;
-  int rc = -1;
-  if (!copy)
+  const char *sep = strchr (spec, ':');
+  const char *end = spec + strlen (spec);
+  struct rlimit *lim = &request->limits;
+
+  if (sep == spec)
+    {
+      request->change = BPL_HARD;
+      return bpl_limit_field (sep + 1, end, &lim->rlim_max);
+    }
+  if (bpl_limit_field (spec, sep ? sep : end, &lim->rlim_cur) < 0)
     return -1;
-  *found = 0;
-  lim->rlim_cur = lim->rlim_max = 0;
-  colon = strchr (copy, ':');
-  if (colon)
-    *colon++ = '\0';
-  if (!colon)
+  if (sep && sep + 1 == end)
     {
-      /* bare value or "unlimited" → both soft and hard */
-      if (bpl_parse_limit_value (copy, &lim->rlim_cur) == 0)
-        {
-          lim->rlim_max = lim->rlim_cur;
-          *found = BPL_SOFT | BPL_HARD;
-          rc = 0;
-        }
+      request->change = BPL_SOFT;
+      return 0;
     }
-  else
-    {
-      int ok = 1;
-      if (*copy != '\0')          /* left of colon: soft */
-        {
-          if (bpl_parse_limit_value (copy, &lim->rlim_cur) == 0)
-            *found |= BPL_SOFT;
-          else
-            ok = 0;
-        }
-      if (ok && *colon != '\0')   /* right of colon: hard */
-        {
-          if (bpl_parse_limit_value (colon, &lim->rlim_max) == 0)
-            *found |= BPL_HARD;
-          else
-            ok = 0;
-        }
-      /* a bare ":" (neither side given) is not a valid spec */
-      if (ok && *found != 0)
-        rc = 0;
-    }
-  free (copy);
-  return rc;
-}
-
-/* Fill any side not explicitly given from the resource's current limit on
- * PID, matching prlimit(1)'s get_unknown_hardsoft(). */
-static int
-bpl_fill_unspecified (pid_t pid, const bpl_res *res, struct rlimit *lim,
-                      int found)
-{
-  struct rlimit cur;
-  if (found == (BPL_SOFT | BPL_HARD))
-    return 0;
-  if (bpl_prlimit (pid, res->resource, NULL, &cur) < 0)
-    {
-      bpl_say ("failed to get old %s limit: %s", res->name, strerror (errno));
-      return -1;
-    }
-  if (!(found & BPL_SOFT))
-    lim->rlim_cur = cur.rlim_cur;
-  if (!(found & BPL_HARD))
-    lim->rlim_max = cur.rlim_max;
-  return 0;
-}
-
-/* Reject soft > hard, matching prlimit(1)'s explicit check (the kernel
- * would otherwise return EINVAL with a less specific message). */
-static int
-bpl_check_soft_le_hard (const bpl_res *res, const struct rlimit *lim)
-{
-  if (lim->rlim_cur > lim->rlim_max
-      && (lim->rlim_cur != RLIM_INFINITY || lim->rlim_max != RLIM_INFINITY))
-    {
-      builtin_error ("the soft limit %s cannot exceed the hard limit",
-                     res->name);
-      return -1;
-    }
+  request->change = BPL_BOTH;
+  if (sep)
+    return bpl_limit_field (sep + 1, end, &lim->rlim_max);
+  lim->rlim_max = lim->rlim_cur;
   return 0;
 }
 
@@ -404,7 +340,7 @@ bpl_show (pid_t pid, const bpl_view *view, const bpl_request *selected, int n)
       const bpl_res *res = selected[k].res;
       struct rlimit lim;
       char soft[64], hard[64];
-      if (selected[k].spec)
+      if (selected[k].change != BPL_QUERY)
         continue;
       if (bpl_prlimit (pid, res->resource, NULL, &lim) < 0)
         {
@@ -436,19 +372,30 @@ bpl_show (pid_t pid, const bpl_view *view, const bpl_request *selected, int n)
 }
 
 static int
-bpl_set_one (pid_t pid, const bpl_res *res, const char *spec, int verbose)
+bpl_set_one (pid_t pid, const bpl_request *request, int verbose)
 {
-  struct rlimit newlim;
-  int found;
-  if (bpl_parse_limit_pair (spec, &newlim, &found) < 0)
+  const bpl_res *res = request->res;
+  struct rlimit newlim = request->limits;
+
+  /* A preceding option for this resource may have changed the other side. */
+  if (request->change != BPL_BOTH)
     {
-      builtin_error ("failed to parse %s limit", res->name);
+      struct rlimit current;
+      if (bpl_prlimit (pid, res->resource, NULL, &current) < 0)
+        {
+          bpl_say ("failed to get old %s limit: %s", res->name, strerror (errno));
+          return EXECUTION_FAILURE;
+        }
+      if (request->change == BPL_SOFT)
+        newlim.rlim_max = current.rlim_max;
+      else
+        newlim.rlim_cur = current.rlim_cur;
+    }
+  if (newlim.rlim_cur > newlim.rlim_max)
+    {
+      bpl_say ("the soft limit %s cannot exceed the hard limit", res->name);
       return EXECUTION_FAILURE;
     }
-  if (bpl_fill_unspecified (pid, res, &newlim, found) < 0)
-    return EXECUTION_FAILURE;
-  if (bpl_check_soft_le_hard (res, &newlim) < 0)
-    return EXECUTION_FAILURE;
   /* util-linux 2.41 reports a refused limit this way and exits 1, both
    * for --pid and for COMMAND mode (where COMMAND is then not run);
    * 126 would read as "COMMAND found but not executable" (r97-a1-001). */
@@ -478,9 +425,9 @@ bpl_spawn (const bpl_request *selected, int nselected, char **argv, int verbose)
   if (child == 0)
     {
       for (int i = 0; i < nselected; i++)
-        if (selected[i].spec)
+        if (selected[i].change != BPL_QUERY)
           {
-            int rc = bpl_set_one (0, selected[i].res, selected[i].spec, verbose);
+            int rc = bpl_set_one (0, &selected[i], verbose);
             if (rc != EXECUTION_SUCCESS)
               {
                 fflush (stdout);
@@ -508,8 +455,8 @@ bpl_work (void *arg)
   const bpl_job *job = arg;
   pid_t pid = job->pid ? job->pid : getpid ();
   for (int i = 0; i < job->nselected; i++)
-    if (job->selected[i].spec
-        && bpl_set_one (pid, job->selected[i].res, job->selected[i].spec, job->view->verbose) != EXECUTION_SUCCESS)
+    if (job->selected[i].change != BPL_QUERY
+        && bpl_set_one (pid, &job->selected[i], job->view->verbose) != EXECUTION_SUCCESS)
       return EXECUTION_FAILURE;
   return bpl_show (pid, job->view, job->selected, job->nselected);
 }
@@ -578,18 +525,17 @@ prlimit_builtin (WORD_LIST *list)
         }
       if (name)
         {
-          if (bpl_select_resource (selected, &nselected, name, spec) != EXECUTION_SUCCESS)
+          if (bpl_select_resource (selected, &nselected, name) != EXECUTION_SUCCESS)
             {
               rc = EX_USAGE;
               goto done;
             }
           if (spec)
             {
-              struct rlimit lim;
-              int found;
-              if (bpl_parse_limit_pair (spec, &lim, &found) < 0)
+              bpl_request *request = &selected[nselected - 1];
+              if (bpl_parse_limits (request, spec) < 0)
                 {
-                  bpl_say ("failed to parse %s limit", selected[nselected - 1].res->name);
+                  bpl_say ("failed to parse %s limit", request->res->name);
                   goto done;
                 }
               new_values++;
@@ -614,7 +560,7 @@ prlimit_builtin (WORD_LIST *list)
     }
   if (!nselected)
     for (; bpl_resources[nselected].name; nselected++)
-      selected[nselected] = (bpl_request) { &bpl_resources[nselected], NULL };
+      selected[nselected] = (bpl_request) { .res = &bpl_resources[nselected] };
   {
     bpl_job job = { pid, &view, selected, nselected };
     /* Without a process prlimit changes only itself, not the shell. */
