@@ -47,7 +47,7 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
-#include "env.h"
+#include "tac-literal.h"
 #include "utility-signal.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
@@ -83,98 +83,6 @@ tac_read_error (const char *name, int error)
     free (q);
 }
 
-/* Input and record sizes never determine the literal scanner's allocation.
-   Keep record offsets and reread their bytes in forward order when emitting. */
-#define TAC_BLOCK 65536
-
-typedef struct {
-    int fd;
-    off_t end, base;
-    size_t used, capacity;
-    char *data;
-} tac_input;
-
-static int
-tac_read_at (int fd, char *data, size_t length, off_t offset)
-{
-    while (length) {
-        ssize_t n = pread (fd, data, length, offset);
-        if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-        if (n <= 0) { if (!n) errno = EIO; return -1; }
-        data += n; length -= n; offset += n;
-    }
-    return 0;
-}
-
-/* The scan cache usually contains the entire record. A separate fixed buffer
-   handles huge records without disturbing the backward search cache. */
-static int
-tac_output_range (tac_input *in, off_t start, off_t end, bl_output *out)
-{
-    char buffer[TAC_BLOCK];
-    while (start < end && !out->error) {
-        if (start >= in->base && start < in->base + (off_t) in->used) {
-            off_t stop = in->base + (off_t) in->used;
-            if (stop > end) stop = end;
-            bl_output_write (out, in->data + (size_t) (start - in->base),
-                             (size_t) (stop - start));
-            start = stop;
-        } else {
-            size_t n = end - start > TAC_BLOCK ? TAC_BLOCK : (size_t) (end - start);
-            if (tac_read_at (in->fd, buffer, n, start) < 0) return -1;
-            bl_output_write (out, buffer, n);
-            start += n;
-        }
-    }
-    return out->error ? -1 : 0;
-}
-
-/* Rightmost separator start in [lo, hi) whose body lies in [lo, past).
-   A body may extend past hi by slen-1 bytes; those bytes are still file
-   bytes GNU kept from the previous window. Returns 1 and stores the
-   offset, 0 if none, or -1 on a read error. */
-static int
-tac_find_literal (tac_input *in, const char *needle, size_t slen,
-                  off_t lo, off_t hi, off_t past, off_t *found)
-{
-    if (hi > past) hi = past;
-    while (hi > lo) {
-        off_t span = hi - lo;
-        off_t chunk = span > TAC_BLOCK ? (off_t) TAC_BLOCK : span;
-        off_t start = hi - chunk;
-        off_t read_end = hi - 1 + (off_t) slen;
-        if (read_end > past) read_end = past;
-        if (read_end <= start) { hi = start; continue; }
-        size_t n = (size_t) (read_end - start);
-        /* Successive records search leftwards through the same block, so
-           reread only when the span leaves it, and then a whole block. */
-        if (start < in->base || read_end > in->base + (off_t) in->used) {
-            off_t base = read_end > (off_t) in->capacity
-                ? read_end - (off_t) in->capacity : 0;
-            if (tac_read_at (in->fd, in->data, (size_t) (read_end - base), base) < 0)
-                return -1;
-            in->base = base;
-            in->used = (size_t) (read_end - base);
-        }
-        char *data = in->data + (size_t) (start - in->base);
-        size_t limit = (size_t) (hi - start);
-        if (limit > n) limit = n;
-        while (limit) {
-            char *match = memrchr (data, (unsigned char) needle[0], limit);
-            if (!match) break;
-            size_t pos = (size_t) (match - data);
-            if (slen <= n && pos <= n - slen
-                && (slen == 1 || !memcmp (match, needle, slen))) {
-                *found = start + (off_t) pos;
-                return 1;
-            }
-            limit = pos;
-        }
-        hi = start;
-    }
-    return 0;
-}
-
 /* GNU tac 9.7 aligns an 8192-byte window on the file (larger when the
    separator or the pending record requires it). Within a window the
    rightmost matches do not overlap. A match that begins on the window
@@ -188,70 +96,29 @@ tac_literal (tac_input *in, const char *sep, int before, size_t *read_size,
 {
     size_t slen = strlen (sep);
     if (!slen) slen = 1;       /* An empty argument selects NUL. */
-    if (!*read_size || slen > SIZE_MAX - TAC_BLOCK) { errno = EOVERFLOW; return -1; }
+    if (!*read_size) { errno = EOVERFLOW; return -1; }
     while (slen >= *read_size / 2) {
         if (*read_size > SIZE_MAX / 2) { errno = EOVERFLOW; return -1; }
         *read_size *= 2;
     }
-    in->capacity = TAC_BLOCK + slen;
-    in->data = malloc (in->capacity);
-    if (!in->data) return -1;
+    if (tac_literal_buffer (in, slen) < 0) return -1;
     if (!in->end) return 0;
 
-    size_t rs = *read_size;
-    uintmax_t rem = (uintmax_t) in->end % rs;
-    off_t win_base = rem ? in->end - (off_t) rem : in->end - (off_t) rs;
-    off_t win_len = in->end - win_base;
-    off_t past = in->end;
-    off_t match_cursor = (slen - 1 > (size_t) in->end)
-        ? (off_t) -1 : in->end - (off_t) (slen - 1);
-    int first = 1;
-
-    while (!out->error) {
-        off_t found = 0;
-        int got = 0;
-        if (match_cursor > win_base) {
-            off_t hi = match_cursor;
-            off_t win_end = win_base + win_len;
-            if (hi > win_end) hi = win_end;
-            got = tac_find_literal (in, sep, slen, win_base, hi, past, &found);
-            if (got < 0) return -1;
-        }
-        if (!got) {
-            if (win_base == 0)
-                return tac_output_range (in, 0, past, out);
-            if ((uintmax_t) (past - win_base) > *read_size) {
-                if (*read_size > SIZE_MAX / 2) { errno = EOVERFLOW; return -1; }
-                *read_size *= 2;
-            }
-            off_t old_base = win_base;
-            if ((uintmax_t) win_base >= *read_size) {
-                win_base -= (off_t) *read_size;
-                win_len = (off_t) *read_size;
-            } else {
-                *read_size = (size_t) win_base;
-                win_len = win_base;
-                win_base = 0;
-            }
-            match_cursor = old_base;
-            continue;
-        }
-        if (!before) {
-            off_t match_end = found + (off_t) slen;
-            if (!(first && match_end == past)
-                && tac_output_range (in, match_end, past, out) < 0)
-                return -1;
-            past = match_end;
-            first = 0;
-        } else if (tac_output_range (in, found, past, out) < 0) {
+    size_t rem = (uintmax_t) in->end % *read_size;
+    off_t hi = in->end, past = hi;
+    off_t lo = hi - (off_t) (rem ? rem : *read_size);
+    for (;;) {
+        if (tac_scan_window (in, sep, slen, before, lo, hi, &past, out) < 0)
             return -1;
-        } else {
-            past = found;
+        if (!lo) return tac_output_range (in, 0, past, out);
+        if ((uintmax_t) (past - lo) > *read_size) {
+            if (*read_size > SIZE_MAX / 2) { errno = EOVERFLOW; return -1; }
+            *read_size *= 2;
         }
-        match_cursor = (slen > (size_t) found + 1)
-            ? (off_t) -1 : found - (off_t) (slen - 1);
+        hi = lo;
+        if ((uintmax_t) hi < *read_size) *read_size = (size_t) hi;
+        lo = hi - (off_t) *read_size;
     }
-    return out->error ? -1 : 0;
 }
 
 /* A single byte atom, optionally repeated, can always match at the rightmost
@@ -1404,43 +1271,6 @@ tac_regex_windows (tac_input *in, size_t *read_size, int before, bl_output *out,
     return -1;
 }
 
-/* A pipe spool belongs exclusively to this call. Unlink immediately: normal
-   errors, output failures and process exit cannot leave a pathname behind. */
-static int
-tac_spool (int fd)
-{
-    const char *tmpdir = bos_env ("TMPDIR", "/tmp");
-    size_t n = strlen (tmpdir);
-    if (n > SIZE_MAX - 24) { errno = EOVERFLOW; return -1; }
-    char *name = malloc (n + 24);
-    if (!name) return -1;
-    snprintf (name, n + 24, "%s/tac.XXXXXX", tmpdir);
-    int spool = mkstemp (name);
-    if (spool >= 0 && unlink (name) < 0) {
-        int error = errno; close (spool); spool = -1; errno = error;
-    }
-    free (name);
-    if (spool < 0) return -1;
-    if (fcntl (spool, F_SETFD, FD_CLOEXEC) < 0) goto fail;
-    char buffer[TAC_BLOCK];
-    for (;;) {
-        ssize_t count = read (fd, buffer, sizeof buffer);
-        if (count < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-        if (count < 0) break;
-        if (!count) return spool;
-        ssize_t offset = 0;
-        while (offset < count) {
-            ssize_t written = write (spool, buffer + offset, (size_t) (count - offset));
-            if (written < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-            if (written <= 0) { if (!written) errno = EIO; goto fail; }
-            offset += written;
-        }
-    }
-fail:
-    { int error = errno; close (spool); errno = error; }
-    return -1;
-}
-
 enum { TAC_LITERAL, TAC_ATOM, TAC_ENGINE, TAC_GNU };
 
 typedef struct {
@@ -1471,7 +1301,7 @@ tac_file (int fd, tac_job *job, bl_output *out)
        them into the same owned spool also catches directory/read errors. */
     if (end < 0 || !S_ISREG (st.st_mode) || !end) {
         if (end >= 0 && lseek (fd, 0, SEEK_SET) < 0) return -1;
-        spool = tac_spool (fd);
+        spool = tac_spool (fd, NULL, 0);
         if (spool < 0) return -1;
         fd = spool;
         end = lseek (fd, 0, SEEK_END);

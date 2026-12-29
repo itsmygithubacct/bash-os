@@ -177,39 +177,64 @@ bcu_tac_slurp (int fd, char **out)
   return (ssize_t) len;
 }
 
+#include "tac-literal.h"
+
+/* This verb consumes from the current descriptor position, including for
+   repeated '-' operands. Small streams fit in the scan cache. */
+static int
+bcu_tac_input (tac_input *in)
+{
+  struct stat st, dest;
+  if (fstat (in->fd, &st) < 0) return -1;
+  /* If output can overwrite unread blocks, finish reading before writing. */
+  if (S_ISREG (st.st_mode) && st.st_size > 0
+      && (fstat (STDOUT_FILENO, &dest) < 0
+          || dest.st_dev != st.st_dev || dest.st_ino != st.st_ino))
+    {
+      off_t pos = lseek (in->fd, 0, SEEK_CUR);
+      if (pos >= 0 && pos <= st.st_size)
+        {
+          in->end = lseek (in->fd, 0, SEEK_END);
+          if (in->end >= 0) { in->start = pos; return 0; }
+        }
+    }
+  while (in->used <= TAC_BLOCK)
+    {
+      ssize_t n = bos_read (in->fd, in->data + in->used, TAC_BLOCK + 1 - in->used);
+      if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
+      if (n < 0) return -1;
+      if (!n) { in->end = (off_t) in->used; return 0; }
+      in->used += (size_t) n;
+    }
+  int spool = tac_spool (in->fd, in->data, in->used);
+  if (spool < 0) return -1;
+  in->fd = spool;
+  in->used = 0;
+  in->end = lseek (spool, 0, SEEK_END);
+  return in->end < 0 ? -1 : 0;
+}
+
 static int
 bcu_tac_stream (FILE *fp, const char *sep, bl_output *out)
 {
-  char *buf = NULL;
-  ssize_t len = bcu_tac_slurp (fileno (fp), &buf);
-  if (len < 0)
-    { builtin_error ("read error: %s", strerror (errno)); return EXECUTION_FAILURE; }
-  /* GNU selects NUL for an empty separator. Search from the right so
-     overlapping literal separators consume the rightmost match first.
-     Emit each record immediately, avoiding a per-record offset array. */
-  size_t seplen = strlen (sep);
-  if (!seplen) seplen = 1;
-  size_t search_end = (size_t) len, record_end = (size_t) len;
-  while (search_end >= seplen && !out->error)
+  size_t slen = strlen (sep);
+  if (!slen) slen = 1;     /* An empty argument selects NUL. */
+  int fd = fileno (fp);
+  tac_input in = { .fd = fd };
+  int rc = tac_literal_buffer (&in, slen);
+  if (!rc) rc = bcu_tac_input (&in);
+  if (!rc)
     {
-      size_t limit = search_end - seplen + 1;
-      const char *found = NULL;
-      while (limit)
-        {
-          found = memrchr (buf, (unsigned char) sep[0], limit);
-          if (!found || seplen == 1 || memcmp (found, sep, seplen) == 0) break;
-          limit = (size_t) (found - buf);
-          found = NULL;
-        }
-      if (!found) break;
-      size_t start = (size_t) (found - buf), boundary = start + seplen;
-      bl_output_write (out, buf + boundary, record_end - boundary);
-      record_end = boundary;
-      search_end = start;
+      /* One search window keeps matches nonoverlapping throughout. */
+      off_t past = in.end;
+      rc = tac_scan_window (&in, sep, slen, 0, in.start, in.end, &past, out);
+      if (!rc) rc = tac_output_range (&in, in.start, past, out);
     }
-  if (record_end) bl_output_write (out, buf, record_end);
-  free (buf);
-  return out->error ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
+  int error = errno;
+  if (in.fd != fd && close (in.fd) < 0 && !rc) { rc = -1; error = errno; }
+  free (in.data);
+  if (rc < 0 && !out->error) builtin_error ("read error: %s", strerror (error));
+  return rc < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 static int
