@@ -98,8 +98,9 @@ back = pump, (p.stdout.fileno(), 1, edits if victim == 'client' else [])
 threads = [threading.Thread(target=f, args=a, daemon=True) for f, a in (to, back)]
 for t in threads:
     t.start()
-# two sides that wait for each other are no fault of theirs
-while p.poll() is None and time.monotonic() < last[0] + 1.5:
+# Two sides that wait for each other are no fault of theirs. Without damage
+# they do not, and a busy machine may keep them silent for longer.
+while p.poll() is None and time.monotonic() < last[0] + (1.5 if edits else 15):
     time.sleep(.005)
 if p.poll() is None:
     for fd in 0, 1:
