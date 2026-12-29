@@ -347,6 +347,7 @@ def cooperation():
                 os.close(keep)
                 if wrapper == 'nohup' and (trap or not want):
                     continue
+                out = out.replace('^C', '')     # the terminal may show it after the program's answer
                 if want and not re.search(want, out) or not want and (
                         'after' in out or not os.WIFSIGNALED(status) or os.WTERMSIG(status) != signal.SIGINT):
                     return f'{trap}{wrapper} {line}: {out!r} {status}'
