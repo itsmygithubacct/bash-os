@@ -6,10 +6,10 @@ import subprocess
 import sys
 
 binary = Path(sys.argv[1] if len(sys.argv) > 1 else "out/bash").resolve()
-env = {"PATH": "", "LC_ALL": "C"}
 
 
-def check(script, expected, errors=b"", status=0, data=b""):
+def check(script, expected, errors=b"", status=0, data=b"", locale="C"):
+    env = {"PATH": "", "LC_ALL": locale}
     result = subprocess.run([binary, "--noprofile", "--norc", "-c", script],
                             input=data, capture_output=True, env=env, timeout=10)
     actual = result.returncode, result.stdout, result.stderr
@@ -68,6 +68,47 @@ for first, second in (commands, commands[::-1]):
     check(f"{first} -z -d '\n' --field=2 --from=auto 'id\n2Ki'", b"id\n2048\x00")
     check(f"{first} --field=2 --from=auto", b"id\n2Ki\nx 3000", data=b"id\n2Ki\nx 3K")
     check(f"{first} -z --field=2 --from=auto", b"id 2048\x00x 3000", data=b"id\n2Ki\x00x\n3K")
+    check(f"{first} --field=2", b"a\nb 2\n", data=b"a\x00 1\nb 2\n")
+    # Even a multibyte blank has just its first byte replaced by a space.
+    check(f"{first} '1\u20032'", b"1 \x80\x832\n", locale="C.UTF-8")
+    check(f"{first} '1\u20032' '3\u00a04'", b"1 \x80\x832\n",
+          "numfmt: invalid suffix in input: ‘3\u00a04’\n".encode(), 2, locale="C.UTF-8")
+    check(f"{first} 'a\u2003b'", b"", "numfmt: invalid number: ‘a’\n".encode(), 2, locale="C.UTF-8")
+    check(f"{first} '1\u20032'", b"", b"numfmt: invalid suffix in input: '1\\342\\200\\2032'\n", 2)
+    check(f"{first} 'a\u2003b'", b"", b"numfmt: invalid number: 'a\\342\\200\\203b'\n", 2)
+    for blank in "\u1680\u2000\u2006\u2008\u200a\u205f\u3000":
+        check(f"{first} '1{blank}2'", b"1 " + blank.encode()[1:] + b"2\n", locale="C.UTF-8")
+    for char in "\u2007\u200b\u202f":
+        check(f"{first} '1{char}2'", b"",
+              f"numfmt: invalid suffix in input: ‘1{char}2’\n".encode(), 2, locale="C.UTF-8")
+    check(f"{first} '1\u20282'", b"",
+          "numfmt: invalid suffix in input: ‘1\\342\\200\\2502’\n".encode(), 2, locale="C.UTF-8")
+
+    # With an explicit delimiter a trailing blank is part of the number.
+    rejected = b"numfmt: rejecting suffix in input: '1 ' (consider using --from)\n"
+    check(f"{first} -d: '1 :2'", b"", rejected, 2)
+    check(f"{first} -d '\n' --field=- '1 \n2'", b"", rejected, 2)
+    check(f"{first} -d: --field=2", b"x:",
+          b"numfmt: rejecting suffix in input: '1\\t' (consider using --from)\n", 2,
+          b"x:1\t:2\ny:3:4\n")
+    for mode, status in (("fail", 2), ("warn", 0), ("ignore", 0)):
+        check(f"{first} -d: --field=- --invalid={mode} --format='[%f]'",
+              b"1 :[2]\n[3]:[4]\n", b"" if mode == "ignore" else rejected, status,
+              b"1 :2\n3:4\n")
+    check(f"{first} -d: --from=auto '1 K:2' '3\tKi:4'", b"1000:2\n3072:4\n")
+    check(f"{first} -d: --from=auto '1 :2'", b"", b"numfmt: invalid suffix in input: '1 '\n", 2)
+    check(f"{first} -d: --from=iec-i '1 :2'", b"",
+          b"numfmt: missing 'i' suffix in input: '1 ' (e.g Ki/Mi/Gi)\n", 2)
+
+    # NUL ends the visible text, but the next record still starts after LF.
+    check(f"{first} --header", b"a2\n", data=b"a\x00b\n2\n")
+    check(f"{first} --header=2 -d: --field=2 --from=auto", b"h\nax:2048\ny:3000",
+          data=b"h\na\x00b\nx:2Ki\x00:bad\ny:3K\x00tail")
+    check(f"{first} --field=2", b"1\n", data=b"1\x00 2\n")
+    check(f"{first} -d: --field=2", b"1\nx:2:3\n", data=b"1\x00:2\nx:2:3\x00:4\n")
+    check(f"{first} -d '' --field=2", b"1\n3\n", data=b"1\x002\n3\x004\n")
+    check(f"{first} -d: --field=2", b"x:", b"numfmt: invalid number: ''\n", 2,
+          b"x:\x002\ny:3\n")
 
     check(f"{first} -d: --from=auto --field=4,2-3,2 --invalid=fail",
           b"id:2048:bad:3000\nok:5:6:7",

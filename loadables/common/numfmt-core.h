@@ -18,6 +18,7 @@ BOS_SHARED int bcu_numfmt_cmd (WORD_LIST *list);
 #include <stdint.h>
 #include <limits.h>
 #include <locale.h>
+#include <wchar.h>
 
 enum nf_scale { NF_NONE, NF_SI, NF_IEC, NF_IEC_I, NF_AUTO };
 enum nf_round { NF_UP, NF_DOWN, NF_AWAY, NF_TRUNC, NF_NEAREST, NF_EVEN };
@@ -710,27 +711,28 @@ nf_number (const struct nf_options *opt, const char *s, struct nf_number *x)
     if (opt->debug && (n > 18 || p - significant > 18))
         fprintf (stderr, "numfmt: large input value %s: possible precision loss\n", bos_q (s));
 
-    while (*p == ' ' || *p == '\t')
-        ++p;
     if (*p) {
-        int power = nf_power (*p++);
+        /* Blanks may precede a unit, but cannot stand alone as a suffix. */
+        while (*p == ' ' || *p == '\t')
+            ++p;
+        int power = nf_power (*p);
+        if (opt->from == NF_NONE && (power || !*p)) {
+            msg = "rejecting suffix in input: %s (consider using --from)\n";
+            goto bad;
+        }
+        if (opt->from == NF_IEC_I && (!*p || (power && p[1] != 'i'))) {
+            msg = "missing 'i' suffix in input: %s (e.g Ki/Mi/Gi)\n";
+            goto bad;
+        }
         if (!power) {
             msg = "invalid suffix in input: %s\n";
             goto bad;
         }
-        if (opt->from == NF_NONE) {
-            msg = "rejecting suffix in input: %s (consider using --from)\n";
-            goto bad;
-        }
+        ++p;
         int binary = opt->from == NF_IEC;
-        if (opt->from == NF_IEC_I || opt->from == NF_AUTO) {
-            if (*p == 'i') {
-                binary = 1;
-                ++p;
-            } else if (opt->from == NF_IEC_I) {
-                msg = "missing 'i' suffix in input: %s (e.g Ki/Mi/Gi)\n";
-                goto bad;
-            }
+        if ((opt->from == NF_IEC_I || opt->from == NF_AUTO) && *p == 'i') {
+            binary = 1;
+            ++p;
         }
         if (*p) {
             if (diagnose) {
@@ -837,16 +839,44 @@ nf_blank (char c)
     return c == ' ' || c == '\t';
 }
 
-/* Default field separators also include a newline inside an operand or
-   a NUL-terminated record. Only spaces and tabs trim a selected value. */
+/* musl and glibc disagree on iswblank. Match the C.UTF-8 field
+   separators, excluding nonbreaking spaces such as U+2007. */
 static int
-nf_separator (char c)
+nf_multibyte_blank (wchar_t wc)
 {
-    return nf_blank (c) || c == '\n';
+    return wc == 0x1680 || (wc >= 0x2000 && wc <= 0x2006)
+        || (wc >= 0x2008 && wc <= 0x200a) || wc == 0x205f || wc == 0x3000;
 }
 
-/* A single separator belongs to the record. Further blanks belong to the
-   next field and count towards its automatic alignment. */
+/* Default fields start with any run of blanks and newlines, followed by
+   one word. Only spaces and tabs are stripped before conversion. */
+static char *
+nf_field_end (char *p, const char *limit)
+{
+    int in_word = 0;
+    while (p < limit) {
+        size_t bytes = 1;
+        int separator = nf_blank (*p) || *p == '\n';
+        if ((unsigned char) *p >= 0x80 && MB_CUR_MAX > 1) {
+            mbstate_t state = { 0 };
+            wchar_t wc;
+            size_t n = mbrtowc (&wc, p, limit - p, &state);
+            if (n && n <= (size_t) (limit - p)) {
+                bytes = n;
+                separator = nf_multibyte_blank (wc);
+            }
+        }
+        if (!separator)
+            in_word = 1;
+        else if (in_word)
+            break;
+        p += bytes;
+    }
+    return p;
+}
+
+/* A single separator byte belongs to the record. Further blanks belong to
+   the next field and count towards its automatic alignment. */
 static int
 nf_record (const struct nf_options *opt, char *line, size_t length)
 {
@@ -860,13 +890,10 @@ nf_record (const struct nf_options *opt, char *line, size_t length)
             fwrite (p, 1, limit - p, stdout);
             break;
         }
-        char *end = p;
-        if (opt->delimiter < 0) {
-            while (end < limit && nf_separator (*end))
-                ++end;
-            while (end < limit && !nf_separator (*end))
-                ++end;
-        } else {
+        char *end;
+        if (opt->delimiter < 0)
+            end = nf_field_end (p, limit);
+        else {
             end = memchr (p, opt->delimiter, limit - p);
             if (!end)
                 end = limit;
@@ -920,6 +947,16 @@ nf_input (struct nf_options *opt)
         int terminated = line[n - 1] == opt->terminator;
         if (terminated)
             line[--n] = 0;
+        /* An embedded NUL ends the visible text. Only data records
+           emit their newline separately from that text. */
+        if (opt->terminator == '\n') {
+            char *nul = memchr (line, 0, n);
+            if (nul) {
+                n = nul - line;
+                if (opt->headers)
+                    terminated = 0;
+            }
+        }
         if (opt->headers) {
             --opt->headers;
             fwrite (line, 1, n, stdout);

@@ -176,6 +176,10 @@ All notable changes to bash-os are recorded here. Versions follow
   unit prefixes such as `Ki` work without a leading number.
   Newlines separate fields within an argument or a NUL-terminated
   record when no delimiter is specified.
+  In `C.UTF-8`, multibyte blanks also separate default fields.
+  With an explicit delimiter, a trailing blank without a unit is
+  an invalid suffix. An embedded NUL ends the visible text of a
+  newline-delimited record, including a header.
 - On 32-bit systems, `base32`, `base64` and `basenc` keep the final
   newline for wrap widths from 2³¹ through 2⁶³ − 1.
 - When a signal interrupts an `openssl` password prompt,

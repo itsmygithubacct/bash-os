@@ -46,6 +46,24 @@
       "stderr": "empty"
     },
     {
+      "id": "numfmt-delimited-blanks",
+      "kind": "parity",
+      "purpose": "Reject trailing blanks in selected fields and accept blanks before a valid unit.",
+      "script": "numfmt -d: '1 :2' 2>&1 || echo rc=$?\nnumfmt -d $'\\n' --field=- $'1 \\n2' 2>&1 || echo rc=$?\nprintf '1\\t:2\\n3:4\\n' | numfmt -d: --field=- --invalid=fail --format='[%f]' 2>&1 || echo rc=$?\nnumfmt -d: --from=auto '1 K:2' $'3\\tKi:4'",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-embedded-nul",
+      "kind": "parity",
+      "purpose": "Stop at a NUL in a header or data record without losing the following records.",
+      "script": "printf 'a\\000b\\n2\\n' | numfmt --header && printf '1\\000 2\\n' | numfmt --field=2 && printf '1\\000:2\\nx:2:3\\000:4\\n' | numfmt -d: --field=2 && printf '1\\0002\\n3\\0004\\n' | numfmt -d '' --field=2",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "numfmt-overlapping-fields",
       "kind": "parity",
       "purpose": "Convert each selected field once, preserving the header, empty unselected fields and an unterminated last record.",
