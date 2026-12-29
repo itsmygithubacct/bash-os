@@ -515,7 +515,7 @@ class StaleAndForged(LprFixture):
         self.assertIn(b"nothing signalled", r.stdout)
         self.assertTrue(alive(pid), "cancel signalled a process it does not own")
         self.assertEqual(self.spool_files(), [])
-        os.kill(pid, signal.SIGKILL)   # the orphan is this test's to clean up
+        # wait_ready registered the orphan for cleanup in reap_strays.
 
 
 class ShellState(LprFixture):
