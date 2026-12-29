@@ -281,8 +281,9 @@ class SuService(harness.ServiceTest):
         """With -c the program keeps the terminal's descriptors, but cannot
         read another line into it as the controlling terminal."""
         status, out = self.terminal(ANN, ["bob", "-c", "echo ready; cat"], [(self.ASK, SECRET), ("ready", b"\x03")])
+        out = out.replace("^C", "")     # the terminal may show it after the first bytes of su's answer
         self.assertEqual((status, out), (-signal.SIGINT if status < 0 else 130,
-                                         "Password: \nready\n^C\nSession terminated, killing shell... ...killed.\n"))
+                                         "Password: \nready\n\nSession terminated, killing shell... ...killed.\n"))
         status, out = self.terminal(ANN, ["-P", "bob", "-c", "tty; sleep 60"], [(self.ASK, SECRET), ("/dev/pts/", b"\x03")])
         self.assertEqual(status, 130, out)
 
