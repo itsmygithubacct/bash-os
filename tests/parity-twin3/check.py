@@ -585,6 +585,16 @@ class Window(unittest.TestCase):
             os.close(fd)
             until(lambda: os.waitpid(pid, os.WNOHANG)[0], 5, 'the end of the client')
 
+    def test_shutdown_reply(self):
+        before = self.ask('debian')['conn']
+        for role in ('bash-os', 'agent'):
+            self.assertEqual(self.ask(role, 'shutdown'), {'ok': True})
+            until(lambda: self.panes()[role][4] == '1', what=f'{role} to shut down')
+        self.cli('open', '--detached')
+        until(lambda: (self.dir / 'state/run/bash-os.sock').exists(), what='a new target')
+        self.ready()
+        self.assertEqual(self.ask('debian')['conn'], before)
+
     def test_panes_come_back(self):
         panes = self.panes()
         conn = self.ask('debian')['conn']

@@ -244,6 +244,8 @@ class Pane:
                 sel.register(c, selectors.EVENT_READ | (selectors.EVENT_WRITE if c.outbox else 0))
             events = sel.select(5 if wait is None else max(0.0, min(wait, 5)))
         for key, mask in events:
+            if self.quit:
+                break
             f = key.fileobj
             if f is waker:
                 while True:
@@ -309,6 +311,15 @@ class Pane:
                 client.send({'error': str(e)})
             except (ValueError, KeyError, TypeError) as e:
                 client.send({'error': f'not a valid request ({type(e).__name__})'})
+        # A shutdown request ends the event loop before its next write turn.
+        if self.quit and client.closing and client.outbox:
+            try:
+                client.sock.settimeout(1)
+                client.sock.sendall(client.outbox)
+            except OSError:
+                pass
+            self.drop(client)
+            return
         if client.closing and not client.outbox:
             self.drop(client)
 
