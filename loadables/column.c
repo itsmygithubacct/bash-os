@@ -1243,7 +1243,6 @@ columnar_cleanup:
   int n_cols = 0;
   int rc = EXECUTION_SUCCESS;
   bcol_row names = { 0 };
-  long lineno = 0;
   char *hidden = NULL, *right = NULL, *seen = NULL, *trunc = NULL, *wrap = NULL;
   char *noext = NULL, *red = NULL;
   int *vis = NULL, n_vis = 0;
@@ -1279,7 +1278,6 @@ columnar_cleanup:
           int blank = 0;
           if (!header)
             {
-              lineno++;
               got = bcol_encode_invalid (&line, &cap, (size_t) got);
               if (got < 0)
                 { rc = EXECUTION_FAILURE; free (line); goto cleanup; }
@@ -1311,11 +1309,11 @@ columnar_cleanup:
           else if (!blank
                    && bcol_split (line, (size_t) got, sflag, limit, &rows[n_rows]) != 0)
             { n_rows++; rc = EXECUTION_FAILURE; free (line); goto cleanup; }
-          /* util-linux counts the -N names as a line. */
+          /* Count the names and retained rows, skipping discarded blanks. */
           if (jflag && rows[n_rows].n > names.n)
             {
               builtin_error ("line %ld: for JSON the name of the column %d is required",
-                             lineno + (names.n > 0), names.n + 1);
+                             (long) n_rows + 1 + (names.n > 0), names.n + 1);
               n_rows++;
               rc = EXECUTION_FAILURE;
               free (line);

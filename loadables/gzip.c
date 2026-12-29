@@ -815,13 +815,15 @@ static int gzip_run(WORD_LIST *list, int decode)
         { "stdout", BOS_NO_ARG, 'c' }, { "decompress", BOS_NO_ARG, 'd' },
         { "uncompress", BOS_NO_ARG, 'd' }, { "force", BOS_NO_ARG, 'f' },
         { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "keep", BOS_NO_ARG, 'k' }, { "list", BOS_NO_ARG, 'l' },
-        { "license", BOS_NO_ARG, 'L' }, { "no-name", BOS_NO_ARG, 'n' },
+        { "license", BOS_NO_ARG, 'L' }, { "lzw", BOS_NO_ARG, 'Z' },
+        { "no-name", BOS_NO_ARG, 'n' },
         { "name", BOS_NO_ARG, 'N' }, { "quiet", BOS_NO_ARG, 'q' },
         { "silent", BOS_NO_ARG, 'q' }, { "synchronous", BOS_NO_ARG, GZ_OPT_SYNCHRONOUS },
         { "recursive", BOS_NO_ARG, 'r' },
         { "suffix", BOS_REQ_ARG, 'S' }, { "test", BOS_NO_ARG, 't' },
         { "verbose", BOS_NO_ARG, 'v' }, { "version", BOS_NO_ARG, BOS_OPT_VERSION },
         { "fast", BOS_NO_ARG, '1' }, { "best", BOS_NO_ARG, '9' }, { "rsyncable", BOS_NO_ARG, GZ_OPT_RSYNCABLE },
+        { "bits", BOS_REQ_ARG, 'b' },
         { NULL, 0, 0 }
     };
     /* GNU gzip's getopt_long: permuted operands, unambiguous prefixes,
@@ -837,13 +839,13 @@ static int gzip_run(WORD_LIST *list, int decode)
         }
         free(words);
     }
-    int in_env = defaults != NULL;
+    int in_env = defaults != NULL, ascii = 0;
     bos_getopt g;
     bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:Z123456789", longopts, in_env ? defaults : list);
     g.no_hint = 1;
     for (;;) {
         c = bos_getopt_next(&g);
-        if (in_env && c == -1 && !g.noperands) {
+        if (in_env && c == -1 && !g.noperands && !g.ended) {
             if (!o.quiet) fputs("gzip: warning: GZIP environment variable is deprecated; use an alias or script\n", stderr);
             bos_getopt_free(&g);
             bos_getopt_init(&g, "gzip", "ab:cdfhklLnNqrtvVS:Z123456789", longopts, list);
@@ -851,9 +853,19 @@ static int gzip_run(WORD_LIST *list, int decode)
             in_env = 0;
             continue;
         }
+        if (c == BOS_OPT_ERROR) goto option_error;
         if (in_env && c != GZ_OPT_RSYNCABLE && (c <= 0 || c > 127 || !strchr("123456789nNqv", c))) {
-            builtin_error("%s: option not valid in GZIP environment variable", c == -1 ? g.operands[0] : g.word);
-            bos_getopt_free(&g); rc = 1; goto done;
+            /* Report the option itself, without an attached argument or
+               other options from the same cluster. */
+            if (c == -1 && g.noperands && (!g.ended || g.nbefore))
+                builtin_error("%s: non-option in GZIP environment variable", g.operands[0]);
+            else if (c == -1)
+                builtin_error("--: option not valid in GZIP environment variable");
+            else if (g.longname)
+                builtin_error("--%s: option not valid in GZIP environment variable", g.longname);
+            else
+                builtin_error("-%c: option not valid in GZIP environment variable", c);
+            goto option_error;
         }
         if (c == -1) break;
         switch (c) {
@@ -873,13 +885,11 @@ static int gzip_run(WORD_LIST *list, int decode)
             case 'b':       /* a limit for compress(1)'s format, without effect here */
                 if (*g.optarg && !g.optarg[strspn(g.optarg, "0123456789")]) break;
                 builtin_error("-b operand is not an integer");
-                fputs("Try `gzip --help' for more information.\n", stderr);
-                bos_getopt_free(&g); rc = 1; goto done;
-            case 'a': if (!o.quiet) builtin_error("option --ascii ignored on this system"); break;
+                goto option_error;
+            case 'a': ascii = 1; break;
             case 'Z':
                 builtin_error("-Z not supported in this version");
-                fputs("Try `gzip --help' for more information.\n", stderr);
-                bos_getopt_free(&g); rc = 1; goto done;
+                goto option_error;
             case GZ_OPT_SYNCHRONOUS: o.synchronous = 1; break;
             case GZ_OPT_RSYNCABLE: o.rsyncable = 1; break;
             case 'h': case BOS_OPT_HELP:
@@ -892,6 +902,7 @@ static int gzip_run(WORD_LIST *list, int decode)
             case BOS_OPT_VERSION:
                 puts("gzip 1.13"); bos_getopt_free(&g); goto done;
             default:
+            option_error:
                 fflush(stdout);
                 fputs("Try `gzip --help' for more information.\n", stderr);
                 bos_getopt_free(&g); rc = 1; goto done;
@@ -899,7 +910,11 @@ static int gzip_run(WORD_LIST *list, int decode)
     }
     for (int i = 0; i < g.noperands; i++) files[used++] = g.operands[i];
     bos_getopt_free(&g);
-    if (!*o.suffix) { builtin_error("invalid suffix ''"); rc = 1; goto done; }
+    if (ascii && !o.quiet) builtin_error("option --ascii ignored on this system");
+    if (!*o.suffix || strlen(o.suffix) > 30) {
+        builtin_error("invalid suffix '%s'", o.suffix);
+        rc = 1; goto done;
+    }
     if (!used) files[used++] = "-";
     bgz_cut = 0;
     gzip_named = 0;

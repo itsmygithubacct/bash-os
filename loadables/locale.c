@@ -504,10 +504,12 @@ static int
 locale_posix (WORD_LIST *list)
 {
   int all = 0, maps = 0, show_cat = 0, show_key = 0, verbose = 0, rc = EXECUTION_SUCCESS;
-  WORD_LIST *names = NULL, **tail = &names;
+  /* Options may follow a keyword. Scan them first without rearranging
+     the shell's list, then visit the names in their original order. */
   for (WORD_LIST *p = list; p; p = p->next)
     {
       const char *w = p->word->word;
+      if (!strcmp (w, "--")) break;
       if (!strcmp (w, "-a") || !strcmp (w, "--all-locales")) all = 1;
       else if (!strcmp (w, "-m") || !strcmp (w, "--charmaps")) maps = 1;
       else if (!strcmp (w, "-c") || !strcmp (w, "--category-name")) show_cat = 1;
@@ -535,12 +537,6 @@ locale_posix (WORD_LIST *list)
             fprintf (stderr, "locale: invalid option -- '%c'\n", w[1 + strspn (w + 1, "acmkv")]);
           fprintf (stderr, "Try `locale --help' or `locale --usage' for more information.\n");
           return 64;   /* argp exits with EX_USAGE (64) */
-        }
-      else
-        {
-          *tail = p;          /* keyword operands keep their order */
-          tail = &p->next;
-          break;
         }
     }
   /* glibc's locale reports categories it cannot load (setlocale ""). */
@@ -576,18 +572,24 @@ locale_posix (WORD_LIST *list)
       puts ("UTF-8");
       return EXECUTION_SUCCESS;
     }
-  if (!names)
+  int names = 0, options = 1;
+  for (WORD_LIST *p = list; p; p = p->next)
     {
-      locale_list ();
-      return EXECUTION_SUCCESS;
+      const char *w = p->word->word;
+      if (options && !strcmp (w, "--"))
+        { options = 0; continue; }
+      if (options && w[0] == '-' && w[1])
+        continue;
+      names = 1;
+      if (!locale_keyword (w, show_cat, show_key))
+        {
+          fflush (stdout);
+          fprintf (stderr, "locale: unknown name \"%s\"\n", w);
+          rc = EXECUTION_FAILURE;
+        }
     }
-  for (WORD_LIST *p = names; p; p = p->next)
-    if (!locale_keyword (p->word->word, show_cat, show_key))
-      {
-        fflush (stdout);
-        fprintf (stderr, "locale: unknown name \"%s\"\n", p->word->word);
-        rc = EXECUTION_FAILURE;
-      }
+  if (!names && !show_key && !show_cat)
+    locale_list ();
   return rc;
 }
 

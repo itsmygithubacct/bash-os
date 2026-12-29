@@ -42,6 +42,7 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
+#include "gnu-longopt.h"
 #include "closed-stdout.h"
 #include "own-stdin.h"
 
@@ -968,14 +969,15 @@ hexdump_builtin (WORD_LIST *list)
        -L and --color take a value only when attached.  Options may follow
        the operands, as getopt_long permutes them ("hexdump -C FILE -n 4"),
        unless POSIXLY_CORRECT is set; "--" ends the options. Errors exit 1. */
-    static const struct { const char *name; char c; int arg; } hd_long[] = {
-        { "one-byte-octal", 'b', 0 }, { "one-byte-hex", 'X', 0 },
-        { "one-byte-char", 'c', 0 }, { "canonical", 'C', 0 },
-        { "two-bytes-decimal", 'd', 0 }, { "two-bytes-octal", 'o', 0 },
-        { "two-bytes-hex", 'x', 0 }, { "format", 'e', 1 },
-        { "format-file", 'f', 1 }, { "color", 'L', 2 },
-        { "length", 'n', 1 }, { "skip", 's', 1 },
-        { "no-squeezing", 'v', 0 }, { "help", 'h', 0 }, { "version", 'V', 0 },
+    static const struct bos_longopt hd_long[] = {
+        { "one-byte-octal", BOS_NO_ARG, 'b' }, { "one-byte-hex", BOS_NO_ARG, 'X' },
+        { "one-byte-char", BOS_NO_ARG, 'c' }, { "canonical", BOS_NO_ARG, 'C' },
+        { "two-bytes-decimal", BOS_NO_ARG, 'd' }, { "two-bytes-octal", BOS_NO_ARG, 'o' },
+        { "two-bytes-hex", BOS_NO_ARG, 'x' }, { "format", BOS_REQ_ARG, 'e' },
+        { "format-file", BOS_REQ_ARG, 'f' }, { "color", BOS_OPT_ARG, 'L' },
+        { "length", BOS_REQ_ARG, 'n' }, { "skip", BOS_REQ_ARG, 's' },
+        { "no-squeezing", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, 'h' },
+        { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
     };
     int r = 0;
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
@@ -994,47 +996,19 @@ hexdump_builtin (WORD_LIST *list)
         last_word = w;
         if (!strcmp (w, "--")) { list = list->next; break; }
         if (w[1] == '-') {
-            const char *name = w + 2, *eq = strchr (name, '=');
-            size_t len = eq ? (size_t) (eq - name) : strlen (name);
-            int found = -1, matches = 0;
-            for (size_t k = 0; k < sizeof hd_long / sizeof hd_long[0]; k++) {
-                if (strncmp (hd_long[k].name, name, len)) continue;
-                if (!hd_long[k].name[len]) { found = (int) k; matches = 1; break; }
-                found = (int) k;
-                matches++;
-            }
-            if (matches != 1) {
-                if (matches)
-                    builtin_error ("option '%.*s' is ambiguous", (int) (len + 2), w);
-                else
-                    builtin_error ("unrecognized option '%s'", w);
-                bos_shim_try_help (hd_name ());
+            /* Read just this option. The outer loop tracks the original
+               words for stdin diagnostics and gathers file operands. */
+            bos_getopt g;
+            bos_getopt_init (&g, bos_shim_prog_name (hd_name ()), "", hd_long, list->next);
+            int c = bos_getopt_long (&g, w);
+            if (c == BOS_OPT_ERROR) {
                 hd_prog_free (&pg);
                 dispose_words (ops);
                 return EXECUTION_FAILURE;
             }
-            const char *arg = eq ? eq + 1 : NULL;
-            if (!hd_long[found].arg && arg) {
-                builtin_error ("option '--%s' doesn't allow an argument", hd_long[found].name);
-                bos_shim_try_help (hd_name ());
-                hd_prog_free (&pg);
-                dispose_words (ops);
-                return EXECUTION_FAILURE;
-            }
-            if (hd_long[found].arg == 1 && !arg) {
-                if (!list->next) {
-                    builtin_error ("option '--%s' requires an argument", hd_long[found].name);
-                    bos_shim_try_help (hd_name ());
-                    hd_prog_free (&pg);
-                    dispose_words (ops);
-                    return EXECUTION_FAILURE;
-                }
-                list = list->next;
-                arg = list->word->word;
-            }
-            r = hd_option (&pg, &limit, &skip, &verbose, hd_long[found].c, arg);
+            r = hd_option (&pg, &limit, &skip, &verbose, c, g.optarg);
             if (r != 0) break;
-            list = list->next;
+            list = g.next;
             continue;
         }
         for (const char *cp = w + 1; *cp; cp++) {

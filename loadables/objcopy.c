@@ -3,6 +3,7 @@
 #include <config.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "shim-prog-name.h"
 #include "run-apart.h"
 #include "elf-write.h"
 #include "crc32.h"
@@ -300,6 +301,7 @@ struct rule {
     ew_byte *data;
     size_t size;
 };
+static const char *oc_prog;
 static struct rule *rules[OC_MAX];
 static const char *arg[OC_MAX], *input, *output, *from, *to;
 static int stride, lane = -1, width = 1, reverse, vwidth = 1, slen = 16, warnings = 1;
@@ -313,7 +315,7 @@ fail (const char *fmt, ...)
 {
     va_list ap;
     va_start (ap, fmt);
-    fputs ("objcopy: ", stderr);
+    fprintf (stderr, "%s: ", oc_prog);
     vfprintf (stderr, fmt, ap);
     fputc ('\n', stderr);
     va_end (ap);
@@ -394,7 +396,7 @@ symbol_file (int c, const char *path)
 {
     FILE *fp = fopen (path, "r");
     if (!fp) {
-        fprintf (stderr, "objcopy: '%s': No such file\n", path);
+        fprintf (stderr, "%s: '%s': No such file\n",oc_prog, path);
         fail ("cannot open '%s': %s", path, strerror (errno));
     }
     char *line = NULL;
@@ -451,7 +453,7 @@ parse (int argc, char **argv)
     WORD_LIST *list = NULL;
     while (--argc) list = words (argv[argc], list, 0);
     bos_getopt g;
-    bos_getopt_init (&g, "objcopy", shorts, options, list);
+    bos_getopt_init (&g, oc_prog, shorts, options, list);
     g.no_hint = 1;
     int c;
     while ((c = bos_getopt_next (&g)) != -1) {
@@ -500,7 +502,7 @@ parse (int argc, char **argv)
             break;
         case OC_GAP_FILL:
             fill = number (name, s);
-            if (fill > 255) fprintf (stderr, "objcopy: Warning: truncating gap-fill from 0x%"PRIx64" to 0x%x\n", fill, (unsigned)fill&255);
+            if (fill > 255) fprintf (stderr, "%s: Warning: truncating gap-fill from 0x%"PRIx64" to 0x%x\n",oc_prog, fill, (unsigned)fill&255);
             fill &= 255;
             break;
         case OC_PAD_TO: pad = number (name, s); break;
@@ -651,7 +653,7 @@ section_flags (ew_section *s, const char *flags, int rename)
         else if (!strcasecmp (p,"load")) load = 1;
         else if (strcasecmp (p,"noload") && strcasecmp (p,"debug")
                  && strcasecmp (p,"data") && strcasecmp (p,"rom") && strcasecmp (p,"share"))
-            fail ("unrecognized section flag `%s'\nobjcopy: supported flags: alloc, load, noload, readonly, debug, code, data, rom, exclude, contents, merge, strings, (COFF specific) share, (ELF x86-64 specific) large", p);
+            fail ("unrecognized section flag `%s'\n%s: supported flags: alloc, load, noload, readonly, debug, code, data, rom, exclude, contents, merge, strings, (COFF specific) share, (ELF x86-64 specific) large",p,oc_prog);
     }
     if (!rename && !elf.count && !strcmp (s->h.name,".data")) f |= SHF_WRITE | SHF_ALLOC;
     s->h.flags = f;
@@ -768,7 +770,7 @@ extra_sections (void)
     const char *path = arg[OC_ADD_GNU_DEBUGLINK];
     if (!path) return;
     if (find_section (".gnu_debuglink")) {
-        fprintf (stderr,"objcopy: %s: debuglink section already exists\n",input);
+        fprintf (stderr,"%s: %s: debuglink section already exists\n",oc_prog,input);
         return;
     }
     if (access (path,R_OK)) fail ("%s: cannot fill debug link section `%s': %s",output,path,strerror (errno));
@@ -813,7 +815,7 @@ relocations (int rewrite)
             if (index > nsym) ew_fail ();
             if (!rewrite) required[index] = s->h.name;
             else if (missing[index])
-                fail ("%s: symbol `%s' required but not present\nobjcopy: %s: no symbols",output,missing[index],output);
+                fail ("%s: symbol `%s' required but not present\n%s: %s: no symbols",output,missing[index],oc_prog,output);
             else ew_put (p+j, ((uint64_t)symbols[index]<<shift) | (info & ((1ULL<<shift)-1)),w,obj.big);
         }
     }
@@ -849,7 +851,7 @@ filter_symbol (ew_symbol y)
                  || arg[OC_STRIP_UNNEEDED]) && sym_match (OC_STRIP_UNNEEDED_SYMBOL,name))));
     if (sym_match ('N',name)) {
         if (needed) {
-            fprintf (stderr,"objcopy: not stripping symbol `%s' because it is named in a relocation\n",name);
+            fprintf (stderr,"%s: not stripping symbol `%s' because it is named in a relocation\n",oc_prog,name);
             _exit (1);
         } else drop = 1;
     }
@@ -904,7 +906,7 @@ add_symbol (struct rule *r)
         else if (!strcmp (p,"unique-object")) { y.type = STT_OBJECT; y.bind = STB_GNU_UNIQUE; }
         else if (!strncmp (p,"before=",7)) before = p+7;
         else if (strcmp (p,"debug") && strcmp (p,"constructor") && strcmp (p,"warning") && strcmp (p,"indirect") && strcmp (p,"synthetic"))
-            fail ("unrecognized symbol flag `%s'\nobjcopy: supported flags: local, global, export, debug, function, weak, section, constructor, warning, indirect, file, object, synthetic, indirect-function, unique-object, before=<othersym>",p);
+            fail ("unrecognized symbol flag `%s'\n%s: supported flags: local, global, export, debug, function, weak, section, constructor, warning, indirect, file, object, synthetic, indirect-function, unique-object, before=<othersym>",p,oc_prog);
     }
     unsigned i = obj.symbols;
     if (before) for (i = 0; i < obj.symbols && strcmp (before,obj.sym[i].name); i++) {}
@@ -979,11 +981,11 @@ dump_section (const struct er_section *h, const ew_byte *data)
         if (strcmp (r->key,h->name)) continue;
         r->used = 1;
         if (!data) {
-            fprintf (stderr,"objcopy: %s[%s]: can't dump section - it has no contents: file format not recognized\n", input,h->name);
+            fprintf (stderr,"%s: %s[%s]: can't dump section - it has no contents: file format not recognized\n",oc_prog, input,h->name);
             continue;
         }
         FILE *fp = fopen (r->value,"wb");
-        if (!fp) fprintf (stderr,"objcopy: %s: could not open section dump file: bad value\n",r->value);
+        if (!fp) fprintf (stderr,"%s: %s: could not open section dump file: bad value\n",oc_prog,r->value);
         else {
             int bad = fwrite (data,1,h->size,fp) != h->size;
             if (fclose (fp) || bad) fail ("%s: %s",r->value,strerror (errno));
@@ -1068,7 +1070,7 @@ read_elf (void)
         if (h->type == SHT_SYMTAB) symtab = i;
     }
     if (symtab && (elf.sections[symtab].link >= elf.count || elf.sections[elf.sections[symtab].link].type != SHT_STRTAB)) ew_fail ();
-    if (arg['B']) fprintf (stderr,"objcopy: Input file `%s' ignores binary architecture parameter.\n",input);
+    if (arg['B']) fprintf (stderr,"%s: Input file `%s' ignores binary architecture parameter.\n",oc_prog,input);
     for (unsigned i = 1; i < elf.count; i++) {
         struct er_section *h = elf.sections+i;
         if (i == names || i == symtab || (symtab && i == elf.sections[symtab].link)) continue;
@@ -1235,9 +1237,9 @@ records_in (const ew_byte *p, size_t len, int intel)
             sum += line[i];
         }
         if ((sum & 255) != (intel ? 0 : 255)) {
-            if (intel) fprintf (stderr,"objcopy: %s:%u: bad checksum in Intel Hex file (expected %u, found %u)\n",
+            if (intel) fprintf (stderr,"%s: %s:%u: bad checksum in Intel Hex file (expected %u, found %u)\n",oc_prog,
                                 input,line_number,(line[total-1]-sum)&255,line[total-1]);
-            else fprintf (stderr,"objcopy: %s:%u: bad checksum in S-record file\n",input,line_number);
+            else fprintf (stderr,"%s: %s:%u: bad checksum in S-record file\n",oc_prog,input,line_number);
             bad_input ();
         }
         unsigned w = intel || kind <= 1 || kind == 9 ? 2 : kind == 2 || kind == 8 ? 3 : 4;
@@ -1756,11 +1758,11 @@ convert (ew_byte *p, size_t size, const ew_byte **member, size_t *member_len)
     obj.type = ET_REL;
     obj.headers = !arg[OC_STRIP_SECTION_HEADERS];
     if (arg[OC_DEBUGGING]) {
-        fprintf (stderr,"objcopy: %s: no recognized debugging information\n",input);
+        fprintf (stderr,"%s: %s: no recognized debugging information\n",oc_prog,input);
         arg['g'] = "";
     }
     if (arg['M'] && !arg[OC_NO_MERGE_NOTES])
-        fprintf (stderr,"objcopy: %s: Could not find any mergeable note sections\n",input);
+        fprintf (stderr,"%s: %s: Could not find any mergeable note sections\n",oc_prog,input);
     if (binary) {
         reserve_sections (1);
         raw_section (".data",p,size,0);
@@ -1772,11 +1774,11 @@ convert (ew_byte *p, size_t size, const ew_byte **member, size_t *member_len)
     obj.start += start_delta;
     if (arg[OC_ALT_MACHINE_CODE]) {
         obj.machine = atoi (arg[OC_ALT_MACHINE_CODE]);
-        fprintf (stderr,"objcopy: this target does not support %d alternative machine codes\n"
-                 "objcopy: treating that number as an absolute e_machine value instead\n",obj.machine);
+        fprintf (stderr,"%s: this target does not support %d alternative machine codes\n"
+                 "%s: treating that number as an absolute e_machine value instead\n",oc_prog,obj.machine,oc_prog);
     }
     for (struct rule *r = rules[OC_DUMP_SECTION]; r; r = r->next)
-        if (!r->used) fprintf (stderr,"objcopy: %s: can't dump section '%s' - it does not exist: %s\n",
+        if (!r->used) fprintf (stderr,"%s: %s: can't dump section '%s' - it does not exist: %s\n",oc_prog,
                               input,r->key,binary ? "bad value" : "file format not recognized");
     extra_sections ();
     if (outelf || coff || format == OC_SYMBOLSREC || format == OC_TEKHEX || arg[OC_ADD_SYMBOL]) make_symbols (binary ? size : 0);
@@ -1787,7 +1789,7 @@ convert (ew_byte *p, size_t size, const ew_byte **member, size_t *member_len)
         for (unsigned i = 0; i < n; i++) {
             uint64_t addr = v[i]->lma & UINT32_MAX;
             if (addr + v[i]->h.size > UINT64_C (0x100000000))
-                fail ("%s: address 0x100000000 out of range for Intel Hex file\nobjcopy: %s: bad value",output,output);
+                fail ("%s: address 0x100000000 out of range for Intel Hex file\n%s: %s: bad value",output,oc_prog,output);
         }
     if (format == OC_TEKHEX)
         for (unsigned i = 1; i < obj.count; i++)
@@ -1815,7 +1817,7 @@ convert (ew_byte *p, size_t size, const ew_byte **member, size_t *member_len)
     if (warnings) for (int i = 0; i < 3; i++)
         for (struct rule *r = rules[changes[i]]; r; r = r->next)
             if (!r->used) for (int k = 1; k <= 2; k++)
-                if (!i || i == k) fprintf (stderr,"objcopy: --change-section-%s %s%c0x%"PRIx64" never used\n",
+                if (!i || i == k) fprintf (stderr,"%s: --change-section-%s %s%c0x%"PRIx64" never used\n",oc_prog,
                                           k == 1 ? "vma" : "lma",r->key,r->absolute ? '=' : '+',r->number);
 }
 
@@ -1871,7 +1873,7 @@ archive (ew_byte *data, size_t size)
                 count++;
             }
         } else if (!m.kind)
-            fprintf (stderr,"objcopy: %s(%s): Unable to recognise the format of file: file format not recognized\n",input,m.name);
+            fprintf (stderr,"%s: %s(%s): Unable to recognise the format of file: file format not recognized\n",oc_prog,input,m.name);
         bytes += 60+file->size+(file->size&1);
         if (bytes > EW_LIMIT || strings > EW_LIMIT) ew_fail ();
     }
@@ -1911,6 +1913,7 @@ static void
 objcopy_main (int argc, char **argv)
 {
     bos_pipe_as_given ();
+    oc_prog = bos_shim_prog_name ("objcopy");
     parse (argc,argv);
     size_t n;
     ew_byte *p = read_file (input,&n,1);

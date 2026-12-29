@@ -57,8 +57,22 @@ typedef struct {
     size_t indefinite;      /* number of [c*] repeats */
     size_t *case_run;       /* the first run of each [:upper:] or [:lower:] */
     size_t ncase;
+    int ascii;
     int has_class, has_other_class, has_equiv, ends_with_class;
 } btr_set;
+
+/* -A uses C quoting even in a UTF-8 shell. Limit the override to the
+   conversion itself, restoring the shared setting before reporting. */
+static const char *
+btr_quote (const char *text, int ascii)
+{
+    int saved = bos_quote_posix;
+    if (ascii)
+        bos_quote_posix = 1;
+    const char *quoted = bos_q (text);
+    bos_quote_posix = saved;
+    return quoted;
+}
 
 static void
 btr_free (btr_set *t)
@@ -196,9 +210,7 @@ btr_add_class (btr_set *t, int kind, size_t start, size_t n)
         } else
             builtin_error ("%s: equivalence class operand must be a single character", shown);
     } else if (btr_in_class (shown, 0) < 0) {
-        char *q = bos_quote (shown);
-        builtin_error ("invalid character class %s", q ? q : shown);
-        free (q);
+        builtin_error ("invalid character class %s", btr_quote (shown, t->ascii));
     } else {
         t->has_class = t->ends_with_class = 1;
         if (!strcmp (shown, "upper") || !strcmp (shown, "lower")) {
@@ -236,9 +248,7 @@ btr_add_repeat (btr_set *t, size_t i)
         errno = 0;
         uintmax_t v = strtoumax (digits, &stop, *digits == '0' ? 8 : 10);
         if (*stop || stop == digits || *d == '-' || errno == ERANGE || v >= SIZE_MAX) {
-            char *q = bos_quote (digits);
-            builtin_error ("invalid repeat count %s in [c*n] construct", q ? q : digits);
-            free (q);
+            builtin_error ("invalid repeat count %s in [c*n] construct", btr_quote (digits, t->ascii));
             free (digits);
             return SIZE_MAX;
         }
@@ -417,12 +427,12 @@ tr_sets (const char *set1, const char *set2, int complement, int truncate,
 static int
 tr_run (bos_getopt *g)
 {
-    int opt, dflag = 0, sflag = 0, cflag = 0, tflag = 0;
+    int opt, ascii = 0, dflag = 0, sflag = 0, cflag = 0, tflag = 0;
 
     g->posix = 1;               /* the first operand ends the options */
     while ((opt = bos_getopt_next (g)) != -1)
         switch (opt) {
-        case 'A': break;        /* accepted without a word, as GNU tr does */
+        case 'A': ascii = 1; break;
         case 'd': dflag = 1; break;
         case 's': sflag = 1; break;
         case 't': tflag = 1; break;
@@ -443,14 +453,14 @@ tr_run (bos_getopt *g)
     const char *set2 = sets > 1 ? g->operands[1] : "";
     int max_ops = (dflag && !sflag) ? 1 : 2;
     if (dflag == sflag && sets < 2) {
-        builtin_error ("missing operand after %s", bos_q (set1));
+        builtin_error ("missing operand after %s", btr_quote (set1, ascii));
         fprintf (stderr, dflag ? "Two strings must be given when both deleting and squeezing repeats.\n"
                                : "Two strings must be given when translating.\n");
         bos_try_help ("tr");
         return EXECUTION_FAILURE;
     }
     if (sets > max_ops) {
-        builtin_error ("extra operand %s", bos_q (g->operands[max_ops]));
+        builtin_error ("extra operand %s", btr_quote (g->operands[max_ops], ascii));
         if (max_ops == 1 && sets == 2)
             fprintf (stderr, "Only one string may be given when deleting without squeezing repeats.\n");
         bos_try_help ("tr");
@@ -459,7 +469,7 @@ tr_run (bos_getopt *g)
     /* Two strings without -d translate (with -s too). */
     int translate_mode = !dflag && sets == 2;
     unsigned char in1[256], squeeze[256], xlat[256];
-    btr_set s1 = {0}, s2 = {0};
+    btr_set s1 = { .ascii = ascii }, s2 = { .ascii = ascii };
     int ok = tr_sets (set1, set2, cflag, tflag, translate_mode, &s1, &s2);
     if (ok) {
         btr_members (&s1, in1);

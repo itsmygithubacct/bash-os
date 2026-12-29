@@ -4,11 +4,13 @@
 #include <config.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "shim-prog-name.h"
 #include "demangle.h"
 #include "elf-read.h"
 #include "finish-output.h"
 #include <time.h>
 
+static const char *od_prog;
 static cf_parser cpp_parser;
 static struct cf_options cpp_options = CF_DEFAULT;
 
@@ -185,7 +187,7 @@ bounds (Object *b, Section *s, size_t *lo, size_t *hi)
     Addr base = s->addr + (debug_section (s->name) ? 0 : o->adjust);
     if (base >= o->stop || (o->start > base && o->start-base >= s->size)) return 0;
     if (s->type == SHT_NOBITS ? s->size > 256*1024*1024 : !valid (b,s)) {
-        fprintf (stderr, "objdump: section '%s' is outside the file\n", s->name);
+        fprintf (stderr, "%s: section '%s' is outside the file\n",od_prog, s->name);
         o->error = 1;
         return 0;
     }
@@ -218,7 +220,7 @@ contents (Object *b)
                 (skip != 12 && num (b,s->offset,4) != 1) ||
                 !(plain = malloc (size)) ||
                 uncompress (plain,&size,b->elf.data+s->offset+skip,s->size-skip) || size != expanded) {
-                fprintf (stderr,"objdump: cannot decompress section '%s'\n",s->name);
+                fprintf (stderr,"%s: cannot decompress section '%s'\n",od_prog,s->name);
                 b->o->error = 1;
                 free (plain);
                 continue;
@@ -546,7 +548,7 @@ relocations (Object *b, int dyn)
         puts ("DYNAMIC RELOCATION RECORDS");
         if (!b->dyn) {
             fflush (stdout);
-            fprintf (stderr,"objdump: failed to read relocs in: %s\nobjdump: error message was: invalid operation\n",b->path);
+            fprintf (stderr,"%s: failed to read relocs in: %s\n%s: error message was: invalid operation\n",od_prog,b->path,od_prog);
             return;
         }
     }
@@ -607,7 +609,7 @@ dump (Options *o, const char *path, const unsigned char *data, size_t size, cons
         f->sections[1] = (Section){ .name=".data", .type=SHT_PROGBITS, .flags=SHF_ALLOC|SHF_WRITE, .size=size };
     } else if (!er_open (f,data,size) || data[EI_VERSION] != EV_CURRENT || (f->wide && size < 64)) {
         fflush (stdout);
-        fprintf (stderr,"objdump: %s: file format not recognized\n",path);
+        fprintf (stderr,"%s: %s: file format not recognized\n",od_prog,path);
         o->error = 1;
         er_close (f);
         return;
@@ -653,14 +655,14 @@ dump (Options *o, const char *path, const unsigned char *data, size_t size, cons
     if (a['p']) private_headers (b);
     if (a['P']) {
         fflush (stdout);
-        fprintf (stderr,"objdump: option -P/--private not supported by this file\n");
+        fprintf (stderr,"%s: option -P/--private not supported by this file\n",od_prog);
     }
     if (a['p'] || a['T'] || a['R'] || a['d']) versions (b);
     putchar ('\n');
     if (a['h']) section_headers (b);
     if ((a['T'] || a['R']) && !b->dyn) {
         fflush (stdout);
-        fprintf (stderr,"objdump: %s: not a dynamic object\n",path);
+        fprintf (stderr,"%s: %s: not a dynamic object\n",od_prog,path);
         o->error = 1;
     }
     if (a['t']) symbols (b,0);
@@ -673,11 +675,11 @@ dump (Options *o, const char *path, const unsigned char *data, size_t size, cons
         int present = 0;
         for (size_t j = 1; j < f->count; j++)
             if (!strcmp (f->sections[j].name,extra[i])) present = 1;
-        if (present) fprintf (stderr,"objdump: cannot decode section '%s'\n",extra[i]);
+        if (present) fprintf (stderr,"%s: cannot decode section '%s'\n",od_prog,extra[i]);
         else {
             printf ("No %s section present\n\n",extra[i]);
             fflush (stdout);
-            fprintf (stderr,"objdump: %s: file format not recognized\n",path);
+            fprintf (stderr,"%s: %s: file format not recognized\n",od_prog,path);
         }
         o->error = 1;
     }
@@ -694,11 +696,11 @@ static void
 process_file (Options *o, const char *path)
 {
     struct er_map map;
-    if (!er_map ("objdump",path,&map)) { o->error = 1; return; }
+    if (!er_map (od_prog,path,&map)) { o->error = 1; return; }
     if (!map.size) o->error = 1;
     else if (o->target && strcmp (o->target,"binary") && strcmp (o->target,"default")
              && !one_of (o->target,"elf64-x86-64 elf32-i386 elf32-iamcu elf32-x86-64 elf64-little elf64-big elf32-little elf32-big")) {
-        fprintf (stderr,"objdump: %s: invalid bfd target\n",path);
+        fprintf (stderr,"%s: %s: invalid bfd target\n",od_prog,path);
         o->error = 1;
     } else if (er_is_archive (&map) && (!o->target || strcmp (o->target,"binary"))) {
         size_t next = 0;
@@ -706,7 +708,7 @@ process_file (Options *o, const char *path)
         printf ("In archive %s:\n",path);
         while (er_member (&map,&next,&m)) {
             if (m.kind) continue;
-            if (er_contents ("objdump",&map,&m)) {
+            if (er_contents (od_prog,&map,&m)) {
                 dump (o,m.name,m.data,m.size,map.data+m.at);
                 er_unmap (&m.own);
             } else o->error = 1;
@@ -810,7 +812,7 @@ objdump_run (int argc, char **argv)
 {
     Options opts = { .stop=~0ULL, .width=7, .raw=-1 }, *o = &opts;
     bos_getopt g;
-    bos_getopt_init (&g,"objdump","ab:CdDE:efFgGhHiI:j:lLm:M:pP:rRsStTU:VwW::xzZ",options,
+    bos_getopt_init (&g,od_prog,"ab:CdDE:efFgGhHiI:j:lLm:M:pP:rRsStTU:VwW::xzZ",options,
                      strvec_to_word_list (argv+1,1,0));
     g.no_hint = 1;
     o->sections = calloc (argc,sizeof *o->sections);
@@ -842,7 +844,7 @@ objdump_run (int argc, char **argv)
             case OD_LIMIT: case OD_UNLIMIT: cpp_options.limit = c == OD_LIMIT; break;
             case 'C':
                 if (!cf_style (&cpp_options,s)) {
-                    fprintf (stderr,"objdump: unknown demangling style `%s'\n",s);
+                    fprintf (stderr,"%s: unknown demangling style `%s'\n",od_prog,s);
                     return 1;
                 }
                 o->opt['C'] = cpp_options.style != CF_NONE;
@@ -850,14 +852,14 @@ objdump_run (int argc, char **argv)
             case 'U':
                 o->opt['U'] = !strcmp (s,"hex") ? 'x' : *s;
                 if (!one_of (s,"d l i x e h default locale invalid hex escape highlight")) {
-                    fprintf (stderr,"objdump: invalid argument to -U/--unicode: %s\n",s);
+                    fprintf (stderr,"%s: invalid argument to -U/--unicode: %s\n",od_prog,s);
                     return 1;
                 }
                 break;
             case 'E':
                 if (!one_of (s,"big little B L b l")) {
-                    if (g.longname) fprintf (stderr,"objdump: unrecognized --endian type `%s'\n",s);
-                    else fprintf (stderr,"objdump: unrecognized -E option\n");
+                    if (g.longname) fprintf (stderr,"%s: unrecognized --endian type `%s'\n",od_prog,s);
+                    else fprintf (stderr,"%s: unrecognized -E option\n",od_prog);
                     objdump_usage (stderr);
                     return 1;
                 }
@@ -866,14 +868,14 @@ objdump_run (int argc, char **argv)
                 char *end;
                 Addr n = strtoull (s,&end,0);
                 if (*end || end == s) {
-                    fprintf (stderr,"objdump: --%s: bad number: %s\n",g.longname,s);
+                    fprintf (stderr,"%s: --%s: bad number: %s\n",od_prog,g.longname,s);
                     return 1;
                 }
                 if (c == OD_ADJUST) o->adjust = n;
                 else if (c == OD_START) o->start = n, have_start = 1;
                 else o->stop = n, have_stop = 1;
                 if (have_start && have_stop && o->start >= o->stop) {
-                    fprintf (stderr,"objdump: error: the %s\n",c == OD_START ?
+                    fprintf (stderr,"%s: error: the %s\n",od_prog,c == OD_START ?
                         "start address should be before the end address":"stop address should be after the start address");
                     return 1;
                 }
@@ -883,13 +885,13 @@ objdump_run (int argc, char **argv)
                 o->custom_width = 1;
                 o->width = atoi (s);
                 if (o->width < 1 || o->width > 49) {
-                    fprintf (stderr,"objdump: error: instruction width must be in the range 1 to 49\n");
+                    fprintf (stderr,"%s: error: instruction width must be in the range 1 to 49\n",od_prog);
                     return 1;
                 }
                 break;
             case OD_STRIP:
                 if (atoi (s) < 0) {
-                    fprintf (stderr,"objdump: error: prefix strip must be non-negative\n");
+                    fprintf (stderr,"%s: error: prefix strip must be non-negative\n",od_prog);
                     return 1;
                 }
                 break;
@@ -900,7 +902,7 @@ objdump_run (int argc, char **argv)
             case OD_SFRAME: o->sframe = s ? s:".sframe"; action = 1; break;
             case OD_JUMPS: case OD_COLOR:
                 if (s && !one_of (s,c == OD_JUMPS ? "off color extended-color":"off terminal on extended")) {
-                    fprintf (stderr,"objdump: unrecognized argument to --%s\n",c == OD_JUMPS ? "visualize-option":"disassembler-color");
+                    fprintf (stderr,"%s: unrecognized argument to --%s\n",od_prog,c == OD_JUMPS ? "visualize-option":"disassembler-color");
                     objdump_usage (stderr);
                     return 1;
                 }
@@ -914,7 +916,7 @@ objdump_run (int argc, char **argv)
     if (!o->matched && o->nsec) {
         fflush (stdout);
         for (int i = o->nsec; i-- > 0;)
-            fprintf (stderr,"objdump: section '%s' mentioned in a -j option, but not found in any input file\n",o->sections[i]);
+            fprintf (stderr,"%s: section '%s' mentioned in a -j option, but not found in any input file\n",od_prog,o->sections[i]);
         o->error = 1;
     }
     bos_getopt_free (&g);
@@ -925,6 +927,7 @@ objdump_run (int argc, char **argv)
 static void
 objdump_main (int argc, char **argv)
 {
+    od_prog = bos_shim_prog_name ("objdump");
     int status = objdump_run (argc,argv);
     fflush (stderr);
     _exit (bos_finish_output (status));
@@ -2932,13 +2935,13 @@ disassemble (Object *b)
             if (strstr (o->machine,"intel")) intel = 1;
         } else {
             fflush (stdout);
-            fprintf (stderr,"objdump: can't use supplied machine %s\n",o->machine);
+            fprintf (stderr,"%s: can't use supplied machine %s\n",od_prog,o->machine);
             o->error = 1;
         }
     }
     if (!mode) {
         fflush (stdout);
-        fprintf (stderr,"objdump: can't disassemble for architecture %s\n\n",b->arch);
+        fprintf (stderr,"%s: can't disassemble for architecture %s\n\n",od_prog,b->arch);
         o->error = 1;
         return;
     }

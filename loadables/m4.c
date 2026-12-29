@@ -2528,6 +2528,7 @@ m4_main (int argc, char **argv)
         { "quiet", BOS_NO_ARG, 'Q' }, { "reload-state", BOS_REQ_ARG, 'R' }, { "silent", BOS_NO_ARG, 'Q' },
         { "synclines", BOS_NO_ARG, 's' }, { "trace", BOS_REQ_ARG, 't' }, { "traditional", BOS_NO_ARG, 'G' },
         { "undefine", BOS_REQ_ARG, 'U' }, { "debugfile", BOS_OPT_ARG, DEBUG_FILE }, { "warn-macro-sequence", BOS_OPT_ARG, ODD },
+        { "diversions", BOS_REQ_ARG, 'N' },
         { "help", BOS_NO_ARG, BOS_OPT_HELP }, { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
     };
     const char *freeze = NULL, *thaw = NULL, *debug_file = NULL;
@@ -2551,7 +2552,9 @@ m4_main (int argc, char **argv)
         case 'B': case 'S': case 'T':
             fprintf (stderr, "m4: warning: `m4 -%c' may be removed in a future release\n", c);
             break;
-        case 'N': fputs ("m4: warning: `m4 -N' is deprecated\n", stderr); break;
+        case 'N':
+            fprintf (stderr, "m4: warning: `m4 %s' is deprecated\n", g.longname ? "--diversions" : "-N");
+            break;
         case 'D': case 'U': case 't':
             later[later_count++] = (struct m4_later) { c, g.noperands, g.optarg };
             break;

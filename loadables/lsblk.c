@@ -1728,6 +1728,7 @@ static const struct bos_longopt lb_options[] = {
     { "width", BOS_REQ_ARG, 'w' },
     { "ct-filter", BOS_REQ_ARG, BOS_OPT_FIRST + 3 }, { "ct", BOS_REQ_ARG, BOS_OPT_FIRST + 2 },
     { "properties-by", BOS_REQ_ARG, BOS_OPT_FIRST + 4 }, { "list-columns", BOS_NO_ARG, 'H' },
+    { "hyperlink", BOS_OPT_ARG, BOS_OPT_FIRST + 5 },
     { NULL, 0, 0 }
 };
 
@@ -1832,6 +1833,13 @@ lb_main (int argc, char **argv)
             }
             break;
         case BOS_OPT_FIRST: blb_root = strcmp (g.optarg, "/") ? g.optarg : NULL; break;
+        case BOS_OPT_FIRST + 5:
+            if (g.optarg && strcmp (g.optarg, "auto") && strcmp (g.optarg, "never")
+                && strcmp (g.optarg, "always")) {
+                lb_say ("invalid hyperlink argument: '%s'", g.optarg);
+                return EXECUTION_FAILURE;
+            }
+            break;
         case BOS_OPT_FIRST + 1: {
             struct tf unused;           /* colours are not used */
             if (lb_new_filter (&unused, g.optarg) < 0)

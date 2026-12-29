@@ -234,7 +234,7 @@ static const struct bos_longopt bx_longopts[] = {
     { "delimiter", BOS_REQ_ARG, 'd' },
     { "eof", BOS_OPT_ARG, 'e' },
     { "replace", BOS_OPT_ARG, 'i' },
-    { "max-lines", BOS_REQ_ARG, 'L' },
+    { "max-lines", BOS_OPT_ARG, 'l' },
     { "max-args", BOS_REQ_ARG, 'n' },
     { "open-tty", BOS_NO_ARG, 'o' },
     { "interactive", BOS_NO_ARG, 'p' },
@@ -1907,7 +1907,8 @@ xargs_builtin (WORD_LIST *list)
             break;
         case 'L':
         case 'l': {
-            /* -l without a count means one line. */
+            /* -l and --max-lines take an attached count, defaulting to one.
+               Only -L also takes the next word as its count. */
             const char *text = (c == 'l' && !g.optarg) ? "1" : g.optarg;
             if (bx_option_number (c, text, 1, INT_MAX, 1, &num) < 0) BX_USAGE_FAIL ();
             max_l = (int) num;

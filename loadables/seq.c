@@ -492,12 +492,13 @@ seq_builtin (WORD_LIST *list)
       args[nargs++] = l->word->word;
     }
   if (nargs == 0) { builtin_error ("missing operand"); seq_try_help (); return EXECUTION_FAILURE; }
+  /* Validate the format before checking its compatibility with -w. */
+  if (fmt && (lfmt = seq_format (fmt, &pre, &suf)) == 0) return EXECUTION_FAILURE;
   if (fmt && wflag)
     {
       builtin_error ("format string may not be specified when printing equal width strings");
-      seq_try_help (); return EXECUTION_FAILURE;
+      goto usage;
     }
-  if (fmt && (lfmt = seq_format (fmt, &pre, &suf)) == 0) return EXECUTION_FAILURE;
 
   /* [FIRST [INCREMENT]] LAST, scanned in that order so the first bad one is
      the one reported. */
