@@ -158,6 +158,15 @@ All notable changes to bash-os are recorded here. Versions follow
   opens the named file. A memory error leaves that file as it was,
   whether or not it is also an input and whether or not the sort spilled
   to temporary files.
+- `tac` finishes reading an input that is also its output before the
+  first write, for both the standalone command and `coreutils tac`.
+  A long partial separator stays intact across cache blocks.
+- `numfmt` rounds unit conversions on either side of zero, including a
+  prefix change and a quotient with a remainder. Overlapping field
+  ranges are converted once.
+- `opt` follows external `getopt` for long-name prefixes, ordering,
+  quoting and quiet diagnostics. A prefix shared by two controls is a
+  usage error.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the
