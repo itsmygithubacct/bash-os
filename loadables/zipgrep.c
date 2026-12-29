@@ -62,7 +62,7 @@ zg_main (int argc, char **argv)
     maybe_make_export_env ();
     execve ("/proc/self/exe", words, export_env);
     fprintf (stderr, "zipgrep: cannot run the shell: %s\n", strerror (errno));
-    exit (EXECUTION_FAILURE);
+    _exit (EXECUTION_FAILURE);
 }
 
 int

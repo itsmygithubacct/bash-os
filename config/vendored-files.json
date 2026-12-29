@@ -129,11 +129,11 @@
     },
     {
       "path": "loadables/common/ssh-config.h",
-      "licence": "MIT AND ISC",
+      "licence": "MIT AND ISC AND SSH-OpenSSH",
       "notice": "loadables/common/ssh-config.h",
-      "source": "OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c) (parts adapted; notice at the start of the file)",
-      "notice_lines": 35,
-      "notice_sha256": "e85e4d83332b996dcc99aaf8bd82d141506ded8389ca6d2a8fa8757ad815894a"
+      "source": "OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c, readconf.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 49,
+      "notice_sha256": "c000ea4fcbd59bd3518016b7eda297fb4c2413d4ca43bd33c3b7ada26b1218e5"
     },
     {
       "path": "loadables/common/sftp-session.h",
@@ -153,11 +153,11 @@
     },
     {
       "path": "loadables/ssh-keygen.c",
-      "licence": "MIT AND BSD-2-Clause",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
       "notice": "loadables/ssh-keygen.c",
-      "source": "OpenSSH 10.0p1 (sshkey.c) (parts adapted; notice at the start of the file)",
-      "notice_lines": 27,
-      "notice_sha256": "795b65787cc274bc85111c11787aaa9af5e2f34f14dbeb065ea588a7d570cbfa"
+      "source": "OpenSSH 10.0p1 (ssh-keygen.c, sshkey.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 41,
+      "notice_sha256": "8938ccc55c4b5cc99b16ae5ec47748bd556697c602a4a0db62047cd5d09f0e00"
     },
     {
       "path": "loadables/less.c",
@@ -510,6 +510,110 @@
       "source": "BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 17,
       "notice_sha256": "f77e92d2e9c32a0f3126a77cc4f806a14f207188bf3a741078e8bcf9117e2e79"
+    },
+    {
+      "path": "loadables/zip.c",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/zip.c",
+      "source": "Zip 3.0 (zip.c and fileio.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "12d75a4742caf7462045550133e96b126f4885f0d182bd0fca00d5e4c4a9226e"
+    },
+    {
+      "path": "loadables/zipsplit.c",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/zipsplit.c",
+      "source": "Zip 3.0 (zipsplit.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "4b8e9116361b1ddc547ec2e01eecbd7f04aa2faae0356bf2c3b4217499830954"
+    },
+    {
+      "path": "loadables/unzip.c",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/unzip.c",
+      "source": "UnZip 6.0 (unzip.c, zipinfo.c and process.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "c0f8607f78c47ce198a5da53b7227f57755361b67eb7825b12d2fbae507da6a9"
+    },
+    {
+      "path": "loadables/common/zip-tool.h",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/common/zip-tool.h",
+      "source": "Zip 3.0 (zipcloak.c, zipnote.c, zipsplit.c and fileio.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "0abbce85d5ae39fc7578996500a9f30863fd3149bbc02fa308e2435506100cdb"
+    },
+    {
+      "path": "loadables/common/zip-show.h",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/common/zip-show.h",
+      "source": "UnZip 6.0 (zipinfo.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "152f261f19a5e417fedbd5e7625557f8346a7fce32a6157d3cd66d1eb70337f2"
+    },
+    {
+      "path": "loadables/common/zip-extract.h",
+      "licence": "MIT AND Info-ZIP",
+      "notice": "loadables/common/zip-extract.h",
+      "source": "UnZip 6.0 (extract.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 61,
+      "notice_sha256": "a89ad19d8f9d47380befc63b027a6c170ce659653d7acb3453fe8a1c8f2e9c56"
+    },
+    {
+      "path": "loadables/bzip2.c",
+      "licence": "MIT AND bzip2-1.0.6",
+      "notice": "loadables/bzip2.c",
+      "source": "bzip2 1.0.8 (bzip2.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 40,
+      "notice_sha256": "274e2ee395c1c34148bba2d92f298588631363f4651f699e997868ee41a81104"
+    },
+    {
+      "path": "loadables/bzip2recover.c",
+      "licence": "MIT AND bzip2-1.0.6",
+      "notice": "loadables/bzip2recover.c",
+      "source": "bzip2 1.0.8 (bzip2recover.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 59,
+      "notice_sha256": "f21e27aae988541a2b3e8e2719649ba440c6ef0e22240db0da7bb7170a0ad195"
+    },
+    {
+      "path": "loadables/common/ssh-certificates.h",
+      "licence": "MIT AND SSH-OpenSSH AND ISC",
+      "notice": "loadables/common/ssh-certificates.h",
+      "source": "OpenSSH 10.0p1 (ssh-keygen.c, addrmatch.c, krl.c, sshsig.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 35,
+      "notice_sha256": "ea21cb2b100af5288a70cec2358fa2982db58094738ccb9e48239c765de1ee7e"
+    },
+    {
+      "path": "loadables/ssh-add.c",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/ssh-add.c",
+      "source": "OpenSSH 10.0p1 (ssh-add.c, authfd.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 73,
+      "notice_sha256": "56ad500a2300af3688a3f1d5ecceffac185d0c87f76fd76ab5bd00e4bae614ad"
+    },
+    {
+      "path": "loadables/ssh-agent.c",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/ssh-agent.c",
+      "source": "OpenSSH 10.0p1 (ssh-agent.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 37,
+      "notice_sha256": "03dae4f59dea7290361a6cf7f5e8b1414de20ede2543bb52154982eb86c829c1"
+    },
+    {
+      "path": "loadables/sshd.c",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/sshd.c",
+      "source": "OpenSSH 10.0p1 (servconf.c, auth2.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 36,
+      "notice_sha256": "847e39a225c13de855ec96899893497ade56f5ec2cd48530027e869f41da0035"
+    },
+    {
+      "path": "loadables/common/ssh-client.h",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/common/ssh-client.h",
+      "source": "OpenSSH 10.0p1 (ssh.c, sshconnect.c, clientloop.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 47,
+      "notice_sha256": "ac3e2f96154116b0c121b65cf612ca810cc4dcedfe6fdc3b0e370689ace45dd3"
     }
   ]
 }

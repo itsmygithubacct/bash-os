@@ -313,6 +313,8 @@ check 'input for a command over ssh that has closed its output' python3 tests/ss
 check 'where sshd listens for ssh -R' python3 tests/sshd-forward-addresses.py out/bash
 check 'whom the restrictions of sshd keep out' python3 tests/sshd-restrictions.py out/bash
 check 'who may log in to sshd, and what a session gets' python3 tests/sshd-login.py out/bash
+check 'limits of LoginGraceTime and MaxAuthTries in sshd' python3 tests/sshd-grace-time.py out/bash
+check 'keys with limits in ssh-agent and ssh-add' python3 tests/ssh-agent-constraints.py out/bash
 check 'ssh with input that is not read' python3 tests/ssh-input.py out/bash
 check 'openssl shows again what is typed after ^C at a password' python3 tests/openssl-ask.py out/bash
 check 'tail -f of what cannot be read or followed' python3 tests/tail-follow.py out/bash
@@ -323,6 +325,7 @@ check 'locale comparisons by comm and join under memory pressure' python3 tests/
 check 'random sort keys in the active locale' python3 tests/sort-random-locale.py out/bash
 check 'several sessions on one ssh connection' python3 tests/sshd-sessions.py out/bash
 check 'ssh exec hands its output on' python3 tests/ssh-exec.py out/bash
+check 'the escapes of ssh on a terminal, and forwardings from its command line' python3 tests/ssh-terminal-escapes.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash
 check 'logname from the sshd session record (r77-a3-012)' bash tests/r77-a3-012.sh out/bash
 check 'sshd session streams and pty belong to the user (r93-a3-002)' bash tests/r93-a3-002.sh out/bash
@@ -382,7 +385,9 @@ check 'tar --anchored applies to the --exclude patterns after it, as GNU tar' ba
 check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tests/r97-a1-001.sh out/bash
 check 'tar leaves nothing behind in the shell after ^C, wherever it waited' python3 tests/tar-interrupt.py out/bash
 check 'gzip, bzip2, xz, zstd and patch ended by a signal leave no unfinished file' python3 tests/compress-interrupt.py out/bash
+check 'zip, unzip, funzip and zipcloak ask for a password on a terminal, Ctrl-C and Ctrl-Z' python3 tests/zip-terminal.py out/bash
 check 'gzip, pigz, zcat and zlib stop on Ctrl-C while they wait for input' python3 tests/gzip-interrupt.py out/bash
+check 'the bzip2 commands on a terminal, and the keys of bzmore and bzless' python3 tests/bzip2-terminal.py out/bash
 check 'visudo and doas stop on Ctrl-C while they read a policy' python3 tests/visudo-interrupt.py out/bash
 check 'keys of entr, and its terminal afterwards' python3 tests/entr-terminal.py out/bash
 check 'lsb_release says on a terminal that there are no modules' python3 tests/lsb_release-terminal.py out/bash

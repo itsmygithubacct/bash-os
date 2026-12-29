@@ -1,4 +1,38 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND SSH-OpenSSH AND ISC */
+/* Certificate time, extension and signature option handling adapted from
+   OpenSSH 10.0p1 ssh-keygen.c, CIDR list checks from addrmatch.c.
+   Serial section selection and KRL headers adapted from OpenSSH 10.0p1
+   krl.c, signature armor handling from sshsig.c.
+   Changed for Bash OS. */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1994 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * Identity and host key generation and maintenance.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ */
+/*
+ * Copyright (c) 2019 Google LLC
+ * Copyright (c) 2012 Damien Miller <djm@mindrot.org>
+ * Copyright (c) 2004-2008 Damien Miller <djm@mindrot.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* ssh-certificates.h: the parts of ssh-keygen about trust: signatures of
    files (PROTOCOL.sshsig) and who may make them, certificates
    (PROTOCOL.certkeys) and lists of revoked keys (PROTOCOL.krl). It is
@@ -92,18 +126,12 @@ kc_time_text (uint64_t when)
     return to;
 }
 
-/* YYYYMMDD[HHMM[SS]], with a Z for UTC, or 0x and seconds. */
+/* YYYYMMDD[HHMM[SS]], with a Z for UTC. */
 static int
 kc_absolute (const char *text, uint64_t *when)
 {
     size_t n = strlen (text);
     int utc = 0;
-    if (!strncasecmp (text, "0x", 2)) {
-        char *end;
-        errno = 0;
-        *when = strtoull (text + 2, &end, 16);
-        return end != text + 2 && !*end && !errno;
-    }
     if (n && (text[n - 1] == 'Z' || text[n - 1] == 'z'))
         utc = 1, n--;
     else if (n > 3 && !strcasecmp (text + n - 3, "UTC"))
@@ -128,69 +156,56 @@ kc_absolute (const char *text, uint64_t *when)
     return 1;
 }
 
-/* +1w2d3h: seconds from now, before now with a minus. */
+/* Only certificate endpoints allow hexadecimal seconds and offsets. */
 static uint64_t
-kc_relative (const char *text, time_t now)
+kc_endpoint (const char *text, time_t now, int start)
 {
-    const char *p = text + 1;
-    uint64_t all = 0;
-    int bad = !*p;
-    while (*p && !bad) {
+    uint64_t when;
+    if (*text == '-' || *text == '+') {
+        long seconds = st_time (text + 1);
+        if (seconds < 0)
+            kg_fatal ("Invalid relative certificate time %s", text);
+        if (*text == '-' && seconds > now)
+            kg_fatal ("Certificate time %s cannot be represented", text);
+        return *text == '-' ? now - seconds : now + seconds;
+    }
+    if (!strcmp (text, start ? "always" : "forever"))
+        return start ? 0 : KG_FOREVER;
+    if (!strncmp (text, "0x", 2)) {
         char *end;
         errno = 0;
-        uint64_t n = strtoull (p, &end, 10), unit = 1;
-        bad = !isdigit ((unsigned char) *p) || errno;
-        switch (*end) {
-            case '\0': end--; break;
-            case 's': case 'S': break;
-            case 'm': case 'M': unit = 60; break;
-            case 'h': case 'H': unit = 3600; break;
-            case 'd': case 'D': unit = 86400; break;
-            case 'w': case 'W': unit = 604800; break;
-            default: bad = 1;
-        }
-        bad = bad || n > INT32_MAX / unit || (all += n * unit) > INT32_MAX;
-        p = end + 1;
-    }
-    if (bad)
-        kg_fatal ("Invalid relative certificate life %s", text);
-    if (*text == '-')
-        return (uint64_t) now < all ? 0 : now - all;
-    return now + all;
+        when = strtoull (text, &end, 16);
+        if (*end)
+            kg_fatal ("Invalid certificate time: not a number");
+        if (errno == ERANGE)
+            kg_fatal ("parse_hex_u64: Invalid certificate time: %s", strerror (errno));
+    } else if (!kc_absolute (text, &when))
+        kg_fatal ("Invalid %s time \"%s\"", start ? "from" : "to", text);
+    return when;
 }
 
-/* The time from which and the time until which certificates hold. */
+/* Check each -V as it occurs, even if a later option replaces it. */
 static void
-kc_validity (uint64_t *from, uint64_t *to)
+kc_validity (const char *text, uint64_t *from, uint64_t *to)
 {
-    const char *text = kg.validity, *colon;
+    const char *colon = strchr (text, ':');
     time_t now = time (NULL);
-    *from = 0;
-    *to = KG_FOREVER;
-    if (!text)
-        return;
-    colon = strchr (text, ':');
     if (*text == '+' && !colon) {
-        /* A minute earlier, for clocks that are not the same. */
+        long seconds = st_time (text + 1);
+        if (seconds < 0)
+            kg_fatal ("Invalid relative certificate life %s", text);
         *from = (now - 59) / 60 * 60;
-        *to = kc_relative (text, now);
+        *to = now + seconds;
         return;
     }
     if (!colon || colon == text || !colon[1])
         kg_fatal ("Invalid certificate life specification %s", text);
     char *first = sk_dup (text, colon - text);
-    colon++;
-    if (*first == '-' || *first == '+')
-        *from = kc_relative (first, now);
-    else if (strcmp (first, "always") && !kc_absolute (first, from))
-        kg_fatal ("Invalid from time \"%s\"", first);
-    if (*colon == '-' || *colon == '+')
-        *to = kc_relative (colon, now);
-    else if (strcmp (colon, "forever") && !kc_absolute (colon, to))
-        kg_fatal ("Invalid to time \"%s\"", colon);
+    *from = kc_endpoint (first, now, 1);
+    free (first);
+    *to = kc_endpoint (colon + 1, now, 0);
     if (*to <= *from)
         kg_fatal ("Empty certificate validity interval");
-    free (first);
 }
 
 static char *
@@ -256,25 +271,31 @@ kc_read_cert (const struct sp_bytes *blob, struct kc_cert *c)
 }
 
 /* Critical options and extensions as -O asks for them. */
-struct kc_option { char *name, *value; int critical, raw; };
+struct kc_option { char *name, *value; int critical; };
 
 static struct { struct kc_option v[64]; int n; } kc_options;
 
 static void
-kc_add_option (const char *name, const char *value, int critical, int raw)
+kc_add_option (const char *name, const char *value, int critical)
 {
     if (kc_options.n == 64)
         kg_fatal ("Too many certificate options");
-    kc_options.v[kc_options.n++] = (struct kc_option) { sk_fmt ("%s", name), value ? sk_fmt ("%s", value) : NULL, critical, raw };
+    kc_options.v[kc_options.n++] = (struct kc_option) { sk_fmt ("%s", name), value ? sk_fmt ("%s", value) : NULL, critical };
 }
 
 /* A list of address blocks, as source-address takes it. */
 static void
 kc_check_addresses (const char *text)
 {
-    char *copy = sk_fmt ("%s", text), *save = NULL;
-    int bad = !*text;
-    for (char *entry = strtok_r (copy, ",", &save); entry && !bad; entry = strtok_r (NULL, ",", &save)) {
+    char *copy = sk_fmt ("%s", text), *next = copy, *entry;
+    int bad = 0;
+    while (!bad && (entry = strsep (&next, ","))) {
+        if (!*entry || strlen (entry) > INET6_ADDRSTRLEN + 3) {
+            kg_say (*entry ? "addr_match_cidr_list: list entry \"%.100s\" too long" :
+                             "addr_match_cidr_list: empty entry in list \"%.100s\"", *entry ? entry : copy);
+            bad = 1;
+            break;
+        }
         if (entry[strspn (entry, "0123456789abcdefABCDEF.:/")]) {
             kg_say ("addr_match_cidr_list: list entry \"%.100s\" contains invalid characters", entry);
             bad = 1;
@@ -289,11 +310,31 @@ kc_check_addresses (const char *text)
             kg_say ("Invalid network entry \"%.100s\"", entry);
             bad = 1;
         }
+        if (!bad && slash) {
+            for (int bit = bits; bit < most; bit++)
+                if (some[bit / 8] & (128 >> (bit % 8))) {
+                    kg_say ("Inconsistent mask length for network \"%.100s\"", entry);
+                    bad = 1;
+                    break;
+                }
+        }
         free (address);
     }
     free (copy);
     if (bad)
         kg_fatal ("Invalid source-address list");
+}
+
+static int
+kc_option_order (const void *left, const void *right)
+{
+    const struct kc_option *a = left, *b = right;
+    int order = strcmp (a->name, b->name);
+    if (order)
+        return order;
+    if (!a->value || !b->value)
+        return !!a->value - !!b->value;
+    return strcmp (a->value, b->value);
 }
 
 static void
@@ -305,7 +346,8 @@ kc_settle_options (void)
     };
     int on[5] = { 1, 1, 1, 1, 1 }, verify = 0, no_touch = 0;
     const char *command = NULL, *from = NULL;
-    memset (&kc_options, 0, sizeof kc_options);
+    if (kg.host_cert)
+        memset (on, 0, sizeof on);
     for (int i = 0; i < kg.options.n; i++) {
         const char *o = kg.options.v[i];
         int found = 0;
@@ -329,6 +371,8 @@ kc_settle_options (void)
                 kg_fatal ("force-command already specified");
             command = o + 14;
         } else if (!strncasecmp (o, "source-address=", 15)) {
+            if (!o[15])
+                kg_fatal ("Empty source-address option");
             if (from)
                 kg_fatal ("source-address already specified");
             kc_check_addresses (o + 15);
@@ -338,36 +382,30 @@ kc_settle_options (void)
             char *name = sk_fmt ("%s", strchr (o, ':') + 1), *value = strchr (name, '=');
             if (value)
                 *value++ = '\0';
-            kc_add_option (name, value, critical, 0);
+            kc_add_option (name, value, critical);
             free (name);
         } else
             kg_fatal ("Unsupported certificate option \"%s\"", o);
     }
     if (command)
-        kc_add_option ("force-command", command, 1, 0);
+        kc_add_option ("force-command", command, 1);
     if (from)
-        kc_add_option ("source-address", from, 1, 0);
+        kc_add_option ("source-address", from, 1);
     if (verify)
-        kc_add_option ("verify-required", NULL, 1, 0);
+        kc_add_option ("verify-required", NULL, 1);
     for (int f = 0; f < 5; f++)
         if (on[f])
-            kc_add_option (flags[f].name, NULL, 0, 0);
+            kc_add_option (flags[f].name, NULL, 0);
     if (no_touch)
-        kc_add_option ("no-touch-required", NULL, 0, 0);
-    /* They stand in the certificate in the order of their names. */
-    for (int i = 1; i < kc_options.n; i++)
-        for (int j = i; j && strcmp (kc_options.v[j - 1].name, kc_options.v[j].name) > 0; j--) {
-            struct kc_option other = kc_options.v[j];
-            kc_options.v[j] = kc_options.v[j - 1];
-            kc_options.v[j - 1] = other;
-        }
+        kc_add_option ("no-touch-required", NULL, 0);
+    qsort (kc_options.v, kc_options.n, sizeof *kc_options.v, kc_option_order);
 }
 
 static void
 kc_put_options (struct sp_bytes *cert, int critical)
 {
     struct sp_bytes all = { 0 };
-    for (int i = 0; !kg.host_cert && i < kc_options.n; i++) {
+    for (int i = 0; i < kc_options.n; i++) {
         const struct kc_option *o = &kc_options.v[i];
         if (o->critical != critical)
             continue;
@@ -386,10 +424,9 @@ static void
 kc_sign_keys (int argc, char **argv)
 {
     struct sp_key ca = { 0 };
-    uint64_t from, to;
+    uint64_t from = kg.valid_from, to = kg.valid_to;
     char *comment = NULL;
     int agent = -1;
-    kc_validity (&from, &to);
     kc_settle_options ();
     if (kg.agent) {
         if (!kg_load_public (kg.ca, &ca.public, &comment))
@@ -402,15 +439,19 @@ kc_sign_keys (int argc, char **argv)
         kg_need_private (kg.ca, &ca);
     char *ca_type = kg_key_type (&ca.public);
     int rsa = !strcmp (ca_type, "ssh-rsa"), weaker = 0;
+    int short_name = kg.type && !strcasecmp (kg.type, sk_name (ca_type));
     if (kg.type && rsa && (!strcmp (kg.type, "rsa-sha2-256") || !strcmp (kg.type, "rsa-sha2-512")))
         weaker = !strcmp (kg.type, "rsa-sha2-256");
-    else if (kg.type && strcmp (kg.type, ca_type))
+    else if (kg.type && !short_name && strcmp (kg.type, ca_type))
         kg_fatal ("CA key type %s doesn't match specified %s", ca_type, kg.type);
     struct sp_bytes names = { 0 };
+    unsigned count = 0;
     for (const char *p = kg.principals; p;) {
         size_t n = strcspn (p, ",");
         if (!n)
             kg_fatal ("Empty principal name");
+        if (++count > 256)
+            kg_fatal ("Too many certificate principals specified");
         sp_put_string (&names, p, n);
         p = p[n] ? p + n + 1 : NULL;
     }
@@ -424,6 +465,8 @@ kc_sign_keys (int argc, char **argv)
         char *type = kg_key_type (&key);
         if (sk_is_cert (type) || !strcmp (sk_name (type), "UNKNOWN"))
             kg_fatal ("%s: key \"%s\" type %s cannot be certified", "do_ca_sign", argv[i], sk_name (type));
+        if (short_name)
+            kg_fatal ("Couldn't certify key %s: signature algorithm not supported", argv[i]);
         if (!sk_random (nonce, sizeof nonce))
             kg_fatal ("Could not upgrade key %s to certificate", argv[i]);
         char *name = sk_fmt ("%s-cert-v01@openssh.com", type);
@@ -513,15 +556,16 @@ kc_show_certs (void)
     if (sp_read_file (path, &text))
         kg_fatal ("ssh-keygen: %s: %s", path, strerror (errno));
     int number = 0, found = 0;
-    for (char *line = (char *) text.p, *next; line && *line; line = next) {
-        next = strchr (line, '\n');
+    char *end = (char *) text.p + text.n;
+    for (char *line = (char *) text.p, *next; line && line < end; line = next) {
+        next = memchr (line, '\n', end - line);
         if (next)
             *next++ = '\0';
         number++;
         const char *rest;
         struct kc_cert c = { 0 };
         line += strspn (line, " \t");
-        if (*line == '#')
+        if (*line == '#' || (!*line && (!next || line != next - 1)))
             continue;
         int parsed = kg_parse_public (line, &blob, &rest);
         if (!parsed || (kg_is_cert (&blob) && !kc_read_cert (&blob, &c))) {
@@ -536,7 +580,7 @@ kc_show_certs (void)
         char *ca_print = kg_print (&c.ca, kg.hash), *method = sk_algorithm (c.signature.p, c.signature.n);
         char *valid = kc_validity_text (c.from, c.to);
         found = 1;
-        if (number == 1 && *path != '-')
+        if (number == 1 && strcmp (path, "-"))
             printf ("%s:\n", name);
         else
             printf ("%s:%d:\n", name, number);
@@ -567,7 +611,7 @@ kc_show_certs (void)
 
 struct kc_items { struct sp_bytes *v; int n; };
 struct kc_range { uint64_t low, high; };
-struct kc_ca { struct sp_bytes key; struct kc_range *ranges; int ranges_n; struct kc_items ids; };
+struct kc_ca { struct sp_bytes key; struct kc_range *ranges; int ranges_n, room; struct kc_items ids; };
 
 struct kc_list {
     uint64_t version, date;
@@ -580,7 +624,7 @@ struct kc_list {
 static int
 kc_compare (const struct sp_bytes *b, const void *p, size_t n)
 {
-    int c = memcmp (b->p, p, b->n < n ? b->n : n);
+    int c = b->n && n ? memcmp (b->p, p, b->n < n ? b->n : n) : 0;
     return c ? c : b->n < n ? -1 : b->n > n;
 }
 
@@ -622,30 +666,40 @@ kc_find_ca (struct kc_list *list, const void *p, size_t n)
     return ca;
 }
 
-/* Add serial numbers and join what touches. */
+/* Serial numbers in a KRL usually arrive in order, one bit at a time
+   for a bitmap. Locate the first possible overlap and merge in place. */
 static void
 kc_add_range (struct kc_ca *ca, uint64_t low, uint64_t high)
 {
-    struct kc_range *old = ca->ranges, *new = xmalloc ((ca->ranges_n + 1) * sizeof *new);
-    int n = 0, placed = 0;
-    for (int i = 0; i < ca->ranges_n; i++) {
-        if (old[i].high < low && low - old[i].high > 1)
-            new[n++] = old[i];
-        else if (old[i].low > high && old[i].low - high > 1) {
-            if (!placed)
-                new[n++] = (struct kc_range) { low, high };
-            placed = 1;
-            new[n++] = old[i];
-        } else {
-            low = old[i].low < low ? old[i].low : low;
-            high = old[i].high > high ? old[i].high : high;
-        }
+    int start = 0, end = ca->ranges_n;
+    while (start < end) {
+        int mid = start + (end - start) / 2;
+        uint64_t last = ca->ranges[mid].high;
+        if (last < low && low - last > 1)
+            start = mid + 1;
+        else
+            end = mid;
     }
-    if (!placed)
-        new[n++] = (struct kc_range) { low, high };
-    free (old);
-    ca->ranges = new;
-    ca->ranges_n = n;
+    while (end < ca->ranges_n) {
+        const struct kc_range *r = &ca->ranges[end];
+        if (r->low > high && r->low - high > 1)
+            break;
+        if (low > r->low)
+            low = r->low;
+        if (high < r->high)
+            high = r->high;
+        end++;
+    }
+    if (start == end && ca->ranges_n == ca->room) {
+        if (ca->room >= 1 << 22)
+            kg_fatal ("Too many serial ranges");
+        ca->room = ca->room ? ca->room * 2 : 16;
+        ca->ranges = xrealloc (ca->ranges, ca->room * sizeof *ca->ranges);
+    }
+    if (end != start + 1)
+        memmove (ca->ranges + start + 1, ca->ranges + end, (ca->ranges_n - end) * sizeof *ca->ranges);
+    ca->ranges[start] = (struct kc_range) { low, high };
+    ca->ranges_n += 1 - (end - start);
 }
 
 #define KC_MAGIC "SSHKRL\n"
@@ -721,20 +775,29 @@ kc_read_list (const struct sp_bytes *b, struct kc_list *list)
     const char *wrong = "invalid format";
     int error;
     memset (list, 0, sizeof *list);
-    if (b->n < 8)
-        return "incomplete message";
-    if (memcmp (b->p, KC_MAGIC, 8))
+    if (b->n < 8 || memcmp (b->p, KC_MAGIC, 8))
         return "KRL file has invalid magic number";
+    if (b->n < 12)
+        return "incomplete message";
+    unsigned version = sp_number (b->p + 8, 4);
+    if (version != 1) {
+        kg_say ("ssh_krl_from_blob: unsupported KRL format version %u", version);
+        return wrong;
+    }
     size_t at = 36, n, in, len;
     const unsigned char *p, *q;
-    if (b->n < 36)
-        return "incomplete message";
-    if (sp_number (b->p + 8, 4) != 1)
+    if (b->n < at || !sk_field (b->p, b->n, &at, &n) || !(p = sk_field (b->p, b->n, &at, &n))) {
+        if (b->n < at || sp_field_error (b->p, b->n, at) == SP_INCOMPLETE)
+            wrong = "incomplete message";
+        kg_say ("ssh_krl_from_blob: parse KRL header: %s", wrong);
         return wrong;
+    }
+    if (memchr (p, 0, n)) {
+        kg_say ("ssh_krl_from_blob: parse KRL header: invalid format");
+        return wrong;
+    }
     list->version = sp_number (b->p + 12, 8);
     list->date = sp_number (b->p + 20, 8);
-    if (!sk_field (b->p, b->n, &at, &n) || !(p = sk_field (b->p, b->n, &at, &n)))
-        return sp_error_text (sp_field_error (b->p, b->n, at));
     list->comment = sk_dup ((const char *) p, n);
     while (at < b->n) {
         int kind = b->p[at++];
@@ -771,6 +834,75 @@ kc_put_section (struct sp_bytes *out, int kind, struct sp_bytes *body)
     sp_drop (body);
 }
 
+enum { KC_LIST = 0x20, KC_RANGE = 0x21, KC_BITMAP = 0x22 };
+
+/* Compare the byte costs of continuing the current section or starting
+   another. A gap larger than the cost of a new bitmap need not be spanned. */
+static int
+kc_section_kind (const struct kc_ca *ca, int i, int kind, int *restart)
+{
+    const struct kc_range *r = ca->ranges + i;
+    uint64_t count = r->high - r->low, gap = i ? r->low - r[-1].high : 0;
+    int more = i + 1 < ca->ranges_n;
+    uint64_t next = more ? r[1].low - r->high : 0;
+    /* Long runs always use a range. Bound all costs before arithmetic. */
+    *restart = 0;
+    if (count > 256)
+        return KC_RANGE;
+    count++;
+    uint64_t list = (kind != KC_LIST) + 8 * count + 9 * more;
+    uint64_t range = 17 + 9 * more;
+    uint64_t bits = count + (next < 72 ? next : 72);
+    uint64_t fresh = 9 + (bits + 7) / 8;
+    uint64_t map = (kind == KC_BITMAP ? 0 : 9) + (bits + (gap < 256 ? gap : 256) + 7) / 8;
+    int best = KC_BITMAP;
+    if (range < map)
+        best = KC_RANGE, map = range;
+    if (list < map)
+        best = KC_LIST, map = list;
+    if (fresh < map)
+        best = KC_BITMAP, *restart = 1;
+    return best;
+}
+
+static void
+kc_write_serials (struct sp_bytes *body, const struct kc_ca *ca)
+{
+    struct sp_bytes section = { 0 };
+    int kind = 0, first = 0;
+    for (int i = 0; i <= ca->ranges_n; i++) {
+        int restart = 0;
+        int next = i == ca->ranges_n ? 0 : kc_section_kind (ca, i, kind, &restart);
+        if (kind == KC_BITMAP && next == KC_BITMAP &&
+            ca->ranges[i].high - ca->ranges[first].low >= 8 * 0xfffff)
+            restart = 1;
+        if (i && (restart || next != kind || kind == KC_RANGE)) {
+            if (kind == KC_BITMAP) {
+                uint64_t base = ca->ranges[first].low, last = ca->ranges[i - 1].high - base;
+                /* Positive mpint, with a leading zero if the top bit is set. */
+                size_t bytes = (last + 1) / 8 + 1;
+                sp_put_number (&section, base, 8);
+                sp_put_number (&section, bytes, 4);
+                unsigned char *map = sp_put (&section, NULL, bytes);
+                for (int j = first; j < i; j++)
+                    for (uint64_t bit = ca->ranges[j].low - base; bit <= ca->ranges[j].high - base; bit++)
+                        map[bytes - 1 - bit / 8] |= 1u << (bit % 8);
+            }
+            kc_put_section (body, kind, &section);
+            first = i;
+        }
+        kind = next;
+        if (kind == KC_RANGE) {
+            sp_put_number (&section, ca->ranges[i].low, 8);
+            sp_put_number (&section, ca->ranges[i].high, 8);
+        } else if (kind == KC_LIST) {
+            const struct kc_range *r = ca->ranges + i;
+            for (uint64_t j = 0; j <= r->high - r->low; j++)
+                sp_put_number (&section, r->low + j, 8);
+        }
+    }
+}
+
 static void
 kc_write_list (const struct kc_list *list, struct sp_bytes *out)
 {
@@ -786,16 +918,7 @@ kc_write_list (const struct kc_list *list, struct sp_bytes *out)
         const struct kc_ca *ca = &list->cas[i];
         sp_put_string (&body, ca->key.p, ca->key.n);
         sp_put_text (&body, "");
-        for (int r = 0; r < ca->ranges_n; r++)
-            if (ca->ranges[r].low == ca->ranges[r].high)
-                sp_put_number (&part, ca->ranges[r].low, 8);
-        kc_put_section (&body, 0x20, &part);
-        for (int r = 0; r < ca->ranges_n; r++)
-            if (ca->ranges[r].low != ca->ranges[r].high) {
-                sp_put_number (&part, ca->ranges[r].low, 8);
-                sp_put_number (&part, ca->ranges[r].high, 8);
-                kc_put_section (&body, 0x21, &part);
-            }
+        kc_write_serials (&body, ca);
         for (int k = 0; k < ca->ids.n; k++)
             sp_put_string (&part, ca->ids.v[k].p, ca->ids.v[k].n);
         kc_put_section (&body, 0x23, &part);
@@ -882,17 +1005,23 @@ kc_revoke_file (struct kc_list *list, const char *path, const struct sp_bytes *c
                 continue;
             }
             uint64_t range[2];
+            int explicit_range = 0;
             for (int i = 0; i < 2; i++) {
                 char *end;
                 errno = 0;
                 range[i] = strtoull (value, &end, 0);
-                if (errno || end == value || (*end && (i || *end != '-')))
+                if (end == value || (*end && (i || *end != '-')))
                     kg_fatal ("%s:%d: invalid serial \"%s\"", name, number, value);
-                if (!i && !*end)
-                    range[++i] = range[0];
+                if (errno == ERANGE)
+                    kg_fatal ("%s:%d: serial out of range", name, number);
+                if (!i && !*end) {
+                    range[1] = range[0];
+                    break;
+                }
+                explicit_range = 1;
                 value = end + 1;
             }
-            if (range[1] < range[0])
+            if (explicit_range && range[1] <= range[0])
                 kg_fatal ("%s:%d: invalid serial range %llu:%llu", name, number, (unsigned long long) range[0],
                           (unsigned long long) range[1]);
             if (!range[0])
@@ -903,17 +1032,24 @@ kc_revoke_file (struct kc_list *list, const char *path, const struct sp_bytes *c
             value += strspn (value, " \t");
             size_t n = 0;
             if (strncmp (value, "SHA256:", 7))
-                kg_fatal ("%s:%d: unsupported hash algorithm", name, number);
+                kg_fatal ("%s:%d: unsupported hash algorithm", path, number);
             size_t length = strlen (value + 7);
             char *code = sk_fmt ("%s%.*s", value + 7, (int) (-length & 3), "===");
             unsigned char *whole = xmalloc (length + 4);
             n = sk_decode (code, strlen (code), whole, length + 4);
+            /* OpenSSH rejects nonzero unused bits in the last sextet. */
+            if (n) {
+                char *encoded = sk_encode (whole, n);
+                if (strcmp (code, encoded))
+                    n = 0;
+                free (encoded);
+            }
             free (code);
             if (n == 32)
                 memcpy (sum, whole, 32);
             free (whole);
             if (!n)
-                kg_fatal ("%s:%d: hash failed: invalid format", name, number);
+                kg_fatal ("%s:%d: decode hash failed: invalid format", path, number);
             if (n != 32)
                 kg_fatal ("update_krl_from_file: revoke key failed: invalid format");
             kc_add (&list->sha256, sum, 32);
@@ -953,7 +1089,7 @@ static void
 kc_need_list (const char *path, struct kc_list *list)
 {
     struct sp_bytes text = { 0 };
-    if (sp_read_file (path, &text))
+    if (kg_read_path (path, &text))
         kg_fatal ("Unable to load KRL %s: %s", path, strerror (errno));
     const char *wrong = kc_read_list (&text, list);
     if (wrong)
@@ -968,7 +1104,7 @@ kc_make_list (int argc, char **argv)
     struct kc_list list = { 0 };
     struct sp_bytes ca = { 0 }, out = { 0 };
     char *comment = NULL;
-    if (!kg.file)
+    if (!kg.file || !*kg.file)
         kg_fatal ("KRL generation requires an output file");
     if (access (kg.file, F_OK)) {
         if (errno != ENOENT)
@@ -976,7 +1112,7 @@ kc_make_list (int argc, char **argv)
         if (kg.update)
             kg_fatal ("KRL \"%s\" does not exist", kg.file);
     }
-    if (kg.ca && !kg_load_public (kg.ca, &ca, &comment))
+    if (kg.ca && strcasecmp (kg.ca, "none") && !kg_load_public (kg.ca, &ca, &comment))
         kg_fatal ("Cannot load CA public key %s: %s", kg.ca, kg_file_error ());
     if (kg.update)
         kc_need_list (kg.file, &list);
@@ -1057,7 +1193,7 @@ kc_check_list (int argc, char **argv)
 {
     struct kc_list list;
     int any = 0;
-    if (!kg.file)
+    if (!kg.file || !*kg.file)
         kg_fatal ("KRL checking requires an input file");
     kc_need_list (kg.file, &list);
     if (kg.show)
@@ -1084,7 +1220,7 @@ kc_in_revoked (const char *path, const struct sp_bytes *blob)
 {
     struct sp_bytes text = { 0 }, other = { 0 };
     struct kc_list list;
-    if (sp_read_file (path, &text))
+    if (kg_read_path (path, &text))
         return 1;
     if (text.n >= 8 && !memcmp (text.p, KC_MAGIC, 8))
         return kc_read_list (&text, &list) || kc_revoked (&list, blob);
@@ -1116,22 +1252,24 @@ kc_in_revoked (const char *path, const struct sp_bytes *blob)
 
 static struct { int hash, print; uint64_t when; } kc_how;
 
+enum kc_operation_kind { KC_SIGN, KC_VERIFY, KC_FIND, KC_MATCH };
+
 static int
-kc_take_options (void)
+kc_take_options (enum kc_operation_kind op)
 {
     kc_how.hash = SK_SHA512;
     kc_how.print = 0;
     kc_how.when = time (NULL);
     for (int i = 0; i < kg.options.n; i++) {
         const char *o = kg.options.v[i];
-        if (!strncasecmp (o, "hashalg=", 8))
+        if (op == KC_SIGN && !strncasecmp (o, "hashalg=", 8))
             kc_how.hash = !strcmp (o + 8, "sha512") ? SK_SHA512 : !strcmp (o + 8, "sha256") ? SK_SHA256 : -1 - i;
-        else if (!strncasecmp (o, "verify-time=", 12)) {
+        else if ((op == KC_VERIFY || op == KC_FIND) && !strncasecmp (o, "verify-time=", 12)) {
             if (!kc_absolute (o + 12, &kc_how.when) || !kc_how.when) {
                 kg_say ("Invalid \"verify-time\" option");
                 return 0;
             }
-        } else if (!strcasecmp (o, "print-pubkey"))
+        } else if (op == KC_VERIFY && !strcasecmp (o, "print-pubkey"))
             kc_how.print = 1;
         else {
             kg_say ("Invalid option \"%s\"", o);
@@ -1202,7 +1340,10 @@ kc_sign_files (int argc, char **argv)
     struct sp_bytes public = { 0 }, message = { 0 };
     struct sp_key key = { 0 };
     char *comment = NULL;
-    if (!kc_take_options ())
+    for (int i = 0; i < argc; i++)
+        if (argc > 1 && !strcmp (argv[i], "-"))
+            kg_fatal ("Cannot sign mix of paths and standard input");
+    if (!kc_take_options (KC_SIGN))
         kg_exit (255);
     if (!kg_load_public (kg.file, &public, &comment))
         kg_fatal ("Couldn't load public key %s: %s", kg.file, kg_file_error ());
@@ -1218,7 +1359,8 @@ kc_sign_files (int argc, char **argv)
         kc_need_signer (kg.file, &public, &key);
     }
     for (int i = 0; i < (argc ? argc : 1); i++) {
-        const char *path = argc ? argv[i] : NULL;
+        const char *path = argc && strcmp (argv[i], "-") ? argv[i] : NULL;
+        const char *label = argc ? argv[i] : "(stdin)";
         int fd = path ? open (path, O_RDONLY | O_CLOEXEC) : 0;
         if (fd < 0)
             kg_fatal ("Cannot open %s for signing: %s", path, strerror (errno));
@@ -1233,17 +1375,17 @@ kc_sign_files (int argc, char **argv)
             const char *name = kg.options.v[-1 - kc_how.hash] + 8;
             kg_say ("sshsig_check_hashalg: unsupported hash algorithm \"%.100s\"", name);
             kg_say ("sshsig_sign_fd: hash_file: signature algorithm not supported");
-            kg_fatal ("Signing %s failed: signature algorithm not supported", path ? path : "(stdin)");
+            kg_fatal ("Signing %s failed: signature algorithm not supported", label);
         }
         struct sp_bytes signature = { 0 }, all = { 0 };
         errno = 0;
         if (!kc_message (fd, kc_how.hash, kg.principals, &message))
-            kg_fatal ("Signing %s failed: %s", path ? path : "(stdin)", errno ? strerror (errno) : "error in libcrypto");
+            kg_fatal ("Signing %s failed: %s", label, errno ? strerror (errno) : "error in libcrypto");
         if (path)
             close (fd);
         if (agent >= 0 ? !kc_agent_sign (agent, &public, message.p, message.n, 0, &signature)
                        : !kc_sign (&key, message.p, message.n, 0, &signature))
-            kg_fatal ("Signing %s failed: error in libcrypto", path ? path : "(stdin)");
+            kg_fatal ("Signing %s failed: error in libcrypto", label);
         sp_put (&all, "SSHSIG", 6);
         sp_put_number (&all, 1, 4);
         sp_put_string (&all, public.p, public.n);
@@ -1257,13 +1399,14 @@ kc_sign_files (int argc, char **argv)
         else {
             char *to = sk_fmt ("%s.sig", path);
             if (!kg_may_replace (to))
-                kg_exit (0);
+                goto next;
             if (sp_write_file (to, text, 0666))
                 kg_fatal ("Cannot open %s: %s", to, strerror (errno));
             if (!kg.quiet) {
                 fflush (stdout);
                 fprintf (stderr, "Write signature to %s\n", to);
             }
+        next:
             free (to);
         }
         free (code);
@@ -1287,30 +1430,44 @@ kc_read_signature (const char *who, struct kc_signature *s, int only_key)
 {
     struct sp_bytes text = { 0 };
     memset (s, 0, sizeof *s);
-    if (sp_read_file (kg.ca, &text)) {
+    if (kg_read_path (kg.ca, &text)) {
         kg_say ("Couldn't read signature file: %s", strerror (errno));
         return 0;
     }
-    const char *from = (char *) text.p, *end;
-    const char *wrong = NULL;
-    if (strncmp (from, KC_BEGIN "\n", strlen (KC_BEGIN) + 1))
-        wrong = "missing header", end = NULL;
-    else if (!(end = strstr (from, "\n" KC_END)))
-        wrong = "missing footer";
-    if (wrong) {
-        kg_say ("Couldn't parse signature: %s", wrong);
-        kg_say ("%s: sshsig_armor: %s", who, text.n < strlen (KC_BEGIN) + 1 || end == NULL ? "incomplete message" : "invalid format");
-        return 0;
+    const char *from = (char *) text.p;
+    size_t header = strlen (KC_BEGIN), footer = strlen ("\n" KC_END);
+    int error = SP_FORMAT;
+    if (text.n < header || memcmp (from, KC_BEGIN, header)) {
+        kg_say ("Couldn't parse signature: missing header");
+        if (text.n < header)
+            error = SP_INCOMPLETE;
+        goto bad_armor;
     }
-    from += strlen (KC_BEGIN) + 1;
+    from += header;
+    if (!strncmp (from, "\r\n", 2))
+        from += 2;
+    else if (*from == '\n')
+        from++;
+    else {
+        kg_say ("sshsig_dearmor: no header eol");
+        goto bad_armor;
+    }
+    size_t left = text.n - (from - (char *) text.p);
+    const char *end = memmem (from, left, "\n" KC_END, footer);
+    if (!end) {
+        kg_say ("Couldn't parse signature: missing footer");
+        if (left < footer)
+            error = SP_INCOMPLETE;
+        goto bad_armor;
+    }
+    if (memchr (from, 0, end - from) || !sp_unwrap (from, end - from, &s->all)) {
+        kg_say ("sshsig_dearmor: decode base64: invalid format");
+        goto bad_armor;
+    }
+    sp_drop (&text);
     size_t at = 10, n[5];
     const unsigned char *f[5] = { NULL };
-    int good = end >= from && sp_unwrap (from, end - from, &s->all), error = SP_OK;
-    sp_drop (&text);
-    if (!good) {
-        kg_say ("%s: sshsig_armor: invalid format", who);
-        return 0;
-    }
+    error = SP_OK;
     if (s->all.n < 10)
         error = SP_INCOMPLETE;
     else if (memcmp (s->all.p, "SSHSIG", 6) || sp_number (s->all.p + 6, 4) != 1)
@@ -1334,6 +1491,10 @@ kc_read_signature (const char *who, struct kc_signature *s, int only_key)
     s->made = f[4];
     s->made_n = n[4];
     return 1;
+bad_armor:
+    sp_drop (&text);
+    kg_say ("%s: sshsig_armor: %s", who, sp_error_text (error));
+    return 0;
 }
 
 /* Check the signature of what is on standard input. */
@@ -1510,7 +1671,7 @@ kc_allowed (const char *path, const struct sp_bytes *key, const char *principal,
     struct sp_bytes text = { 0 };
     struct kc_cert c = { 0 };
     int cert = kg_is_cert (key) && kc_read_cert (key, &c), found = 0, number = 0, stop = 0;
-    if (sp_read_file (path, &text)) {
+    if (kg_read_path (path, &text)) {
         int saved = errno;
         kg_say ("Unable to open allowed keys file \"%s\": %s", path, strerror (errno));
         if (!principal)
@@ -1528,7 +1689,7 @@ kc_allowed (const char *path, const struct sp_bytes *key, const char *principal,
         if (principal && sk_match_list (principal, s.principals, strlen (s.principals)) != 1)
             goto next;
         if (!kc_read_signer (path, number, line, &s)) {
-            stop = 1;
+            stop = principal != NULL;
             goto next;
         }
         if (s.ca) {
@@ -1588,8 +1749,11 @@ kc_match_principals (void)
     struct sp_bytes text = { 0 };
     char *found = NULL;
     int number = 0;
-    if (sp_read_file (kg.file, &text))
+    if (kg_read_path (kg.file, &text)) {
         kg_say ("Unable to open allowed keys file \"%s\": %s", kg.file, strerror (errno));
+        fputs ("No principal matched.\n", stderr);
+        kg_exit (232);   /* SSH_ERR_SYSTEM_ERROR */
+    }
     for (char *line = (char *) text.p, *next; line; line = next) {
         number++;
         next = strchr (line, '\n');
@@ -1636,7 +1800,7 @@ kc_operation (int argc, char **argv)
             kc_missing ("find-principals:missing signature file");
         if (!kg.file)
             kc_missing ("find-principals:missing allowed keys file");
-        int found = kc_take_options () && kc_read_signature ("sig_find_principals", &s, 1) && kc_allowed (kg.file, &s.key, NULL, NULL);
+        int found = kc_take_options (KC_FIND) && kc_read_signature ("sig_find_principals", &s, 1) && kc_allowed (kg.file, &s.key, NULL, NULL);
         if (!found)
             fputs ("No principal matched.\n", stderr);
         kg_exit (found ? 0 : 255);
@@ -1646,6 +1810,8 @@ kc_operation (int argc, char **argv)
             kc_missing ("match-principals:missing allowed keys file");
         if (!kg.id)
             kc_missing ("match-principals: missing principal ID");
+        if (!kc_take_options (KC_MATCH))
+            kg_exit (246);   /* SSH_ERR_INVALID_ARGUMENT */
         kc_match_principals ();
     }
     int sign = !strncmp (o, "sign", 4), check = !strncmp (o, "check-novalidate", 16), verify = !strncmp (o, "verify", 6);
@@ -1667,7 +1833,7 @@ kc_operation (int argc, char **argv)
         kc_missing ("sign: missing allowed keys file");
     if (verify && !kg.id)
         kc_missing ("verify: missing principal identity");
-    int good = kc_take_options () && kc_read_signature ("sig_verify", &s, 0) && kc_check_signature (&s, kg.principals) &&
+    int good = kc_take_options (KC_VERIFY) && kc_read_signature ("sig_verify", &s, 0) && kc_check_signature (&s, kg.principals) &&
                !(kg.resource && kc_in_revoked (kg.resource, &s.key)) &&
                (check || kc_allowed (kg.file, &s.key, kg.id, kg.principals));
     if (!good) {

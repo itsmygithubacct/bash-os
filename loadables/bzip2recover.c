@@ -1,13 +1,52 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND bzip2-1.0.6 */
+/* Block boundary rules, output naming and diagnostics
+   adapted from bzip2recover.c in bzip2 1.0.8 and changed for Bash OS.
+   Copyright (C) 1996-2019 Julian Seward
+
+   This program, "bzip2", the associated library "libbzip2", and all
+   documentation, are copyright (C) 1996-2019 Julian R Seward.  All
+   rights reserved.
+
+   Redistribution and use in source and binary forms, with or without
+   modification, are permitted provided that the following conditions
+   are met:
+
+   1. Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+
+   2. The origin of this software must not be misrepresented; you must
+      not claim that you wrote the original software.  If you use this
+      software in a product, an acknowledgment in the product
+      documentation would be appreciated but is not required.
+
+   3. Altered source versions must be plainly marked as such, and must
+      not be misrepresented as being the original software.
+
+   4. The name of the author may not be used to endorse or promote
+      products derived from this software without specific prior written
+      permission.
+
+   THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS
+   OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+   WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+   ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY
+   DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+   DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+   GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+   INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY,
+   WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+   NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+   SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
 /* bzip2recover.c — bzip2recover(1) as a bash builtin.
  *
  *   bzip2recover damaged_file_name
  *
  * A .bz2 stream is a bit stream: every compressed block starts with the
  * 48-bit marker 0x314159265359 and the stream ends with 0x177245385090,
- * neither aligned to a byte. The first pass reads the file bit by bit and
+ * neither aligned to a byte. The first pass scans a byte at a time and
  * notes where each marker ends; a stretch between two markers of at least
- * 130 bits is taken as a block. The second pass copies each block's bits
+ * 131 bits is taken as a block. The second pass copies each block's bits
  * into recNNNNNname.bz2 (next to the input) behind a "BZh9" header and a
  * block marker, and ends it with the end-of-stream marker and the combined
  * CRC, which for a single block is that block's own CRC: the 32 bits that
@@ -29,103 +68,161 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
+#include "temp-files.h"
 
 #define BR_MAX_BLOCKS 50000
 #define BR_MAX_NAME 2000
+#define BR_HEADER UINT64_C(0x314159265359)
+#define BR_END UINT64_C(0x177245385090)
 
-/* Bits from a file descriptor, most significant first; 2 at end. */
-struct br_in { int fd; unsigned char buf[65536]; size_t n, pos; int bit; };
+struct br_block { uint64_t start, end; }; /* exclusive end, in bits */
 
 static int
-br_bit (struct br_in *b)
+br_error (const char *prog, const char *name, const char *action)
 {
-  int v;
-  if (b->bit == 0)
+  if (!bos_stopped ())
+    fprintf (stderr, "%s: I/O error %s `%s', possible reason follows.\n"
+             "%s: %s\n%s: warning: output file(s) may be incomplete.\n",
+             prog, action, name, prog, strerror (errno), prog);
+  return -1;
+}
+
+/* At most one marker ends in any byte. The preceding byte is entirely
+   inside it, so most bytes need no bit-by-bit comparisons. */
+static int
+br_scan (int fd, const char *prog, const char *name, struct br_block **blocks)
+{
+  unsigned char buf[65536], possible[256] = { 0 };
+  uint64_t window = 0, bits = 0, start = 0;
+  int markers = 0, count = 0, capacity = 0;
+  for (int shift = 0; shift < 8; shift++)
     {
-      if (b->pos == b->n)
+      possible[(BR_HEADER >> (8 - shift)) & 255] = 1;
+      possible[(BR_END >> (8 - shift)) & 255] = 1;
+    }
+  while (!bos_stopped ())
+    {
+      ssize_t n = read (fd, buf, sizeof buf);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) return br_error (prog, name, "reading");
+      if (!n) break;
+      for (ssize_t i = 0; i < n; i++)
         {
-          ssize_t r;
-          do r = read (b->fd, b->buf, sizeof b->buf); while (r < 0 && errno == EINTR && !bos_program_is_dead ());
-          if (r <= 0) return 2;
-          if (bos_program_is_dead ()) return 2;
-          b->n = (size_t) r; b->pos = 0;
+          window = (window << 8) | buf[i];
+          bits += 8;
+          if (!possible[(window >> 8) & 255]) continue;
+          for (int shift = 0; shift < 8; shift++)
+            {
+              uint64_t marker = (window >> shift) & UINT64_C(0xffffffffffff);
+              if (marker != BR_HEADER && marker != BR_END) continue;
+              uint64_t next = bits - shift;
+              if (next < 48) continue;
+              /* Adjacent markers have no payload. Check before subtracting. */
+              if (markers && next >= start + 48 + 131)
+                {
+                  if (count == capacity)
+                    {
+                      capacity = capacity ? 2 * capacity : 16;
+                      if (capacity > BR_MAX_BLOCKS) capacity = BR_MAX_BLOCKS;
+                      struct br_block *p = realloc (*blocks, capacity * sizeof *p);
+                      if (!p) return br_error (prog, name, "reading");
+                      *blocks = p;
+                    }
+                  (*blocks)[count++] = (struct br_block) { start, next - 48 };
+                  fprintf (stderr, "   block %d runs from %llu to %llu\n", count,
+                           (unsigned long long) start, (unsigned long long) (next - 49));
+                }
+              if (++markers > BR_MAX_BLOCKS)
+                {
+                  fprintf (stderr, "%s: `%s' appears to contain more than %d blocks\n"
+                           "%s: and cannot be handled.  To fix, increase\n"
+                           "%s: BZ_MAX_HANDLED_BLOCKS in bzip2recover.c, and recompile.\n",
+                           prog, name, BR_MAX_BLOCKS, prog, prog);
+                  return -1;
+                }
+              start = next;
+              break;
+            }
         }
-      b->bit = 8;
     }
-  b->bit--;
-  v = (b->buf[b->pos] >> b->bit) & 1;
-  if (b->bit == 0) b->pos++;
-  return v;
+  if (bos_stopped ()) return -1;
+  if (markers && bits + 1 - start >= 40)
+    fprintf (stderr, "   block %d runs from %llu to %llu (incomplete)\n",
+             markers, (unsigned long long) start, (unsigned long long) bits);
+  if (!count)
+    fprintf (stderr, "%s: sorry, I couldn't find any block boundaries.\n", prog);
+  return count;
 }
 
-struct br_out { int fd; unsigned char buf[65536]; size_t n; unsigned acc; int nbits; int err; };
-
-static void
-br_flush (struct br_out *o)
+static int
+br_write (int fd, const unsigned char *data, size_t len)
 {
-  size_t off = 0;
-  while (off < o->n && !o->err)
+  while (len && !bos_stopped ())
     {
-      ssize_t w = write (o->fd, o->buf + off, o->n - off);
-      if (w < 0) { if (errno == EINTR) continue; o->err = 1; break; }
-      off += (size_t) w;
+      ssize_t n = write (fd, data, len);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0) return -1;
+      data += n;
+      len -= n;
     }
-  o->n = 0;
+  return len ? -1 : 0;
 }
 
-static void
-br_putbit (struct br_out *o, int bit)
+/* Shift each input byte pair once. The last partial byte shares its low
+   bits with the end marker. A single block's CRC is also its stream CRC. */
+static int
+br_copy (int fd, int out, struct br_block block)
 {
-  o->acc = (o->acc << 1) | (unsigned) (bit & 1);
-  if (++o->nbits == 8)
+  static const unsigned char header[] = { 'B', 'Z', 'h', '9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59 };
+  unsigned char buf[65537], tail[11] = { 0x17, 0x72, 0x45, 0x38, 0x50, 0x90 };
+  uint64_t pos = block.start / 8, left = block.end - block.start;
+  unsigned shift = block.start % 8, rem = left % 8;
+  if (br_write (out, header, sizeof header)) return -1;
+  while (left)
     {
-      o->buf[o->n++] = (unsigned char) o->acc;
-      o->acc = 0; o->nbits = 0;
-      if (o->n == sizeof o->buf) br_flush (o);
+      size_t whole = left / 8 > 65535 ? 65535 : (size_t) (left / 8);
+      int last = left / 8 == whole;
+      size_t bytes = whole + (last && rem);
+      size_t need = bytes + (shift != 0), have = 0;
+      while (have < need)
+        {
+          if (bos_stopped ()) return -1;
+          ssize_t n = pread (fd, buf + have, need - have, (off_t) (pos + have));
+          if (n < 0 && errno == EINTR) continue;
+          if (n <= 0)
+            {
+              if (!n) errno = EIO;
+              return -1;
+            }
+          have += n;
+        }
+      if (shift)
+        for (size_t i = 0; i < bytes; i++)
+          buf[i] = (buf[i] << shift) | (buf[i + 1] >> (8 - shift));
+      if (pos == block.start / 8) memcpy (tail + 6, buf, 4);
+      if (br_write (out, buf, whole)) return -1;
+      if (last)
+        {
+          if (rem)
+            {
+              for (int i = 10; i > 0; i--)
+                tail[i] = (tail[i] >> rem) | (tail[i - 1] << (8 - rem));
+              tail[0] = (tail[0] >> rem) | (buf[whole] & (255 << (8 - rem)));
+            }
+          break;
+        }
+      pos += whole;
+      left -= whole * 8;
     }
-}
-
-static void
-br_putbyte (struct br_out *o, unsigned c)
-{
-  for (int i = 7; i >= 0; i--) br_putbit (o, (int) (c >> i) & 1);
-}
-
-static int
-br_close (struct br_out *o)
-{
-  while (o->nbits) br_putbit (o, 0);
-  br_flush (o);
-  if (close (o->fd) < 0) o->err = 1;
-  return o->err ? -1 : 0;
-}
-
-static int
-ends_bz2 (const char *s)
-{
-  size_t n = strlen (s);
-  return n >= 4 && !strcmp (s + n - 4, ".bz2");
-}
-
-static int
-is_marker (uint32_t hi, uint32_t lo)
-{
-  return ((hi & 0xffff) == 0x3141 && lo == 0x59265359)
-      || ((hi & 0xffff) == 0x1772 && lo == 0x45385090);
+  return br_write (out, tail, 10 + (rem != 0));
 }
 
 int
 bzip2recover_builtin (WORD_LIST *list)
 {
-  const char *prog = bos_shim_prog_name ("bzip2recover"), *name;
-  static uint64_t bstart[BR_MAX_BLOCKS + 2], bend[BR_MAX_BLOCKS + 2];
-  static uint64_t rbstart[BR_MAX_BLOCKS], rbend[BR_MAX_BLOCKS];
-  struct br_in *in = NULL;
-  struct br_out *out = NULL;
-  uint64_t bits = 0;
-  uint32_t hi = 0, lo = 0, crc = 0;
-  int cur = 0, nrb = 0, wr = 0, b, status = 0;
-
+  const char *prog = bos_shim_prog_name ("bzip2recover");
+  struct br_block *blocks = NULL;
+  int status = 1;
   fprintf (stderr, "bzip2recover 1.0.8: extracts blocks from damaged .bz2 files.\n");
   if (!list || list->next)
     {
@@ -133,155 +230,61 @@ bzip2recover_builtin (WORD_LIST *list)
       fprintf (stderr, "\trestrictions on size of recovered file: None\n");
       return 1;
     }
-  name = list->word->word;
-  if (strlen (name) >= BR_MAX_NAME - 20)
+  const char *name = list->word->word;
+  size_t len = strlen (name);
+  if (len >= BR_MAX_NAME - 20)
     {
-      fprintf (stderr, "%s: supplied filename is suspiciously (>= %d chars) long.  Bye!\n",
-               prog, (int) strlen (name));
+      fprintf (stderr, "%s: supplied filename is suspiciously (>= %zu chars) long.  Bye!\n", prog, len);
       return 1;
     }
-  in = xmalloc (sizeof *in);
-  memset (in, 0, sizeof *in);
-  if ((in->fd = open (name, O_RDONLY)) < 0)
+  int fd = open (name, O_RDONLY | O_CLOEXEC | O_NOCTTY);
+  if (fd < 0)
     {
-      fprintf (stderr, "%s: can't read `%s'\n", prog, name);
-      free (in);
+      if (!bos_stopped ()) fprintf (stderr, "%s: can't read `%s'\n", prog, name);
+      QUIT;
       return 1;
     }
-
-  /* Pass 1: where the blocks are. */
   fprintf (stderr, "%s: searching for block boundaries ...\n", prog);
-  bstart[0] = 0;
-  for (;;)
-    {
-      b = br_bit (in);
-      bits++;
-      if (b == 2)
-        {
-          if (bits >= bstart[cur] && bits - bstart[cur] >= 40)
-            {
-              bend[cur] = bits - 1;
-              if (cur > 0)
-                fprintf (stderr, "   block %d runs from %llu to %llu (incomplete)\n",
-                         cur, (unsigned long long) bstart[cur], (unsigned long long) bend[cur]);
-            }
-          else
-            cur--;
-          break;
-        }
-      hi = (hi << 1) | (lo >> 31);
-      lo = (lo << 1) | (uint32_t) (b & 1);
-      if (is_marker (hi, lo))
-        {
-          bend[cur] = bits > 49 ? bits - 49 : 0;
-          if (cur > 0 && bend[cur] - bstart[cur] >= 130)
-            {
-              fprintf (stderr, "   block %d runs from %llu to %llu\n", nrb + 1,
-                       (unsigned long long) bstart[cur], (unsigned long long) bend[cur]);
-              rbstart[nrb] = bstart[cur];
-              rbend[nrb] = bend[cur];
-              nrb++;
-            }
-          if (cur >= BR_MAX_BLOCKS)
-            {
-              fprintf (stderr, "%s: `%s' appears to contain more than %d blocks\n", prog, name, BR_MAX_BLOCKS);
-              fprintf (stderr, "%s: and cannot be handled.  To fix, increase\n", prog);
-              fprintf (stderr, "%s: BZ_MAX_HANDLED_BLOCKS in bzip2recover.c, and recompile.\n", prog);
-              status = 1;
-              goto done;
-            }
-          cur++;
-          bstart[cur] = bits;
-        }
-      if ((bits & 0xfffff) == 0) QUIT;
-    }
-  close (in->fd);
-  in->fd = -1;
-  if (nrb < 1)
-    {
-      fprintf (stderr, "%s: sorry, I couldn't find any block boundaries.\n", prog);
-      status = 1;
-      goto done;
-    }
+  int count = br_scan (fd, prog, name, &blocks);
+  if (count < 1) goto done;
 
-  /* Pass 2: copy each block out. */
   fprintf (stderr, "%s: splitting into blocks\n", prog);
-  if ((in->fd = open (name, O_RDONLY)) < 0)
+  const char *base = strrchr (name, '/');
+  base = base ? base + 1 : name;
+  const char *suffix = len >= 4 && !strcmp (name + len - 4, ".bz2") ? "" : ".bz2";
+  for (int i = 0; i < count; i++)
     {
-      fprintf (stderr, "%s: can't read `%s'\n", prog, name);
-      status = 1;
-      goto done;
-    }
-  in->n = in->pos = 0; in->bit = 0;
-  out = xmalloc (sizeof *out);
-  memset (out, 0, sizeof *out);
-  out->fd = -1;
-  hi = lo = 0;
-  bits = 0;
-  for (;;)
-    {
-      b = br_bit (in);
-      if (b == 2) break;
-      hi = (hi << 1) | (lo >> 31);
-      lo = (lo << 1) | (uint32_t) (b & 1);
-      if (bits == 47 + rbstart[wr])
-        crc = (hi << 16) | (lo >> 16);
-      if (out->fd >= 0 && bits >= rbstart[wr] && bits <= rbend[wr])
-        br_putbit (out, b);
-      bits++;
-      if (bits == rbend[wr] + 1)
+      char file[BR_MAX_NAME + 16];
+      if (bos_stopped ()) goto done;
+      snprintf (file, sizeof file, "%.*srec%05d%s%s", (int) (base - name), name, i + 1, base, suffix);
+      fprintf (stderr, "   writing block %d to `%s' ...\n", i + 1, file);
+      sigset_t before;
+      bos_temp_hold (&before);
+      int out = open (file, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+      if (out >= 0) bos_temp_add (AT_FDCWD, file);
+      sigprocmask (SIG_SETMASK, &before, NULL);
+      if (out < 0)
         {
-          if (out->fd >= 0)
-            {
-              static const unsigned char eos[6] = { 0x17, 0x72, 0x45, 0x38, 0x50, 0x90 };
-              for (int i = 0; i < 6; i++) br_putbyte (out, eos[i]);
-              for (int i = 24; i >= 0; i -= 8) br_putbyte (out, (crc >> i) & 0xff);
-              int cr = br_close (out);
-              out->fd = -1;
-              if (cr < 0)
-                {
-                  fprintf (stderr, "%s: I/O error writing a recovered block\n", prog);
-                  status = 1;
-                  goto done;
-                }
-            }
-          if (wr + 1 >= nrb) break;
-          wr++;
+          if (!bos_stopped ()) fprintf (stderr, "%s: can't write `%s'\n", prog, file);
+          goto done;
         }
-      else if (bits == rbstart[wr])
+      int failed = br_copy (fd, out, blocks[i]);
+      if (close (out)) failed = 1;
+      if (failed || bos_stopped ())
         {
-          static const unsigned char hdr[10] = { 'B', 'Z', 'h', '9', 0x31, 0x41, 0x59, 0x26, 0x53, 0x59 };
-          const char *base = strrchr (name, '/');
-          char *fn = xmalloc (strlen (name) + 32), *p;
-          int ofs;
-          base = base ? base + 1 : name;
-          ofs = (int) (base - name);
-          sprintf (fn, "%.*s%s%5d%s", ofs, name, "rec", wr + 1, base);
-          for (p = fn; *p; p++) if (*p == ' ') *p = '0';
-          if (!ends_bz2 (fn)) strcat (fn, ".bz2");
-          fprintf (stderr, "   writing block %d to `%s' ...\n", wr + 1, fn);
-          memset (out, 0, sizeof *out);
-          out->fd = open (fn, O_WRONLY | O_CREAT | O_EXCL, 0600);
-          if (out->fd < 0)
-            {
-              fprintf (stderr, "%s: can't write `%s'\n", prog, fn);
-              out->fd = -1;
-              free (fn);
-              status = 1;
-              goto done;
-            }
-          free (fn);
-          for (int i = 0; i < 10; i++) br_putbyte (out, hdr[i]);
+          br_error (prog, file, "writing");
+          unlink (file);
+          bos_temp_done (file);
+          goto done;
         }
-      if ((bits & 0xfffff) == 0) QUIT;
+      bos_temp_done (file);
     }
   fprintf (stderr, "%s: finished\n", prog);
-
+  status = 0;
 done:
-  if (out && out->fd >= 0) close (out->fd);
-  if (in->fd >= 0) close (in->fd);
-  free (in);
-  free (out);
+  free (blocks);
+  close (fd);
+  QUIT;
   return status;
 }
 

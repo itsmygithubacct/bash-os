@@ -1,4 +1,64 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND Info-ZIP */
+/* Local extra-field checks and diagnostics adapted from UnZip 6.0 (extract.c).
+   Changed for Bash OS. This is not an Info-ZIP release.
+
+Copyright (c) 1990-2009 Info-ZIP.  All rights reserved.
+
+For the purposes of this copyright and license, "Info-ZIP" is defined as
+the following set of individuals:
+
+   Mark Adler, John Bush, Karl Davis, Harald Denker, Jean-Michel Dubois,
+   Jean-loup Gailly, Hunter Goatley, Ed Gordon, Ian Gorman, Chris Herborth,
+   Dirk Haase, Greg Hartwig, Robert Heath, Jonathan Hudson, Paul Kienitz,
+   David Kirschbaum, Johnny Lee, Onno van der Linden, Igor Mandrichenko,
+   Steve P. Miller, Sergio Monesi, Keith Owens, George Petrov, Greg Roelofs,
+   Kai Uwe Rommel, Steve Salisbury, Dave Smith, Steven M. Schweda,
+   Christian Spieler, Cosmin Truta, Antoine Verheijen, Paul von Behren,
+   Rich Wales, Mike White.
+
+This software is provided "as is," without warranty of any kind, express
+or implied.  In no event shall Info-ZIP or its contributors be held liable
+for any direct, indirect, incidental, special or consequential damages
+arising out of the use of or inability to use this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the above disclaimer and the following restrictions:
+
+    1. Redistributions of source code (in whole or in part) must retain
+       the above copyright notice, definition, disclaimer, and this list
+       of conditions.
+
+    2. Redistributions in binary form (compiled executables and libraries)
+       must reproduce the above copyright notice, definition, disclaimer,
+       and this list of conditions in documentation and/or other materials
+       provided with the distribution.  Additional documentation is not needed
+       for executables where a command line license option provides these and
+       a note regarding this option is in the executable's startup banner.  The
+       sole exception to this condition is redistribution of a standard
+       UnZipSFX binary (including SFXWiz) as part of a self-extracting archive;
+       that is permitted without inclusion of this license, as long as the
+       normal SFX banner has not been removed from the binary or disabled.
+
+    3. Altered versions--including, but not limited to, ports to new operating
+       systems, existing ports with new graphical interfaces, versions with
+       modified or added functionality, and dynamic, shared, or static library
+       versions not from Info-ZIP--must be plainly marked as such and must not
+       be misrepresented as being the original source or, if binaries,
+       compiled from the original source.  Such altered versions also must not
+       be misrepresented as being Info-ZIP releases--including, but not
+       limited to, labeling of the altered versions with the names "Info-ZIP"
+       (or any variation thereof, including, but not limited to, different
+       capitalizations), "Pocket UnZip," "WiZ" or "MacZip" without the
+       explicit permission of Info-ZIP.  Such altered versions are further
+       prohibited from misrepresentative use of the Zip-Bugs or Info-ZIP
+       e-mail addresses or the Info-ZIP URL(s), such as to imply Info-ZIP
+       will provide support for the altered versions.
+
+    4. Info-ZIP retains the right to use the names "Info-ZIP," "Zip," "UnZip,"
+       "UnZipSFX," "WiZ," "Pocket UnZip," "Pocket Zip," and "MacZip" for its
+       own source and binary releases.
+*/
 /* unzip: test the files of an archive, or put them on the disk. Part of unzip.c. */
 #ifndef BASHOS_ZIP_EXTRACT_H
 #define BASHOS_ZIP_EXTRACT_H
@@ -38,7 +98,7 @@ uz_write (struct uz_out *o, const unsigned char *data, size_t n)
     if (o->fd == STDOUT_FILENO) return fwrite (data, 1, n, stdout) != n;
     while (n) {
         ssize_t w = write (o->fd, data, n);
-        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && errno == EINTR && !bos_stopped ()) continue;
         if (w < 0) {
             o->error = errno;
             return 1;
@@ -55,7 +115,7 @@ uz_sink (void *arg, const unsigned char *data, size_t n)
     struct uz_out *o = arg;
     o->crc = (uint32_t) crc32 (o->crc, data, (uInt) n);
     o->total += n;
-    if (interrupt_state) return 1;
+    if (bos_stopped ()) return 1;
     if (!o->text) return uz_write (o, data, n);
     /* Line ends of DOS and of old Macs; the end mark of DOS goes away. */
     unsigned char line[8192];
@@ -145,9 +205,10 @@ uz_root (void)
     return -1;
 }
 
-/* Make the folders of PATH. With ALL the last part is one too. 0; 1: not to be done; else a status. MADE: the last is new. */
+/* Make the folders of PATH, up to its last slash. A link to a folder that is there already is followed, as /bin is one in many
+   systems; links of the archive itself are made after all files. 0; 1: not to be done; else a status. MADE: the last is new. */
 static int
-uz_folders (char *path, const char *name, int all, int *made)
+uz_folders (char *path, const char *name, int *made)
 {
     size_t root = uz.folder ? strlen (uz.folder) : 0;
     struct stat st;
@@ -155,7 +216,6 @@ uz_folders (char *path, const char *name, int all, int *made)
     *made = 0;
     for (char *c = path + root + (root > 0); *c; c++) {
         if (*c != '/') continue;
-        if (!all && !strchr (c, '/')) break;
         *c = 0;
         if (*path && stat (path, &st) < 0) {
             if (uz.freshen) {
@@ -352,6 +412,36 @@ uz_check_name (const struct zip_entry *e, uint64_t at, size_t n)
     return other ? UZ_WARN : UZ_OK;
 }
 
+/* Validate framing before consulting any embedded size. In particular do
+   not allocate the uncompressed length claimed by an attribute block. */
+static int
+uz_test_fields (const unsigned char *p, size_t left, const char *name)
+{
+    while (left >= 4) {
+        unsigned id = zip_16 (p), n = zip_16 (p + 2);
+        p += 4;
+        left -= 4;
+        if (n > left) {
+            if (uz.quiet) uz_say ("%-22s ", uz_show (name));
+            uz_say ("bad extra-field entry:\n      EF block length (%u bytes) exceeds remaining EF data (%zu bytes)\n", n, left);
+            return UZ_ERROR;
+        }
+        if (id == 9 || id == 0x4c41 || id == 0x4453) {
+            int nt = id == 0x4453;
+            unsigned header = nt ? 5 : 4;
+            if (n < header || (zip_32 (p) && n <= header + 6)) {
+                if (uz.quiet) uz_say ("%-22s ", uz_show (name));
+                uz_say (" compressed %s data missing (%d bytes)\n", nt ? "WinNT security" : "EA", (int) n - (int) header - 6);
+                return UZ_FIELDS;
+            }
+        } else if (id == 12 && (n < 4 || zip_32 (p) != crc32 (0, p + 4, n - 4)))
+            uz_say (" bad CRC for extended attributes\n");
+        p += n;
+        left -= n;
+    }
+    return UZ_OK;
+}
+
 /* Test one file or take it out. */
 static int
 uz_file (struct zip_entry *e, uint64_t number)
@@ -366,7 +456,7 @@ uz_file (struct zip_entry *e, uint64_t number)
     if (uz_span_has (at)) return uz_overlap ();
     if (number == 1) other = 0;
     if (got < sizeof h || zip_32 (h) != ZIP_LOCAL) {
-        const char *why = !got ? "lseek" : got < 4 || zip_32 (h) != ZIP_LOCAL ? "local header sig" : "EOF";
+        const char *why = !got ? (at < 8192 ? "EOF" : "lseek") : got < 4 || zip_32 (h) != ZIP_LOCAL ? "local header sig" : "EOF";
         uz_say ("file #%llu:  bad zipfile offset (%s):  %lld\n", (unsigned long long) number, why, (long long) at);
         uz.offset_status = got ? UZ_ERROR : UZ_SEVERE;
         if (!got || !(uz_end.extra ? number == 1 : other)) return uz.offset_status;
@@ -386,6 +476,12 @@ uz_file (struct zip_entry *e, uint64_t number)
         }
         status = UZ_ERROR;
     }
+    if ((zip_16 (h + 6) ^ e->flags) & ZIP_FLAG_UTF8) {
+        uz_say ("file #%llu (%s):\n         mismatch between local and central GPF bit 11 (\"UTF-8\"),\n"
+                "         continuing with central flag (IsUTF8 = %d)\n", (unsigned long long) number, uz_show (name),
+                !!(e->flags & ZIP_FLAG_UTF8));
+        if (status < UZ_WARN) status = UZ_WARN;
+    }
     more_size = zip_16 (h + 28);
     data = at + sizeof h + zip_16 (h + 26) + more_size;
     more = xmalloc (more_size + 1);
@@ -404,6 +500,7 @@ uz_file (struct zip_entry *e, uint64_t number)
     rc = uz_check_name (e, at + sizeof h, zip_16 (h + 26));
     if (rc > status) status = rc;
     if (!zip_method_known (e->method)) {
+        if (uz.test && !uz.quiet) printf ("    testing: %-22s  ", uz_show (name));
         uz_say ("%s:  unknown compression method\n", uz_show (name));
         free (more);
         return status > UZ_WARN ? status : UZ_WARN;
@@ -414,7 +511,7 @@ uz_file (struct zip_entry *e, uint64_t number)
                 (unsigned long long) e->size, (unsigned long long) net);
         if (status < UZ_WARN) status = UZ_WARN;
     }
-    source = (struct zip_source) { .file = &uz_in, .at = data, .left = e->packed };
+    zip_source_start (&source, &uz_in, data, e->packed);
     struct zip_keys keys;
     if (e->flags & ZIP_FLAG_SECRET) {
         if (zip_read (&uz_in, data, head, 12) != 12 || e->packed < 12) rc = UZ_WRONG_PASSWORD;
@@ -434,7 +531,7 @@ uz_file (struct zip_entry *e, uint64_t number)
     size_t n;
     uz_read_more (more, more_size, &m);
     if (e->bad_utf8_sum && zip_field (more, more_size, 0x7075, &n)) uz_say ("\nwarning:  Unicode Path checksum invalid\n");
-    free (more);
+    if (!uz.test) free (more);
     if (!m.exact) m.changed = uz_dos_time (e->date, e->time), m.seen_access = 0;
     struct uz_out out = { .fd = -1 };
     int to_disk = !uz.test && !uz.to_screen;
@@ -456,8 +553,9 @@ uz_file (struct zip_entry *e, uint64_t number)
         for (int renamed = 0;;) {
             free (path);
             path = uz_place (name, &parents, &is_folder);
-            if (parents && !uz.outside) {
-                if (!uz.quiet) printf ("warning:  skipped \"../\" path component(s) in %s\n", uz_show (name));
+            /* With -q the status does not tell of it either, as in Debian. */
+            if (parents && !uz.outside && !uz.quiet) {
+                printf ("warning:  skipped \"../\" path component(s) in %s\n", uz_show (name));
                 if (status < UZ_WARN) status = UZ_WARN;
             }
             if (is_folder && (uz.no_paths || !path)) {
@@ -468,7 +566,7 @@ uz_file (struct zip_entry *e, uint64_t number)
                 uz_say ("mapname:  conversion of %s failed\n", uz_show (name));
                 return UZ_ERROR;
             }
-            rc = uz_folders (path, name, is_folder, &made);
+            rc = uz_folders (path, name, &made);
             if (rc) {
                 free (path);
                 return rc == UZ_FOLDER ? status : rc;
@@ -557,17 +655,27 @@ uz_file (struct zip_entry *e, uint64_t number)
     out.text = !link && !uz.test && (uz.text > 1 || (uz.text && e->inside & 1));
     if (loud) {
         printf ("%11s: %-22s  ", uz.test ? "testing" : link ? "linking" : verbs[e->method], uz_show (shown));
-        if (tagged) fputs (!e->size ? "[empty] " : e->inside & 1 ? "[text]  " : "[binary]", stdout);
+        if (tagged) fputs (!e->size && !e->method ? "[empty] " : e->inside & 1 ? "[text]  " : "[binary]", stdout);
         if (uz.to_screen) putchar ('\n');
     }
     rc = zip_unpack (&source, e, uz_sink, &out);
-    if (interrupt_state) {
+    if (bos_stopped ()) {
         if (path) unlink (path);
         fflush (stdout);
         _exit (UZ_STOPPED);
     }
     uz.tested++;
-    if (uz_span_add (at, source.at - source.held)) status = UZ_OVERLAP;
+    uint64_t end = source.at - source.held;
+    if (zip_16 (h + 6) & ZIP_FLAG_LATER) {
+        /* The descriptor, with or without its optional signature, belongs
+           to this member too. It must not alias a header or directory. */
+        unsigned char mark[4];
+        int big = zip_32 (h + 18) == UINT32_MAX || zip_32 (h + 22) == UINT32_MAX ||
+                  e->size >= UINT32_MAX || e->packed >= UINT32_MAX;
+        if (zip_read (&uz_in, end, mark, 4) == 4 && zip_32 (mark) == 0x08074b50) end += 4;
+        end += big ? 20 : 12;
+    }
+    if (uz_span_add (at, end)) status = UZ_OVERLAP;
     if (rc == ZIP_STOPPED && out.error) {
         uz_say ("\n%s:  write error (disk full?).  Continue? (y/n/^C) ", uz_show (shown));
         uz_say ("\n");
@@ -576,8 +684,8 @@ uz_file (struct zip_entry *e, uint64_t number)
         return UZ_DISK;
     }
     if (rc == ZIP_STOPPED) _exit (bos_finish_output (UZ_DISK));
-    if (status == UZ_OVERLAP) uz_overlap ();
-    else if (rc == ZIP_WRONG || rc == ZIP_NO_ROOM || (rc == ZIP_ENDED && e->method)) {
+    int overlap = status == UZ_OVERLAP;
+    if (rc == ZIP_WRONG || rc == ZIP_NO_ROOM || (rc == ZIP_ENDED && e->method)) {
         const char *why = rc == ZIP_NO_ROOM ? "not enough memory to " : "invalid compressed data to ";
         if (loud) uz_say ("\n  error:  %s%s\n", why, tools[e->method]);
         else uz_say ("  error:  %s%s %s\n", why, tools[e->method], uz_show (shown));
@@ -587,10 +695,18 @@ uz_file (struct zip_entry *e, uint64_t number)
         uz_say (" bad CRC %08lx  (should be %08lx)\n", (unsigned long) out.crc, (unsigned long) e->crc);
         status = UZ_ERROR;
     } else if (uz.test) {
-        if (loud) puts (" OK");
+        int fields = uz_test_fields (more, more_size, name);
+        if (fields > status) status = fields;
+        if (!fields && loud) puts (" OK");
     } else if (loud && !link) putchar ('\n');
+    if (uz.test) free (more);
+    if (overlap) status = uz_overlap ();
     if (path) {
-        if (link) {
+        if (link && status >= UZ_ERROR) {
+            close (out.fd);
+            unlink (path);
+            free (out.target);
+        } else if (link) {
             struct uz_later *l = uz_do_later (path);
             struct stat st;
             out.target[out.target_size] = 0;

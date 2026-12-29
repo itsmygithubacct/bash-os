@@ -1,4 +1,50 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND SSH-OpenSSH AND BSD-2-Clause */
+/* Option precedence, canonicalization, host key failure handling and terminal
+   escapes adapted from OpenSSH 10.0p1 ssh.c, sshconnect.c and clientloop.c
+   and changed for Bash OS. */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * Ssh client program.  This program can be used to log into a remote machine.
+ * The software supports strong authentication, encryption, and forwarding
+ * of X11, TCP/IP, and authentication connections.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ *
+ * Copyright (c) 1999 Niels Provos.  All rights reserved.
+ * Copyright (c) 2000, 2001, 2002, 2003 Markus Friedl.  All rights reserved.
+ *
+ * Copyright (c) 1999 Theo de Raadt.  All rights reserved.
+ * Copyright (c) 1999, 2000, 2001 Markus Friedl.  All rights reserved.
+ *
+ * Modified to work with SSLeay by Niels Provos <provos@citi.umich.edu>
+ * in Canada (German citizen).
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* ssh-client.h: the command line of the OpenSSH client on top of libssh:
    connections, host keys, logins, sessions, forwardings and shared
    connections. Written for bash-os from ssh(1), RFC 4252 to 4254, the
@@ -162,8 +208,12 @@ oc_shell_status (const char *command)
         sc_become_shell (command);
     }
     int status = 1;
-    while (pid > 0 && waitpid (pid, &status, 0) < 0 && errno == EINTR)
-        ;
+    while (pid > 0 && waitpid (pid, &status, 0) < 0 && errno == EINTR) {
+        if (bos_stopped ()) {
+            QUIT;
+            oc_end (255);
+        }
+    }
     return status;
 }
 
@@ -807,13 +857,28 @@ sc_check_host (void)
         break;
     }
     if (sc.no_passwords) {
-        if (oc_is (O_PasswordAuthentication, "yes"))
-            oc_say (OC_ERROR, "Password authentication is disabled to avoid man-in-the-middle attacks.");
-        if (oc_is (O_KbdInteractiveAuthentication, "yes"))
-            oc_say (OC_ERROR, "Keyboard-interactive authentication is disabled to avoid man-in-the-middle attacks.");
-        if (oc_is (O_ForwardAgent, "yes"))
-            oc_say (OC_ERROR, "Agent forwarding is disabled to avoid man-in-the-middle attacks.");
+        /* A connection allowed through StrictHostKeyChecking=no must not
+           expose other services to a changed or revoked host key. */
+        int cancelled = 0;
+        const struct { int enabled; const char *name; } unsafe[] = {
+            { oc_is (O_PasswordAuthentication, "yes"), "Password authentication" },
+            { oc_is (O_KbdInteractiveAuthentication, "yes"), "Keyboard-interactive authentication" },
+            { !oc_is (O_ForwardAgent, "no"), "Agent forwarding" },
+            { oc_is (O_ForwardX11, "yes"), "X11 forwarding" },
+            { oc.local.n || oc.remote.n, "Port forwarding" },
+            { !oc_is (O_Tunnel, "false"), "Tunnel forwarding" }
+        };
+        for (size_t i = 0; i < sizeof unsafe / sizeof *unsafe; i++)
+            if (unsafe[i].enabled) {
+                oc_say (OC_ERROR, "%s is disabled to avoid man-in-the-middle attacks.", unsafe[i].name);
+                cancelled = 1;
+            }
         sc.agent = NULL;
+        oc.local.n = oc.remote.n = 0;
+        if (!oc_is (O_UpdateHostKeys, "false"))
+            oc_say (OC_ERROR, "UpdateHostkeys is disabled because the host key is not trusted.");
+        if (cancelled && oc_is (O_ExitOnForwardFailure, "yes"))
+            oc_die ("Error: forwarding disabled due to host key check failure");
     }
     free (first);
     free (type);
@@ -1711,6 +1776,8 @@ sc_add_listener (int fd, const struct oc_forward *f, const char *path)
     struct sc_listener *l = calloc (1, sizeof *l);
     l->fd = fd;
     l->f = *f;
+    l->f.listen = f->listen ? sk_fmt ("%s", f->listen) : NULL;
+    l->f.to = f->to ? sk_fmt ("%s", f->to) : NULL;
     l->path = path ? sk_fmt ("%s", path) : NULL;
     l->next = sc.listeners;
     sc.listeners = l;
@@ -1720,6 +1787,8 @@ sc_add_listener (int fd, const struct oc_forward *f, const char *path)
 static int
 sc_listen (const struct oc_forward *f)
 {
+    if (sc.no_passwords)
+        return 0;
     int bound = 0, on = 1;
     if (f->listen_port == -1) {
         struct sockaddr_un a;
@@ -1731,7 +1800,6 @@ sc_listen (const struct oc_forward *f)
         umask (mask);
         if (!good) {
             oc_say (OC_ERROR, "unix_listener: cannot bind to path %s: %s", f->listen, strerror (errno));
-            oc_say (OC_ERROR, "Could not request local forwarding.");
             if (fd >= 0)
                 close (fd);
             return 0;
@@ -1796,7 +1864,7 @@ sc_listen_remote (const struct oc_forward *asked)
     struct oc_forward f = *asked;
     int port = f.listen_port, good;
     /* Connections to a path do not tell which one, so there can be one. */
-    if (sc.remote_n >= 64 || (f.listen_port == -1 && sc.remote_paths))
+    if (sc.no_passwords || sc.remote_n >= 64 || (f.listen_port == -1 && sc.remote_paths))
         return 0;
     ssh_set_blocking (sc.session, 1);
     if (f.listen_port == -1) {
@@ -1815,8 +1883,11 @@ sc_listen_remote (const struct oc_forward *asked)
         f.listen_port = port;
     }
     ssh_set_blocking (sc.session, 0);
-    if (good)
+    if (good) {
+        f.listen = f.listen ? sk_fmt ("%s", f.listen) : NULL;
+        f.to = f.to ? sk_fmt ("%s", f.to) : NULL;
         sc.remote[sc.remote_n++] = f;
+    }
     return good ? port : 0;
 }
 
@@ -1824,26 +1895,16 @@ sc_listen_remote (const struct oc_forward *asked)
 static void
 sc_forward_all (void)
 {
-    static const enum oc_key keys[] = { O_LocalForward, O_DynamicForward, O_RemoteForward };
     int strict = oc_is (O_ExitOnForwardFailure, "yes"), bad = 0;
-    if (oc_is (O_ClearAllForwardings, "yes"))
-        return;
-    for (int k = 0; k < 2; k++)
-        for (int i = 0; i < oc.value[keys[k]].n; i++) {
-            struct oc_forward f;
-            oc_parse_forward (oc.value[keys[k]].v[i], &f, k, 0);
-            bad |= !sc_listen (&f);
-        }
-    if (bad && oc.value[O_LocalForward].n + oc.value[O_DynamicForward].n) {
+    for (int i = 0; i < oc.local.n; i++)
+        bad |= !sc_listen (&oc.local.v[i]);
+    if (bad) {
         oc_say (OC_ERROR, "Could not request local forwarding.");
         if (strict)
             oc_end (255);
     }
-    for (int i = 0; i < oc.value[O_RemoteForward].n; i++) {
-        struct oc_forward f;
-        const char *spec = oc.value[O_RemoteForward].v[i];
-        if (!oc_parse_forward (spec, &f, 0, 1))
-            oc_parse_forward (spec, &f, 1, 1);
+    for (int i = 0; i < oc.remote.n; i++) {
+        struct oc_forward f = oc.remote.v[i];
         int port = sc_listen_remote (&f);
         if (!port) {
             if (f.listen_port == -1)
@@ -1982,10 +2043,17 @@ sc_permitted (const struct sc_channel *c)
         return 1;
     for (int i = 0; i < v->n; i++) {
         const char *colon = strrchr (v->v[i], ':');
-        size_t n = colon ? (size_t) (colon - v->v[i]) : 0;
-        int all = n == 1 && *v->v[i] == '*';
-        if (colon && (all || (n == strlen (c->to.to) && !strncasecmp (v->v[i], c->to.to, n))) &&
-            (!strcmp (colon + 1, "*") || atoi (colon + 1) == c->to.to_port))
+        if (!colon)
+            continue;
+        const char *host = v->v[i];
+        size_t n = colon - host;
+        if (n >= 2 && *host == '[' && colon[-1] == ']') {
+            host++;
+            n -= 2;
+        }
+        int all = n == 1 && *host == '*';
+        if ((all || (n == strlen (c->to.to) && !strncasecmp (host, c->to.to, n))) &&
+            (!strcmp (colon + 1, "*") || ssh_option_port (colon + 1) == c->to.to_port))
             return 1;
     }
     return 0;
@@ -2000,28 +2068,152 @@ sc_accept (struct sc_listener *l)
     setsockopt (fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     struct sc_channel *c = sc_new_channel (l->f.dynamic ? SC_SOCKS : SC_STREAM, fd, fd, -1);
     c->own = 1;
-    c->to = l->f;
+    /* The listener may be cancelled while this channel is opening. */
+    c->to.to_port = l->f.to_port;
+    if (!l->f.dynamic)
+        c->to.to = sk_fmt ("%s", l->f.to);
     if (!l->f.dynamic)
         sc_begin_stream (c);
 }
 
 /* ---- escapes ---- */
 
+/* A cancel request names only the listening end, not the destination. */
+static int
+sc_same_listener (const struct oc_forward *a, const struct oc_forward *b)
+{
+    return a->listen_port == b->listen_port &&
+        !strcmp (a->listen ? a->listen : "", b->listen ? b->listen : "");
+}
+
+static int
+sc_cancel (const struct oc_forward *f, int remote)
+{
+    if (remote) {
+        for (int i = 0; i < sc.remote_n; i++) {
+            struct oc_forward *r = &sc.remote[i];
+            if (!sc_same_listener (r, f) || f->listen_port <= 0)
+                continue;
+            ssh_set_blocking (sc.session, 1);
+            int result = ssh_channel_cancel_forward (sc.session, sc_remote_address (r), r->listen_port);
+            ssh_set_blocking (sc.session, 0);
+            if (result != SSH_OK)
+                return 0;
+            free (r->listen);
+            free (r->to);
+            memmove (r, r + 1, (sc.remote_n - i - 1) * sizeof *r);
+            sc.remote_n--;
+            return 1;
+        }
+        return 0;
+    }
+    int found = 0;
+    for (struct sc_listener **at = &sc.listeners; *at;) {
+        struct sc_listener *l = *at;
+        if (l->f.dynamic != f->dynamic || !sc_same_listener (&l->f, f)) {
+            at = &l->next;
+            continue;
+        }
+        found = 1;
+        close (l->fd);
+        if (l->path)
+            unlink (l->path);
+        *at = l->next;
+        free (l->path);
+        free (l->f.listen);
+        free (l->f.to);
+        free (l);
+    }
+    return found;
+}
+
+static void
+sc_local_command (const char *line)
+{
+    fflush (stdout);
+    pid_t pid = fork ();
+    if (!pid)
+        sc_become_shell (line);
+    while (pid > 0 && waitpid (pid, NULL, 0) < 0 && errno == EINTR) {
+        if (bos_stopped () || sc_quit) {
+            QUIT;
+            oc_end (255);
+        }
+    }
+}
+
+static void
+sc_escape_command (const char *line)
+{
+    const char *s = line + strspn (line, " \t");
+    if (*s == '-')
+        s++;
+    if (!*s)
+        return;
+    int allow = oc_is (O_PermitLocalCommand, "yes");
+    if (strchr ("hH?", *s)) {
+        oc_say (OC_INFO, "Commands:");
+        oc_say (OC_INFO, "      -L[bind_address:]port:host:hostport    Request local forward");
+        oc_say (OC_INFO, "      -R[bind_address:]port:host:hostport    Request remote forward");
+        oc_say (OC_INFO, "      -D[bind_address:]port                  Request dynamic forward");
+        oc_say (OC_INFO, "      -KL[bind_address:]port                 Cancel local forward");
+        oc_say (OC_INFO, "      -KR[bind_address:]port                 Cancel remote forward");
+        oc_say (OC_INFO, "      -KD[bind_address:]port                 Cancel dynamic forward");
+        if (allow)
+            oc_say (OC_INFO, "      !args                                  Execute local command");
+        return;
+    }
+    if (*s == '!' && allow) {
+        sc_local_command (s + 1);
+        return;
+    }
+    int cancel = *s == 'K';
+    s += cancel;
+    if (!*s || !strchr ("LRD", *s)) {
+        oc_say (OC_INFO, "Invalid command.");
+        return;
+    }
+    int remote = *s == 'R', dynamic = *s == 'D';
+    char *spec = oc_expand (s + 1, NULL, 1);
+    struct oc_forward f;
+    int good = spec && (oc_parse_forward (spec, &f, cancel || dynamic, remote && !cancel) ||
+                        (remote && !cancel && oc_parse_forward (spec, &f, 1, 1)));
+    free (spec);
+    if (!good) {
+        oc_say (OC_INFO, cancel ? "Bad forwarding close specification." :
+                remote ? "Bad remote forwarding specification." : "Bad local forwarding specification.");
+        return;
+    }
+    if (cancel) {
+        f.dynamic = dynamic;
+        oc_say (OC_INFO, sc_cancel (&f, remote) ? "Canceled forwarding." : "Unknown port forwarding.");
+    } else {
+        good = remote ? sc_listen_remote (&f) : sc_listen (&f);
+        oc_say (OC_INFO, good ? "Forwarding port." : "Port forwarding failed.");
+    }
+    free (f.listen);
+    free (f.to);
+}
+
 static void
 sc_escape_help (struct sc_channel *c)
 {
     char e = (char) c->escape;
     dprintf (c->err, "%c?\r\nSupported escape sequences:\r\n"
-             " %c.   - terminate connection (and any multiplexed sessions)\r\n"
-             " %cB   - send a BREAK to the remote system\r\n"
-             " %cR   - request rekey\r\n"
-             " %cV/v - decrease/increase verbosity (LogLevel)\r\n"
-             " %c^Z  - suspend ssh\r\n"
-             " %c#   - list forwarded connections\r\n"
-             " %c&   - background ssh (when waiting for connections to terminate)\r\n"
-             " %c?   - this message\r\n"
+             " %c.   - terminate %s\r\n"
+             " %cB   - send a BREAK to the remote system\r\n",
+             e, e, c->client ? "session" : "connection (and any multiplexed sessions)", e);
+    if (!c->client && oc_is (O_EnableEscapeCommandline, "yes"))
+        dprintf (c->err, " %cC   - open a command line\r\n", e);
+    dprintf (c->err, " %cR   - request rekey\r\n", e);
+    if (!c->client)
+        dprintf (c->err, " %cV/v - decrease/increase verbosity (LogLevel)\r\n %c^Z  - suspend ssh\r\n", e, e);
+    dprintf (c->err, " %c#   - list forwarded connections\r\n", e);
+    if (!c->client)
+        dprintf (c->err, " %c&   - background ssh (when waiting for connections to terminate)\r\n", e);
+    dprintf (c->err, " %c?   - this message\r\n"
              " %c%c   - send the escape character by typing it twice\r\n"
-             "(Note that escapes are only recognized immediately after newline.)\r\n", e, e, e, e, e, e, e, e, e, e, e);
+             "(Note that escapes are only recognized immediately after newline.)\r\n", e, e, e);
 }
 
 /* Take the escapes out of what was typed. Returns 0 to end the session. */
@@ -2031,12 +2223,31 @@ sc_escapes (struct sc_channel *c, char *data, size_t *n)
     size_t kept = 0;
     char out[2 * 4096 + 2];
     for (size_t i = 0; i < *n; i++) {
-        char k = data[i];
+        unsigned char k = data[i];
         if (c->escaped) {
             c->escaped = 0;
             if (k == '.')
                 return 0;
+            if (c->client && (k == 26 || k == 'V' || k == 'v' || k == '&' || k == 'C')) {
+                dprintf (c->err, "%c%s escape not available to multiplexed sessions\r\n",
+                         c->escape, k == 26 ? "^Z" : (char[]) { k, 0 });
+                continue;
+            }
+            if (k == 'C') {
+                if (!oc_is (O_EnableEscapeCommandline, "yes")) {
+                    dprintf (c->err, "commandline disabled\r\n");
+                    continue;
+                }
+                sc_cooked ();
+                char *line = sk_ask ("\r\nssh> ", SK_ECHO);
+                if (line)
+                    sc_escape_command (line);
+                free (line);
+                sc_raw ();
+                continue;
+            }
             if (k == 'Z' - 64) {
+                dprintf (c->err, "%c^Z [suspend ssh]\r\n", c->escape);
                 sc_cooked ();
                 kill (0, SIGTSTP);
                 sc_raw ();
@@ -2054,7 +2265,11 @@ sc_escapes (struct sc_channel *c, char *data, size_t *n)
             }
             if (k == 'V' || k == 'v') {
                 static const char *const names[] = { "QUIET", "FATAL", "ERROR", "INFO", "VERBOSE", "DEBUG", "DEBUG2", "DEBUG3" };
-                oc.level += k == 'v' ? oc.level < OC_DEBUG3 : -(oc.level > OC_FATAL);
+                if (oc.to_syslog) {
+                    dprintf (c->err, "%c%c [Logging to syslog]\r\n", c->escape, k);
+                    continue;
+                }
+                oc.level += k == 'v' ? oc.level < OC_DEBUG3 : -(oc.level > OC_QUIET);
                 dprintf (c->err, "%c%c [LogLevel %s]\r\n", c->escape, k, names[oc.level]);
                 continue;
             }
@@ -2296,11 +2511,15 @@ sm_take (struct sc_client *m)
         if (f.to_port == -2)
             f.to_port = -1;
         f.dynamic = kind == 3;
-        if (!*f.listen)
+        if (!*f.listen) {
+            free (f.listen);
             f.listen = NULL;
+        }
         int port = 0;
         if (type == SM_OPEN_FORWARD) {
             port = kind == 2 ? sc_listen_remote (&f) : sc_listen (&f);
+            free (f.listen);
+            free (f.to);
             if (!port)
                 sm_reply (m->fd, SM_FAILURE, id, 0, 0, "Port forwarding failed");
             else if (kind == 2 && !f.listen_port)
@@ -2309,33 +2528,9 @@ sm_take (struct sc_client *m)
                 sm_reply (m->fd, SM_OK, id, 0, 0, NULL);
             break;
         }
-        int found = 0;
-        if (kind == 2) {
-            for (int i = 0; i < sc.remote_n && !found; i++)
-                if (sc.remote[i].listen_port == f.listen_port && f.listen_port > 0) {
-                    ssh_set_blocking (sc.session, 1);
-                    ssh_channel_cancel_forward (sc.session, sc_remote_address (&f), f.listen_port);
-                    ssh_set_blocking (sc.session, 0);
-                    memmove (&sc.remote[i], &sc.remote[i + 1], (sc.remote_n - i - 1) * sizeof *sc.remote);
-                    sc.remote_n--;
-                    found = 1;
-                }
-        } else
-            for (struct sc_listener **l = &sc.listeners; *l;) {
-                struct sc_listener *this = *l;
-                int same = this->f.listen_port == f.listen_port && this->f.dynamic == f.dynamic &&
-                    (f.listen_port != -1 || !strcmp (this->f.listen, f.listen));
-                if (!same) {
-                    l = &this->next;
-                    continue;
-                }
-                found = 1;
-                close (this->fd);
-                if (this->path)
-                    unlink (this->path);
-                *l = this->next;
-                free (this);
-            }
+        int found = sc_cancel (&f, kind == 2);
+        free (f.listen);
+        free (f.to);
         if (found)
             sm_reply (m->fd, SM_OK, id, 0, 0, NULL);
         else
@@ -2498,6 +2693,7 @@ sc_free_channel (struct sc_channel *c)
             sm_reply (c->client->fd, SM_EXIT, c->id, 1, c->status < 0 ? 255 : c->status, NULL);
         c->client->dead = 1;
     }
+    free (c->to.to);
     free (c);
 }
 
@@ -2933,15 +3129,12 @@ sm_control (const char *command, const char *path)
     sm_hello (fd);
     m.n = 0;
     if (!strcmp (command, "forward") || !strcmp (command, "cancel")) {
-        static const enum oc_key keys[] = { O_LocalForward, O_RemoteForward, O_DynamicForward };
         int all = 0;
-        for (int k = 0; k < 3; k++)
-            for (int i = 0; i < oc.value[keys[k]].n; i++, all++) {
-                struct oc_forward f;
-                const char *spec = oc.value[keys[k]].v[i];
-                int kind = k + 1;
-                if (!oc_parse_forward (spec, &f, k == 2, k == 1))
-                    oc_parse_forward (spec, &f, 1, 1);
+        const struct oc_forwards *lists[] = { &oc.local, &oc.remote };
+        for (int k = 0; k < 2; k++)
+            for (int i = 0; i < lists[k]->n; i++, all++) {
+                struct oc_forward f = lists[k]->v[i];
+                int kind = k ? 2 : f.dynamic ? 3 : 1;
                 m.n = 0;
                 sm_put_number (&m, *command == 'f' ? SM_OPEN_FORWARD : SM_CLOSE_FORWARD);
                 sm_put_number (&m, i);
@@ -3015,7 +3208,7 @@ sm_session (int fd, int tty, const char *command, const char *stream, int stream
         sm_put_number (&m, 0);
         sm_put_number (&m, !oc_is (O_ForwardAgent, "no"));
         sm_put_number (&m, oc_is (O_SessionType, "subsystem"));
-        sm_put_number (&m, !strcmp (escape, "none") ? 0xffffffffu : *escape == '\\' ? (unsigned) escape[2] & 31 : (unsigned char) *escape);
+        sm_put_number (&m, (unsigned) oc_escape (escape));
         sm_put_text (&m, term ? term : "");
         sm_put_text (&m, command ? command : "");
         for (char **e = sc_environment (); e && *e; e++)
@@ -3156,8 +3349,10 @@ sc_resolve (const char *name, char **real, int must)
     int error = getaddrinfo (name, oc_get (O_Port), &hints, &all);
     *real = NULL;
     if (error) {
+        int level = must || error != EAI_NONAME ? OC_ERROR : OC_DEBUG;
+        oc_say (level, "ssh: Could not resolve hostname %.100s: %s", name, bos_gai_text (error));
         if (must)
-            oc_die ("ssh: Could not resolve hostname %s: %s", name, bos_gai_text (error));
+            oc_end (255);
         return 0;
     }
     if (all->ai_canonname)
@@ -3190,38 +3385,48 @@ sc_canonicalize (void)
     const char *how = oc_get (O_CanonicalizeHostname), *given = oc_get (O_Hostname);
     char *host = given ? oc_expand (given, "h", 0) : sk_fmt ("%s", oc.given), *name = oc_lower (host), *real, *found = NULL;
     const struct oc_values *domains = &oc.value[O_CanonicalDomains];
-    int direct = (!oc_text (O_ProxyCommand) && !oc_text (O_ProxyJump)) || !strcmp (how, "always"), dots = 0;
-    unsigned char address[16];
-    int numeric = inet_pton (AF_INET, name, address) == 1 || inet_pton (AF_INET6, name, address) == 1;
-    free (host);
-    if (strcmp (how, "false") && direct && domains->n && strcasecmp (domains->v[0], "none") && !numeric) {
+    int direct = !oc_text (O_ProxyCommand) && !oc_text (O_ProxyJump);
+    int resolve = direct || !strcmp (how, "always");
+    struct addrinfo hints = { .ai_flags = AI_NUMERICHOST, .ai_socktype = SOCK_STREAM, .ai_family = sc_family () };
+    struct addrinfo *addr = NULL;
+    int address = strpbrk (host, ":%") || !host[strspn (host, "0123456789.")];
+    if (!getaddrinfo (host, NULL, &hints, &addr)) {
+        char number[NI_MAXHOST];
+        oc_say (OC_DEBUG2, "resolve_canonicalize: hostname %.100s is address", host);
+        if (!getnameinfo (addr->ai_addr, addr->ai_addrlen, number, sizeof number, NULL, 0, NI_NUMERICHOST))
+            found = sk_fmt ("%s", strcasecmp (host, number) ? number : host);
+        freeaddrinfo (addr);
+    } else if (address) {
+        free (name);
+        name = sk_fmt ("%s", host);
+    } else if (strcmp (how, "false") && resolve) {
+        int dots = 0;
         for (const char *p = name; *p; p++)
             dots += *p == '.';
-        if (*name && name[strlen (name) - 1] == '.') {
-            if (sc_resolve (name, &real, 0)) {
-                name[strlen (name) - 1] = '\0';
-                found = sc_follow (name, real);
-            }
-        } else if (dots <= atoi (oc_get (O_CanonicalizeMaxDots))) {
-            for (int i = 0; i < domains->n && !found; i++) {
-                char *whole = sk_fmt ("%s.%s", name, domains->v[i]);
+        int absolute = *name && name[strlen (name) - 1] == '.';
+        if (absolute || dots <= atoi (oc_get (O_CanonicalizeMaxDots))) {
+            for (int i = 0; i < (absolute ? 1 : domains->n); i++) {
+                if (!absolute && !strcasecmp (domains->v[i], "none"))
+                    break;
+                char *whole = absolute ? sk_fmt ("%s", name) : sk_fmt ("%s.%s.", name, domains->v[i]);
                 if (sc_resolve (whole, &real, 0)) {
-                    oc_say (OC_DEBUG, "Canonicalized hostname to \"%s\"", whole);
-                    if (whole[strlen (whole) - 1] == '.')
-                        whole[strlen (whole) - 1] = '\0';
+                    whole[strlen (whole) - 1] = '\0';
                     found = sc_follow (whole, real);
+                    if (found == whole)
+                        oc_say (OC_DEBUG, "Canonicalized hostname \"%s\" => \"%s\"", name, whole);
+                    break;
                 }
+                free (whole);
             }
             if (!found && !oc_is (O_CanonicalizeFallbackLocal, "yes"))
                 oc_die ("ssh: Could not resolve host \"%s\"", name);
         }
     }
+    free (host);
     const struct oc_values *names = &oc.value[O_CanonicalizePermittedCNAMEs];
-    if (!found && names->n && strcasecmp (names->v[0], "none") && direct) {
-        sc_resolve (name, &real, 1);
-        char *followed = sc_follow (name, real);
-        found = followed != name ? followed : NULL;
-    }
+    if (!found && names->n && strcasecmp (names->v[0], "none") && resolve &&
+        sc_resolve (name, &real, direct) && strcmp (how, "false"))
+        found = sc_follow (name, real);
     /* The second pass matches the resolved name but cannot redirect it. */
     oc.name = found ? found : name;
     return strcmp (how, "false") != 0;
@@ -3231,6 +3436,10 @@ sc_canonicalize (void)
 static void
 sc_settle (void)
 {
+    if (oc_is (O_ClearAllForwardings, "yes")) {
+        oc.local.n = oc.remote.n = 0;
+        oc_drop (O_Tunnel);
+    }
     sc.usual_files = !oc.value[O_IdentityFile].n;
     if (sc.usual_files) {
         static const char *const usual[] = { "id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_xmss" };
@@ -3261,14 +3470,9 @@ sc_settle (void)
     /* A user name may hold signs too. */
     oc.port = atoi (oc_get (O_Port));
     oc.user = sk_fmt ("%s", oc_get (O_User) ? oc_get (O_User) : oc.me);
-    char number[64];
     oc.host = oc.name;
     if (oc.value[O_HostKeyAlias].n)
         oc.value[O_HostKeyAlias].v[0] = oc_lower (oc.value[O_HostKeyAlias].v[0]);
-    /* Numbers alone are an address too. */
-    struct in_addr a;
-    if (oc.host[strspn (oc.host, "0123456789.xabcdef")] == '\0' && inet_aton (oc.host, &a))
-        oc.host = sk_fmt ("%s", inet_ntop (AF_INET, &a, number, sizeof number));
     if (strchr (oc.user, '%')) {
         char *user = oc_expand (oc.user, OC_SIGNS, 0);
         oc.user = user;
@@ -3288,8 +3492,18 @@ sc_expand_paths (void)
     for (size_t i = 0; i < 2; i++)
         if (oc.value[texts[i]].n)
             oc.value[texts[i]].v[0] = oc_expand (oc.value[texts[i]].v[0], OC_SIGNS, texts[i] == O_VersionAddendum);
+    struct oc_values *set = &oc.value[O_SetEnv];
+    for (int i = 0; i < set->n; i++) {
+        char *old = set->v[i], *value = strchr (old, '=') + 1;
+        char *expanded = oc_expand (value, OC_SIGNS, 1);
+        set->v[i] = sk_fmt ("%.*s%s", (int) (value - old), old, expanded);
+        free (expanded);
+        free (old);
+    }
+    oc_forward_paths (&oc.local);
+    oc_forward_paths (&oc.remote);
     const char *agent = oc_get (O_ForwardAgent);
-    if (strcmp (agent, "yes") && strcmp (agent, "no") && *agent != '$')
+    if (strcmp (agent, "yes") && strcmp (agent, "no") && (*agent != '$' || agent[1] == '{'))
         oc.value[O_ForwardAgent].v[0] = oc_path (agent);
 }
 
@@ -3360,7 +3574,7 @@ sc_main (WORD_LIST *list)
     static const char takes[] = "BbcDEeFIiJLlmOoPpQRSWw", flags[] = "1246AaCfGgKkMNnqsTtVvXxYy";
     const char *file = NULL, *control = NULL, *log = NULL;
     char *stream = NULL, *place = NULL, *user = NULL, *at_user = NULL;
-    int stream_port = 0, listing = 0, forced = 0, terminal = 0, masters = 0, ended = 0;
+    int stream_port = 0, listing = 0, ended = 0, use_syslog = 0, verbose = 0;
     struct passwd *pw = getpwuid (getuid ());
     if (!pw)
         oc_die ("No user exists for uid %lu", (unsigned long) getuid ());
@@ -3397,14 +3611,14 @@ again:
             case '1': oc_die ("SSH protocol v.1 is no longer supported");
             case '2': break;
             case 'k': oc_drop (O_GSSAPIDelegateCredentials); oc_put (O_GSSAPIDelegateCredentials, "no"); break;
-            case 'y': oc.to_syslog = 1; break;
+            case 'y': use_syslog = 1; break;
             case '4': oc_drop (O_AddressFamily); oc_put (O_AddressFamily, "inet"); break;
             case '6': oc_drop (O_AddressFamily); oc_put (O_AddressFamily, "inet6"); break;
-            case 'A': oc_put (O_ForwardAgent, "yes"); break;
-            case 'a': oc_put (O_ForwardAgent, "no"); break;
-            case 'B': oc_put (O_BindInterface, value); break;
-            case 'b': oc_put (O_BindAddress, value); break;
-            case 'C': oc_put (O_Compression, "UNKNOWN"); break;
+            case 'A': oc_drop (O_ForwardAgent); oc_put (O_ForwardAgent, "yes"); break;
+            case 'a': oc_drop (O_ForwardAgent); oc_put (O_ForwardAgent, "no"); break;
+            case 'B': oc_drop (O_BindInterface); oc_put (O_BindInterface, value); break;
+            case 'b': oc_drop (O_BindAddress); oc_put (O_BindAddress, value); break;
+            case 'C': oc_drop (O_Compression); oc_put (O_Compression, "UNKNOWN"); break;
             case 'c': {
                 char *known = oc_filter (value + (*value == '+' || *value == '^'), oc_all_ciphers, 1);
                 if (!known || !*known) {
@@ -3428,7 +3642,7 @@ again:
                 break;
             }
             case 'D': case 'L': case 'R':
-                if (!oc_add_forward (c == 'D' ? O_DynamicForward : c == 'L' ? O_LocalForward : O_RemoteForward, value)) {
+                if (!oc_add_forward (value, c == 'R' ? -1 : c == 'D', c == 'R', 1)) {
                     fflush (stdout);
                     dprintf (2, "Bad %s forwarding specification '%s'\n", c == 'D' ? "dynamic" : c == 'L' ? "local" : "remote", value);
                     oc_end (255);
@@ -3436,22 +3650,20 @@ again:
                 break;
             case 'E': log = value; break;
             case 'e': {
-                size_t n = strlen (value);
-                if (strcmp (value, "none") && n != 1 && !(n == 2 && *value == '^' && (unsigned char) value[1] >= 64)) {
+                if (oc_escape (value) == -2) {
                     fflush (stdout);
                     dprintf (2, "Bad escape character '%s'.\n", value);
                     oc_end (255);
                 }
-                char *text = n == 2 ? sk_fmt ("\\^%c", toupper ((unsigned char) value[1])) : sk_fmt ("%s", value);
-                oc_put (O_EscapeChar, text);
-                free (text);
+                oc_drop (O_EscapeChar);
+                oc_put (O_EscapeChar, value);
                 break;
             }
             case 'F': file = value; break;
             case 'f': oc_put (O_ForkAfterAuthentication, "yes"); oc_put (O_StdinNull, "yes"); break;
             case 'G': listing = 1; break;
-            case 'g': oc_put (O_GatewayPorts, "yes"); break;
-            case 'I': oc_put (O_PKCS11Provider, value); break;
+            case 'g': oc_drop (O_GatewayPorts); oc_put (O_GatewayPorts, "yes"); break;
+            case 'I': oc_drop (O_PKCS11Provider); oc_put (O_PKCS11Provider, value); break;
             case 'i': {
                 char *path = oc_tilde (value);
                 if (access (path, F_OK) && !strchr (path, '%') && !strchr (path, '$')) {
@@ -3462,27 +3674,45 @@ again:
                 free (path);
                 break;
             }
-            case 'J':
+            case 'J': {
                 if (oc.value[O_ProxyJump].n)
                     oc_die ("Only a single -J option is permitted (use commas to separate multiple jump hops)");
                 if (oc.value[O_ProxyCommand].n)
                     oc_die ("Cannot specify -J with ProxyCommand");
-                if (!oc_good_jump (value))
+                char *jump = sk_dup (value, strcspn (value, "#"));
+                if (!oc_good_jump (jump))
                     oc_die ("Invalid -J argument");
-                oc_put (O_ProxyJump, value);
+                oc_put (O_ProxyJump, jump);
+                free (jump);
                 break;
+            }
             case 'K':
                 oc_drop (O_GSSAPIDelegateCredentials);
                 oc_put (O_GSSAPIDelegateCredentials, "yes");
+                oc_drop (O_GSSAPIAuthentication);
                 oc_put (O_GSSAPIAuthentication, "yes");
                 break;
             case 'l': user = user ? user : (char *) value; oc_put (O_User, value); break;
-            case 'M': masters++; break;
-            case 'N': oc_drop (O_SessionType); oc_drop (O_RequestTTY); oc_put (O_SessionType, "none"); oc_put (O_RequestTTY, "false"); break;
-            case 'n': oc_put (O_StdinNull, "yes"); break;
+            case 'M': {
+                int ask = oc_is (O_ControlMaster, "true");
+                oc_drop (O_ControlMaster);
+                oc_put (O_ControlMaster, ask ? "ask" : "true");
+                break;
+            }
+            case 'N':
+                if (oc.value[O_SessionType].n && !oc_is (O_SessionType, "none"))
+                    oc_die ("Cannot specify -N with -s/SessionType");
+                oc_put (O_SessionType, "none");
+                oc_drop (O_RequestTTY);
+                oc_put (O_RequestTTY, "false");
+                break;
+            case 'n': oc_drop (O_StdinNull); oc_put (O_StdinNull, "yes"); break;
             case 'O': {
                 static const char *const commands[] = { "check", "forward", "exit", "stop", "cancel", "proxy", NULL };
-                control = NULL;
+                if (stream)
+                    oc_die ("Cannot specify multiplexing command with -W");
+                if (control)
+                    oc_die ("Multiplexing command already specified");
                 for (int i = 0; commands[i]; i++)
                     if (!strcmp (value, commands[i]))
                         control = commands[i];
@@ -3490,7 +3720,7 @@ again:
                     oc_die ("Invalid multiplex command.");
                 break;
             }
-            case 'o': oc_option (value); sc_set_level (); break;
+            case 'o': oc_option (value); break;
             case 'P': oc_put (O_Tag, value); break;
             case 'p': {
                 if (oc.value[O_Port].n)
@@ -3507,43 +3737,47 @@ again:
                 break;
             }
             case 'Q': sc_query (value);
-            case 'q': oc_drop (O_LogLevel); oc_put (O_LogLevel, "SILENT"); sc_set_level (); break;
+            case 'q': oc_drop (O_LogLevel); oc_put (O_LogLevel, "SILENT"); break;
             case 'S': oc_drop (O_ControlPath); oc_put (O_ControlPath, value); break;
-            case 's': oc_drop (O_SessionType); oc_put (O_SessionType, "subsystem"); break;
+            case 's':
+                if (oc.value[O_SessionType].n && !oc_is (O_SessionType, "subsystem"))
+                    oc_die ("Cannot specify -s with -N/SessionType");
+                oc_put (O_SessionType, "subsystem");
+                break;
             case 'T': oc_drop (O_RequestTTY); oc_put (O_RequestTTY, "false"); break;
-            case 't':
-                if (++terminal == 2)
-                    forced = 1;
+            case 't': {
+                int forced = oc_is (O_RequestTTY, "true");
                 oc_drop (O_RequestTTY);
                 oc_put (O_RequestTTY, forced ? "force" : "true");
                 break;
+            }
             case 'V':
                 fflush (stdout);
                 dprintf (2, "%s, libssh %s\n", SC_VERSION, ssh_version (0));
                 oc_end (0);
             case 'v': {
                 static const char *const names[] = { "DEBUG", "DEBUG2", "DEBUG3" };
-                int next = oc.level < OC_DEBUG ? 0 : oc.level < OC_DEBUG3 ? oc.level - OC_DEBUG + 1 : 2;
+                if (verbose < 3)
+                    verbose++;
                 oc_drop (O_LogLevel);
-                oc_put (O_LogLevel, names[next]);
-                sc_set_level ();
+                oc_put (O_LogLevel, names[verbose - 1]);
                 break;
             }
             case 'W': {
                 struct oc_forward f;
-                char *whole = sk_fmt ("1:%s", value);
-                if (stream) {
-                    fflush (stdout);
-                    dprintf (2, "stdio forward already specified\n");
-                    oc_end (255);
-                }
-                if (!oc_parse_forward (whole, &f, 0, 0) || f.listen) {
+                if (stream)
+                    oc_die ("stdio forward already specified");
+                if (control)
+                    oc_die ("Cannot specify stdio forward with -O");
+                char *whole = oc_expand (value, NULL, 1);
+                if (!whole || !oc_parse_forward (whole, &f, 1, 0) || !f.listen || !f.dynamic) {
                     fflush (stdout);
                     dprintf (2, "Bad stdio forwarding specification '%s'\n", value);
                     oc_end (255);
                 }
-                stream = f.to;
-                stream_port = f.to_port;
+                free (whole);
+                stream = f.listen;
+                stream_port = f.listen_port;
                 oc_drop (O_RequestTTY);
                 oc_drop (O_SessionType);
                 oc_put (O_RequestTTY, "false");
@@ -3562,8 +3796,15 @@ again:
                 free (both);
                 break;
             }
-            case 'X': case 'Y': oc_put (O_ForwardX11, "yes"); break;
-            case 'x': oc_put (O_ForwardX11, "no"); break;
+            case 'X': case 'Y':
+                oc_drop (O_ForwardX11);
+                oc_put (O_ForwardX11, "yes");
+                if (c == 'Y') {
+                    oc_drop (O_ForwardX11Trusted);
+                    oc_put (O_ForwardX11Trusted, "yes");
+                }
+                break;
+            case 'x': oc_drop (O_ForwardX11); oc_put (O_ForwardX11, "no"); break;
             }
             if (value)
                 break;
@@ -3607,8 +3848,6 @@ again:
         sc_usage ();
     if (!oc_good_host (oc.given))
         oc_die ("hostname contains invalid characters");
-    if (masters)
-        oc_put (O_ControlMaster, masters > 1 ? "ask" : "true");
     if (stream) {
         oc_put (O_ExitOnForwardFailure, "yes");
         oc_put (O_ClearAllForwardings, "yes");
@@ -3624,10 +3863,20 @@ again:
         dprintf (2, "You must specify a subsystem to invoke.\n");
         sc_usage ();
     }
+    if (log && use_syslog)
+        oc_die ("Can't specify both -y and -E");
+    oc.to_syslog = use_syslog;
+    sc_set_level ();
     if (log) {
-        oc.log = fopen (log, "ae");
+        int fd = open (log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (fd >= 0)
+            oc.log = fdopen (fd, "a");
         if (!oc.log) {
+            int error = errno;
+            if (fd >= 0)
+                close (fd);
             fflush (stdout);
+            errno = error;
             dprintf (2, "Couldn't open logfile %s: %s\n", log, strerror (errno));
             oc_end (1);
         }
@@ -3637,6 +3886,9 @@ again:
     oc_read_files (file);
     oc.canonical = sc_canonicalize ();
     if (oc.wants_final || oc.canonical) {
+        oc_say (OC_DEBUG, "%s", oc.wants_final ? "configuration requests final Match pass" :
+                "hostname canonicalisation enabled, will re-parse configuration");
+        oc_say (OC_DEBUG, "re-parsing configuration");
         oc.final_pass = 1;
         oc_read_files (file);
     }
@@ -3671,9 +3923,13 @@ again:
         char *jump_user, *jump_host;
         int jump_port;
         if (oc_parse_place (comma ? comma + 1 : jump, &jump_user, &jump_host, &jump_port) &&
-            !strcasecmp (jump_host, oc.host) && (jump_port < 0 ? 22 : jump_port) == oc.port)
+            !strcmp (jump_host, oc.host) && (jump_port < 0 ? 22 : jump_port) == oc.port &&
+            (!jump_user || !strcmp (jump_user, oc.user)))
             oc_die ("jumphost loop via %s", jump_host);
+        oc_drop (O_ProxyUseFdpass);
     }
+    if (oc_is (O_ProxyCommand, "-") && oc_is (O_ProxyUseFdpass, "yes"))
+        oc_die ("ProxyCommand=- and ProxyUseFDPass are incompatible");
     if (tty && !oc_is (O_RequestTTY, "force") && (oc_is (O_StdinNull, "yes") || !isatty (0))) {
         oc_say (OC_INFO, "Pseudo-terminal will not be allocated because stdin is not a terminal.");
         tty = 0;
@@ -3684,9 +3940,11 @@ again:
     const char *agent = oc_get (O_ForwardAgent);
     if (strcmp (agent, "yes") && strcmp (agent, "no")) {
         const char *path = *agent == '$' && getenv (agent + 1) ? getenv (agent + 1) : agent;
-        if (access (path, F_OK))
-            oc_say (OC_INFO, "Cannot forward agent socket path \"%s\": %s", path, strerror (errno));
-        else
+        if (access (path, F_OK)) {
+            oc_say (OC_ERROR, "Cannot forward agent socket path \"%s\": %s", path, strerror (errno));
+            if (oc_is (O_ExitOnForwardFailure, "yes"))
+                oc_end (255);
+        } else
             sc.agent = path;
     } else if (!strcmp (agent, "yes")) {
         const char *identity = oc_get (O_IdentityAgent);
@@ -3751,12 +4009,7 @@ again:
     const char *after = oc_text (O_LocalCommand);
     if (after && oc_is (O_PermitLocalCommand, "yes")) {
         char *line = oc_expand (after, "CdhIiKklLnprTtu", 0);
-        fflush (stdout);
-        pid_t pid = fork ();
-        if (!pid)
-            sc_become_shell (line);
-        while (pid > 0 && waitpid (pid, NULL, 0) < 0 && errno == EINTR)
-            ;
+        sc_local_command (line);
         free (line);
     }
     int alone = 1;
@@ -3828,7 +4081,7 @@ again:
         c = sc_new_channel (SC_SESSION, 0, 1, 2);
         c->main = 1;
         c->tty = tty;
-        c->escape = !tty || !strcmp (escape, "none") ? -1 : *escape == '\\' ? escape[2] & 31 : (unsigned char) *escape;
+        c->escape = tty ? oc_escape (escape) : -1;
         const char *bad = sc_start (c, tty ? term ? term : "" : NULL, sc_environment (), command,
                                     oc_is (O_SessionType, "subsystem"), 1);
         if (bad && !strcmp (bad, "open")) {

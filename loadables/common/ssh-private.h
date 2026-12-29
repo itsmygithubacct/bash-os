@@ -1435,7 +1435,7 @@ sp_write_file (const char *path, const char *text, int mode)
     else if (!S_ISREG (st.st_mode))
         saved = sp_write_at (fd, text, n, -1) ? errno : 0;
     else {
-        size_t old = st.st_size < (off_t) n ? st.st_size : n;
+        size_t old = st.st_size < (off_t) n ? (size_t) st.st_size : n;
         if (sp_write_at (fd, text + old, n - old, old)) {
             saved = errno;
             if (ftruncate (fd, st.st_size) && !saved)

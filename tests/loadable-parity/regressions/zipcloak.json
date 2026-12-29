@@ -39,6 +39,16 @@
       "timeout": 15,
       "script": "set +e\nexec 2>&1\nzipcloak -qd missing.zip; echo $?\nzipcloak --quiet missing.zip; echo $?\nzipcloak -d missing.zip; echo $?\n",
       "stdout": "zipcloak error: Invalid command arguments (short option 'q' not supported)\n16\nzipcloak error: Invalid command arguments (long option 'quiet' not supported)\n16\nzipcloak error: Missing or empty zip file (missing.zip)\n13\n"
+    },
+    {
+      "id": "long-values",
+      "kind": "contract",
+      "purpose": "Accept long option prefixes and diagnose a misplaced value.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\necho hello >a\nzip -q z a\nzipcloak --dec z\necho $?\nzipcloak --decrypt=yes z\necho $?\nzipcloak -b . -b . z\necho $?\nzipcloak --temp-path\necho $?\n",
+      "stdout": "zipcloak error: Nothing to do! (no encrypted files)\n12\nzipcloak error: Invalid command arguments (option 'decrypt' (decrypt) does not allow a value)\n16\nzipcloak error: Invalid command arguments (more than one temp_path)\n16\nzipcloak error: Invalid command arguments (option 'temp-path' (path for temp file) requires a value)\n16\n"
     }
   ]
 }

@@ -1,4 +1,40 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND SSH-OpenSSH AND BSD-2-Clause */
+/* Constraint checks and message framing adapted from OpenSSH 10.0p1 ssh-agent.c,
+   changed for Bash OS. */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * The authentication agent program.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ *
+ * Copyright (c) 2000, 2001 Markus Friedl.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* ssh-agent - hold private keys for ssh and sign with them.
  *
  * Takes the options of the ssh-agent of OpenSSH 10.0. Written for bash-os
@@ -13,7 +49,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS 1
 #endif
 #ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
-#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #endif
 #include <config.h>
 
@@ -224,22 +260,25 @@ ag_sign_with (ssh_key made, const char *type, unsigned flags, const void *data, 
 }
 
 static int
-ag_add (const unsigned char *p, size_t n, int limited)
+ag_add (const unsigned char *p, size_t n)
 {
     struct sp_key key = { 0 };
     size_t at = 1, len;
     unsigned long life = 0;
+    int have_life = 0;
     int confirm = 0, good = ag_take_key (p, n, &at, &key);
     const unsigned char *comment = good ? sk_field (p, n, &at, &len) : NULL;
-    good = comment != NULL;
+    good = comment && !memchr (comment, 0, len);
     if (good)
         key.comment = sk_dup ((const char *) comment, len);
-    while (good && limited && at < n) {
+    /* Check trailing constraints on either form of the add request. */
+    while (good && at < n) {
         int kind = p[at++];
-        if (kind == SA_LIFETIME && n - at >= 4) {
+        if (kind == SA_LIFETIME && !have_life && n - at >= 4) {
+            have_life = 1;
             life = sp_number (p + at, 4);
             at += 4;
-        } else if (kind == SA_CONFIRM)
+        } else if (kind == SA_CONFIRM && !confirm)
             confirm = 1;
         else
             /* A limit that we do not know must not be ignored. */
@@ -276,8 +315,9 @@ ag_add (const unsigned char *p, size_t n, int limited)
     k->key = key;
     k->made = made;
     k->confirm = confirm;
-    life = life ? life : (unsigned long) ag.life;
-    k->until = life ? ag_now () + life * 1000LL : 0;
+    if (!have_life)
+        life = ag.life;
+    k->until = have_life || life ? ag_now () + life * 1000LL : 0;
     return 1;
 }
 
@@ -326,11 +366,10 @@ ag_sign (const unsigned char *p, size_t n, struct sp_bytes *reply)
     return good;
 }
 
-static void
+static int
 ag_mark (const unsigned char *secret, size_t n, unsigned char out[32])
 {
-    if (bcrypt_pbkdf ((const char *) secret, n, ag.salt, sizeof ag.salt, out, 32, 4))
-        memset (out, 0, 32);
+    return bcrypt_pbkdf ((const char *) secret, n, ag.salt, sizeof ag.salt, out, 32, 4) == 0;
 }
 
 static int
@@ -343,7 +382,10 @@ ag_lock (const unsigned char *p, size_t n, int lock)
     if (lock) {
         if (!sk_random (ag.salt, sizeof ag.salt))
             return 0;
-        ag_mark (secret, len, ag.lock);
+        if (!ag_mark (secret, len, ag.lock)) {
+            explicit_bzero (ag.lock, sizeof ag.lock);
+            return 0;
+        }
         ag.locked = 1;
         ag.wrong = 0;
         return 1;
@@ -352,7 +394,10 @@ ag_lock (const unsigned char *p, size_t n, int lock)
     if (ag_now () < ag.blocked)
         return 0;
     unsigned char mark[32], other = 0;
-    ag_mark (secret, len, mark);
+    if (!ag_mark (secret, len, mark)) {
+        explicit_bzero (mark, sizeof mark);
+        return 0;
+    }
     for (size_t i = 0; i < sizeof mark; i++)
         other |= mark[i] ^ ag.lock[i];
     explicit_bzero (mark, sizeof mark);
@@ -397,7 +442,7 @@ ag_answer (const unsigned char *p, size_t n, struct sp_bytes *reply)
         break;
     case SA_ADD:
     case SA_ADD_LIMITED:
-        good = ag_add (p, n, kind == SA_ADD_LIMITED);
+        good = ag_add (p, n);
         break;
     case SA_REMOVE:
         if ((blob = sk_field (p, n, &at, &len)) && (found = ag_find (blob, len))) {
@@ -469,7 +514,7 @@ ag_serve (struct ag_client *c, int events)
     /* A client that does not read its answers gets no more of them. */
     while (c->in.n >= 4 && c->out.n < AG_MESSAGE) {
         size_t size = sp_number (c->in.p, 4);
-        if (size > AG_MESSAGE)
+        if (!size || size > AG_MESSAGE)
             return 0;
         if (c->in.n - 4 < size)
             break;

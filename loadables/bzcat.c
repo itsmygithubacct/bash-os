@@ -18,5 +18,5 @@ char *bzcat_doc[] = {
 
 struct builtin bzcat_struct = {
     "bzcat", bzcat_builtin, BUILTIN_ENABLED, bzcat_doc,
-    "bzcat [FILE...]", 0
+    "bzcat [-cdfkLqstvVz123456789] [FILE...]", 0
 };

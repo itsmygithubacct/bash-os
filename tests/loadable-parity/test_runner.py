@@ -41,6 +41,8 @@ class RunnerTests(unittest.TestCase):
         case["stdout"] = ""
         with self.assertRaises(ValueError):
             runner.validate(dict(version=1, loadable="cat", cases=[case, case]))
+        with self.assertRaises(ValueError):
+            runner.validate(dict(version=1, loadable="cat", coverage=[case], cases=[case]))
         case["timeout"] = 60
         with self.assertRaises(ValueError):
             runner.validate(dict(version=1, loadable="cat", cases=[case]))

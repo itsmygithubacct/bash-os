@@ -1,8 +1,69 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND Info-ZIP */
+/* Listing options and end-record diagnostics adapted from UnZip 6.0 (unzip.c, zipinfo.c and process.c).
+   Changed for Bash OS. This is not an Info-ZIP release.
+
+Copyright (c) 1990-2009 Info-ZIP.  All rights reserved.
+
+For the purposes of this copyright and license, "Info-ZIP" is defined as
+the following set of individuals:
+
+   Mark Adler, John Bush, Karl Davis, Harald Denker, Jean-Michel Dubois,
+   Jean-loup Gailly, Hunter Goatley, Ed Gordon, Ian Gorman, Chris Herborth,
+   Dirk Haase, Greg Hartwig, Robert Heath, Jonathan Hudson, Paul Kienitz,
+   David Kirschbaum, Johnny Lee, Onno van der Linden, Igor Mandrichenko,
+   Steve P. Miller, Sergio Monesi, Keith Owens, George Petrov, Greg Roelofs,
+   Kai Uwe Rommel, Steve Salisbury, Dave Smith, Steven M. Schweda,
+   Christian Spieler, Cosmin Truta, Antoine Verheijen, Paul von Behren,
+   Rich Wales, Mike White.
+
+This software is provided "as is," without warranty of any kind, express
+or implied.  In no event shall Info-ZIP or its contributors be held liable
+for any direct, indirect, incidental, special or consequential damages
+arising out of the use of or inability to use this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the above disclaimer and the following restrictions:
+
+    1. Redistributions of source code (in whole or in part) must retain
+       the above copyright notice, definition, disclaimer, and this list
+       of conditions.
+
+    2. Redistributions in binary form (compiled executables and libraries)
+       must reproduce the above copyright notice, definition, disclaimer,
+       and this list of conditions in documentation and/or other materials
+       provided with the distribution.  Additional documentation is not needed
+       for executables where a command line license option provides these and
+       a note regarding this option is in the executable's startup banner.  The
+       sole exception to this condition is redistribution of a standard
+       UnZipSFX binary (including SFXWiz) as part of a self-extracting archive;
+       that is permitted without inclusion of this license, as long as the
+       normal SFX banner has not been removed from the binary or disabled.
+
+    3. Altered versions--including, but not limited to, ports to new operating
+       systems, existing ports with new graphical interfaces, versions with
+       modified or added functionality, and dynamic, shared, or static library
+       versions not from Info-ZIP--must be plainly marked as such and must not
+       be misrepresented as being the original source or, if binaries,
+       compiled from the original source.  Such altered versions also must not
+       be misrepresented as being Info-ZIP releases--including, but not
+       limited to, labeling of the altered versions with the names "Info-ZIP"
+       (or any variation thereof, including, but not limited to, different
+       capitalizations), "Pocket UnZip," "WiZ" or "MacZip" without the
+       explicit permission of Info-ZIP.  Such altered versions are further
+       prohibited from misrepresentative use of the Zip-Bugs or Info-ZIP
+       e-mail addresses or the Info-ZIP URL(s), such as to imply Info-ZIP
+       will provide support for the altered versions.
+
+    4. Info-ZIP retains the right to use the names "Info-ZIP," "Zip," "UnZip,"
+       "UnZipSFX," "WiZ," "Pocket UnZip," "Pocket Zip," and "MacZip" for its
+       own source and binary releases.
+*/
 /* unzip: list, test and take files out of zip archives; also zipinfo. Written for bash-os from unzip(1), zipinfo(1),
    PKWARE's APPNOTE.TXT and the observed behaviour of UnZip 6.00 as in Debian 13. */
 #include <config.h>
 #include <ctype.h>
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -22,7 +83,7 @@
 
 /* What can go wrong, by the statuses of unzip. */
 enum { UZ_OK, UZ_WARN, UZ_ERROR, UZ_SEVERE, UZ_NO_PASSWORD = 5, UZ_NO_ARCHIVE = 9, UZ_USAGE = 10, UZ_NO_FILES = 11,
-       UZ_OVERLAP = 12, UZ_DISK = 50, UZ_STOPPED = 80, UZ_CANNOT = 81, UZ_WRONG_PASSWORD = 82, UZ_FOLDER = 100, UZ_TOLD };
+       UZ_OVERLAP = 12, UZ_DISK = 50, UZ_FIELDS = 79, UZ_STOPPED = 80, UZ_CANNOT = 81, UZ_WRONG_PASSWORD = 82, UZ_FOLDER = 100, UZ_TOLD };
 
 static struct {
     int info;                   /* zipinfo */
@@ -39,7 +100,7 @@ static struct {
     int short_of_bytes, offset_status;
 } uz;
 
-static struct zip_file uz_in;
+static struct zip_file uz_in = { .fd = -1 };
 static struct zip_end uz_end;
 
 /* Problems go with the results when testing, and with totals in zipinfo. */
@@ -301,11 +362,15 @@ static int
 uz_saved (uint64_t size, uint64_t packed)
 {
     if (!size) return 0;
-    if (size > 2000000) {
-        uint64_t part = size / 1000;
-        return size >= packed ? (int) ((size - packed + (part >> 1)) / part) : -(int) ((packed - size + (part >> 1)) / part);
-    }
-    return size >= packed ? (int) ((1000 * (size - packed) + (size >> 1)) / size) : -(int) ((1000 * (packed - size) + (size >> 1)) / size);
+    uint64_t delta = size >= packed ? size - packed : packed - size;
+    uint64_t divisor = size > 2000000 ? size / 1000 : size;
+    uint64_t factor = size > 2000000 ? 1 : 1000;
+    /* An archive can advertise any 64-bit size. Bound the display before
+       scaling and leave room for the rounding in the integer columns. */
+    if (delta > (UINT64_MAX - divisor / 2) / factor) return -INT_MAX;
+    uint64_t value = (delta * factor + divisor / 2) / divisor;
+    if (value > INT_MAX) value = INT_MAX;
+    return size >= packed ? (int) value : -(int) value;
 }
 
 static const char *
@@ -313,7 +378,7 @@ uz_percent (uint64_t size, uint64_t packed)
 {
     static char text[16];
     int saved = uz_saved (size, packed), minus = saved < 0;
-    saved = ((minus ? -saved : saved) + 5) / 10;
+    saved = (int) (((unsigned) (minus ? -saved : saved) + 5) / 10);
     if (saved == 100) return "100%";
     snprintf (text, sizeof text, "%s%d%%", minus ? "-" : " ", saved);
     return text;
@@ -328,7 +393,7 @@ uz_put_text (const char *text, size_t n)
     for (size_t i = 0; i < n && text[i]; i++)
         if (text[i] == 27) fputs ("^[", stdout), last = '[';
         else if (text[i] != '\r') putchar (last = text[i]);
-    if (last && last != '\n') putchar ('\n');
+    if (last && last != '\n' && (text != (char *) uz_end.comment || n == uz_end.declared_comment)) putchar ('\n');
 }
 
 static int
@@ -347,6 +412,9 @@ uz_check_end (uint64_t at)
     unsigned char h[4];
     if (zip_read (&uz_in, at, h, 4) == 4 && (zip_32 (h) == ZIP_END || zip_32 (h) == ZIP_END64)) return UZ_OK;
     uz_say ("\nnote:  didn't find end-of-central-dir signature at end of central dir.\n");
+    if (!uz.info && !uz.list && !uz.verbose)
+        uz_say ("  (please check that you have transferred or created the zipfile in the\n"
+                "  appropriate BINARY mode and that you have compiled UnZip properly)\n");
     return UZ_WARN;
 }
 
@@ -387,7 +455,7 @@ uz_list (void)
                 else if (e.method == 19) name = "IBMLZ77";
                 else if (e.method == 97) name = "WavPack";
                 else if (e.method == 98) name = "PPMd";
-                else snprintf (other, sizeof other, "Unk:%03u", e.method);
+                else snprintf (other, sizeof other, e.method > 999 ? "Unk%04X" : "Unk:%03u", e.method);
                 printf ("%8llu  %-7s%8llu %4s ", (unsigned long long) e.size, name, (unsigned long long) net, uz_percent (e.size, net));
             } else printf ("%9llu  ", (unsigned long long) e.size);
             printf ("%04u-%02u-%02u %02u:%02u ", d[0], d[1], d[2], d[3], d[4]);
@@ -426,7 +494,7 @@ uz_stamp (void)
         struct zip_entry e;
         if (zip_next_entry (&uz_in, &at, &e)) return uz_bad_entry (i + 1);
         uz_make_name (&e);
-        if (uz_chosen (e.name) && !(e.name_size && e.name[e.name_size - 1] == '/')) {
+        if (uz_chosen (e.name) && !(*e.name && e.name[strlen (e.name) - 1] == '/')) {
             time_t t = uz_entry_time (&e, NULL);
             if (!found || t > newest) newest = t;
             found = 1;
@@ -451,7 +519,9 @@ uz_one (const char *name, int last)
     size_t n = strlen (name);
     struct stat st;
     int status;
-    if (uz_in.fd > 0) close (uz_in.fd);
+    if (uz_in.fd >= 0) close (uz_in.fd);
+    free (uz_end.comment);
+    uz_end.comment = NULL;
     uz_in.fd = -1;
     uz_in.held = 0;
     for (int i = last; i < (last ? 3 : 1); i++) {
@@ -472,16 +542,45 @@ uz_one (const char *name, int last)
                 "  the last disk(s) of this archive.\n");
         return UZ_NO_ARCHIVE;
     }
-    if (uz.info ? uz.comment : (uz.comment || !uz.quiet) && !uz.stamp) uz_put_text ((char *) uz_end.comment, uz_end.comment_size);
-    if (uz.comment && !uz.info) return UZ_OK;
     status = UZ_OK;
+    if (uz.info ? uz.comment && uz.kind != 10 : (uz.comment || !uz.quiet) && !uz.stamp) {
+        uz_put_text ((char *) uz_end.comment, uz_end.comment_size);
+        if (uz_end.declared_comment != uz_end.comment_size) {
+            uz_say ("\ncaution:  zipfile comment truncated\n");
+            status = UZ_WARN;
+        }
+    }
+    if (uz.comment && !uz.info) return status;
     uz.short_of_bytes = uz_end.extra < 0;
     if (uz_end.lost64) {
         if (uz.quiet || uz.info) uz_say ("[%s]\n", uz.archive);
         uz_say ("error: End-of-centdir-64 signature not where expected (prepended bytes?)\n  (attempting to process anyway)\n");
         status = UZ_WARN;
     }
-    if (uz.info) uz_info_head ();
+    if (uz.info) {
+        uz_info_head ();
+        if (uz.kind == 10 && uz_end.declared_comment != uz_end.comment_size) {
+            uz_say ("\n  The zipfile comment is truncated.\n");
+            status = UZ_WARN;
+        }
+        if (uz_end.disk > uz_end.start_disk) {
+            uz_say ("\n   [%s]:\n     Zipfile is disk %u of a multi-disk archive, and this is not the disk on\n"
+                    "     which the central zipfile directory begins (disk %u).\n", uz.archive, uz_end.disk, uz_end.start_disk);
+            return UZ_NO_FILES;
+        }
+        if (uz_end.disk < uz_end.start_disk) {
+            uz_say ("\nwarning [%s]:  end-of-central-directory record claims this\n"
+                    "  is disk %u but that the central directory starts on disk %u; this is a\n"
+                    "  contradiction.  Attempting to process anyway.\n", uz.archive, uz_end.disk, uz_end.start_disk);
+            status = UZ_WARN;
+        }
+    } else if (uz_end.disk) {
+        uz_say ("warning [%s]:  zipfile claims to be last disk of a multi-part archive;\n"
+                "  attempting to process anyway, assuming all parts have been concatenated\n"
+                "  together in order.  Expect \"errors\" and warnings...true multi-part support\n"
+                "  doesn't exist yet (coming soon).\n", uz.archive);
+        status = UZ_WARN;
+    }
     if (uz_end.extra) {
         uint64_t much = uz_end.extra < 0 ? -(uint64_t) uz_end.extra : (uint64_t) uz_end.extra;
         if (uz_end.extra < 0)
@@ -686,20 +785,21 @@ uz_options (char **words, int n, int *at)
             if (uz.info) {
                 static const char kinds[] = "12--sml---v";
                 const char *kind = strchr (kinds, *c);
-                if (kind) uz.kind = minus ? uz.kind : *c == 's' ? 3 : *c == 'm' ? 4 : *c == 'l' ? 5 : *c == 'v' ? 10 : *c - '0';
+                if (kind) uz.kind = minus ? -2 : *c == 's' ? 3 : *c == 'm' ? 4 : *c == 'l' ? 5 : *c == 'v' ? 10 : *c - '0';
                 else switch (*c) {
                     case 'h':
                         head = head_all = !minus;
-                        if (uz.kind < 0) uz.kind = 0;
+                        if (uz.kind == -1 && !minus) uz.kind = 0;
                         break;
                     case 't':
                         totals = totals_all = !minus;
-                        if (uz.kind < 0) uz.kind = 0;
+                        if (uz.kind == -1 && !minus) uz.kind = 0;
                         break;
                     case 'z': uz.comment = !minus; break;
                     case 'C': uz.no_case = !minus; break;
                     case 'T': uz.sortable = !minus; break;
                     case 'M': case 'Z': break;
+                    case 'U': uz_count (&uz.plain_names, &minus); break;
                     case 'W': uz.slash_apart = !minus; break;
                     default: wrong = 1;
                 }
@@ -736,31 +836,38 @@ uz_options (char **words, int n, int *at)
                     goto next_word;
                 }
                 case 'D': uz_count (&uz.no_times, &minus); break;
-                case 'f': uz_count (&uz.freshen, &minus); break;
+                case 'f': uz.freshen = uz.update = !minus; minus = 0; break;
                 case 'h': uz_usage (stdout); return -1;
                 case 'j': uz_count (&uz.no_paths, &minus); break;
                 case 'K': uz_count (&uz.keep_bits, &minus); break;
                 case 'l': uz_count (&uz.list, &minus); break;
                 case 'L': uz_count (&uz.lower, &minus); break;
-                case 'M': case 'x': minus = 0; break;
+                case 'M': case 'e': case 'x': minus = 0; break;
                 case 'n': uz_count (&uz.never, &minus); break;
                 case 'o': uz_count (&uz.always, &minus); break;
                 case 'p':
-                    uz_count (&uz.to_screen, &minus);
-                    uz.quiet += 3;
-                    uz.text = 0;
+                    uz.to_screen = !minus;
+                    if (minus) uz.quiet = uz.quiet > 999 ? uz.quiet - 999 : 0;
+                    else if (uz.quiet <= INT_MAX - 999) uz.quiet += 999;
+                    minus = 0;
                     break;
                 case 'q': uz_count (&uz.quiet, &minus); break;
                 case 't': uz_count (&uz.test, &minus); break;
                 case 'T': uz_count (&uz.stamp, &minus); break;
                 case 'u': uz_count (&uz.update, &minus); break;
                 case 'U': uz_count (&uz.plain_names, &minus); break;
-                case 'v': uz_count (&uz.verbose, &minus); break;
+                case 'v':
+                    if (!minus && !uz.list) uz.list = 1;
+                    uz_count (&uz.list, &minus);
+                    break;
                 case 'V': uz_count (&uz.versions, &minus); break;
                 case 'W': uz_count (&uz.slash_apart, &minus); break;
                 case 'X': uz_count (&uz.owners, &minus); break;
                 case 'z': uz_count (&uz.comment, &minus); break;
-                case 'Z': case 'i': wrong = 1; break;
+                case 'Z':
+                    uz_say ("error:  -Z must be first option for ZipInfo mode (check UNZIP variable?)\n");
+                    wrong = 1;
+                    break;
                 case ':': uz_count (&uz.outside, &minus); break;
                 case '^': uz_count (&uz.controls, &minus); break;
                 default: wrong = 1;
@@ -770,6 +877,7 @@ next_word:;
     }
     int files = n - *at - 1;
     if (!uz.info) {
+        uz.verbose = uz.list > 1;
         if ((uz.to_screen && (uz.test || uz.update)) || (uz.test && uz.update) || (uz.freshen && uz.never)) {
             uz_say ("error:  -fn or any combination of -c, -l, -p, -t, -u and -v options invalid\n");
             wrong = 1;
@@ -780,6 +888,7 @@ next_word:;
         }
         if (uz.text > 2) uz.text = 2;
     } else {
+        if (wrong) return UZ_USAGE;
         if (uz.kind < 0 || (files > 0 && !uz.kind)) uz.kind = 3;
         if (uz.kind == 1) uz.head = uz.totals = uz.comment = 0;
         else if (uz.kind < 3) uz.head = head_all, uz.totals = totals_all;
@@ -800,7 +909,7 @@ uz_operands (char **words, int n)
         if (!strcmp (words[i], "-x") && count == &uz.nwanted) {
             to = uz.left_out;
             count = &uz.nleft_out;
-        } else if (!uz.info && !strncmp (words[i], "-d", 2) && !uz.folder) {
+        } else if (!strncmp (words[i], "-d", 2) && !uz.folder) {
             if (words[i][2]) uz.folder = words[i] + 2;
             else if (++i < n) uz.folder = words[i];
             else {
@@ -846,7 +955,8 @@ uz_main (int argc, char **argv)
     rc = uz_options (words, n, &at);
     if (rc < 0) _exit (bos_finish_output (0));
     if (!uz.info && !rc && at >= n && given == 1 && uz.verbose) {
-        puts ("UnZip 6.00 (bash-os)\n\n"
+        puts ("UnZip 6.00 (bash-os)\n"
+              "Changed for Bash OS; not a release of Info-ZIP. Under the MIT and Info-ZIP licences.\n\n"
               "Methods: stored, shrunk, imploded, deflated, deflate64, bzip2.\n"
               "Also zip64 archives, names in UTF-8 and the old encryption of PKZIP.");
         _exit (bos_finish_output (0));
@@ -861,7 +971,7 @@ uz_main (int argc, char **argv)
     }
     const char *name = words[at];
     if ((rc = uz_operands (words + at + 1, n - at - 1))) _exit (rc);
-    if (uz.folder && !uz.info && (uz.list || uz.verbose || uz.test || uz.to_screen || uz.comment || uz.stamp))
+    if (uz.folder && (uz.info || uz.list || uz.verbose || uz.test || uz.to_screen || uz.comment || uz.stamp))
         uz_say ("caution:  not extracting; -d ignored\n");
     rc = uz_all (name);
     _exit (bos_finish_output (rc == UZ_FOLDER ? UZ_NO_ARCHIVE : rc));
@@ -871,7 +981,9 @@ int
 bos_unzip_run (WORD_LIST *list, const char *name)
 {
     uz_name = name;
-    return bos_run_apart_output (list, uz_main);
+    int rc = bos_run_apart_output (list, uz_main);
+    uz_name = NULL;
+    return rc;
 }
 
 int

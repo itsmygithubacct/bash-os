@@ -67,6 +67,9 @@ def validate(suite):
         raise ValueError("invalid suite version or loadable")
     if not isinstance(suite.get("cases"), list) or not suite["cases"]:
         raise ValueError("a suite needs cases")
+    for name in "coverage", "exclusions":
+        if not all(isinstance(text, str) for text in suite.get(name, [])):
+            raise ValueError(f"{name} holds text only; a case there never runs")
     seen = set()
     for case in suite["cases"]:
         name = case.get("id", "")

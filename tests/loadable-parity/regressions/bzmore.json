@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "loadable": "bzmore",
+  "reference": "Output recorded with Debian 13 in the reference VM.",
+  "coverage": [
+    "Redirected output keeps the heading and text separate from decompressor diagnostics."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "page-errors",
+      "kind": "contract",
+      "purpose": "Redirected output keeps the heading and text separate from decompressor diagnostics.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'a\\nb\\n' | bzip2 > data\nbzmore missing data < /dev/null > text 2> errors\ncat text errors\nbzmore - < data\n",
+      "stdout": "------> missing <------\n--More--(Next file: data) \n------> data <------\na\nb\nbzip2: Can't open input file missing: No such file or directory.\n------> - <------\na\nb\n"
+    }
+  ]
+}

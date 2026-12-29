@@ -38,6 +38,15 @@
         "touch",
         "ls"
       ]
+    },
+    {
+      "id": "test-stdin",
+      "kind": "contract",
+      "purpose": "Test mode accepts an implicit standard stream. An explicit output option conflicts with it.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf abc | bzip2 > a\nbzcat -tv < a 2>&1\nbzcat -ct < a 2>&1 || echo \"status $?\"\nbzcat -t a 2>&1 || echo \"status $?\"\n",
+      "stdout": "  (stdin): ok\nbzcat: -c and -t cannot be used together.\nstatus 1\nbzcat: -c and -t cannot be used together.\nstatus 1\n"
     }
   ]
 }

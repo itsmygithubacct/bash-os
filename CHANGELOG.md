@@ -615,6 +615,33 @@ A fourth number is for a release with nothing but an urgent repair.
   connection, `+idnout` shows names in UTF-8, and `-f` reads lines as BIND does. An answer that
   cannot be written gives status 1, and a closed standard output no longer sends text to
   the server. Parts are adapted from BIND 9.10.8.
+- `zip` packs to the same size as Debian's, explains a wrong option with the texts of Zip 3.0, has `-sd`,
+  `-UN=escape` and `-DF` checks, and `-U` obeys `-i`, `-x` and `-t`. `zipsplit` keeps the order of the files
+  when that needs no more parts, and names the parts as Zip does. `zipinfo` and `unzip` report damaged ends,
+  multi-part archives and extra fields as UnZip 6.0 does. `unzip -t` on 30,000 small files takes a quarter of the time.
+  Parts are adapted from Zip and UnZip under the Info-ZIP licence.
+- `unzip` no longer leaves the target folder when a name turns into `..` only after its control characters are
+  removed, and does not make a link whose text is damaged. Ctrl-C, TERM and HUP end the password question of
+  `zip`, `unzip`, `funzip` and `zipcloak`, and the terminal shows typed text again.
+- `bzip2 --exponential` keeps the block size, `bzcat -t` tests standard input, a repeated `--` is accepted, and
+  files work whose new name is just short enough for the filesystem. `bzip2recover` is about seven times as
+  fast, takes names with spaces and tells read errors from the end of the file. Parts of both are adapted from bzip2 1.0.8.
+- `bzmore` and `bzless` keep the messages of `bzip2` out of the pages, and give the terminal back as it was when a
+  signal ends the question for the next file. `bzgrep` puts names before lines of any length without holding them in memory.
+- `ssh-add -h` limits a key to destinations, for agents that support it; `-H` names the file with their host keys and
+  `-M` is passed on. A key is never added without a limit that was asked for. `ssh-agent` closes a connection with an empty
+  or too long message, and refuses to lock when it cannot derive the password.
+- `ssh-keygen -k -s none` revokes serial numbers and names of any CA, and revocation lists take less space: `ssh-keygen`
+  chooses between lists, ranges and bitmaps as OpenSSH does. `-A` makes its files before the keys, so a folder
+  that is missing is reported at once. Options of `-Y`, times of `-V` and RFC 4716 files are checked as in OpenSSH.
+- `sshd` takes spans such as `1m30s` for `LoginGraceTime`, and answers every refused login after a minimum time, so
+  that the time tells less about accounts. Parts of these commands are adapted from OpenSSH 10.0p1.
+- `ssh` turns off port forwarding, not only passwords and the agent, when it goes on with a host key that changed
+  or was revoked (`StrictHostKeyChecking=no`), and ends with `ExitOnForwardFailure`. `~C` opens a line for
+  forwardings with `EnableEscapeCommandline yes`. Sessions of a shared connection cannot suspend it any more.
+- `ssh` reads `Match` with `name=pattern`, repeated options, quoted forwardings and names to complete
+  (`CanonicalizeHostname`) as OpenSSH does, also for `-G`. A new log file of `-E` can be read by its owner only.
+  Parts are adapted from OpenSSH 10.0p1.
 
 ### Changed
 

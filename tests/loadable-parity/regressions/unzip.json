@@ -93,14 +93,24 @@
       "stdout": "Archive:  z.zip\na\nbc[1m\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n       18  2021-02-03 00:00   f\np\nq^[[1m\n---------                     -------\n       18                     1 file\na\nbc[1m\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n       18  2021-02-03 00:00   f\n---------                     -------\n       18                     1 file\nArchive:  z.zip\na\nbc[1m\n Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n--------  ------  ------- ---- ---------- ----- --------  ----\n      18  Stored       18   0% 2021-02-03 00:00 b9efd523  f\np\nq^[[1m\n--------          -------  ---                            -------\n      18               18   0%                            1 file\n======================== zipfile comment begins ==========================\na\nbc[1m\n========================= zipfile comment ends ===========================\n\n--\n------------------------- file comment begins ----------------------------\np\nq^[[1m\n-------------------------- file comment ends -----------------------------\n\nArchive:  x.zip\nwarning [x.zip]:  6 extra bytes at beginning or within zipfile\n  (attempting to process anyway)\n    testing: f                        OK\n    testing: c                        OK\nNo errors detected in compressed data of x.zip.\nstatus 1\nArchive:  w.zip\nwarning [w.zip]:  12 extra bytes at beginning or within zipfile\n  (attempting to process anyway)\n    testing: f                        OK\n    testing: c                        OK\nNo errors detected in compressed data of w.zip.\nstatus 1\n\nzip error: Missing or empty zip file (x)\nArchive:  v.zip\nwarning [v.zip]:  12 extra bytes at beginning or within zipfile\n  (attempting to process anyway)\n    testing: f                        OK\n    testing: c                        OK\nNo errors detected in compressed data of v.zip.\nstatus 1\n"
     },
     {
+      "id": "list-depth",
+      "kind": "contract",
+      "purpose": "Repeated list flags and text conversion to a pipe.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nprintf 'one\\r\\ntwo\\r' >a\ntouch -d '2020-01-02 03:04:06 UTC' a\nzip -qX z a\nunzip -ll z\nunzip -v-l z\nunzip -aap z | od -An -tx1\nunzip -eoq z -d out\ncmp a out/a && echo same\n",
+      "stdout": "Archive:  z.zip\n Length   Method    Size  Cmpr    Date    Time   CRC-32   Name\n--------  ------  ------- ---- ---------- ----- --------  ----\n       9  Stored        9   0% 2020-01-02 03:04 a625c2a4  a\n--------          -------  ---                            -------\n       9                9   0%                            1 file\nArchive:  z.zip\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n        9  2020-01-02 03:04   a\n---------                     -------\n        9                     1 file\n 6f 6e 65 0a 74 77 6f 0a\nsame\n"
+    },
+    {
       "id": "control-dots",
       "kind": "contract",
       "purpose": "A name that becomes \"..\" without its control characters stays in the target folder.",
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15,
-      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nmkdir in out\ncd in\nmkdir $'.\\001.'\necho x >$'.\\001./one'\necho y >two\nzip -qX ../z $'.\\001./one' two\ncd ..\nunzip -o z -d out/deep\necho \"status $?\"\nfind out -type f | sort\n",
-      "stdout": "Archive:  z.zip\nwarning:  skipped \"../\" path component(s) in .^A./one\n extracting: out/deep/one            \n extracting: out/deep/two            \nstatus 1\nout/deep/one\nout/deep/two\n"
+      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nmkdir in out\ncd in\nmkdir $'.\\001.'\necho x >$'.\\001./one'\necho y >two\nzip -qX ../z $'.\\001./one' two\ncd ..\nunzip -oq z -d out/deep\necho \"status $?\"\nunzip -o z -d out/deep\necho \"status $?\"\nfind out -type f | sort\n",
+      "stdout": "status 0\nArchive:  z.zip\nwarning:  skipped \"../\" path component(s) in .^A./one\n extracting: out/deep/one            \n extracting: out/deep/two            \nstatus 1\nout/deep/one\nout/deep/two\n"
     }
   ]
 }

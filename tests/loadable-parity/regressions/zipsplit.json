@@ -39,6 +39,16 @@
       "timeout": 15,
       "script": "set +e\nexec 2>&1\necho data >a\nzip -q x a\nzipsplit -tn 200 x; echo $?\nzipsplit -tn200 x; echo $?\nzipsplit -p x </dev/null; echo $?\nzipsplit missing.zip; echo $?\n",
       "stdout": "1 zip files would be made (100% efficiency)\n0\nzipsplit error: Invalid command arguments (Use option -h for help.)\n16\n1 zip files will be made (100% efficiency)\nInsert disk #1 of 1 and hit return: creating: x1.zip\nDone.\n0\n\nzipsplit error: Interrupted (aborting)\n9\n"
+    },
+    {
+      "id": "tie-and-stem",
+      "kind": "contract",
+      "purpose": "Keep the input order on a tie and avoid a numeric name collision.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport TZ=UTC0 LC_ALL=C.UTF-8\numask 022\nexec 2>&1\nmkdir dir\nprintf a >a\nprintf '%050d' 0 >b\nzip -qX0 dir/12345678 a b\nzipsplit -i -n 160 dir/12345678\ncat zipsplit.idx\nzipinfo -1 123456_1.zip\nzipinfo -1 123456_2.zip\nzipinfo -1 dir/12345678.zip\n",
+      "stdout": "2 zip files will be made (100% efficiency)\ncreating: zipsplit.idx\ncreating: 123456_1.zip\ncreating: 123456_2.zip\n    1 a\n    2 b\na\nb\na\nb\n"
     }
   ]
 }

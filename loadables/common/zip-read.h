@@ -4,6 +4,8 @@
 #ifndef BASHOS_ZIP_READ_H
 #define BASHOS_ZIP_READ_H
 
+#include <stddef.h>
+#include "utility-signal.h"
 #include <bzlib.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -38,7 +40,7 @@ struct zip_end {
     unsigned disk, start_disk;
     int64_t extra;              /* bytes before the archive proper; negative when some are missing */
     unsigned char *comment;
-    size_t comment_size;
+    size_t comment_size, declared_comment;
     int is64, lost64;           /* LOST64: the 64-bit record is not where it should be */
 };
 
@@ -83,7 +85,7 @@ zip_read (struct zip_file *f, uint64_t at, void *to, size_t n)
             ssize_t got;
             if (at > INT64_MAX) break;
             do got = zip_read_piece (f, at);
-            while (got < 0 && errno == EINTR);
+            while (got < 0 && errno == EINTR && !bos_stopped ());
             if (got <= 0) break;
             f->at = at;
             f->held = (size_t) got;
@@ -115,7 +117,7 @@ zip_find_end (struct zip_file *f, struct zip_end *end)
         end->entries = zip_16 (p + 10);
         end->size = zip_32 (p + 12);
         end->offset = zip_32 (p + 16);
-        end->comment_size = zip_16 (p + 20);
+        end->declared_comment = end->comment_size = zip_16 (p + 20);
         if (end->comment_size > n - i - ZIP_END_SIZE) end->comment_size = n - i - ZIP_END_SIZE;
         end->comment = xmalloc (end->comment_size + 1);
         memcpy (end->comment, p + ZIP_END_SIZE, end->comment_size);
@@ -277,12 +279,23 @@ struct zip_source {
     uint64_t at, left;
     size_t piece;               /* read no more at once, when it is not known where the data ends */
     struct zip_keys *keys;
-    unsigned char space[1 << 15], *next;
+    unsigned char *next;
     size_t held;
     int bits_held, dry;
     uint32_t bits;
-    unsigned char window[1 << 16];
+    unsigned char space[1 << 15], window[1 << 16];
 };
+
+/* Only the bytes produced by this member can be read from either buffer.
+   Clearing 96 KiB for each small file costs more than unpacking it. */
+static inline void
+zip_source_start (struct zip_source *s, struct zip_file *file, uint64_t at, uint64_t length)
+{
+    memset (s, 0, offsetof (struct zip_source, space));
+    s->file = file;
+    s->at = at;
+    s->left = length;
+}
 
 typedef int zip_sink (void *arg, const unsigned char *data, size_t n);
 

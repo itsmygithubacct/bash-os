@@ -48,6 +48,15 @@
         "bzip2",
         "head"
       ]
+    },
+    {
+      "id": "mixed-sides",
+      "kind": "contract",
+      "purpose": "Compare one plain file and one compressed file in either order and with one operand.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf 'first\\n' > a\nbzip2 -kc a > a.bz2\nbzdiff a.bz2 && echo equal\nprintf 'other\\n' > a\nbzdiff a a.bz2 || echo \"status $?\"\nbzdiff a.bz2 a || echo \"status $?\"\n",
+      "stdout": "equal\n1c1\n< other\n---\n> first\nstatus 1\n1c1\n< first\n---\n> other\nstatus 1\n"
     }
   ]
 }

@@ -1,4 +1,18 @@
-/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* SPDX-License-Identifier: MIT AND SSH-OpenSSH AND BSD-2-Clause */
+/* Options, RFC 4716 input and host key installation adapted from OpenSSH 10.0p1
+   ssh-keygen.c, changed for Bash OS. */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1994 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * Identity and host key generation and maintenance.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ */
 /* Certificate randomart titles adapted from OpenSSH 10.0p1 sshkey.c. */
 /*
  * Copyright (c) 2000, 2001 Markus Friedl.  All rights reserved.
@@ -42,13 +56,12 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS 1
 #endif
 #ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
-#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #endif
 #include <config.h>
 
 #include <arpa/inet.h>
 #include <pwd.h>
-#include <setjmp.h>
 #include <stdio_ext.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -57,7 +70,8 @@
 #include <unistd.h>
 
 #include "loadables.h"
-#include "child-wait.h"
+#include "run-apart.h"
+#include "ssh-time.h"
 #include "ssh-private.h"
 #include "_mbedtls_rsa.h"
 
@@ -69,14 +83,12 @@
 struct kg_words { char **v; int n; };
 
 static struct {
-    jmp_buf out;
-    int status;
-    const char *file, *comment, *old, *new, *host_find, *host_remove, *resource, *operation, *principals, *id, *ca, *validity,
+    const char *file, *comment, *old, *new, *host_find, *host_remove, *resource, *operation, *principals, *id, *ca,
         *type, *cipher, *moduli, *provider;
     unsigned bits;
     int rounds, hash, quiet, verbose, show, bubble, hashes, generic, make_hosts, to, from, print, passphrase, change,
         cert, host_cert, agent, revoke, check, update, resident, format, private_form, serial_add;
-    uint64_t serial;
+    uint64_t serial, valid_from, valid_to;
     struct kg_words options;
     struct passwd *who;
     char path[4096];
@@ -105,8 +117,9 @@ kg_say (const char *format, ...)
 static void __attribute__ ((noreturn))
 kg_exit (int status)
 {
-    kg.status = status;
-    longjmp (kg.out, 1);
+    if (fflush (stdout) || ferror (stdout))
+        status = status ? status : 255;
+    _exit (status);
 }
 
 /* An error ends the work at once, and what was not yet written stays so. */
@@ -223,6 +236,13 @@ kg_secret (const char *question)
 
 /* ---- keys in files ---- */
 
+/* Only some modes assign a special meaning to a single dash. */
+static int
+kg_read_path (const char *path, struct sp_bytes *text)
+{
+    return sp_read_file (strcmp (path, "-") ? path : "./-", text);
+}
+
 static char *
 kg_key_type (const struct sp_bytes *blob)
 {
@@ -270,7 +290,7 @@ kg_parse_public (const char *text, struct sp_bytes *blob, const char **rest)
     size_t n = sk_parse_public (text, some, sizeof some, rest);
     kg_wrong = SP_FORMAT;
     if (!n) {
-        if (!kg.cert || !strncmp (text, "ssh-rsa ", 8) || strchr (text, '\r'))
+        if ((!kg.cert && !kg.revoke) || !strncmp (text, "ssh-rsa ", 8) || strchr (text, '\r'))
             return 0;
         /* A complete algorithm field can precede a truncated key. */
         size_t name = strcspn (text, " \t");
@@ -297,7 +317,7 @@ kg_public_lines (const char *path, struct sp_bytes *blob, char **comment)
 {
     struct sp_bytes text = { 0 };
     int found = 0;
-    if (sp_read_file (path, &text)) {
+    if (kg_read_path (path, &text)) {
         int saved = errno;
         sp_drop (&text);
         errno = saved;
@@ -335,7 +355,7 @@ kg_load_public (const char *path, struct sp_bytes *blob, char **comment)
         return 1;
     struct sp_bytes text = { 0 };
     struct sp_key key = { 0 };
-    int found = !sp_read_file (path, &text) && sp_read_container ((char *) text.p, NULL, &key, 1) == SP_OK;
+    int found = !kg_read_path (path, &text) && sp_read_container ((char *) text.p, NULL, &key, 1) == SP_OK;
     char *beside = sk_fmt ("%s.pub", path);
     if (found) {
         blob->n = 0;
@@ -373,7 +393,7 @@ kg_load_private (const char *path, const char *passphrase, struct sp_key *key)
 {
     struct sp_bytes text = { 0 };
     struct stat st;
-    if (sp_read_file (path, &text) && errno != EISDIR) {
+    if (kg_read_path (path, &text) && errno != EISDIR) {
         sp_drop (&text);
         return SP_ERRNO;
     }
@@ -551,15 +571,42 @@ kg_usual_comment (void)
 }
 
 static void
+kg_security_key (int download)
+{
+    for (int i = 0; i < kg.options.n; i++) {
+        const char *o = kg.options.v[i];
+        if (!strncasecmp (o, "device=", 7))
+            continue;
+        if (download)
+            kg_fatal ("Option \"%s\" is unsupported for FIDO authenticator download", o);
+        if (!strncasecmp (o, "application=", 12)) {
+            if (strncmp (o + 12, "ssh:", 4))
+                kg_fatal ("FIDO application string must begin with \"ssh:\"");
+        } else if (!strncasecmp (o, "challenge=", 10)) {
+            struct sp_bytes challenge = { 0 };
+            if (kg_read_path (o + 10, &challenge))
+                kg_fatal ("Unable to load FIDO enrollment challenge \"%s\": %s", o + 10, strerror (errno));
+            sp_drop (&challenge);
+        } else if (strcasecmp (o, "no-touch-required") && strcasecmp (o, "verify-required") && strcasecmp (o, "resident") &&
+                   strncasecmp (o, "user=", 5) && strncasecmp (o, "write-attestation=", 18))
+            kg_fatal ("Option \"%s\" is unsupported for FIDO authenticator enrollment", o);
+    }
+    kg_fatal ("%s: security keys are not supported", download ? "Unable to load resident keys" : "Key enrollment failed");
+}
+
+static void
 kg_new_key (void)
 {
     unsigned bits = kg.bits;
     kg.type = kg_settle_type (kg.type ? kg.type : "ed25519", &bits);
     size_t n = strlen (kg.type);
-    if (!kg.quiet)
+    int hardware = n > 3 && !strcmp (kg.type + n - 3, "-sk");
+    /* A failed enrollment never flushes the banner to a pipe. Bash may
+       already have made stdout line-buffered, even after redirection. */
+    if (!kg.quiet && (!hardware || isatty (1)))
         printf ("Generating public/private %s key pair.\n", kg.type);
-    if (n > 3 && !strcmp (kg.type + n - 3, "-sk"))
-        kg_fatal ("Key enrollment failed: security keys are not supported");
+    if (hardware)
+        kg_security_key (0);
     struct sp_key key = { 0 };
     if (!kg_make (kg.type, bits, &key))
         kg_fatal ("sshkey_generate failed: error in libcrypto");
@@ -592,7 +639,7 @@ kg_new_key (void)
         sk_forget (again);
         free (question);
     }
-    key.comment = kg.comment ? sk_fmt ("%s", kg.comment) : kg_usual_comment ();
+    key.comment = kg.comment ? sk_fmt ("%.1023s", kg.comment) : kg_usual_comment ();
     int saved = kg_save_private (&key, path, secret, "");
     sk_forget (secret);
     if (!saved)
@@ -612,67 +659,97 @@ kg_new_key (void)
     sp_key_drop (&key);
 }
 
-/* -A: the host keys that are not there yet, below the folder of -f. */
+/* -A reserves the private file before doing the expensive work. Keep the
+   descriptors until the writes finish, and remove only files we created. */
+static int
+kg_host_key (const char *path, const char *type)
+{
+    char *private = sk_fmt ("%s.XXXXXXXXXX", path), *beside = sk_fmt ("%s.pub", path);
+    char *public = sk_fmt ("%s.XXXXXXXXXX", beside), *text = NULL, *line = NULL, *all = NULL;
+    struct sp_key key = { 0 };
+    int fd = mkstemp (private), made = fd >= 0, made_public = 0, ok = 0, error;
+    unsigned bits = 0;
+
+    if (!made) {
+        kg_say ("Could not save your private key in %s: %s", private, strerror (errno));
+        goto done;
+    }
+    kg_settle_type (type, &bits);
+    if (!kg_make (type, bits, &key)) {
+        kg_say ("sshkey_generate failed: error in libcrypto");
+        goto done;
+    }
+    key.comment = kg_usual_comment ();
+    text = sp_write_private (&key, kg.private_form, "", NULL, 0, &error);
+    if (!text || sp_write_at (fd, text, strlen (text), -1)) {
+        kg_say ("Saving key \"%s\" failed: %s", private, text ? strerror (errno) : sp_error_text (error));
+        goto done;
+    }
+    if (close (fd)) {
+        fd = -1;
+        kg_say ("Saving key \"%s\" failed: %s", private, strerror (errno));
+        goto done;
+    }
+    if ((fd = mkstemp (public)) < 0) {
+        kg_say ("Could not save your public key in %s: %s", public, strerror (errno));
+        goto done;
+    }
+    made_public = 1;
+    line = kg_public_text (&key.public);
+    all = sk_fmt ("%s %s\n", line, key.comment);
+    if (fchmod (fd, 0644) || sp_write_at (fd, all, strlen (all), -1)) {
+        kg_say ("Unable to save public key to %s: %s", beside, strerror (errno));
+        goto done;
+    }
+    int failed = close (fd);
+    fd = -1;
+    if (failed || rename (public, beside)) {
+        kg_say ("Unable to move %s into position: %s", beside, strerror (errno));
+        goto done;
+    }
+    made_public = 0;
+    if (rename (private, path))
+        kg_say ("Unable to move %s into position: %s", path, strerror (errno));
+    else
+        ok = 1;
+done:
+    if (fd >= 0)
+        close (fd);
+    if (made && !ok)
+        unlink (private);
+    if (made_public)
+        unlink (public);
+    sk_forget (text);
+    free (line);
+    free (all);
+    free (private);
+    free (public);
+    free (beside);
+    sp_key_drop (&key);
+    return ok;
+}
+
 static void
 kg_new_host_keys (void)
 {
     static const char *const types[] = { "rsa", "ecdsa", "ed25519" }, *const names[] = { "RSA", "ECDSA", "ED25519" };
+    const char *prefix = kg.file ? kg.file : "";
     int begun = 0;
     for (int i = 0; i < 3; i++) {
-        char *path = sk_fmt ("%s/etc/ssh/ssh_host_%s_key", kg.file ? kg.file : "", types[i]);
+        char *path = sk_fmt ("%s/etc/ssh/ssh_host_%s_key", prefix, types[i]);
         struct stat st;
-        struct sp_key key = { 0 };
-        char *private = NULL, *public = NULL, *beside = sk_fmt ("%s.pub", path);
-        if (!stat (path, &st) && st.st_size)
-            goto next;
-        if (stat (path, &st) && errno != ENOENT && errno != ENOTDIR) {
-            kg_say ("Could not stat %s: %s", path, strerror (errno));
+        int missing = stat (path, &st);
+        if (missing && errno != ENOENT) {
+            kg_say ("Could not stat %s: %s", path + strlen (prefix), strerror (errno));
             begun = 0;
-            goto next;
+        } else if (missing || !st.st_size) {
+            if (!begun)
+                printf ("ssh-keygen: generating new host keys: ");
+            printf ("%s ", names[i]);
+            fflush (stdout);
+            begun = kg_host_key (path, types[i]);
         }
-        if (!begun)
-            printf ("ssh-keygen: generating new host keys: ");
-        begun = 1;
-        printf ("%s ", names[i]);
-        fflush (stdout);
-        unsigned bits = 0;
-        kg_settle_type (types[i], &bits);
-        if (!kg_make (types[i], bits, &key))
-            kg_fatal ("sshkey_generate failed: error in libcrypto");
-        key.comment = kg.comment ? sk_fmt ("%s", kg.comment) : kg_usual_comment ();
-        /* The new files get their names only when they are whole. */
-        static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        unsigned char chance[20];
-        char mark[2][11] = { "", "" };
-        sk_random (chance, sizeof chance);
-        for (int c = 0; c < 20; c++)
-            mark[c / 10][c % 10] = letters[chance[c] % 62];
-        private = sk_fmt ("%s.%s", path, mark[0]);
-        public = sk_fmt ("%s.%s", beside, mark[1]);
-        int error;
-        char *text = sp_write_private (&key, kg.private_form, "", NULL, 0, &error), *line = kg_public_text (&key.public);
-        char *all = sk_fmt ("%s %s\n", line, key.comment);
-        if (!text || sp_write_file (private, text, 0600)) {
-            kg_say ("Could not save your private key in %s: %s", private, strerror (errno));
-            begun = 0;
-        } else if (sp_write_file (public, all, 0644)) {
-            kg_say ("Unable to save public key to %s: %s", public, strerror (errno));
-            begun = 0;
-            unlink (private);
-        } else if (rename (public, beside) || rename (private, path)) {
-            kg_say ("rename %s: %s", path, strerror (errno));
-            begun = 0;
-            unlink (private);
-        }
-        sk_forget (text);
-        free (line);
-        free (all);
-    next:
         free (path);
-        free (private);
-        free (public);
-        free (beside);
-        sp_key_drop (&key);
     }
     if (begun)
         putchar ('\n');
@@ -861,6 +938,7 @@ kg_fingerprints (void)
     struct sp_bytes text = { 0 }, blob = { 0 };
     if (sp_read_file (path, &text) && errno != EISDIR)
         kg_fatal ("ssh-keygen: %s: %s", path, strerror (errno));
+    const char *name = strcmp (path, "-") ? path : "(stdin)";
     int found = 0, number = 0;
     for (char *line = (char *) text.p, *next; line; line = next) {
         next = strchr (line, '\n');
@@ -895,16 +973,16 @@ kg_fingerprints (void)
             before = p;
             if (!kg_parse_public (q + strspn (q, " \t"), &blob, &rest)) {
                 if (kg.verbose)
-                    kg_say ("debug1: %s:%d: not a public key", path, number);
+                    kg_say ("debug1: %s:%d: not a public key", name, number);
                 continue;
             }
         }
         rest += strspn (rest, " \t");
-        kg_show_print (&blob, *rest ? rest : before);
+        kg_show_print (&blob, *rest && *rest != '#' ? rest : before);
         found = 1;
     }
     if (!found)
-        kg_fatal ("%s is not a public key file.", path);
+        kg_fatal ("%s is not a public key file.", name);
     sp_drop (&text);
     sp_drop (&blob);
 }
@@ -962,32 +1040,56 @@ kg_convert_to (void)
 
 /* The base64 of RFC 4716: what is not a marker or a header line. */
 static int
-kg_read_rfc4716 (const char *text, struct sp_bytes *blob)
+kg_read_rfc4716 (const struct sp_bytes *text, struct sp_bytes *blob)
 {
     struct sp_bytes code = { 0 };
-    int more = 0;
-    while (*text) {
-        size_t n = strcspn (text, "\n"), len = n;
-        if (n >= 1023)
+    int continued = 0;
+    for (size_t at = 0; at < text->n;) {
+        const unsigned char *line = text->p + at;
+        size_t start = at;
+        while (at < text->n && text->p[at] != '\r' && text->p[at] != '\n')
+            at++;
+        if (at - start > 1023 || (at - start == 1023 && at < text->n))
             kg_fatal ("input line too long.");
-        if (!text[n])
+        if (at == text->n)
             break;
-        while (len && (text[len - 1] == '\r' || text[len - 1] == ' '))
-            len--;
-        int next = len && text[len - 1] == '\\';
-        if (n >= 4 && !strncmp (text, "----", 4)) {
-            if (strstr (text, " END ") && strstr (text, " END ") < text + n)
+        size_t n = at - start;
+        if (text->p[at++] == '\r' && at < text->n && text->p[at] == '\n')
+            at++;
+        if (n && line[n - 1] == '\\')
+            continued++;
+        /* A header needs both the colon and its following space. */
+        n = strnlen ((const char *) line, n);
+        if ((n >= 4 && !memcmp (line, "----", 4)) || memmem (line, n, ": ", 2)) {
+            if (memmem (line, n, " END ", 5))
                 break;
-        } else if (more || memchr (text, ':', len))
-            more = next;
-        else
-            sp_put (&code, text, len);
-        text += n;
-        text += *text == '\n';
+            continue;
+        }
+        if (continued) {
+            continued--;
+            continue;
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (isspace (line[i]))
+                continue;
+            if (code.n >= 4 * ((SK_BLOB + 2) / 3)) {
+                sp_drop (&code);
+                return 0;
+            }
+            sp_put (&code, line + i, 1);
+        }
     }
     if (!code.n)
         kg_fatal ("do_convert_from_ssh2: parse key: invalid format");
+    if (code.n % 4 == 3 && !memcmp (code.p + code.n - 3, "===", 3))
+        code.n -= 3;
     int good = sp_unwrap ((char *) code.p, code.n, blob);
+    if (good && code.n && code.p[code.n - 1] == '=') {
+        /* Reject nonzero padding bits even when the library accepts them. */
+        char *canonical = sk_encode (blob->p, blob->n);
+        good = strlen (canonical) == code.n && !memcmp (canonical, code.p, code.n);
+        free (canonical);
+    }
     sp_drop (&code);
     return good;
 }
@@ -997,10 +1099,10 @@ kg_convert_from (void)
 {
     const char *path = kg_file ("Enter file in which the key is");
     struct sp_bytes text = { 0 }, blob = { 0 };
-    if (sp_read_file (path, &text))
+    if (kg_read_path (path, &text))
         kg_fatal ("ssh-keygen: %s: %s", path, strerror (errno));
     if (kg.format == KG_RFC4716) {
-        if (!kg_read_rfc4716 ((char *) text.p, &blob))
+        if (!kg_read_rfc4716 (&text, &blob))
             kg_fatal ("do_convert_from_ssh2: base64 decode: invalid format");
         int error = sp_check_public (blob.p, blob.n);
         if (error)
@@ -1028,7 +1130,7 @@ kg_record (const char *path, const char *host, int only)
             return 0;
         kg_fatal ("Failed to read v2 public key from \"%s\": %s", path, kg_file_error ());
     }
-    if (kg_is_cert (&blob)) {
+    if (only < 0 || kg_is_cert (&blob)) {
         kg_say ("export_dns_rr: unsupported algorithm and/or digest_type");
         free (comment);
         sp_drop (&blob);
@@ -1063,11 +1165,16 @@ kg_records (void)
     int only = 0;
     for (int i = 0; i < kg.options.n; i++) {
         const char *o = kg.options.v[i];
-        if (strncasecmp (o, "hashalg=", 8))
-            kg_fatal ("Unrecognized option \"%s\"", o);
-        only = !strcasecmp (o + 8, "sha1") ? 1 : !strcasecmp (o + 8, "sha256") ? 2 : 0;
-        if (!only)
+        if (strncasecmp (o, "hashalg=", 8)) {
+            kg_say ("Invalid option \"%s\"", o);
+            return;
+        }
+        int h = 0;
+        while (h < SK_HASHES && strcasecmp (o + 8, sk_hashes[h]))
+            h++;
+        if (h == SK_HASHES)
             kg_fatal ("Unsupported hash algorithm");
+        only = h == SK_SHA1 ? 1 : h == SK_SHA256 ? 2 : -1;
     }
     if (kg.file) {
         kg_need_file (kg.file);
@@ -1123,7 +1230,7 @@ kg_known_hosts (void)
     struct sp_bytes text = { 0 }, out = { 0 }, blob = { 0 };
     if (stat (path, &st))
         kg_fatal ("Cannot stat %s: %s", path, strerror (errno));
-    if (sp_read_file (path, &text))
+    if (kg_read_path (path, &text))
         kg_fatal ("%s: %s", path, strerror (errno));
     if (change && memchr (text.p, 0, text.n))
         kg_fatal ("%s: invalid known_hosts file", path);
@@ -1276,24 +1383,62 @@ kg_known_hosts (void)
 /* ---- the command line ---- */
 
 static unsigned
-kg_number (const char *text, long long low, long long high, const char *what)
+kg_integer (const char *text, long long low, long long high, const char **why)
 {
     char *end;
     errno = 0;
     long long value = strtoll (text, &end, 10);
-    const char *why = end == text || *end ? "invalid" : value < low || (errno && value < 0) ? "too small" :
-                      value > high || errno ? "too large" : NULL;
+    *why = end == text || *end ? "invalid" : value < low ? "too small" : value > high || errno ? "too large" : NULL;
+    return value;
+}
+
+static unsigned
+kg_number (const char *text, long long low, long long high, const char *what)
+{
+    const char *why;
+    unsigned value = kg_integer (text, low, high, &why);
     if (why)
         kg_fatal ("%s%s (%s)", what, text, why);
     return value;
 }
 
+/* Validate the two option sets separately, without creating an output
+   file when the requested moduli operation is unavailable. */
+static void
+kg_moduli_options (void)
+{
+    int generate = !strcmp (kg.moduli, "generate");
+    for (int i = 0; i < kg.options.n; i++) {
+        const char *o = kg.options.v[i];
+        if (generate && !strncmp (o, "memory=", 7)) {
+            const char *why;
+            kg_integer (o + 7, 1, UINT_MAX, &why);
+            if (why)
+                kg_fatal ("Memory limit is %s: %s", why, o + 7);
+        } else if (generate && !strncmp (o, "bits=", 5))
+            kg_number (o + 5, 1, INT_MAX, "Invalid number: ");
+        else if (generate && !strncmp (o, "start=", 6)) {
+            if (!isxdigit ((unsigned char) o[6]))
+                kg_fatal ("Invalid start point.");
+        } else if (!generate && !strncmp (o, "generator=", 10))
+            kg_number (o + 10, 1, UINT_MAX, "Generator invalid: ");
+        else if (!generate && !strncmp (o, "prime-tests=", 12))
+            kg_number (o + 12, 1, INT_MAX, "Invalid number: ");
+        else if (generate || (strncmp (o, "lines=", 6) && strncmp (o, "start-line=", 11) && strncmp (o, "checkpoint=", 11)))
+            kg_fatal ("Option \"%s\" is unsupported for moduli %s", o, generate ? "generation" : "screening");
+    }
+    if (!generate && kg.file && strcmp (kg.file, "-") && access (kg.file, R_OK))
+        kg_fatal ("Couldn't open modulus candidate file \"%s\": %s", kg.file, strerror (errno));
+    kg_fatal ("Moduli are not supported");
+}
+
 static void
 kg_run (int argc, char **argv)
 {
-    static const char alone[] = "ABHKLQUceghiklopquvy", with[] = "CDEFIMNOPRVYZabfmnrstwz";
+    static const char alone[] = "ABHKLQUXceghiklopquvy", with[] = "CDEFIMNOPRVYZabfmnrstwz";
     int at = 1;
     kg.rounds = KG_ROUNDS;
+    kg.valid_to = KG_FOREVER;
     kg.who = getpwuid (getuid ());
     if (!kg.who)
         kg_fatal ("No user exists for uid %lu", (unsigned long) getuid ());
@@ -1326,7 +1471,7 @@ kg_run (int argc, char **argv)
                 case 'e': kg.to = 1; break;
                 case 'g': kg.generic = 1; break;
                 case 'h': kg.host_cert = 1; break;
-                case 'i': kg.from = 1; break;
+                case 'X': case 'i': kg.from = 1; break;
                 case 'k': kg.revoke = 1; break;
                 case 'l': kg.show = 1; break;
                 case 'o': break;
@@ -1347,7 +1492,12 @@ kg_run (int argc, char **argv)
                     break;
                 case 'F': kg.host_find = value; break;
                 case 'I': kg.id = value; break;
-                case 'M': kg.moduli = value; break;
+                case 'M':
+                    if (strcmp (value, "generate") && strcmp (value, "screen"))
+                        kg_fatal ("Unsupported moduli option %s", value);
+                    if (!kg.moduli || !strcmp (value, "generate"))
+                        kg.moduli = value;
+                    break;
                 case 'N': kg.new = value; break;
                 case 'O':
                     kg.options.v = xrealloc (kg.options.v, (kg.options.n + 1) * sizeof (char *));
@@ -1355,7 +1505,7 @@ kg_run (int argc, char **argv)
                     break;
                 case 'P': kg.old = value; break;
                 case 'R': kg.host_remove = value; break;
-                case 'V': kg.validity = value; break;
+                case 'V': kc_validity (value, &kg.valid_from, &kg.valid_to); break;
                 case 'Y': kg.operation = value; break;
                 case 'Z':
                     if (strcmp (value, "none") && !sp_find_cipher (value))
@@ -1364,10 +1514,14 @@ kg_run (int argc, char **argv)
                     break;
                 case 'a': kg.rounds = kg_number (value, 1, INT_MAX, "Invalid number: "); break;
                 case 'b': kg.bits = kg_number (value, 1, UINT_MAX, "Bits has bad value "); break;
-                case 'f': kg.file = value; break;
+                case 'f':
+                    if (strlen (value) >= sizeof kg.path)
+                        kg_fatal ("Identity filename too long");
+                    kg.file = value;
+                    break;
                 case 'm':
                     if (!strcasecmp (value, "RFC4716") || !strcasecmp (value, "ssh2"))
-                        kg.format = KG_RFC4716, kg.private_form = SP_OPENSSH;
+                        kg.format = KG_RFC4716;
                     else if (!strcasecmp (value, "PKCS8"))
                         kg.format = KG_PKCS8, kg.private_form = SP_PKCS8;
                     else if (!strcasecmp (value, "PEM"))
@@ -1383,8 +1537,10 @@ kg_run (int argc, char **argv)
                 case 'z': {
                     char *end;
                     errno = 0;
-                    kg.serial_add = *value == '+';
-                    value += kg.serial_add;
+                    if (*value == '+') {
+                        kg.serial_add = 1;
+                        value++;
+                    }
                     kg.serial = strtoull (value, &end, 10);
                     if (!isdigit ((unsigned char) *value) || *end || errno)
                         kg_fatal ("Invalid serial number \"%s\"", value);
@@ -1413,7 +1569,7 @@ kg_run (int argc, char **argv)
         kg_say ("Can only have one of -p and -c.");
         kg_usage ();
     }
-    if (kg.show && ((kg.hashes && !kg.host_find) || kg.host_remove)) {
+    if (kg.show && (kg.hashes || kg.host_remove)) {
         kg_say ("Cannot use -l with -H or -R.");
         kg_usage ();
     }
@@ -1432,7 +1588,7 @@ kg_run (int argc, char **argv)
     else if (kg.provider)
         kg_fatal ("PKCS#11 providers are not supported");
     else if (kg.resident)
-        kg_fatal ("Unable to load resident keys: security keys are not supported");
+        kg_security_key (1);
     else if (kg.show || kg.bubble)
         kg_fingerprints ();
     else if (kg.passphrase)
@@ -1448,54 +1604,31 @@ kg_run (int argc, char **argv)
     else if (kg.resource)
         kg_records ();
     else if (kg.moduli) {
-        if (strcmp (kg.moduli, "generate") && strcmp (kg.moduli, "screen"))
-            kg_fatal ("Unsupported moduli option %s", kg.moduli);
         if (!argc)
             kg_fatal ("No output file specified");
-        kg_fatal ("Moduli are not supported");
+        if (argc > 1)
+            kg_fatal ("Too many output files specified");
+        kg_moduli_options ();
     } else if (kg.make_hosts)
         kg_new_host_keys ();
     else
         kg_new_key ();
 }
 
-static int
-kg_main (WORD_LIST *list, int forked)
+static void
+kg_main (int argc, char **argv)
 {
-    int argc = 1;
-    (void) forked;
-    for (WORD_LIST *w = list; w; w = w->next)
-        argc++;
-    char **argv = xmalloc ((argc + 1) * sizeof *argv);
-    argc = 0;
-    argv[argc++] = "ssh-keygen";
-    for (; list; list = list->next)
-        argv[argc++] = list->word->word;
-    argv[argc] = NULL;
-    memset (&kg, 0, sizeof kg);
-    static int ready;
-    if (!ready && ssh_init () != SSH_OK) {
-        free (argv);
-        builtin_error ("the ciphers cannot be set up");
-        return 255;
-    }
-    ready = 1;
-    if (!setjmp (kg.out))
-        kg_run (argc, argv);
-    fflush (stdout);
-    if (ferror (stdout)) {
-        clearerr (stdout);
-        kg.status = kg.status ? kg.status : 255;
-    }
-    free (kg.options.v);
-    free (argv);
-    return kg.status;
+    bos_pipe_as_given ();
+    if (ssh_init () != SSH_OK)
+        kg_fatal ("the ciphers cannot be set up");
+    kg_run (argc, argv);
+    kg_exit (0);
 }
 
 int
 ssh_keygen_builtin (WORD_LIST *list)
 {
-    return sk_command (list, kg_main);
+    return bos_run_apart (list, kg_main);
 }
 
 char *ssh_keygen_doc[] = {

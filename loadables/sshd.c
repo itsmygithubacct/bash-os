@@ -1,4 +1,39 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND SSH-OpenSSH AND BSD-2-Clause */
+/* LoginGraceTime parsing and refusal delay adapted from OpenSSH 10.0p1
+   servconf.c and auth2.c, changed for Bash OS. */
+/*
+ * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ */
+/*
+ * Copyright (c) 2000 Markus Friedl.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* sshd.c - ssh server.
  *
  * It serves commands, shells, forwarding and SFTP over the SSH protocol, by
@@ -50,6 +85,7 @@
 #include "auth-v2-client.h"
 #include "authority-route.h"
 #include "sftp-server.h"
+#include "ssh-time.h"
 
 #if defined (__has_include)
 # if __has_include ("_libssh_libssh.h")
@@ -1520,7 +1556,12 @@ bsshd_write_hostkey (const char *path, const char *type)
     { errno = ENAMETOOLONG; return -1; }
 
   ssh_key key = NULL;
-  if (ssh_pki_generate (kt, parameter, &key) != SSH_OK || !key
+  /* Keep the bundled libssh key generator and its existing type choices. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+  int generated = ssh_pki_generate (kt, parameter, &key);
+#pragma GCC diagnostic pop
+  if (generated != SSH_OK || !key
       || ssh_pki_export_privkey_base64_format (key, NULL, NULL, NULL, &priv64,
                                                SSH_FILE_FORMAT_OPENSSH) != SSH_OK
       || ssh_pki_export_pubkey_base64 (key, &pub64) != SSH_OK
@@ -2806,6 +2847,23 @@ bsshd_account_open (ssh_session session, const char *user, const char *peer)
   return !why;
 }
 
+/* Round the time spent on a refused request up to the next interval.
+   Each login has its own interval, independent of the account lookup. */
+static void
+bsshd_delay_refusal (struct timespec start, int64_t interval)
+{
+  struct timespec now;
+  if (clock_gettime (CLOCK_MONOTONIC, &now)) return;
+  int64_t elapsed = (now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec;
+  if (elapsed < 0 || elapsed > 5000000000LL) return;
+  while (interval < elapsed)
+    interval *= 2;
+  int64_t wait = interval - elapsed;
+  struct timespec left = { wait / 1000000000, wait % 1000000000 };
+  while (nanosleep (&left, &left) < 0 && errno == EINTR)
+    continue;
+}
+
 static int
 bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
                       int auth_methods, const char *peer,
@@ -2815,6 +2873,9 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
 {
   int ssh_methods = 0;
   long tries = 0, asked = 0;
+  uint32_t jitter;
+  if (getrandom (&jitter, sizeof jitter, GRND_NONBLOCK) != (ssize_t) sizeof jitter)
+    jitter = 0;
   char *first_user = NULL;
   bsshd_route_latch ();
   if (auth_methods & BSSHD_AUTH_PUBLICKEY)
@@ -2837,6 +2898,10 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
       if (!msg)
         return -1;
       int ok = 0;
+      struct timespec start;
+      int timed = ssh_message_type (msg) == SSH_REQUEST_AUTH &&
+                  ssh_message_subtype (msg) != SSH_AUTH_METHOD_NONE &&
+                  !clock_gettime (CLOCK_MONOTONIC, &start);
       if (ssh_message_type (msg) == SSH_REQUEST_AUTH)
         {
           /* One connection is for one account, as in OpenSSH: what is counted
@@ -2867,8 +2932,13 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
           && (auth_methods & BSSHD_AUTH_PUBLICKEY))
         {
           const char *user = ssh_message_auth_user (msg);
+          /* The message API supplies borrowed fields. Switching to callbacks
+             would change ownership and the order of the authorization checks. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
           ssh_key pubkey = ssh_message_auth_pubkey (msg);
           int state = ssh_message_auth_publickey_state (msg);
+#pragma GCC diagnostic pop
           bsshd_authz_options candidate;
           bsshd_authz_options_clear (&candidate);
           ok = pubkey && bsshd_auth_pubkey_allowed (target, user, peer,
@@ -2903,7 +2973,10 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
                && (auth_methods & BSSHD_AUTH_PASSWORD))
         {
           const char *user = ssh_message_auth_user (msg);
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
           const char *password = ssh_message_auth_password (msg);
+#pragma GCC diagnostic pop
           ok = bsshd_root_auth_allowed (target, user, peer, 1) &&
                (g_authority_v2_encoding ?
                 bsshd_auth_password_v2 (session, msg, target, user, password, verified_v2_target) :
@@ -2924,6 +2997,8 @@ bsshd_encrypted_auth (ssh_session session, const bsshd_target_user *target,
               return 0;
             }
         }
+      if (timed)
+        bsshd_delay_refusal (start, 5000000 + jitter / 1000);
       /* Every refused request counts, also of a method that is not offered,
          but not the first question which methods there are. */
       if (ssh_message_type (msg) == SSH_REQUEST_AUTH && !tries++)
@@ -3548,7 +3623,7 @@ bsshd_link_start (bsshd_link *l, const char *cmd, const char *wanted,
 
 /* A request on the connection. 1: MSG is kept, the caller does not free it. */
 static int
-bsshd_link_message (ssh_session session, ssh_message msg, const bsshd_target_user *target,
+bsshd_link_message (ssh_message msg, const bsshd_target_user *target,
                     int allow_agent_forwarding, const bsshd_authz_options *authz, int *served)
 {
   int type = ssh_message_type (msg), subtype = ssh_message_subtype (msg);
@@ -3586,8 +3661,12 @@ bsshd_link_message (ssh_session session, ssh_message msg, const bsshd_target_use
     return 0;                           /* its channel is gone: nobody to answer */
   if (l->kind == LINK_PTY && subtype == SSH_CHANNEL_REQUEST_WINDOW_CHANGE)
     {
+      /* PTY requests also use the message API of the bundled libssh. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
       struct winsize size = { .ws_row = (unsigned short) ssh_message_channel_request_pty_height (msg),
                               .ws_col = (unsigned short) ssh_message_channel_request_pty_width (msg) };
+#pragma GCC diagnostic pop
       if (l->fd >= 0 && size.ws_row > 0 && size.ws_col > 0)
         ioctl (l->fd, TIOCSWINSZ, &size);
       ssh_message_channel_request_reply_success (msg);
@@ -3608,10 +3687,13 @@ bsshd_link_message (ssh_session session, ssh_message msg, const bsshd_target_use
   /* PermitTTY no (global) or no-pty of the key: refused below. */
   else if (l->kind == LINK_SETUP && subtype == SSH_CHANNEL_REQUEST_PTY && g_permit_tty && !(authz && authz->no_pty))
     {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
       int width = ssh_message_channel_request_pty_width (msg), height = ssh_message_channel_request_pty_height (msg);
       if (width > 0) l->cols = width;
       if (height > 0) l->rows = height;
       const char *term = ssh_message_channel_request_pty_term (msg);
+#pragma GCC diagnostic pop
       snprintf (l->term, sizeof l->term, "%s", term ? term : "");
       l->pty = 1;
       ssh_message_channel_request_reply_success (msg);
@@ -3886,7 +3968,7 @@ bsshd_serve (ssh_session session, const bsshd_target_user *target, int allow_for
       ssh_set_blocking (session, 1);
       if (msg)
         {
-          if (!bsshd_link_message (session, msg, target, allow_agent_forwarding, authz, &served))
+          if (!bsshd_link_message (msg, target, allow_agent_forwarding, authz, &served))
             ssh_message_free (msg);
           moved = 1;
         }
@@ -4564,7 +4646,7 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
         {
           char *endp = NULL;
           long n = strtol (value, &endp, 10);
-          if (endp == value || *endp || n < 1)
+          if (endp == value || *endp || n < 1 || n > INT_MAX)
             { builtin_error ("run: config %s:%d: MaxAuthTries expects a positive integer", path, lineno); fclose (f); return -1; }
           g_max_auth_tries = n;
         }
@@ -4587,12 +4669,9 @@ bsshd_apply_config (const char *path, const char **addr, const char **port,
         }
       else if (!strcasecmp (keyw, "LoginGraceTime"))
         {
-          /* Seconds; an explicit `s` suffix is accepted (OpenSSH's m/h forms are
-             a documented follow-up — the parser captures one bare token). 0 = off. */
-          char *endp = NULL;
-          long n = strtol (value, &endp, 10);
-          if (endp == value || (*endp && strcmp (endp, "s")) || n < 0)
-            { builtin_error ("run: config %s:%d: LoginGraceTime expects seconds (>=0)", path, lineno); fclose (f); return -1; }
+          long n = st_time (value);
+          if (n < 0)
+            { builtin_error ("run: config %s:%d: invalid LoginGraceTime", path, lineno); fclose (f); return -1; }
           g_login_grace_s = n;
         }
       else if (!strcasecmp (keyw, "PermitTTY"))
@@ -5109,6 +5188,7 @@ char *sshd_doc[] = {
   "    KexAlgorithms, RekeyLimit, PermitRootLogin, PermitTTY, Banner,",
   "    MaxAuthTries, LoginGraceTime, MaxStartups, MaxSessions and",
   "    PermitUserEnvironment.",
+  "    LoginGraceTime takes seconds or a duration such as 1m30s (0 disables it).",
   "    Subsystem NAME COMMAND accepts an sftp request only when configured.",
   "    COMMAND internal-sftp is the built-in SFTP server; any other command",
   "    is executed. A subsystem with no matching line is refused.",
