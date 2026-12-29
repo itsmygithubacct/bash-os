@@ -384,6 +384,8 @@ check 'tar leaves nothing behind in the shell after ^C, wherever it waited' pyth
 check 'gzip, bzip2, xz, zstd and patch ended by a signal leave no unfinished file' python3 tests/compress-interrupt.py out/bash
 check 'gzip, pigz, zcat and zlib stop on Ctrl-C while they wait for input' python3 tests/gzip-interrupt.py out/bash
 check 'visudo and doas stop on Ctrl-C while they read a policy' python3 tests/visudo-interrupt.py out/bash
+check 'keys of entr, and its terminal afterwards' python3 tests/entr-terminal.py out/bash
+check 'lsb_release says on a terminal that there are no modules' python3 tests/lsb_release-terminal.py out/bash
 check 'chrt -p shows no runtime line for SCHED_IDLE (r97-a1-002)' bash tests/r97-a1-002.sh out/bash
 check 'ps takes every procps header spelling: --header, --no-header(s), --no-heading(s) (r97-a1-003)' bash tests/r97-a1-003.sh out/bash
 check 'ps accepts the wname format code (r100-a1-005)' bash tests/r100-a1-005.sh out/bash

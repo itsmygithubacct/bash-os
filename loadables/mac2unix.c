@@ -22,5 +22,5 @@ char *mac2unix_doc[] = {
 
 struct builtin mac2unix_struct = {
     "mac2unix", mac2unix_builtin, BUILTIN_ENABLED, mac2unix_doc,
-    "mac2unix [OPTION]... [FILE]... [-n INFILE OUTFILE]...", 0
+    "mac2unix [OPTION]... [FILE]... [-n IN OUT]...", 0
 };

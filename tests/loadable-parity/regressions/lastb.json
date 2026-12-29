@@ -17,6 +17,26 @@
       "expected_status": 0,
       "stdout": "         ssh:notty    10.0.0.1         Wed Jan  1 08:03 - 08:03  (00:00)\na?[2J    ssh:notty    x.example        Wed Jan  1 08:02 - 08:02  (00:00)\nadmin    ssh:notty    10.0.0.2         Wed Jan  1 08:01 - 08:01  (00:00)\nroot     ssh:notty    10.0.0.1         Wed Jan  1 08:00 - 08:00  (00:00)\n\nbtmp begins Wed Jan  1 08:00:00 2025\nroot     ssh:notty    Wed Jan  1 08:00 - 08:00  (00:00)     10.0.0.1\n\nbtmp begins Wed Jan  1 08:00:00 2025\n{\n   \"entries\": [\n     { \"user\": \"\",\n       \"tty\": \"ssh:notty\",\n       \"hostname\": \"10.0.0.1\",\n       \"login\": \"Wed Jan  1 08:03\",\n       \"logout\": \"08:03\",\n       \"length\": \"00:00\"\n     },\n     { \"user\": \"a\\u001b[2J\",\n       \"tty\": \"ssh:notty\",\n       \"hostname\": \"x.example\",\n       \"login\": \"Wed Jan  1 08:02\",\n       \"logout\": \"08:02\",\n       \"length\": \"00:00\"\n     }\n   ],\n   \"start\": \"Wed Jan  1 08:02:02 2025\"\n}\n1\nlastb: cannot open none: No such file or directory\n",
       "stderr": "empty"
+    },
+    {
+      "id": "edge-options",
+      "kind": "contract",
+      "purpose": "Reject incompatible host options before opening a log",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nlastb -f empty -iR 2>&1\necho $?\nlastb -f empty -dR 2>&1\necho $?\n",
+      "stdout": "The options -i and -R cannot be used together.\n1\nThe options -d and -R cannot be used together.\n1\n"
+    },
+    {
+      "id": "additional-formats",
+      "kind": "contract",
+      "purpose": "One zero-duration session in two time formats",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "set +e\nexport LC_ALL=C TZ=UTC\nprintf '%0384d' 0 | tr 0 '\\000' > log\nlastb -t 1970-01-01 -f log\nlastb --time-format=iso -j -f log\n",
+      "stdout": "                                       Thu Jan  1 00:00 - 00:00  (00:00)\n\nlog begins Thu Jan  1 00:00:00 1970\n{\n   \"entries\": [\n     { \"user\": \"\",\n       \"tty\": \"\",\n       \"hostname\": \"\",\n       \"login\": \"1970-01-01T00:00:00+0000\",\n       \"logout\": \"1970-01-01T00:00:00+0000\",\n       \"length\": \"00:00\"\n     }\n   ],\n   \"start\": \"1970-01-01T00:00:00+0000\"\n}\n"
     }
   ]
 }

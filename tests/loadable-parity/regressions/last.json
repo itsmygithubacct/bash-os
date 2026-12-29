@@ -47,6 +47,26 @@
       "stdout": "bob      tty1         h                Tue Nov 14 22:13 - still logged in\nann      ?                             Tue Nov 14 22:13 - 22:14  (00:01)\n\nw.db begins Tue Nov 14 22:13:20 2023\nbob      tty1         Tue Nov 14 22:13 - still logged in    h\nann      ?            Tue Nov 14 22:13 - 22:14  (00:01)     \n\nw.db begins Tue Nov 14 22:13:20 2023\n{\n   \"entries\": [\n     { \"user\": \"bob\",\n       \"tty\": \"tty1\",\n       \"hostname\": \"h\",\n       \"login\": \"Tue Nov 14 22:13\",\n       \"logout\": \"still logged in\"\n     },\n     { \"user\": \"ann\",\n       \"tty\": \"?\",\n       \"hostname\": \"\",\n       \"login\": \"Tue Nov 14 22:13\",\n       \"logout\": \"22:14\",\n       \"length\": \"00:01\"\n     }\n   ],\n   \"start\": \"Tue Nov 14 22:13:20 2023\"\n}\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "edge-options",
+      "kind": "contract",
+      "purpose": "Time filters at the epoch and errors on bad input",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport TZ=UTC LC_ALL=C\n: > db\nlast -t 1970-01-01 -f db\nlast -p bad -f db 2>&1\necho $?\nlast --time-format=short -f db\n",
+      "stdout": "db has no entries\nInvalid time value 'bad'\n1\ndb has no entries\n"
+    },
+    {
+      "id": "additional-formats",
+      "kind": "contract",
+      "purpose": "Soft reboot, shutdown service and unidentified record type",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "set +e\nexport LC_ALL=C TZ=UTC\nbase64 -d <<< H4sIAAAAAAAC/+3Zv0oDQRAG8NnkJKSIJ8ohFuKI4B+IhQjWRl308BS9rGAaIZGNBIwb7kYlnfpOtvYWvoLgQ9h7l0QCVpYi348dlm9mXmDZ+mnUEcttl3Sbwps0RUrRNjMNFWhMZeX9yL9SyZf9C8oOAAAAAAAAwD/0uKBKs0Ggnhal2bq299Lt5VXYjXXNaDa1nUhz3lkN9zg8Nnpfx3wSh0e1uMGHulFl0+/Z70mVz1KbsNHnpsqRu+rcjCdZdLcyzsY0Roux7TqxBy6VUaNuk7vOpR2ktfxtXvSfyX/3X7MLAAAAAAAAAP6K6WKZVMWjgMhbftl6EOlvzBTKVJ4b/M8ntuWczL9ZYpU1l7ysG6SuLevDycTnB5VWJklsKl9/hWrjACAAAA== | gzip -d > log\nlast -xS -t 1970-01-01 -f log\nlast -jw -f log\n",
+      "stdout": "         tty1                                       Thu Jan  1 00:10 - ERROR Unknown: 4\nreboot   system boot                                Thu Jan  1 00:08 - still running\ns-reboot system boot                   test         Thu Jan  1 00:01 - 00:02  (00:00)\nshutdown system down                   test         Thu Jan  1 00:02 - 00:08  (00:06)\n\nlog begins Thu Jan  1 00:01:40 1970\n{\n   \"entries\": [\n     { \"user\": \"\",\n       \"tty\": \"tty1\",\n       \"hostname\": \"\",\n       \"login\": \"Thu Jan  1 00:10\",\n       \"logout\": \"ERROR Unknown: 4\"\n     },\n     { \"user\": \"reboot\",\n       \"tty\": \"system boot\",\n       \"hostname\": \"\",\n       \"login\": \"Thu Jan  1 00:08\",\n       \"logout\": \"still running\"\n     },\n     { \"user\": \"soft-reboot\",\n       \"tty\": \"system boot\",\n       \"hostname\": \"\",\n       \"login\": \"Thu Jan  1 00:01\",\n       \"logout\": \"00:02\",\n       \"length\": \"00:00\"\n     }\n   ],\n   \"start\": \"Thu Jan  1 00:01:40 1970\"\n}\n"
     }
   ]
 }

@@ -329,6 +329,36 @@
       "licence": "MIT AND ISC",
       "notice": "loadables/common/visudo-check.h",
       "source": "sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/dos2unix.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/dos2unix.c",
+      "source": "dos2unix 7.5.2 (common.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/entr.c",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/entr.c",
+      "source": "entr 5.7 (entr.c and status.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/figlet.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/figlet.c",
+      "source": "FIGlet 2.2.5 (figlet.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/last.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/last.c",
+      "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/login-list.h",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/common/login-list.h",
+      "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

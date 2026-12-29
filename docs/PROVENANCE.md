@@ -155,6 +155,11 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/common/sudo-env.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (plugins/sudoers/env_pattern.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/sudo-list.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (plugins/sudoers/display.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/visudo-check.h` | MIT, project code with ISC parts adapted from sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/dos2unix.c` | MIT, project code with BSD-2-Clause parts adapted from dos2unix 7.5.2 (common.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/entr.c` | MIT, project code with ISC parts adapted from entr 5.7 (entr.c and status.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/figlet.c` | MIT, project code with BSD-3-Clause parts adapted from FIGlet 2.2.5 (figlet.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/last.c` | MIT, project code with BSD-2-Clause parts adapted from wtmpdb 0.73.0 (src/wtmpdb.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/login-list.h` | MIT, project code with BSD-2-Clause parts adapted from wtmpdb 0.73.0 (src/wtmpdb.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

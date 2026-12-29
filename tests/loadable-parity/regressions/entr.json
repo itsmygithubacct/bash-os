@@ -31,6 +31,26 @@
       "timeout": 15,
       "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin SHELL=/bin/sh; umask 022; unset PAGER\nfresh() { rm -rf d e f g x; mkdir -p d/sub e; echo a > f; echo b > g; echo c > d/h; }\nw() {\n  local act=$1 in=$2 p; shift 2; echo \"\\$ entr $*   ## $act\"\n  printf \"$in\" > in; entr \"$@\" > out 2> err < in & p=$!\n  sleep .3; eval \"$act\" > /dev/null; sleep ${T:-.3}; kill $p 2> /dev/null; wait $p 2> /dev/null; echo \"rc $?\"\n  sed \"s|$PWD|PWD|g\" out; sed 's/^/2: /' err\n}\nfresh\nT=1 w 'echo x > d/new' 'd/h\\nf\\n' -nd echo hi /_; fresh\nT=1 w 'echo x > d/.new' 'd/h\\nf\\n' -npd echo hi /_\nT=1 w 'echo x > d/.new2' 'd\\n' -npdd echo hi /_\nT=1.5 w 'rm f' 'f\\n' -np echo hi /_; fresh\nw 'echo x >> f' 'f\\ng\\n' -nr sh -c 'echo start; sleep 5; echo end'\nw 'kill -INT $p' 'f\\n' -np echo hi\nw : 'f\\nno\\nd\\n\\n' -n echo hi\nw : 'd\\n' -n echo hi\nw : '' -n echo hi\nw : 'f\\n' -n nosuch\nw : 'f\\n' -nz ./f\nw : 'f\\n' -ns 'echo $0' /_\nw : 'f\\n' -nrx true\nw : 'f\\n' -n\nw : 'f\\n' -Z true\n",
       "stdout": "$ entr -nd echo hi /_   ## echo x > d/new\nrc 2\nhi PWD/d/h\nhi PWD/d/h\n2: entr: directory altered\n$ entr -npd echo hi /_   ## echo x > d/.new\nrc 143\n$ entr -npdd echo hi /_   ## echo x > d/.new2\nrc 2\nhi PWD/d\n2: entr: directory altered\n$ entr -np echo hi /_   ## rm f\nrc 1\n2: entr: cannot open 'f': No such file or directory\n$ entr -nr sh -c echo start; sleep 5; echo end   ## echo x >> f\nrc 143\nstart\nstart\n$ entr -np echo hi   ## kill -INT $p\nrc 0\n$ entr -n echo hi   ## :\nrc 143\nhi\n2: entr: unable to stat 'no'\n$ entr -n echo hi   ## :\nrc 1\n2: entr: No regular files to watch\n$ entr -n echo hi   ## :\nrc 1\n2: entr: No regular files to watch\n$ entr -n nosuch   ## :\nrc 143\n2: entr: exec nosuch: No such file or directory\n$ entr -nz ./f   ## :\nrc 1\n2: entr: exec ./f: Permission denied\n$ entr -ns echo $0 /_   ## :\nrc 1\n2: entr: -s requires commands to be formatted as a single argument\n$ entr -nrx true   ## :\nrc 1\n2: entr: -r and -x may not be combined\n$ entr -n   ## :\nrc 1\n2: release: 5.7\n2: usage: entr [-acdnprsxz] utility [argument [/_] ...] < filenames\n$ entr -Z true   ## :\nrc 1\n2: entr: invalid option -- 'Z'\n2: release: 5.7\n2: usage: entr [-acdnprsxz] utility [argument [/_] ...] < filenames\n"
+    },
+    {
+      "id": "edge-options",
+      "kind": "contract",
+      "purpose": "One shot, shell status, repeated placeholder and incompatible switches",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport PATH=/usr/bin:/bin SHELL=/bin/sh\necho one > watch\nprintf 'watch\\n' > names\nentr -nacz /bin/echo /_ /_ < names | sed \"s|$PWD/||g\"\nentr -nzs 'exit 17' < names\necho $?\nentr -nrsx true extra < names 2>&1\necho $?\n",
+      "stdout": "\u001b[2J\u001b[Hwatch /_\n17\nentr: -r and -x may not be combined\n1\n"
+    },
+    {
+      "id": "additional-formats",
+      "kind": "contract",
+      "purpose": "Run the watched file and pass an exit status through a filter",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 12,
+      "script": "set +e\nexport LC_ALL=C TZ=UTC\nexport PATH=/usr/bin:/bin ENTR_STATUS_SCRIPT=./report\necho '{ print $0 }' > report\nprintf 'watch\\n' > names\nprintf '#!/bin/sh\\necho ran\\n' > watch\nchmod +x watch\nentr -nz /_ < names\nentr -nzxx /bin/true < names\necho $?\n",
+      "stdout": "ran\nexit|0|true\n0\n"
     }
   ]
 }

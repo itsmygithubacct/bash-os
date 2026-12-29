@@ -22,5 +22,5 @@ char *unix2dos_doc[] = {
 
 struct builtin unix2dos_struct = {
     "unix2dos", unix2dos_builtin, BUILTIN_ENABLED, unix2dos_doc,
-    "unix2dos [OPTION]... [FILE]... [-n INFILE OUTFILE]...", 0
+    "unix2dos [OPTION]... [FILE]... [-n IN OUT]...", 0
 };

@@ -39,7 +39,8 @@ lastb_builtin (WORD_LIST *list)
         }
     }
     bos_getopt_free (&g);
-    return rc ? rc : sh_chkwrite (EXECUTION_SUCCESS);
+    QUIT;
+    return sh_chkwrite (rc);
 }
 
 char *lastb_doc[] = {
@@ -55,6 +56,7 @@ char *lastb_doc[] = {
     "  -p, --present TIME       at TIME",
     "  -a, --hostlast           the host at the end of the line",
     "  -R, --nohostname         without the host",
+    "  -R cannot be combined with -a, -d or -i. Use only one of -d and -i.",
     "  -w, --fullnames          do not cut off users and hosts",
     "  -d, --dns                names instead of addresses",
     "  -i, --ip                 addresses instead of names",

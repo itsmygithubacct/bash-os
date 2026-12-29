@@ -1,4 +1,32 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Boot names, session states, time filters and option conflicts adapted
+   from src/wtmpdb.c in wtmpdb 0.73.0.
+
+BSD 2-Clause License
+
+Copyright (c) 2023, Thorsten Kukuk
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+*/
 /* login-list.h: the list of logins that last and lastb print, from rows that
    come newest first, and the reading of utmp(5) records into such rows.
    Written for bash-os from wtmpdb(8), last(1), utmp(5) and the observed
@@ -31,13 +59,13 @@ struct ll {
     const char *name;                       /* of the source in the last line */
     int format, begins;                     /* of the times, of the last line */
     int hostlast, dns, ip, nohost, service, wide, system, json;
-    long limit;                             /* <= 0: none */
+    unsigned long limit;                    /* zero: none */
     int has_since, has_until, has_present;
     int64_t since, until, present;          /* seconds since 1970 */
     char **match;                           /* users and terminals */
 
     int rows, booted;                       /* seen so far */
-    long shown;
+    unsigned long shown;
     uint64_t start, boot;                   /* oldest login, newer start of the system */
 };
 
@@ -130,6 +158,7 @@ ll_line (const struct ll *l, const char *user, const char *tty, const char *host
 {
     static const int widths[] = { 0, 16, 24, 25 };
     int in = widths[l->format], out = l->format == LL_SHORT ? 5 : in;
+    if (!l->wide && !strcmp (user, "soft-reboot")) user = "s-reboot";
     char *text[4] = { ll_plain (user), ll_plain (tty), ll_plain (host), ll_plain (service) };
 
     printf ("%-8.*s %-12.12s ", l->wide ? -1 : 8, text[0], text[1]);
@@ -192,11 +221,12 @@ ll_take (struct ll *l, const struct ll_row *r)
     char login[64], logout[64], length[48], name[NI_MAXHOST];
     const char *tty = r->type == LL_BOOT ? "system boot" : r->tty;
 
-    if (!l->rows++ || r->login < l->start)
+    if (!l->rows || r->login < l->start)
         l->start = r->login;
+    l->rows = 1;
     int64_t from = (int64_t) (r->login / 1000000), to = (int64_t) (r->logout / 1000000);
     if ((l->has_since && from < l->since) || (l->has_until && from > l->until)
-        || (l->has_present && (from > l->present || (!r->open && to < l->present))))
+        || (l->has_present && (from > l->present || (!r->open && to > 0 && to < l->present))))
         return 0;
     if (l->match && *l->match) {
         char **w = l->match;
@@ -214,7 +244,10 @@ ll_take (struct ll *l, const struct ll_row *r)
         ll_length (r->login, r->logout, length, sizeof length);
     } else if (l->booted)
         strcpy (logout, "crash");
-    else if (l->format == LL_SHORT) {
+    else if (r->type != LL_USER && r->type != LL_BOOT) {
+        strcpy (logout, "ERROR");
+        snprintf (length, sizeof length, "Unknown: %d", r->type);
+    } else if (l->format == LL_SHORT) {
         strcpy (logout, "still");
         strcpy (length, r->type == LL_BOOT ? "running" : "logged in");
     } else
@@ -224,11 +257,11 @@ ll_take (struct ll *l, const struct ll_row *r)
     l->shown++;
     if (r->type == LL_BOOT) {
         /* what came after this start until the next one */
-        if (l->system && l->booted && !r->open) {
+        if (l->system && l->boot && r->logout) {
             ll_time (r->logout, l->format, 0, login, sizeof login);
             ll_time (l->boot, l->format, 1, logout, sizeof logout);
             ll_length (r->logout, l->boot, length, sizeof length);
-            ll_entry (l, "shutdown", "system down", host, "", login, logout, length);
+            ll_entry (l, "shutdown", "system down", host, r->service, login, logout, length);
         }
         l->booted = 1;
         l->boot = r->login;
@@ -323,8 +356,6 @@ ll_options (struct ll *l, bos_getopt *g, const char *name, WORD_LIST *list, cons
         switch (c) {
         case '0': case '1': case '2': case '3': case '4':
         case '5': case '6': case '7': case '8': case '9':
-            if (l->limit < 0 || l->limit > 100000000)
-                l->limit = 0;
             l->limit = l->limit * 10 + c - '0';
             break;
         case 'a': l->hostlast = 1; break;
@@ -333,7 +364,7 @@ ll_options (struct ll *l, bos_getopt *g, const char *name, WORD_LIST *list, cons
         case 'F': l->format = LL_FULL; break;
         case 'i': l->ip = 1; break;
         case 'j': l->json = 1; break;
-        case 'n': l->limit = strtol (g->optarg, NULL, 10); break;
+        case 'n': l->limit = strtoul (g->optarg, NULL, 10); break;
         case 'R': l->nohost = 1; break;
         case 'S': l->service = 1; break;
         case 's': case 't': case 'p':
@@ -341,7 +372,7 @@ ll_options (struct ll *l, bos_getopt *g, const char *name, WORD_LIST *list, cons
                 fprintf (stderr, "Invalid time value '%s'\n", g->optarg);
                 return 1;
             }
-            *(c == 's' ? &l->has_since : c == 't' ? &l->has_until : &l->has_present) = 1;
+            *(c == 's' ? &l->has_since : c == 't' ? &l->has_until : &l->has_present) = *when != 0;
             break;
         case 'w': l->wide = 1; break;
         case 'x': l->system = 1; break;
@@ -361,8 +392,12 @@ ll_options (struct ll *l, bos_getopt *g, const char *name, WORD_LIST *list, cons
         default: return 1;
         }
     }
-    if ((l->hostlast && l->nohost) || (l->dns && l->ip)) {
-        fprintf (stderr, "The options -%s cannot be used together.\n", l->hostlast && l->nohost ? "a and -R" : "d and -i");
+    const char *conflict = l->nohost && l->hostlast ? "a and -R" :
+                           l->nohost && l->dns ? "d and -R" :
+                           l->nohost && l->ip ? "i and -R" :
+                           l->dns && l->ip ? "d and -i" : NULL;
+    if (conflict) {
+        fprintf (stderr, "The options -%s cannot be used together.\n", conflict);
         return 1;
     }
     l->match = g->operands;
@@ -385,7 +420,7 @@ ll_records (struct ll *l, int fd, int failed)
 
     if (fstat (fd, &st) < 0)
         return -1;
-    for (off_t left = st.st_size / (off_t) sizeof *block; left > 0 && !stop;) {
+    for (off_t left = st.st_size / (off_t) sizeof *block; left > 0 && !stop && !interrupt_state;) {
         int n = left < 64 ? (int) left : 64;
         ssize_t got = pread (fd, block, (size_t) n * sizeof *block, (left - n) * (off_t) sizeof *block);
         if (got < 0) {
@@ -430,8 +465,18 @@ ll_records (struct ll *l, int fd, int failed)
                     stop = ll_take (l, &row);
                 }
                 if (i == count) {
-                    if (count == room)
-                        ends = xrealloc (ends, (room = room ? room * 2 : 16) * sizeof *ends);
+                    if (count == room) {
+                        /* A corrupt log can contain a different tty in every row. */
+                        if (room >= 65536) {
+                            free (ends);
+                            errno = EOVERFLOW;
+                            return -1;
+                        }
+                        room = room ? room * 2 : 16;
+                        struct ll_line_end *more = realloc (ends, room * sizeof *ends);
+                        if (!more) { free (ends); errno = ENOMEM; return -1; }
+                        ends = more;
+                    }
                     strcpy (ends[count++].line, line);
                 }
                 ends[i].when = row.login;

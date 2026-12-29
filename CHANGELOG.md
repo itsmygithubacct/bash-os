@@ -575,6 +575,19 @@ All notable changes to bash-os are recorded here. Versions follow
   aliases and settings, and `env_keep`, `env_delete` and `--preserve-env` take patterns
   for names and values. `doas -s` with a command is refused, as by Debian's. Parts are
   adapted from the sources of sudo and OpenDoas.
+- `dos2unix`, `unix2dos`, `mac2unix` and `unix2mac` are four to five times as fast, combine
+  `-i` with the file modes as dos2unix 7.5.2 does, and keep a file whose UTF-16 text ends
+  in half a character. Parts are adapted from the source of dos2unix.
+- `entr` notices a replaced file that still has another name, takes `/_` as the command,
+  works with the builtin `awk` under `-xx`, and no longer hangs when Ctrl-C and the end of
+  the command come together. Parts are adapted from the source of entr 5.7.
+- `figlet` reads fonts with old layout values, more character sets of control files and
+  damaged UTF-8 as figlet 2.2.5 does, and `-A` without words prints nothing. Parts are
+  adapted from its source.
+- `last` and `lastb` show soft restarts and shutdown times as wtmpdb 0.73.0 does, refuse
+  `-R` with `-a`, `-d` or `-i`, and name a damaged row. Parts are adapted from the source of
+  wtmpdb. `lsb_release` writes a distribution's name as the distribution does and, on a
+  terminal, says that there are no modules.
 
 ### Changed
 
