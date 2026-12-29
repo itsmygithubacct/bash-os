@@ -10,6 +10,33 @@
   ],
   "cases": [
     {
+      "id": "numfmt-unit-ratios-and-carry",
+      "kind": "parity",
+      "purpose": "Check directed rounding on both sides of zero, including a prefix change and division with a remainder.",
+      "script": "for mode in down up from-zero towards-zero nearest; do\n  numfmt --round=\"$mode\" --from-unit=3 --to-unit=8 --format='%.2f' -- -3 -1 0 1 3\n  numfmt --round=\"$mode\" --to=iec-i -- 1048575 -1048575 1048576\ndone",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-fractional-unit-boundaries",
+      "kind": "parity",
+      "purpose": "Exercise fractional inputs whose quotient has the same decimal precision as the input, including both directions of rounding.",
+      "script": "for mode in up down from-zero towards-zero nearest; do\n  numfmt --round=\"$mode\" --to-unit=3 -- 15.6 -15.6 1023.9 -1023.9 7.17 -7.17 0.360\ndone",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "numfmt-overlapping-fields",
+      "kind": "parity",
+      "purpose": "Convert each selected field once, preserving the header, empty unselected fields and an unterminated last record.",
+      "script": "printf 'name:a:b:c:d\\nrow:2Ki:3K:4Mi:\\nend:1K:2Ki:3K:last' | numfmt --header -d: --field=3-4,2-3,4 --from=auto",
+      "requires": ["numfmt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "numfmt-scaling-1",
       "kind": "parity",
       "purpose": "GNU numfmt 9.7 scaling: output, diagnostics and exit status, each command's stderr folded into its line.",

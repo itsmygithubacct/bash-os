@@ -53,6 +53,12 @@ with tempfile.TemporaryDirectory(prefix='tac-literal-') as directory:
                               right + left + sep))
         cases.append((['-s', 'aa'], b'Qaaa' + b'r' * 65535,
                       b'r' * 65535 + b'Qaaa'))
+        # A long run of partial matches before and after a real boundary.
+        # The run spans multiple cache blocks in both scan directions.
+        run = b'a' * 131075
+        sep = b'Z' + b'a' * 4096
+        cases.append((['-s', sep.decode()], run + sep + run + b'!',
+                      run + b'!' + run + sep))
         # Only standalone tac restarts matching at aligned window edges.
         prefix = b'L' * 8191
         overlap = prefix + b'aaatail'
@@ -78,14 +84,15 @@ with tempfile.TemporaryDirectory(prefix='tac-literal-') as directory:
             [[ $? == 1 && -s error ]] || exit 42
             "$@" input
         ''')
+        # Both entry points must finish reading an aliased input before
+        # the first output block can overwrite a record still to be read.
+        lines = [c * 70000 + b'\n' for c in (b'a', b'b', b'c')]
+        source.write_bytes(b''.join(lines))
+        check(b'', ['input'], script='"$@" 1<>input')
+        assert source.read_bytes() == b''.join(reversed(lines))
         if tool[0] == 'coreutils':
             for option in ('-b', '-r', '--before', '--regex'):
                 check(b'', [option], script='"$@" 2>error; [[ $? == 1 && -s error ]]')
-            # Output opened without truncation can overwrite unread blocks.
-            lines = [c * 70000 + b'\n' for c in (b'a', b'b', b'c')]
-            source.write_bytes(b''.join(lines))
-            check(b'', ['input'], script='"$@" 1<>input')
-            assert source.read_bytes() == b''.join(reversed(lines))
         else:
             check(b'::C::BA', ['-b', '-s', '::'], b'A::B::C')
 

@@ -4708,8 +4708,8 @@ bcu_groups_cmd (WORD_LIST *list)
     {
       if (c == BOS_OPT_HELP)
         puts ("Usage: groups [OPTION]... [USERNAME]...\n"
-              "Print group memberships for each USERNAME or, if no USERNAME is specified,\n"
-              "for the current process.");
+              "List the groups of each named user. With no names, list the groups\n"
+              "of this process.");
       else if (c == BOS_OPT_VERSION)
         printf ("groups (bash-os coreutils, Bash %s)\n", dist_version);
       return c == BOS_OPT_ERROR ? EXECUTION_FAILURE : EXECUTION_SUCCESS;

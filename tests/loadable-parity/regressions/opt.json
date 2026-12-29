@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "loadable": "opt",
+  "reference": "Compare opt with the external getopt on the reference side. The -U extension has a separate contract.",
+  "coverage": [
+    "Alternative long options, control abbreviations, option collisions and required arguments",
+    "Ordering, quoting, compatibility mode, suppressed output and unknown option retention"
+  ],
+  "cases": [
+    {
+      "id": "single-dash-fallback",
+      "kind": "parity",
+      "purpose": "Prefer a single short letter, expand a long prefix and fall back to a bundle when no long name matches.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; \"$p\" --alt --opt=ab: --long=alpha,beta: -- -a -al -bet=one -abtwo",
+      "requires": ["getopt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "exact-after-prefix",
+      "kind": "parity",
+      "purpose": "An exact name wins over two earlier prefix matches, including across repeated long option lists.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; \"$p\" -o '' -l format,forward -l for: -- --for -- --form",
+      "requires": ["getopt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "ambiguous-control",
+      "kind": "parity",
+      "purpose": "A prefix shared by both quiet controls is a usage error even before an option specification.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; \"$p\" --qu -o a -- -a",
+      "requires": ["getopt"],
+      "expected_status": 2,
+      "stderr": "exact"
+    },
+    {
+      "id": "preserve-order",
+      "kind": "parity",
+      "purpose": "A leading minus keeps operands among options up to the explicit terminator.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; \"$p\" -o -ab:: -- one -ab two -bthree -- -a ''",
+      "requires": ["getopt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "compatibility-environment",
+      "kind": "parity",
+      "purpose": "The compatibility variable makes a leading dash part of the optstring syntax and disables value quoting.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; GETOPT_COMPATIBLE=1 \"$p\" -ab: tail -a -b 'two words'",
+      "requires": ["getopt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "tcsh-values",
+      "kind": "parity",
+      "purpose": "Quote spaces, an apostrophe, a newline, a tab and an exclamation mark without interpreting the result.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; \"$p\" -s tcsh -o x: -- -x \"it's here!\" $'line\\nnext\\tend' 'a\\b'",
+      "requires": ["getopt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "quiet-output-diagnostic",
+      "kind": "parity",
+      "purpose": "Suppress the whole normalized line while keeping the named diagnostic and parse failure status.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; \"$p\" -Q -n sample -o a -l output: -- -a tail --out",
+      "requires": ["getopt"],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "unknown-and-terminator",
+      "kind": "contract",
+      "purpose": "Retain an unknown long option with its attached value and stop interpreting options after the separator.",
+      "script": "opt --unknown -o a -- '--other=two words' -a -- -x",
+      "expected_status": 0,
+      "stdout": " '--other=two words' -a -- '-x'\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "extension-prefix-collision",
+      "kind": "contract",
+      "purpose": "Reject a control prefix shared by unquoted output and the project-specific unknown option mode.",
+      "script": "opt --un -o a -- -a",
+      "expected_status": 2,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "getopt: option '--un' is ambiguous; possibilities: '--unquoted' '--unknown'\nTry 'getopt --help' for more information.\n"
+    },
+    {
+      "id": "unknown-quiet-output",
+      "kind": "contract",
+      "purpose": "The unknown option stream survives -Q without a separator or trailing newline.",
+      "script": "opt -UQ -o a -- -x -a tail",
+      "expected_status": 0,
+      "stdout": " '-x'",
+      "stderr": "empty"
+    },
+    {
+      "id": "unknown-alternative-ambiguity",
+      "kind": "contract",
+      "purpose": "In -Ua mode an ambiguous long prefix fails even when it is also a short letter. Preserve a separate unknown word.",
+      "script": "opt -Ua -o a -l alpha,alpine -- -a -x",
+      "expected_status": 1,
+      "stdout": " '-x' --\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "posix-order-override",
+      "kind": "parity",
+      "purpose": "POSIXLY_CORRECT stops scanning at an operand even with a leading minus in the option specification.",
+      "script": "if [[ $(type -t opt) == builtin ]]; then p=opt; else p=getopt; fi; POSIXLY_CORRECT=1 \"$p\" -o -a -- one -a -- two",
+      "requires": ["getopt"],
+      "expected_status": 0,
+      "stderr": "empty"
+    }
+  ]
+}

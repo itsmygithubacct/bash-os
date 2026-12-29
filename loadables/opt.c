@@ -1,776 +1,406 @@
 /* SPDX-License-Identifier: MIT */
-/* opt.c — POSIX / GNU-enhanced getopt(1) parser as a bash loadable.
- *
- * Doc 82 / Round 1778961001 / ML-T2-08 spec calls this loadable
- * "bashgetopt"; the source-tree name collides with bash's own internal
- * builtins/bashgetopt.c (which defines internal_getopt() and is
- * referenced by every other builtin). patch-bash-loadables.sh stages
- * scripts/loadables/${name}.c into builtins/${name}.c, so a name of
- * "bashgetopt" would clobber bash's source tree and break the build.
- * Renamed to `opt` and documented here + in the loadables list +
- * in the tracker entry. The user-visible PATH command stays `getopt`
- * via /bash-os/getopt.sh.
- *
- * Surface (subset of util-linux getopt(1)):
- *
- *     opt OPTSTRING ARG...                          compat mode
- *     opt [OPTIONS] [--] OPTSTRING ARG...           enhanced mode
- *     opt [OPTIONS] -o|--options OPTSTRING [OPTIONS] [--] ARG...
- *
- * Self options:
- *     -a, --alternative           getopt_long_only (long options with single -)
- *     -l, --longoptions LONGS     comma-separated long-option spec
- *     -n, --name NAME             progname used by getopt(3) error diagnostics
- *     -o, --options OPTSTRING     short-option string
- *     -q, --quiet                 suppress getopt(3) error reporting
- *     -Q, --quiet-output          suppress normal output
- *     -s, --shell SHELL           output quoting style: bash|sh|tcsh|csh
- *     -T, --test                  exit 4 (enhanced-getopt sentinel)
- *     -u, --unquoted              do not quote output
- *     -U, --unknown               leave unknown options as-is (implies -q)
- *     -h, --help                  show usage
- *     -V, --version               show version
- *
- * LONGS: comma-separated, each optionally followed by ':' (required
- * argument) or '::' (optional argument).
- *
- * Output: each parsed option is emitted preceded by a single space.
- * The token stream is terminated by ' --' and the non-option arguments,
- * then a newline. Default quoting is bash single-quote form (each ' is
- * replaced with '\''); tcsh form additionally escapes \, !, and
- * whitespace.
- *
- * Exit codes (match util-linux getopt(1)):
- *     0   parse OK
- *     1   getopt(3) returned an error (unknown / missing-arg)
- *     2   parameter parsing error
- *     4   -T / --test sentinel
- *
- * Source counterpart: research/refs/util-linux/misc-utils/getopt.c.
- *
- * Companion wrapper: /bash-os/getopt.sh.
- *
- * --- LICENSE ---
- * MIT License
- *
- * Copyright (c) 2026 bash_linux contributors
- *
- * Permission is hereby granted, free of charge, to any person obtaining
- * a copy of this software and associated documentation files (the
- * "Software"), to deal in the Software without restriction, including
- * without limitation the rights to use, copy, modify, merge, publish,
- * distribute, sublicense, and/or sell copies of the Software, and to
- * permit persons to whom the Software is furnished to do so, subject to
- * the following conditions:
- *
- * The above copyright notice and this permission notice shall be
- * included in all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
- * OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
- * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
- */
-
+/* opt and getopt share this entry point. Keep both scans local to the
+   invocation, including the cursor within a short option bundle. */
 #include <config.h>
-
-#if defined (HAVE_UNISTD_H)
-#  include <unistd.h>
-#endif
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
-#include <ctype.h>
-
 #include "loadables.h"
-#include "free-list.h"
 
-/* Bash's builtins/ ships a stripped getopt.h (declares sh_optarg /
-   sh_optind for bash core) that the -I order in the patched build
-   shadows the system <getopt.h> with. We need libc's getopt_long
-   surface here; declare the minimum subset directly. ABI is stable on
-   both glibc and musl (POSIX-derived struct option layout). */
-struct option {
-  const char *name;
-  int         has_arg;
-  int        *flag;
-  int         val;
-};
-#ifndef no_argument
-#  define no_argument        0
-#  define required_argument  1
-#  define optional_argument  2
-#endif
-extern char *optarg;
-extern int   optind;
-extern int   opterr;
-extern int   optopt;
-extern int   getopt_long      (int, char *const *, const char *,
-                               const struct option *, int *);
-extern int   getopt_long_only (int, char *const *, const char *,
-                               const struct option *, int *);
-
-#define BG_PARAM_ERR    2   /* parameter parse error */
-#define BG_GETOPT_ERR   1   /* getopt(3) signalled an error */
-#define BG_TEST_RC      4   /* -T enhanced-getopt sentinel */
-#define BG_LONGCAP      256 /* max long options we will register */
-
-extern char *opt_doc[];
-
-struct bg_ctl {
-  const char *progname;
-  char         *optstr;
-  struct option longopts[BG_LONGCAP];
-  int           nlong;
-  int           alternative;
-  int           quote;
-  int           quiet_errors;
-  int           quiet_output;
-  int           ignore_unknown;
-  int           shell_tcsh;
+char *opt_doc[] = {
+    "Parse command options and write the options, -- and remaining operands.",
+    "With OPTSTRING first, output is unquoted. Otherwise use these controls:",
+    "  -o, --options OPTSTRING   short letters with : required or :: optional",
+    "  -l, --longoptions LONGS   add long names (repeatable)",
+    "      LONGS format is a comma or space separated list with the same suffixes.",
+    "  -a, --alternative         also recognize -name for a long option",
+    "  -n, --name NAME           identify the caller in parse errors",
+    "  -q, --quiet               suppress parse diagnostics",
+    "  -Q, --quiet-output        suppress the normalized line",
+    "  -s, --shell SHELL         quote for sh, bash, csh or tcsh",
+    "  -u, --unquoted            print values literally",
+    "  -U, --unknown             keep unknown options and suppress diagnostics",
+    "  -T, --test                check for enhanced syntax",
+    "  -h, --help                show usage",
+    "  -V, --version             show version",
+    "A leading + or POSIXLY_CORRECT stops the scan at the first operand.",
+    "Otherwise a leading - keeps operands in their original positions.",
+    "GETOPT_COMPATIBLE forces the unquoted OPTSTRING form.",
+    "Status: 0 success, 1 parse error, 2 usage error, 3 allocation error, 4 -T sentinel.",
+    NULL
 };
 
-static void
-bg_init (struct bg_ctl *c)
+enum arity { FLAG, REQUIRED, OPTIONAL };
+struct option_name {
+    const char *name;
+    enum arity arity;
+    int key;
+};
+
+static const struct option_name controls[] = {
+    { "alternative", FLAG, 'a' }, { "options", REQUIRED, 'o' },
+    { "longoptions", REQUIRED, 'l' }, { "name", REQUIRED, 'n' },
+    { "quiet", FLAG, 'q' }, { "quiet-output", FLAG, 'Q' },
+    { "shell", REQUIRED, 's' }, { "test", FLAG, 'T' },
+    { "unquoted", FLAG, 'u' }, { "unknown", FLAG, 'U' }, { "help", FLAG, 'h' },
+    { "version", FLAG, 'V' }
+};
+
+struct parser {
+    const char *prog, *letters;
+    const struct option_name *names;
+    size_t count;
+    int alternative, quiet, keep;
+};
+
+struct cursor {
+    WORD_LIST *rest;
+    const char *word, *bundle, *previous;
+    const char *value, *longname;
+};
+
+enum { END = -1, AMBIGUOUS = -2, INVALID = -3, MISSING = -4, LONG = 256 };
+
+static const char *
+take_word (struct cursor *c)
 {
-  memset (c, 0, sizeof *c);
-  c->progname = "getopt";
-  c->quote = 1;
+    c->previous = c->word;
+    c->word = c->rest->word->word;
+    c->rest = c->rest->next;
+    return c->word;
 }
 
-static void
-bg_free (struct bg_ctl *c)
-{
-  free (c->optstr);
-  c->optstr = NULL;
-  for (int i = 0; i < c->nlong; i++)
-    free ((char *) c->longopts[i].name);
-  c->nlong = 0;
-}
-
-/* Emit ARG to stdout in the configured quoting style, preceded by a
-   single space (matches util-linux getopt). */
-static void
-bg_emit_normalized (const struct bg_ctl *c, const char *arg)
-{
-  if (!c->quote)
-    {
-      putchar (' ');
-      fputs (arg, stdout);
-      return;
-    }
-  putchar (' ');
-  putchar ('\'');
-  for (const char *p = arg; *p; p++)
-    {
-      unsigned char ch = (unsigned char) *p;
-      if (ch == '\'')
-        {
-          fputs ("'\\''", stdout);
-          continue;
-        }
-      if (c->shell_tcsh)
-        {
-          if (ch == '\\')        { fputs ("\\\\", stdout); continue; }
-          if (ch == '!')         { fputs ("'\\!'", stdout); continue; }
-          if (ch == '\n')        { fputs ("\\n", stdout); continue; }
-          if (isspace (ch))      { fputs ("'\\", stdout); putchar (ch); putchar ('\''); continue; }
-        }
-      putchar (ch);
-    }
-  putchar ('\'');
-}
-
+/* Prefer any exact match, even when earlier names share its prefix. */
 static int
-bg_add_longopt (struct bg_ctl *c, const char *name, int has_arg)
+read_long (const struct parser *p, struct cursor *c, const char *dash, const char *name)
 {
-  if (c->nlong >= BG_LONGCAP - 1)
-    {
-      builtin_error ("%s: too many long options (>%d)", c->progname, BG_LONGCAP - 1);
-      return -1;
-    }
-  c->longopts[c->nlong].name    = strdup (name);
-  if (!c->longopts[c->nlong].name)
-    {
-      builtin_error ("%s: out of memory", c->progname);
-      return -1;
-    }
-  c->longopts[c->nlong].has_arg = has_arg;
-  c->longopts[c->nlong].flag    = NULL;
-  c->longopts[c->nlong].val     = 0;
-  c->nlong++;
-  return 0;
-}
+    size_t len = strcspn (name, "=");
+    const struct option_name *match = NULL;
+    int ambiguous = 0;
+    int can_bundle = !dash[1] && strchr (p->letters, *name);
+    int single = can_bundle && !name[1];
 
-/* Parse a comma/whitespace-separated longopts SPEC. SPEC is mutated by
-   strtok_r; caller passes a heap-owned dup. */
-static int
-bg_parse_longspec (struct bg_ctl *c, char *spec)
-{
-  char *save = NULL;
-  for (char *tok = strtok_r (spec, ", \t\n", &save);
-       tok != NULL;
-       tok = strtok_r (NULL, ", \t\n", &save))
-    {
-      size_t L = strlen (tok);
-      int has = no_argument;
-      if (L >= 2 && tok[L - 1] == ':' && tok[L - 2] == ':')
-        { has = optional_argument; tok[L - 2] = '\0'; }
-      else if (L >= 1 && tok[L - 1] == ':')
-        { has = required_argument; tok[L - 1] = '\0'; }
-      if (*tok == '\0')
-        {
-          builtin_error ("%s: empty long option after -l", c->progname);
-          return -1;
-        }
-      if (bg_add_longopt (c, tok, has) < 0)
-        return -1;
-    }
-  return 0;
-}
+    /* A short letter wins in alternative mode. With -U the collision
+       check comes first, since ambiguous names cannot be passed through. */
+    if (single && !p->keep)
+        return 0;
 
-static int
-bg_install_optstr (struct bg_ctl *c, const char *s)
-{
-  free (c->optstr);
-  size_t L = strlen (s);
-  int posixly = (getenv ("POSIXLY_CORRECT") != NULL);
-  int prepend = posixly && *s != '+' && *s != '-';
-  c->optstr = malloc (L + (prepend ? 2 : 1));
-  if (!c->optstr)
-    {
-      builtin_error ("%s: out of memory", c->progname);
-      return -1;
-    }
-  if (prepend)
-    {
-      c->optstr[0] = '+';
-      memcpy (c->optstr + 1, s, L + 1);
-    }
-  else
-    memcpy (c->optstr, s, L + 1);
-  return 0;
-}
-
-static int
-bg_set_shell (struct bg_ctl *c, const char *s)
-{
-  if (!strcmp (s, "bash") || !strcmp (s, "sh"))   { c->shell_tcsh = 0; return 0; }
-  if (!strcmp (s, "tcsh") || !strcmp (s, "csh"))  { c->shell_tcsh = 1; return 0; }
-  /* util-linux names itself here, not the --name it was given. */
-  (void) s;
-  fflush (stdout);
-  fputs ("getopt: unknown shell after -s or --shell argument\n"
-         "Try 'getopt --help' for more information.\n", stderr);
-  return -1;
-}
-
-static int
-bg_find_long_prefix (const struct bg_ctl *c, const char *name, size_t len)
-{
-  int found = -1;
-
-  for (int i = 0; i < c->nlong; i++)
-    {
-      if (strncmp (c->longopts[i].name, name, len) != 0)
-        continue;
-      if (c->longopts[i].name[len] == '\0')
-        return i;
-      if (found >= 0)
-        return -2;
-      found = i;
-    }
-
-  return found;
-}
-
-static int
-bg_emit_w_long (struct bg_ctl *c, int argc, char **argv)
-{
-  char *eq;
-  const char *arg;
-  const char *value = NULL;
-  size_t name_len;
-  int idx;
-
-  if (!optarg || *optarg == '\0')
-    return BG_GETOPT_ERR;
-
-  arg = optarg;
-  eq = strchr (optarg, '=');
-  name_len = eq ? (size_t) (eq - optarg) : strlen (optarg);
-  idx = bg_find_long_prefix (c, arg, name_len);
-  if (idx < 0)
-    return BG_GETOPT_ERR;
-
-  if (eq)
-    value = eq + 1;
-  else if (c->longopts[idx].has_arg == required_argument)
-    {
-      if (optind >= argc)
-        return BG_GETOPT_ERR;
-      value = argv[optind++];
-    }
-
-  if (!c->quiet_output)
-    {
-      printf (" --%s", c->longopts[idx].name);
-      if (c->longopts[idx].has_arg)
-        bg_emit_normalized (c, value ? value : "");
-    }
-  return EXECUTION_SUCCESS;
-}
-
-/* Classify word W before parsing: -2 when it is a long option whose name
-   is a prefix of more than one long option (reported as util-linux does),
-   1 when it is an option whose argument is the next word, else 0. */
-static int
-bg_long_word (const struct bg_ctl *c, const char *w)
-{
-  if (w[0] != '-' || w[1] == '\0')
-    return 0;
-  int dd = w[1] == '-';
-  if (!dd && !c->alternative)
-    {
-      /* short options: the last one that takes an argument and has none
-         attached takes the next word */
-      for (const char *p = w + 1; *p; p++)
-        {
-          const char *o = strchr (c->optstr, *p);
-          if (o && *p != ':' && o[1] == ':')
-            return (p[1] == '\0' && o[2] != ':') ? 1 : 0;
-        }
-      return 0;
-    }
-  const char *name = w + (dd ? 2 : 1);
-  size_t len = strcspn (name, "=");
-  if (len == 0)
-    return 0;
-  int matches = 0, last = -1;
-  for (int i = 0; i < c->nlong; i++)
-    {
-      if (strncmp (c->longopts[i].name, name, len) != 0)
-        continue;
-      if (c->longopts[i].name[len] == '\0')
-        { matches = 1; last = i; break; }   /* an exact name wins */
-      matches++;
-      last = i;
-    }
-  if (matches == 0)
-    return 0;
-  if (matches == 1)
-    return (name[len] != '=' && c->longopts[last].has_arg == required_argument) ? 1 : 0;
-  if (!c->quiet_errors)
-    {
-      fflush (stdout);
-      fprintf (stderr, "getopt: option '%s' is ambiguous; possibilities:", w);
-      for (int i = 0; i < c->nlong; i++)
-        if (strncmp (c->longopts[i].name, name, len) == 0)
-          fprintf (stderr, " '%s%s'", dd ? "--" : "-", c->longopts[i].name);
-      fputc ('\n', stderr);
-    }
-  return -2;
-}
-
-/* Run getopt_long over the user's argv and emit the normalized token
-   stream to stdout. Returns the loadable's exit code. */
-static int
-bg_generate (struct bg_ctl *c, int argc, char **argv)
-{
-  int exit_code = EXECUTION_SUCCESS;
-  int longidx   = -1;
-  int opt;
-  int parse_argc = argc;
-  char **parse_argv = argv;
-  char **owned = NULL;
-  int (*go_fn) (int, char *const *, const char *,
-                const struct option *, int *) =
-      c->alternative ? getopt_long_only : getopt_long;
-
-  if (strstr (c->optstr, "W;") != NULL)
-    {
-      int j = 0;
-      owned = calloc ((size_t) argc + 1, sizeof *owned);
-      parse_argv = calloc ((size_t) argc + 1, sizeof *parse_argv);
-      if (!owned || !parse_argv)
-        {
-          free (owned);
-          free (parse_argv);
-          builtin_error ("%s: out of memory", c->progname);
-          return EXECUTION_FAILURE;
-        }
-
-      for (int i = 0; i < argc; i++)
-        {
-          if (i > 0 && !strcmp (argv[i], "-W") && i + 1 < argc)
-            {
-              size_t L = strlen (argv[i + 1]);
-              owned[j] = malloc (L + 3);
-              if (!owned[j])
-                {
-                  builtin_error ("%s: out of memory", c->progname);
-                  bos_free_list (owned, j);
-                  free (parse_argv);
-                  return EXECUTION_FAILURE;
-                }
-              owned[j][0] = '-';
-              owned[j][1] = '-';
-              memcpy (owned[j] + 2, argv[i + 1], L + 1);
-              parse_argv[j] = owned[j];
-              j++;
-              i++;
-              continue;
-            }
-          if (i > 0 && argv[i][0] == '-' && argv[i][1] == 'W' && argv[i][2] != '\0')
-            {
-              size_t L = strlen (argv[i] + 2);
-              owned[j] = malloc (L + 3);
-              if (!owned[j])
-                {
-                  builtin_error ("%s: out of memory", c->progname);
-                  bos_free_list (owned, j);
-                  free (parse_argv);
-                  return EXECUTION_FAILURE;
-                }
-              owned[j][0] = '-';
-              owned[j][1] = '-';
-              memcpy (owned[j] + 2, argv[i] + 2, L + 1);
-              parse_argv[j] = owned[j];
-              j++;
-              continue;
-            }
-          parse_argv[j++] = argv[i];
-        }
-      parse_argv[j] = NULL;
-      parse_argc = j;
-    }
-
-  /* Reset libc getopt state. optind=0 triggers the GNU/musl re-init
-     path so any state left over by an earlier call (e.g. our own
-     self-parse) is dropped. */
-  optind = 0;
-  opterr = (c->quiet_errors || c->ignore_unknown) ? 0 : 1;
-
-  /* libc takes the first of several long options a prefix matches;
-     util-linux getopt reports the prefix as ambiguous and drops the word.
-     Drop such words before libc sees them. */
-  int owned_n = parse_argc;
-  char **kept = calloc ((size_t) parse_argc + 1, sizeof *kept);
-  if (!kept)
-    {
-      builtin_error ("%s: out of memory", c->progname);
-      if (owned)
-        {
-          bos_free_list (owned, owned_n);
-          free (parse_argv);
-        }
-      return EXECUTION_FAILURE;
-    }
-  {
-    int k = 0, takes_next = 0;
-    for (int i = 0; i < parse_argc; i++)
-      {
-        char *w = parse_argv[i];
-        if (i == 0 || takes_next)
-          { kept[k++] = w; takes_next = 0; continue; }
-        /* "--" ends the options; so does the first operand with a
-           leading '+' or POSIXLY_CORRECT */
-        if (!strcmp (w, "--")
-            || (w[0] != '-' && (c->optstr[0] == '+' || getenv ("POSIXLY_CORRECT"))))
-          {
-            while (i < parse_argc) kept[k++] = parse_argv[i++];
+    for (size_t i = 0; i < p->count; i++) {
+        const struct option_name *entry = p->names + i;
+        if (strncmp (name, entry->name, len))
+            continue;
+        if (!entry->name[len]) {
+            match = entry;
+            ambiguous = 0;
             break;
-          }
-        int r = bg_long_word (c, w);
-        if (r == -2)
-          { exit_code = BG_GETOPT_ERR; continue; }
-        if (r == 1)
-          takes_next = 1;
-        kept[k++] = w;
-      }
-    kept[k] = NULL;
-    parse_argc = k;
-  }
-
-  while ((opt = go_fn (parse_argc, kept, c->optstr, c->longopts, &longidx)) != -1)
-    {
-      if (c->ignore_unknown && opt == '?')
-        {
-          if (optind > 0 && optind <= parse_argc)
-            bg_emit_normalized (c, kept[optind - 1]);
-          continue;
         }
-      if (opt == '?' || opt == ':')
-        {
-          exit_code = BG_GETOPT_ERR;
-          continue;
-        }
-      if (c->quiet_output)
-        continue;
-      if (opt == 1)
-        {
-          /* GNU getopt returns 1 for a non-option operand when the
-             optstring starts with '-'. util-linux getopt emits those
-             operands inline instead of moving them behind the final --. */
-          bg_emit_normalized (c, optarg ? optarg : kept[optind - 1]);
-          continue;
-        }
-      if (opt == 0)
-        {
-          /* Long option matched (flag=NULL, val=0). */
-          printf (" --%s", c->longopts[longidx].name);
-          if (c->longopts[longidx].has_arg)
-            bg_emit_normalized (c, optarg ? optarg : "");
-        }
-      else
-        {
-          const char *p = strchr (c->optstr, opt);
-          if (opt == 'W' && p && p[1] == ';')
-            {
-              if (bg_emit_w_long (c, parse_argc, kept) != EXECUTION_SUCCESS)
-                exit_code = BG_GETOPT_ERR;
-              continue;
-            }
-          int has = (p && p[1] == ':');
-          printf (" -%c", opt);
-          if (has)
-            bg_emit_normalized (c, optarg ? optarg : "");
-        }
+        if (match)
+            ambiguous = 1;
+        else
+            match = entry;
     }
-
-  if (!c->quiet_output)
-    {
-      fputs (" --", stdout);
-      for (int i = optind; i < parse_argc; i++)
-        bg_emit_normalized (c, kept[i]);
-      putchar ('\n');
+    if (ambiguous) {
+        if (!p->quiet) {
+            fprintf (stderr, "%s: option '%s%s' is ambiguous; possibilities:", p->prog, dash, name);
+            for (size_t i = 0; i < p->count; i++)
+                if (!strncmp (name, p->names[i].name, len))
+                    fprintf (stderr, " '%s%s'", dash, p->names[i].name);
+            fputc ('\n', stderr);
+        }
+        return AMBIGUOUS;
     }
-  fflush (stdout);
-  if (owned)
-    {
-      bos_free_list (owned, owned_n);
-      free (parse_argv);
+    if (single || (!match && can_bundle))
+        return 0;
+    if (!match) {
+        if (!p->quiet)
+            fprintf (stderr, "%s: unrecognized option '%s%s'\n", p->prog, dash, name);
+        return INVALID;
     }
-  free (kept);
-  return exit_code;
+    c->longname = match->name;
+    if (name[len]) {
+        if (match->arity == FLAG) {
+            if (!p->quiet)
+                fprintf (stderr, "%s: option '%s%s' doesn't allow an argument\n",
+                         p->prog, dash, match->name);
+            return INVALID;
+        }
+        c->value = name + len + 1;
+    } else if (match->arity == REQUIRED) {
+        if (!c->rest) {
+            if (!p->quiet)
+                fprintf (stderr, "%s: option '%s%s' requires an argument\n",
+                         p->prog, dash, match->name);
+            return MISSING;
+        }
+        c->value = take_word (c);
+    } else if (match->arity == OPTIONAL)
+        c->value = "";
+    return match->key;
 }
 
-/* util-linux getopt's wording, without the script name and line that
-   builtin_error adds when /bin/getopt runs this builtin (G155). */
-static void
-opt_missing_optstring (void)
+/* Leave a non-option or the separator for the caller. The two grammars
+   differ in how they handle that boundary. */
+static int
+read_option (const struct parser *p, struct cursor *c)
 {
-  fflush (stdout);
-  fputs ("getopt: missing optstring argument\n"
-         "Try 'getopt --help' for more information.\n", stderr);
+    c->value = c->longname = NULL;
+    if (!c->bundle || !*c->bundle) {
+        if (!c->rest)
+            return END;
+        const char *w = c->rest->word->word;
+        if (*w != '-' || !w[1] || !strcmp (w, "--"))
+            return END;
+        take_word (c);
+        if (w[1] == '-')
+            return read_long (p, c, "--", w + 2);
+        if (p->alternative) {
+            int key = read_long (p, c, "-", w + 1);
+            if (key)
+                return key;
+        }
+        c->bundle = w + 1;
+    }
+
+    int key = (unsigned char) *c->bundle++;
+    const char *spec = strchr (p->letters, key);
+    if (!spec || key == ':' || key == ';') {
+        if (!p->quiet)
+            fprintf (stderr, "%s: invalid option -- '%c'\n", p->prog, key);
+        return INVALID;
+    }
+    int dispatch = key == 'W' && spec[1] == ';';
+    if (spec[1] == ':' || dispatch) {
+        if (*c->bundle || (!dispatch && spec[2] == ':')) {
+            c->value = c->bundle;
+            c->bundle = NULL;
+        } else if (c->rest)
+            c->value = take_word (c);
+        else {
+            if (!p->quiet)
+                fprintf (stderr, "%s: option requires an argument -- '%c'\n", p->prog, key);
+            return MISSING;
+        }
+        if (dispatch) {
+            const char *name = c->value;
+            c->value = NULL;
+            return read_long (p, c, "-W ", name);
+        }
+    }
+    return key == '?' ? INVALID : key;
+}
+
+struct settings {
+    struct option_name *names;
+    size_t count, capacity;
+    const char *letters, *prog;
+    int alternative, quiet, no_output, keep, unquoted, csh;
+};
+
+static int
+add_names (struct settings *s, const char *list)
+{
+    const char *separators = ", \t\n";
+    for (;;) {
+        list += strspn (list, separators);
+        if (!*list)
+            return 0;
+        size_t len = strcspn (list, separators);
+        const char *name = list;
+        list += len;
+        enum arity arity = FLAG;
+        if (name[len - 1] == ':') {
+            len--;
+            arity = REQUIRED;
+            if (len && name[len - 1] == ':') {
+                len--;
+                arity = OPTIONAL;
+            }
+        }
+        if (!len) {
+            fputs ("getopt: empty long option after -l or --long argument\n", stderr);
+            return 2;
+        }
+        if (s->count == s->capacity) {
+            size_t cap = s->capacity ? 2 * s->capacity : 8;
+            struct option_name *v = realloc (s->names, cap * sizeof *v);
+            if (!v)
+                return 3;
+            s->names = v;
+            s->capacity = cap;
+        }
+        char *copy = strndup (name, len);
+        if (!copy)
+            return 3;
+        s->names[s->count++] = (struct option_name) { copy, arity, LONG };
+    }
+}
+
+static void
+print_value (const struct settings *s, const char *word)
+{
+    putchar (' ');
+    if (s->unquoted) {
+        fputs (word, stdout);
+        return;
+    }
+    putchar ('\'');
+    for (; *word; word++) {
+        if (*word == '\'')
+            fputs ("'\\''", stdout);
+        else if (s->csh && *word == '\\')
+            fputs ("\\\\", stdout);
+        else if (s->csh && *word == '\n')
+            fputs ("\\n", stdout);
+        else if (s->csh && strchr ("! \t\r\f\v", *word))
+            printf ("'\\%c'", *word);
+        else
+            putchar ((unsigned char) *word);
+    }
+    putchar ('\'');
+}
+
+static int
+normalize (struct settings *s, struct cursor *c)
+{
+    const char *letters = s->letters;
+    int stop = *letters == '+' || getenv ("POSIXLY_CORRECT") != NULL;
+    int ordered = !stop && *letters == '-';
+    if (*letters == '-' || *letters == '+')
+        letters++;
+    const struct parser p = { s->prog, letters, s->names, s->count,
+                              s->alternative, s->quiet || *letters == ':', s->keep };
+    int status = 0;
+    const char **held = NULL;
+    size_t count = 0, capacity = 0;
+
+    c->word = s->prog;
+    for (;;) {
+        int key = read_option (&p, c);
+        if (key == END) {
+            if (!c->rest)
+                break;
+            if (!strcmp (c->rest->word->word, "--")) {
+                take_word (c);
+                break;
+            }
+            if (ordered) {
+                const char *w = take_word (c);
+                if (!s->no_output)
+                    print_value (s, w);
+            } else if (stop)
+                break;
+            else {
+                if (count == capacity) {
+                    capacity = capacity ? 2 * capacity : 8;
+                    const char **v = realloc (held, capacity * sizeof *v);
+                    if (!v) {
+                        free (held);
+                        return 3;
+                    }
+                    held = v;
+                }
+                held[count++] = take_word (c);
+            }
+        } else if (s->keep && (key == INVALID || (key == MISSING && *letters != ':'))) {
+            /* -U reports the last complete word, even with -Q. A bundle
+               can still have letters to scan after the offending one. */
+            print_value (s, c->bundle && *c->bundle ? c->previous : c->word);
+        } else if (key < 0)
+            status = 1;
+        else if (!s->no_output) {
+            if (key == LONG)
+                printf (" --%s", c->longname);
+            else
+                printf (" -%c", key);
+            if (c->value)
+                print_value (s, c->value);
+        }
+    }
+    if (!s->no_output) {
+        fputs (" --", stdout);
+        for (size_t i = 0; i < count; i++)
+            print_value (s, held[i]);
+        while (c->rest)
+            print_value (s, take_word (c));
+        putchar ('\n');
+    }
+    free (held);
+    return status;
+}
+
+static int
+opt_parse_controls (struct settings *s, struct cursor *c)
+{
+    const struct parser p = { "getopt", "ahl:n:o:qQs:TuUV", controls,
+                              sizeof controls / sizeof *controls, 0, 0, 0 };
+    int key, rc;
+    s->prog = "getopt";
+    if (getenv ("GETOPT_COMPATIBLE") || (c->rest && c->rest->word->word[0] != '-')) {
+        s->unquoted = 1;
+        s->letters = c->rest ? take_word (c) : "";
+        s->letters += strspn (s->letters, "+-");
+        return normalize (s, c);
+    }
+    while ((key = read_option (&p, c)) != END) {
+        switch (key) {
+        case 'a': s->alternative = 1; break;
+        case 'l':
+            rc = add_names (s, c->value);
+            if (rc)
+                return rc;
+            break;
+        case 'n': s->prog = c->value; break;
+        case 'o': s->letters = c->value; break;
+        case 'U': s->keep = 1; /* fall through */
+        case 'q': s->quiet = 1; break;
+        case 'Q': s->no_output = 1; break;
+        case 'u': s->unquoted = 1; break;
+        case 's':
+            s->csh = !strcmp (c->value, "tcsh") || !strcmp (c->value, "csh");
+            if (!s->csh && strcmp (c->value, "sh") && strcmp (c->value, "bash")) {
+                fputs ("getopt: unknown shell after -s or --shell argument\n", stderr);
+                return 2;
+            }
+            break;
+        case 'T': return 4;
+        case 'V': puts ("getopt from bash-os 1.0"); return 0;
+        case 'h':
+            puts ("Usage: getopt [OPTIONS] [--] [OPTSTRING] [ARG ...]");
+            for (int i = 0; opt_doc[i]; i++)
+                puts (opt_doc[i]);
+            return 0;
+        default: return 2;
+        }
+    }
+    if (c->rest && !strcmp (c->rest->word->word, "--"))
+        take_word (c);
+    if (!s->letters) {
+        if (!c->rest) {
+            fputs ("getopt: missing optstring argument\n", stderr);
+            return 2;
+        }
+        s->letters = take_word (c);
+    }
+    return normalize (s, c);
 }
 
 int
 opt_builtin (WORD_LIST *list)
 {
-  struct bg_ctl c;
-  bg_init (&c);
-
-  if (!list)
-    {
-      opt_missing_optstring ();
-      return BG_PARAM_ERR;
-    }
-
-  /* Build a synthetic argv from the WORD_LIST so we can hand it to
-     libc getopt_long. argv[0] is the progname slot — used by getopt
-     for its own error prefixes; we overwrite it again below once -n
-     has been seen. */
-  int n = 0;
-  for (WORD_LIST *p = list; p; p = p->next) n++;
-  char **argv = calloc ((size_t) n + 2, sizeof *argv);
-  if (!argv)
-    {
-      builtin_error ("%s: out of memory", c.progname);
-      return EXECUTION_FAILURE;
-    }
-  argv[0] = (char *) c.progname;
-  int idx = 1;
-  for (WORD_LIST *p = list; p; p = p->next)
-    argv[idx++] = p->word->word;
-  int argc = idx;
-  argv[argc] = NULL;
-
-  /* Compat mode: GETOPT_COMPATIBLE or first arg doesn't start with -. */
-  int compat = (getenv ("GETOPT_COMPATIBLE") != NULL) || (argv[1][0] != '-');
-  if (compat)
-    {
-      c.quote = 0;
-      const char *src = argv[1];
-      src += strspn (src, "-+");
-      if (bg_install_optstr (&c, src) < 0) goto err;
-      /* The remaining args are argv[2..argc-1]; libc getopt_long needs
-         an argv whose [0] is the progname. Re-use slot 1 by overwriting
-         it with the progname. */
-      argv[1] = (char *) c.progname;
-      int rc = bg_generate (&c, argc - 1, argv + 1);
-      free (argv);
-      bg_free (&c);
-      return rc;
-    }
-
-  /* Self-parse using libc getopt_long. Leading '+' in the optstring
-     means "stop at first non-option", so the input args are left in
-     argv[optind..]. */
-  static const char self_short[] = "+o:l:n:s:qQuUaThV";
-  static const struct option self_long[] = {
-    {"options",       required_argument, NULL, 'o'},
-    {"longoptions",   required_argument, NULL, 'l'},
-    {"long",          required_argument, NULL, 'l'},
-    {"name",          required_argument, NULL, 'n'},
-    {"shell",         required_argument, NULL, 's'},
-    {"quiet",         no_argument,       NULL, 'q'},
-    {"quiet-output",  no_argument,       NULL, 'Q'},
-    {"unquoted",      no_argument,       NULL, 'u'},
-    {"unknown",       no_argument,       NULL, 'U'},
-    {"alternative",   no_argument,       NULL, 'a'},
-    {"test",          no_argument,       NULL, 'T'},
-    {"help",          no_argument,       NULL, 'h'},
-    {"version",       no_argument,       NULL, 'V'},
-    {NULL,            0,                 NULL, 0  }
-  };
-
-  optind = 0;
-  opterr = 1;
-  int opt;
-  while ((opt = getopt_long (argc, argv, self_short, self_long, NULL)) != -1)
-    {
-      switch (opt)
-        {
-        case 'o':
-          if (bg_install_optstr (&c, optarg) < 0) goto err;
-          break;
-        case 'l':
-          {
-            char *dup = strdup (optarg);
-            if (!dup) { builtin_error ("%s: out of memory", c.progname); goto err; }
-            int r = bg_parse_longspec (&c, dup);
-            free (dup);
-            if (r < 0) goto err;
-            break;
-          }
-        case 'n':
-          c.progname = optarg;
-          break;
-        case 's':
-          if (bg_set_shell (&c, optarg) < 0) goto err;
-          break;
-        case 'q':
-          c.quiet_errors = 1;
-          break;
-        case 'Q':
-          c.quiet_output = 1;
-          break;
-        case 'u':
-          c.quote = 0;
-          break;
-        case 'U':
-          c.ignore_unknown = 1;
-          c.quiet_errors   = 1;
-          break;
-        case 'a':
-          c.alternative = 1;
-          break;
-        case 'T':
-          free (argv);
-          bg_free (&c);
-          return BG_TEST_RC;
-        case 'h':
-          fputs ("Usage:\n"
-                 " getopt <optstring> <parameters>\n"
-                 " getopt [options] [--] <optstring> <parameters>\n"
-                 " getopt [options] -o|--options <optstring> [options] [--] <parameters>\n"
-                 "\n", stdout);
-          for (int i = 6; opt_doc[i]; i++)
-            printf ("%s\n", opt_doc[i]);
-          free (argv);
-          bg_free (&c);
-          return EXECUTION_SUCCESS;
-        case 'V':
-          printf ("getopt from bash-os 1.0\n");
-          free (argv);
-          bg_free (&c);
-          return EXECUTION_SUCCESS;
-        case '?':
-        case ':':
-        default:
-          /* libc has already emitted its own diagnostic when opterr=1. */
-          fputs ("Try 'getopt --help' for more information.\n", stderr);
-          goto err;
-        }
-    }
-
-  /* If -o was not provided, the next positional word is the optstring. */
-  if (!c.optstr)
-    {
-      if (optind >= argc)
-        {
-          opt_missing_optstring ();
-          goto err;
-        }
-      if (bg_install_optstr (&c, argv[optind]) < 0) goto err;
-      optind++;
-    }
-
-  /* The input args are argv[optind..argc-1]. getopt(3) wants argv[0] to
-     be the progname. Re-use the slot at optind-1 (which we know exists:
-     it held either '--' or the optstring we just consumed). */
-  argv[optind - 1] = (char *) c.progname;
-  int rc = bg_generate (&c, argc - optind + 1, argv + optind - 1);
-
-  free (argv);
-  bg_free (&c);
-  return rc;
-
-err:
-  free (argv);
-  bg_free (&c);
-  return BG_PARAM_ERR;
+    struct settings s = { 0 };
+    struct cursor c = { .rest = list };
+    int rc = opt_parse_controls (&s, &c);
+    if (rc == 2)
+        fputs ("Try 'getopt --help' for more information.\n", stderr);
+    if (rc == 3)
+        fputs ("getopt: memory exhausted\n", stderr);
+    for (size_t i = 0; i < s.count; i++)
+        free ((char *) s.names[i].name);
+    free (s.names);
+    return rc;
 }
 
-char *opt_doc[] = {
-  "Parse command options (POSIX/GNU-enhanced getopt(1) subset).",
-  "",
-  "    opt OPTSTRING ARG...",
-  "    opt [OPTIONS] [--] OPTSTRING ARG...",
-  "    opt [OPTIONS] -o|--options OPTSTRING [OPTIONS] [--] ARG...",
-  "",
-  "Options:",
-  "    -a, --alternative           accept long opts starting with single -",
-  "    -l, --longoptions LONGS     comma-separated long-option list",
-  "    -n, --name NAME             use NAME in error diagnostics",
-  "    -o, --options OPTSTRING     short-option string",
-  "    -q, --quiet                 suppress getopt(3) errors",
-  "    -Q, --quiet-output          suppress normal output",
-  "    -s, --shell SHELL           bash|sh|tcsh|csh (output quoting)",
-  "    -T, --test                  exit 4 (enhanced-getopt sentinel)",
-  "    -u, --unquoted              do not quote output",
-  "    -U, --unknown               leave unknown options as-is (implies -q)",
-  "    -h, --help                  show this help",
-  "    -V, --version               show version",
-  "",
-  "LONGS format: comma-separated; each name may be followed by ':' for a",
-  "required argument or '::' for an optional argument.",
-  "",
-  "Output: each parsed token is emitted preceded by a single space; the",
-  "stream is terminated by ' --' and the non-option arguments, then a",
-  "newline. Quoting defaults to bash single-quote form (every ' replaced",
-  "by '\\''). Exit codes: 0 OK, 1 getopt(3) error, 2 param parse error,",
-  "4 -T sentinel.",
-  (char *) NULL
-};
-
 struct builtin opt_struct = {
-  "opt",
-  opt_builtin,
-  BUILTIN_ENABLED,
-  opt_doc,
-  "opt [-a] [-l LONGS] [-n NAME] [-o OPTSTRING] [-qQ] [-s SHELL] [-T] [-u] [-U] [-hV] [--] [OPTSTRING] [ARG ...]",
-  0
+    "opt", opt_builtin, BUILTIN_ENABLED, opt_doc,
+    "opt [OPTIONS] [--] [OPTSTRING] [ARG ...]", 0
 };

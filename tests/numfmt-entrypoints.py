@@ -27,5 +27,24 @@ for first, second in (commands, commands[::-1]):
           b"4\nbad\n6\n3000\n", b"numfmt: invalid number: 'bad'\n", 2)
     check(f"{first} --padding=0 9", b"", b"numfmt: invalid padding value '0'\n", 1)
     check(f"{first} -z --from=auto", b"1024\x002000", data=b"1Ki\x002K")
+    check(f"{first} --round=nearest --format='%.1f' -- -1.25 1.25; "
+          f"{second} --to-unit=8 --format='%.3f' 3",
+          b"-1.3\n1.3\n0.375\n")
+    check(f"{first} -d: --from=auto --field=4,2-3,2 --invalid=fail",
+          b"id:2048:bad:3000\nok:5:6:7",
+          b"numfmt: invalid number: 'bad'\n", 2,
+          b"id:2Ki:bad:3K\nok:5:6:7")
+    check(f"{first} -d, --field=- --to=iec", b"1.0K,",
+          b"numfmt: invalid number: 'x'\n", 2, b"1024,x,2048\n")
+    check(f"{first} --header -z -d, --field=2 --from=auto",
+          b"item,size\x00a,2048\x00b,3000", data=b"item,size\x00a,2Ki\x00b,3K")
+
+    # Both a skipped field and an invalid selected field can span many reads.
+    large = b"7" * (1024 * 1024)
+    check(f"{first} --invalid=ignore --from=auto -d: --field=2-",
+          large + b":" + large + b":1024\nnext:2000:3",
+          data=large + b":" + large + b":1Ki\nnext:2K:3")
+    check(f"{first} --from=auto", b"4096\n",
+          data=b"0" * (1024 * 1024) + b"4Ki\n")
 
 print("numfmt: both entry points passed")

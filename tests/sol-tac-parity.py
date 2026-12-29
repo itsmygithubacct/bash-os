@@ -188,12 +188,21 @@ tac <&8 || exit; exec 8<&-
         assert p.returncode == 0,p
         checks += 1
         assert not list(Path(env['TMPDIR']).iterdir())
-        # Literal massive input under a strict address-space limit: an
-        # independent GNU output oracle is calculated without the limit.
+        # Allow 16 MiB above the shell's startup mappings. A full build
+        # can already exceed 32 MiB before tac runs. The input is three
+        # times the allowance and the reference runs without that limit.
         if not args.module:
             source.write_bytes(b'A'*(48*1024*1024)+b'\nB\n')
+            peak = run('tac', [], script="""
+                while read -r key kib unit; do
+                    if [[ $key == VmPeak: ]]; then echo "$kib"; exit; fi
+                done < /proc/self/status
+                exit 1
+            """)
+            assert peak.returncode == 0, peak.stderr
+            limit = (int(peak.stdout) + 16384) * 1024
             def limit_memory():
-                resource.setrlimit(resource.RLIMIT_AS,(32*1024*1024,)*2)
+                resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
             for options in [[], ['-r','-s','[,:]+']]:
                 expected = run('/usr/bin/tac',[*options,source])
                 actual = run('tac',[*options,source],preexec_fn=limit_memory)
