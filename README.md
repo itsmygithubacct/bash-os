@@ -128,6 +128,14 @@ attach/detach. `screen` uses it for live panes, targeted input and resizing.
 [Persistent local PTYs](docs/ptybroker.md) documents the commands and their
 raw-history contract. Both commands are included in `desktop` and `full`.
 
+## Updating a standalone shell
+
+Use [bash-os-update](docs/updates.md) to select a verified build delivered
+by a trusted builder. Run it with no options for stable, with `--dev` for
+the latest development build, or with `--local` for an exact rebuild.
+Start `~/.local/bin/bash-os` to use the selected version. The system shell
+and any open terminals stay in place.
+
 ## Docker
 
 Build a Debian reference userland for parity testing with the full catalog,

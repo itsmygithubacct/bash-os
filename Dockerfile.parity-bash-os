@@ -20,6 +20,7 @@ RUN /bin/bash tests/parity-bash-os/prepare-runtimes.sh "$BUILD_JOBS"
 COPY tests/parity-bash-os/build-candidate.sh ./tests/parity-bash-os/build-candidate.sh
 RUN /bin/bash tests/parity-bash-os/build-candidate.sh "$BUILD_JOBS"
 COPY Dockerfile.parity-bash-os ./Dockerfile.parity-bash-os
+COPY scripts/bash-os-update ./scripts/bash-os-update
 COPY docs/PROVENANCE.md docs/sol-sed-regex-LGPL-2.1.txt ./docs/
 COPY tests/parity-bash-os/ ./tests/parity-bash-os/
 RUN python3 tests/parity-bash-os/stage-candidate.py

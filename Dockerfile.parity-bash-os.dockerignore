@@ -6,6 +6,9 @@
 !build-deps.sh
 !build-perl.sh
 !build-python.sh
+!scripts/
+scripts/**
+!scripts/bash-os-update
 !config/
 config/**
 !config/*.py

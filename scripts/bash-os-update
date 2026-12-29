@@ -1,0 +1,165 @@
+#!/bin/bash
+# Select a trusted, locally delivered Bash OS build without replacing /bin/bash.
+# See docs/updates.md for the producer contract and the two release channels.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+fail() { printf 'bash-os-update: %s\n' "$*" >&2; exit 1; }
+usage() {
+    cat <<'USAGE'
+Usage: bash-os-update [--dev | --local] [--expect TREE]
+       bash-os-update --status | --rollback
+       bash-os-update --stage stable|dev|local VERSION REVISION TREE MACHINE SHA256 < bash
+
+With no option, install the latest stable build delivered by your builder.
+--dev selects its newest work branch build. --local selects its exact rebuild.
+--stage verifies and saves a trusted binary without changing the active one.
+--expect requires a particular source tree. --rollback selects the previous build.
+New shells start via ~/.local/bin/bash-os. Existing shells stay open.
+USAGE
+}
+mode=select channel=stable expect=
+case ${1-} in
+    --help|-h) usage; exit 0 ;;
+    --dev|--local) channel=${1#--}; shift ;;
+    --status|--rollback|--stage) mode=${1#--}; shift ;;
+esac
+if [[ $mode == select && ${1-} == --expect && $# == 2 ]]; then
+    expect=$2
+    [[ $expect =~ ^[0-9a-f]{40}$ ]] || fail 'invalid expected Git tree'
+    shift 2
+fi
+if [[ $mode == stage ]]; then
+    [[ $# == 6 ]] || fail 'expected a channel, version, revision, tree, machine and SHA256'
+    channel=$1
+    case $channel in stable|dev|local) ;; *) fail 'invalid channel' ;; esac
+    id=$2-$3-$4-$5-$6
+elif (( $# )); then
+    usage >&2; exit 2
+fi
+[[ ${HOME-} == /* && $HOME != / && -d $HOME && -O $HOME ]] || fail 'need a home directory owned by this user'
+base=$HOME/.local/share/bash-os
+bin=$HOME/.local/bin
+machine=$(uname -m)
+case $machine in
+    x86_64) elf_class=02 elf_machine=3e00 ;;
+    armv5tel|armv6l|armv7l) elf_class=01 elf_machine=2800 ;;
+    aarch64) elf_class=02 elf_machine=b700 ;;
+    riscv64) elf_class=02 elf_machine=f300 ;;
+    *) fail "unsupported machine $machine" ;;
+esac
+
+parse_id() {
+    local pattern='^([0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8})-([0-9a-f]{40})-([0-9a-f]{40})-([a-z0-9_]+)-([0-9a-f]{64})$'
+    [[ $1 =~ $pattern ]] || fail 'invalid build identity'
+    version=${BASH_REMATCH[1]} revision=${BASH_REMATCH[2]} tree=${BASH_REMATCH[3]}
+    [[ ${BASH_REMATCH[4]} == "$machine" ]] || fail "build is for a different machine, need $machine"
+    digest=${BASH_REMATCH[5]}
+    [[ -z $expect || $tree == "$expect" ]] || fail 'source tree changed during update'
+}
+
+verify() {
+    local path=$1 actual header
+    [[ -f $path && -O $path && ! -L $path && -s $path ]] || fail 'missing or unsafe executable'
+    actual=$(sha256sum < "$path")
+    [[ ${actual%% *} == "$digest" ]] || fail 'SHA256 mismatch'
+    header=$(od -An -v -tx1 -N20 < "$path")
+    header=${header//[[:space:]]/}
+    [[ ${#header} == 40 && ${header:0:12} == "7f454c46${elf_class}01" &&
+       ${header:36:4} == "$elf_machine" ]] || fail 'unexpected ELF architecture'
+}
+
+link_id() {
+    local value
+    [[ -L $base/$1 ]] || fail "no $1 build here yet"
+    value=$(readlink "$base/$1")
+    id=${value#builds/}
+    id=${id%/bash}
+    [[ $value == "builds/$id/bash" ]] || fail "invalid $1 link"
+    parse_id "$id"
+}
+
+show() { printf '%s %s %s %s %s %s\n' "$1" "$version" "$revision" "$tree" "$machine" "$digest"; }
+
+private_dir() {
+    if [[ ! -d $1 ]]; then mkdir -p -- "$1"; fi
+    [[ -d $1 && ! -L $1 && -O $1 ]] || fail "unsafe directory $1"
+}
+
+if [[ $mode == status && ! -e $base && ! -L $base ]]; then
+    echo 'current none'; exit 0
+fi
+if [[ $mode == stage ]]; then parse_id "$id"; fi
+private_dir "$base"
+private_dir "$base/builds"
+[[ ! -L $base/.lock ]] || fail 'unexpected lock link'
+exec 9>>"$base/.lock"
+flock -n 9 || fail 'another update is running'
+
+if [[ $mode == status ]]; then
+    for slot in current previous stable dev local; do
+        if [[ -L $base/$slot ]]; then
+            link_id "$slot"
+            [[ $slot != current ]] || verify "$base/builds/$id/bash"
+            show "$slot"
+        elif [[ $slot == current ]]; then
+            echo 'current none'
+        fi
+    done
+    exit 0
+fi
+
+tmp=$(mktemp -d "$base/.new.XXXXXXXX")
+cleanup() {
+    rm -f -- "$tmp/link" "$tmp/bash"
+    rmdir -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+point() {
+    [[ ! -e $base/$1 || -L $base/$1 ]] || fail "refusing to replace $1"
+    ln -s "builds/$2/bash" "$tmp/link"
+    mv -Tf -- "$tmp/link" "$base/$1"
+}
+
+if [[ $mode == stage ]]; then
+    # Bound a broken input stream before inspecting its digest.
+    head -c 134217729 > "$tmp/bash"
+    (( $(wc -c < "$tmp/bash") <= 134217728 )) || fail 'build exceeds 128 MiB'
+    verify "$tmp/bash"
+    private_dir "$base/builds/$id"
+    target=$base/builds/$id/bash
+    if [[ -e $target || -L $target ]]; then
+        verify "$target"
+    else
+        chmod 500 "$tmp/bash"
+        mv -T -- "$tmp/bash" "$target"
+    fi
+    [[ -x $target ]] || fail 'build is not executable'
+    point "$channel" "$id"
+    show "$channel"
+    exit 0
+fi
+
+if [[ $mode == rollback ]]; then channel=previous; fi
+link_id "$channel"
+new=$id
+private_dir "$base/builds/$new"
+verify "$base/builds/$new/bash"
+[[ -x $base/builds/$new/bash ]] || fail 'build is not executable'
+private_dir "$bin"
+if [[ -L $bin/bash-os ]]; then
+    [[ $(readlink "$bin/bash-os") == ../share/bash-os/current ]] || fail 'another bash-os is already linked'
+elif [[ -e $bin/bash-os ]]; then
+    fail 'another bash-os is already installed'
+else
+    ln -s ../share/bash-os/current "$bin/bash-os"
+fi
+if [[ -L $base/current ]]; then
+    expect=
+    link_id current
+    if [[ $id != "$new" ]]; then point previous "$id"; fi
+fi
+point current "$new"
+parse_id "$new"
+show current

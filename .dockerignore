@@ -2,3 +2,6 @@
 !Dockerfile
 !out/
 !out/bash-static
+!scripts/
+scripts/**
+!scripts/bash-os-update

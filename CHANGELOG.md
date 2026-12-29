@@ -7,6 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- `bash-os-update` selects a user-installed stable, development or local
+  shell. It checks the delivered file and supports rollback. Both images
+  include the script. See [Updating Bash OS](docs/updates.md).
 - In `debugfs`, use `punch` (also `truncate`) to remove a range of blocks
   or `fallocate` to fill holes. Both preserve the file size. `copy_inode`
   copies a regular file into an empty one with independent storage.
