@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "unpigz",
-  "reference": "pigz 2.8 in Debian 13: the expected output is what it wrote in a container.",
+  "reference": "pigz 2.8 in Debian 13: includes fixed output captured in the reference VM.",
   "coverage": [
     "gzip, zlib and zip files, their times, -k, -c, -l, -t, stdin and errors"
   ],
@@ -18,6 +18,24 @@
       "timeout": 15,
       "script": "set +e\nexport LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin TZ=UTC; umask 022\nP() { echo \"\\$ $*\"; \"$@\" 2>&1 < ${in:-/dev/null} | head -5; echo \"rc ${PIPESTATUS[0]}\"; }\nseq 1 2000 > f; touch -d 2001-02-03 f; cksum f; gzip -k f; pigz -zk f; pigz -Kk f; rm f\nfor x in gz zz zip; do P unpigz f.$x; cksum f; stat -c %y f; ls; rm -f f; done\nseq 5 > g; gzip g; P unpigz -k g.gz; P unpigz -k g.gz; P unpigz -c g.gz; P unpigz -l g.gz; P unpigz -t g.gz; P unpigz g; P unpigz no.gz; in=g.gz P unpigz; P unpigz -Q\n",
       "stdout": "852505425 8893 f\n$ unpigz f.gz\nrc 0\n852505425 8893 f\n2001-02-03 00:00:00.000000000 +0000\nf\nf.zip\nf.zz\n$ unpigz f.zz\nrc 0\n852505425 8893 f\n2001-02-03 00:00:00.000000000 +0000\nf\nf.zip\n$ unpigz f.zip\nrc 0\n852505425 8893 f\n2001-02-03 00:00:00.000000000 +0000\nf\n$ unpigz -k g.gz\nrc 0\n$ unpigz -k g.gz\nunpigz: skipping: g exists\nrc 1\n$ unpigz -c g.gz\n1\n2\n3\n4\n5\nrc 0\n$ unpigz -l g.gz\ncompressed   original reduced  name\n        12         10  -20.0%  g\nrc 0\n$ unpigz -t g.gz\nrc 0\n$ unpigz g\nunpigz: skipping: g does not have compressed suffix\nrc 1\n$ unpigz no.gz\nunpigz: skipping: no.gz does not exist\nrc 1\n$ unpigz\n1\n2\n3\n4\n5\nrc 0\n$ unpigz -Q\nunpigz: abort: invalid option: -Q\nrc 22\n"
+    },
+    {
+      "id": "lookup-time",
+      "kind": "contract",
+      "purpose": "Find a missing suffix and select the original name and timestamp independently.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '%b' '\\x1f\\x8b\\x08\\x1a\\xc7\\x35\\x3a\\x42\\x02\\xff\\x64\\x69\\x72\\x2f\\x66\\x69\\x6c\\x65\\x00\\x63\\x6f\\x6d\\x6d\\x65\\x6e\\x74\\x00\\x44\\x7d\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' > test.gz\ntouch -d @978307201 test.gz\nunpigz -kM test\nunpigz -kNT test.gz\nstat -c '%n %Y' test file\n",
+      "stdout": "test 1111111111\nfile 978307201\n"
+    },
+    {
+      "id": "force-tail",
+      "kind": "contract",
+      "purpose": "Keep data after a compressed member, including the first byte of a short read.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "{ printf '%b' '\\x1f\\x8b\\x08\\x00\\xc7\\x35\\x3a\\x42\\x02\\xff\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00'; printf 'tail'; } | unpigz -cf\n",
+      "stdout": "hello world\ntail"
     }
   ]
 }

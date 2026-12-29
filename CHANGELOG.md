@@ -554,6 +554,14 @@ All notable changes to bash-os are recorded here. Versions follow
   descriptor is. A thread that calls exec keeps the right file with `-ff`. Its options,
   messages and summary columns follow Debian 13. Parts are adapted from the source of
   strace 4.25.
+- `pigz` makes the same bytes as pigz 2.8 at levels 0 to 9 for files of any size, with
+  `-i` and `-R` too. It checks the sum of a header, finds files by their name without
+  the suffix, lists comments of zip archives and replaces a file only when the new one
+  is complete. Parts are adapted from the source of pigz.
+- `gzip` lists and tests in one pass, also from a pipe, and takes `-m` and `-M`. It and
+  `pigz` decode files of `compress` in constant memory. `gzip`, `pigz` and `zlib` stop on
+  Ctrl-C while they wait for input. `gzip` and `pigz` also write to file systems without
+  hard links.
 
 ### Changed
 

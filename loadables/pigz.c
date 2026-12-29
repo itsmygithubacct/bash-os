@@ -1,7 +1,27 @@
-/* SPDX-License-Identifier: MIT */
-/* pigz, unpigz: gzip with several threads. Written for bash-os from the manual
-   page, RFC 1950 to 1952, the zip format and the observed behaviour of pigz
-   2.8. */
+/* SPDX-License-Identifier: MIT AND Zlib */
+/* pigz, unpigz: gzip with several threads. Block alignment, rsyncable
+   boundaries, stream checks and listing rules adapted and changed from
+   pigz.c in pigz 2.8 by Mark Adler.
+
+   Copyright (C) 2007-2023 Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty. In no event will the author be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+*/
 #include <config.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -16,7 +36,10 @@
 #include <stdint.h>
 #include <time.h>
 #include "loadables.h"
-#include "gzip-stream.h"
+#include <zlib.h>
+#include "gzip-lzw.h"
+#include "rename-noreplace.h"
+#include "temp-files.h"
 #include "run-apart.h"
 
 #define PZ_WINDOW 32768
@@ -28,7 +51,7 @@ static const char *pz_name = "pigz";
 static int pz_status, pz_mode, pz_format, pz_level = 6, pz_strategy = Z_DEFAULT_STRATEGY;
 static int pz_stdout, pz_keep, pz_force, pz_list, pz_recursive, pz_alone, pz_rsync, pz_sync;
 static int pz_save = 3;                 /* 1: the name, 2: the time */
-static int pz_restore = 2;
+static int pz_restore;
 static int pz_verbose = 1, pz_threads, pz_titles;
 static size_t pz_block = 131072;
 static const char *pz_suffix = ".gz", *pz_alias = "-", *pz_comment;
@@ -118,12 +141,17 @@ pz_fill (void)
 }
 
 /* The next byte of the input, or -1. */
+static unsigned long pz_hcrc;
+static int pz_check_header;
+
 static int
 pz_get (void)
 {
     if (!pz_have && !pz_fill ())
         return -1;
     pz_have--;
+    if (pz_check_header)
+        pz_hcrc = crc32 (pz_hcrc, pz_next, 1);
     return *pz_next++;
 }
 
@@ -166,6 +194,7 @@ struct pz_job {
     size_t size, known, made, room;
     unsigned long check;
     int last, ready;
+    unsigned hash;
 };
 
 static struct pz_job *pz_jobs;
@@ -173,19 +202,22 @@ static size_t pz_njobs, pz_given, pz_taken;
 static pthread_mutex_t pz_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pz_work = PTHREAD_COND_INITIALIZER, pz_done = PTHREAD_COND_INITIALIZER;
 
-/* With -R: the end of the first part of DATA that content alone decides, so
-   that a change moves only the ends near it; 0 without one. */
+/* A hash hit starts the next span with that same hash. A block with
+   no hits must carry its final hash across the worker boundary. */
+#define PZ_HIT 0x7ff
 static size_t
-pz_cut (const unsigned char *data, size_t size)
+pz_span (const unsigned char *data, size_t size, unsigned *hash)
 {
-    unsigned hash = 0;
+    unsigned h = *hash;
+    size_t i = 0;
 
-    for (size_t i = 0; i < size; i++) {
-        hash = (hash << 1 ^ data[i]) & 0xfff;
-        if (hash == 0x7ff && i >= 12)
-            return i + 1;
+    while (i < size) {
+        h = (h << 1 ^ data[i++]) & 0xfff;
+        if (h == PZ_HIT)
+            break;
     }
-    return 0;
+    *hash = h;
+    return i;
 }
 
 static void
@@ -195,35 +227,73 @@ pz_deflate (z_stream *z, struct pz_job *j, int flush)
 
     do {
         if (j->made == j->room) {
-            j->room = j->room * 2 + 1024;
-            j->out = xrealloc (j->out, j->room);
+            size_t room = j->room ? j->room + j->room / 2 :
+                          j->size + (j->size >> 4) + PZ_WINDOW;
+            unsigned char *out = realloc (j->out, room);
+            if (!out)
+                pz_abort (ENOMEM, "not enough memory");
+            j->out = out;
+            j->room = room;
         }
+        size_t space = j->room - j->made;
+        if (pz_threads == 1 && space > pz_block)
+            space = pz_block;
         z->next_out = j->out + j->made;
-        z->avail_out = (uInt) (j->room - j->made);
+        z->avail_out = (uInt) space;
         state = deflate (z, flush);
-        j->made = j->room - z->avail_out;
-    } while (z->avail_out == 0 || (flush == Z_FINISH && state != Z_STREAM_END));
+        if (state != Z_OK && state != Z_STREAM_END && !(state == Z_BUF_ERROR && !z->avail_in && flush != Z_FINISH))
+            pz_abort (EINVAL, "internal error");
+        j->made += space - z->avail_out;
+    } while (state != Z_STREAM_END && (z->avail_out == 0 || flush == Z_FINISH));
+}
+
+/* Empty fixed blocks add ten bits each. Only odd offsets require a
+   stored block. Independent spans have two recognizable sync markers. */
+static void
+pz_align (z_stream *z, struct pz_job *j)
+{
+    int bits;
+
+    pz_deflate (z, j, Z_BLOCK);
+    deflatePending (z, NULL, &bits);
+    if (pz_alone || (bits & 1))
+        pz_deflate (z, j, Z_SYNC_FLUSH);
+    else if (bits) {
+        do {
+            if (deflatePrime (z, 10, 2) != Z_OK)
+                pz_abort (EINVAL, "internal error");
+            deflatePending (z, NULL, &bits);
+        } while (bits);
+        pz_deflate (z, j, Z_BLOCK);
+    }
+    if (pz_alone)
+        pz_deflate (z, j, Z_FULL_FLUSH);
 }
 
 static void
 pz_compress_job (struct pz_job *j, z_stream *z)
 {
     size_t at = 0;
+    unsigned hash = j->hash;
 
-    deflateReset (z);
-    if (j->known && !pz_alone)
-        deflateSetDictionary (z, j->dictionary, (uInt) j->known);
+    if (pz_threads != 1 || pz_alone || !j->known) {
+        deflateReset (z);
+        if (j->known && !pz_alone)
+            deflateSetDictionary (z, j->dictionary, (uInt) j->known);
+    }
     j->made = 0;
-    if (pz_rsync)
-        for (size_t n; (n = pz_cut (j->in + at, j->size - at));) {
-            z->next_in = j->in + at;
-            z->avail_in = (uInt) n;
-            pz_deflate (z, j, pz_alone ? Z_FULL_FLUSH : Z_SYNC_FLUSH);
-            at += n;
-        }
-    z->next_in = j->in + at;
-    z->avail_in = (uInt) (j->size - at);
-    pz_deflate (z, j, j->last ? Z_FINISH : Z_SYNC_FLUSH);
+    do {
+        size_t n = j->size - at;
+        if (pz_rsync)
+            n = pz_span (j->in + at, n, &hash);
+        z->next_in = j->in + at;
+        z->avail_in = (uInt) n;
+        at += n;
+        if (at == j->size && j->last)
+            pz_deflate (z, j, Z_FINISH);
+        else
+            pz_align (z, j);
+    } while (at < j->size);
     j->check = pz_format == PZ_ZLIB ? adler32 (1, j->in, (uInt) j->size) : crc32 (0, j->in, (uInt) j->size);
 }
 
@@ -263,13 +333,18 @@ pz_deflate_all (uint64_t *total, unsigned long *check)
     static int started;
     static z_stream own;
     uint64_t made = 0;
-    size_t first = 0, next = 0, over = 0;
+    size_t first = 0, next = 0;
+    unsigned hash = PZ_HIT;
     int end = 0;
 
     *total = 0;
     *check = pz_format == PZ_ZLIB ? 1 : 0;
     if (!pz_jobs) {
         pz_njobs = pz_threads > 1 ? (size_t) pz_threads * 2 : 1;
+        /* Bound the number of live buffers even with enormous -p or -b. */
+        size_t limit = (128U << 20) / (pz_block + PZ_WINDOW) + 1;
+        if (pz_njobs > limit)
+            pz_njobs = limit;
         pz_jobs = xmalloc (pz_njobs * sizeof *pz_jobs);
         for (size_t i = 0; i < pz_njobs; i++) {
             pz_jobs[i].in = NULL;
@@ -279,7 +354,6 @@ pz_deflate_all (uint64_t *total, unsigned long *check)
         pz_start_deflate (&own);
     }
     next = first = pz_given;
-    unsigned char *rest = pz_rsync ? xmalloc (pz_block) : NULL;
     unsigned char *ahead = xmalloc (pz_block);
     size_t n_ahead = pz_read (ahead, pz_block);
     unsigned char window[PZ_WINDOW];
@@ -291,22 +365,36 @@ pz_deflate_all (uint64_t *total, unsigned long *check)
             j->in = ahead;
             j->size = n_ahead;
             ahead = spare;
-            n_ahead = 0;
-            if (rest && j->size == pz_block) {  /* let the content end this block as well */
-                size_t at = 0;
-                for (size_t n; (n = pz_cut (j->in + at, j->size - at));)
-                    at += n;
-                over = at ? j->size - at : 0;
-                memcpy (rest, j->in + j->size - over, over);
-                j->size -= over;
-                memcpy (ahead, rest, over);
-                n_ahead = over;
+            /* The last read can include the tail of the preceding input
+               block. A hit in a job spanning two reads still ends a job. */
+            size_t offset = pz_rsync ? (pz_read_bytes - j->size) % pz_block : 0;
+            n_ahead = pz_read (ahead, pz_rsync ? 1 : pz_block);
+            j->hash = hash;
+            if (pz_rsync && (n_ahead || j->size > pz_block - offset)) {
+                size_t at = 0, hit = 0;
+                while (at < j->size) {
+                    at += pz_span (j->in + at, j->size - at, &hash);
+                    if (hash == PZ_HIT)
+                        hit = at;
+                }
+                if (hit && hit < j->size) {
+                    size_t over = j->size - hit;
+                    if (n_ahead)
+                        ahead[over] = ahead[0];
+                    memcpy (ahead, j->in + hit, over);
+                    n_ahead += over;
+                    j->size = hit;
+                    hash = PZ_HIT;
+                }
+                n_ahead += pz_read (ahead + n_ahead, pz_block - n_ahead);
             }
-            n_ahead += pz_read (ahead + n_ahead, pz_block - n_ahead);
             end = j->last = n_ahead == 0;
-            memcpy (j->dictionary, window, known);
+            if (!pz_alone && pz_threads != 1)
+                memcpy (j->dictionary, window, known);
             j->known = known;
-            if (j->size >= PZ_WINDOW) {
+            if (pz_alone || pz_threads == 1)
+                known = 1;              /* only need to distinguish the first job */
+            else if (j->size >= PZ_WINDOW) {
                 known = PZ_WINDOW;
                 memcpy (window, j->in + j->size - known, known);
             } else {
@@ -324,10 +412,11 @@ pz_deflate_all (uint64_t *total, unsigned long *check)
                 pthread_attr_init (&small);
                 pthread_attr_setstacksize (&small, 262144);
                 pthread_attr_setdetachstate (&small, PTHREAD_CREATE_DETACHED);
-                if (pthread_create (&id, &small, pz_thread, NULL))
-                    pz_threads = started;
-                else
-                    started++;
+                int error = pthread_create (&id, &small, pz_thread, NULL);
+                pthread_attr_destroy (&small);
+                if (error)
+                    pz_abort (error, "cannot create thread (%s)", strerror (error));
+                started++;
             }
             if (started) {
                 pthread_mutex_lock (&pz_lock);
@@ -358,13 +447,12 @@ pz_deflate_all (uint64_t *total, unsigned long *check)
         first++;
     }
     free (ahead);
-    free (rest);
     return made;
 }
 
 /* ---- the formats ---- */
 
-static unsigned char pz_text[131072];
+static unsigned char pz_text[131072 + 128];
 static size_t pz_ntext;
 
 static void
@@ -398,9 +486,9 @@ pz_dos_time (time_t when)
     struct tm *t = localtime (&when);
 
     if (!t || t->tm_year < 80 || t->tm_year > 207)
-        return 0x210000;                /* 1980-01-01 */
+        return 0;
     return (uint32_t) (t->tm_year - 80) << 25 | (uint32_t) (t->tm_mon + 1) << 21 | (uint32_t) t->tm_mday << 16
-           | (uint32_t) t->tm_hour << 11 | (uint32_t) t->tm_min << 5 | (uint32_t) t->tm_sec >> 1;
+           | (uint32_t) t->tm_hour << 11 | (uint32_t) t->tm_min << 5 | (uint32_t) (t->tm_sec + 1) >> 1;
 }
 
 /* Compress the input; its file is NAME, or NULL, from WHEN. */
@@ -417,6 +505,8 @@ pz_compress (const char *name, time_t when)
     if (!(pz_save & 2))
         when = 0;
     if (pz_format == PZ_ZLIB) {
+        if (pz_comment)
+            pz_warn ("", "can't store comment in zlib format -- ignoring");
         pz_put (0x78, 1);
         pz_put (pz_level >= 9 ? 0xda : pz_level >= 6 ? 0x5e : pz_level == 1 ? 0x01 : 0x9c, 1);
         pz_send ();
@@ -434,9 +524,9 @@ pz_compress (const char *name, time_t when)
         pz_put (3, 1);
         if (name)
             pz_puts (name, strlen (name) + 1);
-        if (pz_comment)
-            pz_puts (pz_comment, n_comment + 1);
         pz_send ();
+        if (pz_comment)
+            pz_write (pz_comment, n_comment + 1);
         pz_deflate_all (&total, &check);
         pz_put (check, 4);
         pz_put (total, 4);
@@ -507,7 +597,7 @@ pz_compress (const char *name, time_t when)
         pz_puts (pz_comment, n_comment);
     pz_send ();
     uint64_t size = 46 + n + (large ? 29 : 9) + (n_comment > 65535 ? 65535 : n_comment);
-    if (large || start >= 0xffffffff) {
+    if (start >= 0xffffffff) {
         pz_put (0x06064b50, 4);
         pz_put (44, 8);
         pz_put (45, 2);
@@ -525,9 +615,9 @@ pz_compress (const char *name, time_t when)
     }
     pz_put (0x06054b50, 4);
     pz_put (0, 4);
-    pz_put (1, 2);
-    pz_put (1, 2);
-    pz_put (size, 4);
+    pz_put (start == 0xffffffff ? 0xffff : 1, 2);
+    pz_put (start == 0xffffffff ? 0xffff : 1, 2);
+    pz_put (start == 0xffffffff ? 0xffffffff : size, 4);
     pz_put (start, 4);
     pz_put (0, 2);
     pz_send ();
@@ -538,13 +628,14 @@ static struct {
     int kind;                           /* a PZ_ format, or 3 for that of compress */
     int later;                          /* zip: the sizes come after the data */
     int large;                          /* ... and have eight bytes */
-    char *name;
+    char *name, *comment;
+    int method;
     time_t when;
     unsigned long check;
     uint64_t size, packed;
 } pz_head;
 
-enum { PZ_OK, PZ_EMPTY, PZ_UNKNOWN, PZ_METHOD };
+enum { PZ_OK, PZ_EMPTY, PZ_UNKNOWN, PZ_METHOD, PZ_BAD_CRC, PZ_PLAIN };
 
 static char *
 pz_get_name (size_t size, int *missing)
@@ -552,12 +643,15 @@ pz_get_name (size_t size, int *missing)
     size_t n = 0, room = 0;
     char *name = NULL;
 
-    for (int c = 1; size-- && c;) {
+    int terminated = size == SIZE_MAX;
+    for (int c = 1; size-- && (!terminated || c);) {
         c = pz_get ();
         if (c < 0) {
             *missing = 1;
             break;
         }
+        if (n == 65535)
+            continue;
         if (n + 1 >= room)
             name = xrealloc (name, room = room * 2 + 64);
         name[n++] = (char) c;
@@ -576,6 +670,19 @@ pz_from_dos (uint32_t dos)
     return mktime (&t);
 }
 
+/* Save both bytes even if the magic spans two reads. */
+static unsigned char pz_magic[2];
+static size_t pz_nmagic;
+
+static void
+pz_copy (void)
+{
+    pz_write (pz_magic, pz_nmagic);
+    do
+        pz_write (pz_next, pz_have);
+    while (pz_fill ());
+}
+
 /* Read the header of the input. */
 static int
 pz_get_head (void)
@@ -583,12 +690,17 @@ pz_get_head (void)
     int missing = 0, a = pz_get (), b, flags;
 
     free (pz_head.name);
+    free (pz_head.comment);
     memset (&pz_head, 0, sizeof pz_head);
+    pz_head.method = 8;
     if (a < 0)
         return PZ_EMPTY;
     b = pz_get ();
+    pz_magic[0] = (unsigned char) a;
+    pz_magic[1] = (unsigned char) b;
+    pz_nmagic = b < 0 ? 1 : 2;
     if (b < 0)
-        return PZ_UNKNOWN;
+        return PZ_PLAIN;
     if (a == 0x1f && b == 0x9d) {
         pz_head.kind = 3;
         return PZ_OK;
@@ -600,6 +712,9 @@ pz_get_head (void)
         pz_number (2, &missing);
         flags = (int) pz_number (2, &missing);
         int method = (int) pz_number (2, &missing);
+        if (flags & 0xf7f0)
+            return PZ_UNKNOWN;
+        pz_head.method = flags & 1 || method > 255 ? 256 : method;
         pz_head.when = pz_from_dos ((uint32_t) pz_number (4, &missing));
         pz_head.check = (unsigned long) pz_number (4, &missing);
         pz_head.packed = pz_number (4, &missing);
@@ -639,77 +754,91 @@ pz_get_head (void)
         return missing ? PZ_UNKNOWN : flags & 1 || method != 8 ? PZ_METHOD : PZ_OK;
     }
     if (a != 0x1f || b != 0x8b) {
-        if ((a << 8 | b) % 31 || (a & 15) != 8 || a >> 4 > 7)
-            return PZ_UNKNOWN;
+        if ((a << 8 | b) % 31 || (a & 15) != 8 || a >> 4 > 7 || (b & 32))
+            return PZ_PLAIN;
         pz_head.kind = PZ_ZLIB;
-        return b & 32 ? PZ_METHOD : PZ_OK;
+        return PZ_OK;
     }
     pz_head.kind = PZ_GZIP;
     int method = pz_get ();
     flags = pz_get ();
     if (method < 0 || flags < 0)
         return PZ_UNKNOWN;
-    if (method != 8)
-        return PZ_METHOD;
     if (flags & 0xe0)
         return PZ_UNKNOWN;
-    pz_head.when = (time_t) (uint32_t) pz_number (4, &missing);
+    pz_head.method = method;
+    if (flags & 2) {
+        unsigned char prefix[] = { 31, 139, (unsigned char) method, (unsigned char) flags };
+        pz_hcrc = crc32 (0, prefix, sizeof prefix);
+        pz_check_header = 1;
+    }
+    pz_head.when = (time_t) (int32_t) pz_number (4, &missing);
     pz_number (2, &missing);
     if (flags & 4)
         for (size_t n = (size_t) pz_number (2, &missing); n-- && !missing;)
-            pz_get ();
+            missing = pz_get () < 0;
     if (flags & 8)
         pz_head.name = pz_get_name (SIZE_MAX, &missing);
     if (flags & 16)
-        free (pz_get_name (SIZE_MAX, &missing));
-    if (flags & 2)
-        pz_number (2, &missing);
-    return missing ? PZ_UNKNOWN : PZ_OK;
+        pz_head.comment = pz_get_name (SIZE_MAX, &missing);
+    pz_check_header = 0;
+    if (missing)
+        return PZ_UNKNOWN;
+    if ((flags & 2) && pz_number (2, &missing) != (pz_hcrc & 0xffff))
+        return PZ_BAD_CRC;
+    return missing ? PZ_UNKNOWN : method != 8 ? PZ_METHOD : PZ_OK;
 }
 
-/* Expand deflate data. NULL, or what is wrong with it. */
+struct pz_result {
+    unsigned long check;
+    uint64_t size;
+};
+
+static unsigned
+pz_supply (void *unused, unsigned char **data)
+{
+    (void) unused;
+    pz_fill ();
+    *data = pz_next;
+    return (unsigned) pz_have;
+}
+
+static int
+pz_receive (void *result, unsigned char *data, unsigned size)
+{
+    struct pz_result *r = result;
+    r->check = pz_head.kind == PZ_ZLIB ? adler32 (r->check, data, size) : crc32 (r->check, data, size);
+    r->size += size;
+    if (pz_mode == PZ_EXPAND)
+        pz_write (data, size);
+    return 0;
+}
+
+/* inflateBack delivers whole windows, plus the final partial window even
+   on malformed input. Leave any read-ahead for the member trailer. */
 static const char *
 pz_inflate (uint64_t *packed, uint64_t *total, unsigned long *check)
 {
-    static unsigned char made[131072];
+    static unsigned char window[PZ_WINDOW];
     static char why[200];
     z_stream z = { 0 };
-    int state = Z_OK;
+    struct pz_result r = { pz_head.kind == PZ_ZLIB, 0 };
+    uint64_t start = pz_read_bytes - pz_have;
 
-    if (inflateInit2 (&z, -15) != Z_OK)
+    if (inflateBackInit (&z, 15, window) != Z_OK)
         pz_abort (ENOMEM, "not enough memory");
-    *packed = *total = 0;
-    *check = pz_head.kind == PZ_ZLIB ? 1 : 0;
-    while (state != Z_STREAM_END) {
-        if (!pz_have && !pz_fill ()) {
-            inflateEnd (&z);
-            return "incomplete deflate data";
-        }
-        z.next_in = pz_next;
-        z.avail_in = (uInt) pz_have;
-        do {
-            z.next_out = made;
-            z.avail_out = sizeof made;
-            state = inflate (&z, Z_NO_FLUSH);
-            size_t n = sizeof made - z.avail_out;
-            if (state == Z_MEM_ERROR)
-                pz_abort (ENOMEM, "not enough memory");
-            if (state == Z_DATA_ERROR || state == Z_NEED_DICT) {
-                snprintf (why, sizeof why, "invalid deflate data (%s)", z.msg ? z.msg : "needs a dictionary");
-                inflateEnd (&z);
-                return why;
-            }
-            *check = pz_head.kind == PZ_ZLIB ? adler32 (*check, made, (uInt) n) : crc32 (*check, made, (uInt) n);
-            *total += n;
-            if (pz_mode == PZ_EXPAND)
-                pz_write (made, n);
-        } while (z.avail_out == 0 && state != Z_STREAM_END);
-        *packed += pz_have - z.avail_in;
-        pz_next = z.next_in;
-        pz_have = z.avail_in;
-    }
-    inflateEnd (&z);
-    return NULL;
+    z.next_in = pz_next;
+    z.avail_in = (uInt) pz_have;
+    int state = inflateBack (&z, pz_supply, NULL, pz_receive, &r);
+    if (state == Z_DATA_ERROR)
+        snprintf (why, sizeof why, "invalid deflate data (%s)", z.msg ? z.msg : "invalid data");
+    inflateBackEnd (&z);
+    pz_next = z.next_in;
+    pz_have = z.avail_in;
+    *packed = pz_read_bytes - pz_have - start;
+    *total = r.size;
+    *check = r.check;
+    return state == Z_STREAM_END ? NULL : state == Z_DATA_ERROR ? why : "incomplete deflate data";
 }
 
 /* ---- lists ---- */
@@ -720,15 +849,22 @@ pz_when (time_t when)
     char text[40] = "------ -----";
     time_t now = time (NULL);
 
-    if (when)
-        strftime (text, sizeof text, now - when > 15778476 || when > now ? "%b %e  %Y" : "%b %e %H:%M", localtime (&when));
+    struct tm date, current;
+    if (when && localtime_r (&when, &date) && localtime_r (&now, &current))
+        strftime (text, sizeof text, date.tm_year != current.tm_year ? "%b %e  %Y" : "%b %e %H:%M", &date);
     printf ("%s  ", text);
 }
 
 static void
 pz_show (int kind, unsigned long check, time_t when, uint64_t packed, uint64_t total, int guess, const char *name)
 {
-    static const char *const kinds[] = { "gzip 8", "zlib 8", "zip  8", "lzw   " };
+    static const char *const kinds[] = { "gzip", "zlib", "zip" };
+    char tag[49];
+    size_t max = pz_verbose > 1 ? 16 : 48;
+    if (strlen (name) > max) {
+        snprintf (tag, sizeof tag, "%.*s...", (int) max - 3, name);
+        name = tag;
+    }
 
     if (pz_verbose < 1)
         return;
@@ -738,20 +874,28 @@ pz_show (int kind, unsigned long check, time_t when, uint64_t packed, uint64_t t
         if (kind < 0)
             printf ("        %08lx%16s", check, "");
         else {
-            if (kind == 3 || (kind == PZ_ZIP && guess && !check))
-                printf ("%s  --------  ", kinds[kind]);
-            else
-                printf ("%s  %08lx  ", kinds[kind], check);
+            if (kind == 3)
+                printf ("lzw     --------  ");
+            else {
+                printf ("%s%*d  ", kinds[kind], kind == PZ_ZIP ? 3 : 2, pz_head.method);
+                if (kind == PZ_ZIP && guess && pz_head.later)
+                    printf ("--------  ");
+                else
+                    printf ("%08lx  ", check);
+            }
             pz_when (when);
         }
     }
     printf ("%10llu ", (unsigned long long) packed);
     /* Deflate data of that size does not come from so little. */
-    if (guess && (!packed || packed > total + total / 8 + 12))
+    if ((kind == PZ_ZIP && guess && pz_head.later) ||
+        (kind == 3 ? packed > total + total / 2 + 3 : kind >= 0 && pz_head.method == 8 && packed > total + total / 1024 + 12))
         printf ("%10llu?  unk    %s\n", (unsigned long long) total, name);
     else
-        printf ("%10llu  %5.1f%%  %s\n", (unsigned long long) total,
+        printf ("%10llu %6.1f%%  %s\n", (unsigned long long) total,
                 100.0 * ((double) total - (double) packed) / (double) total, name);
+    if (kind >= 0 && pz_verbose > 1 && pz_head.comment)
+        puts (pz_head.comment);
 }
 
 /* List the input by its first header and its last bytes. */
@@ -773,17 +917,22 @@ pz_show_quickly (const char *name)
         if (pread (pz_in, tail + 8 - n, n, st.st_size - (off_t) n) < 0)
             memset (tail, 0, 8);
     } else {
-        do
-            for (; pz_have; pz_have--) {
-                memmove (tail, tail + 1, 7);
-                tail[7] = *pz_next++;
-            }
-        while (pz_fill ());
+        do {
+            size_t n = pz_have < 8 ? pz_have : 8;
+            memmove (tail, tail + n, 8 - n);
+            memcpy (tail + 8 - n, pz_next + pz_have - n, n);
+        } while (pz_fill ());
         size = pz_read_bytes;
     }
     size_t trailer = pz_head.kind == PZ_GZIP ? 8 : pz_head.kind == PZ_ZLIB ? 4 : 0;
     uint64_t packed = size > head + trailer ? size - head - trailer : 0, total = 0;
     unsigned long check = 0;
+    if (pz_head.kind == PZ_GZIP && packed < 2) {
+        PZ_SKIP ("%s not a valid gzip file", pz_input);
+        return;
+    }
+    if (pz_head.kind == 3 && packed)
+        packed--;
     if (pz_head.kind == PZ_GZIP) {
         for (int i = 3; i >= 0; i--) {
             check = check << 8 | tail[i];
@@ -797,11 +946,12 @@ pz_show_quickly (const char *name)
 
 /* ---- files ---- */
 
+static const char *const suffixes[] = { ".z", "-z", "_z", ".Z", ".gz", "-gz", ".zz", "-zz", ".zip", ".ZIP", ".tgz" };
+
 /* The part of NAME before the suffix of a compressed file, or 0. */
 static size_t
 pz_stem (const char *name)
 {
-    static const char *const suffixes[] = { ".z", "-z", "_z", ".Z", ".gz", "-gz", ".zz", "-zz", ".zip", ".ZIP", ".tgz" };
     size_t n = strlen (name);
 
     for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; i++) {
@@ -820,6 +970,93 @@ pz_base (const char *name)
     return slash ? slash + 1 : name;
 }
 
+static int
+pz_lzw_get (void *unused)
+{
+    (void) unused;
+    return pz_get ();
+}
+
+static int
+pz_lzw_put (int out, const unsigned char *data, size_t size)
+{
+    if (out >= 0)
+        pz_write (data, size);
+    return 0;
+}
+
+static int
+pz_unlzw (const char *shown)
+{
+    int flags = pz_get ();
+    const char *why = NULL;
+    uint64_t size;
+
+    if (flags < 0)
+        why = "lzw premature end";
+    else if (flags & 0x60)
+        why = "unknown lzw flags set";
+    else if ((flags & 31) < 9 || (flags & 31) > 16)
+        why = "lzw bits out of range";
+    else {
+        int rc = gzip_lzw ((unsigned) flags, 1, pz_lzw_get, NULL, pz_lzw_put,
+                           pz_mode == PZ_EXPAND ? pz_out : -1, &size);
+        if (rc == LZW_MEMORY)
+            pz_abort (ENOMEM, "not enough memory");
+        if (rc)
+            why = rc == LZW_SHORT ? "lzw premature end" : "invalid lzw code";
+        else if (pz_list)
+            pz_show (3, 0, 0, pz_read_bytes - 3, size, 0, shown);
+    }
+    if (why)
+        PZ_SKIP ("%s: %s", pz_input, why);
+    return why != NULL;
+}
+
+/* Only a verified ZIP listing knows the first entry's CRC. Match it
+   and the zero local offset before trusting a central directory comment. */
+static void
+pz_zip_comment (unsigned long check, uint32_t signature)
+{
+    int missing = 0;
+    while (!missing) {
+        while (signature != 0x02014b50) {
+            int byte = pz_get ();
+            if (byte < 0)
+                return;
+            signature = (signature >> 8) | ((uint32_t) byte << 24);
+        }
+        unsigned char h[42];
+        for (size_t i = 0; i < sizeof h; i++) {
+            int byte = pz_get ();
+            if (byte < 0)
+                return;
+            h[i] = (unsigned char) byte;
+        }
+        uint32_t crc = h[12] | (uint32_t) h[13] << 8 | (uint32_t) h[14] << 16 | (uint32_t) h[15] << 24;
+        if (crc != check || h[38] || h[39] || h[40] || h[41]) {
+            signature = 0;
+            continue;
+        }
+        unsigned skip = (h[24] | h[25] << 8) + (h[26] | h[27] << 8);
+        while (skip--)
+            if (pz_get () < 0)
+                return;
+        size_t len = h[28] | h[29] << 8;
+        char *comment = pz_get_name (len, &missing);
+        if (missing || !len) {
+            free (comment);
+            return;
+        }
+        for (size_t i = 0; i < len; i++)
+            if (!comment[i])
+                comment[i] = ' ';
+        free (pz_head.comment);
+        pz_head.comment = comment;
+        return;
+    }
+}
+
 /* Expand, test or list the input, whose header is read. 0 if all is well. */
 static int
 pz_expand (const char *shown)
@@ -828,17 +1065,8 @@ pz_expand (const char *shown)
     unsigned long check, all_check = 0;
     int parts = 0;
 
-    if (pz_head.kind == 3) {
-        const unsigned char magic[] = { 0x1f, 0x9d };
-        unsigned char *rest = xmalloc (pz_have + 2);
-        memcpy (rest, magic, 2);
-        memcpy (rest + 2, pz_next, pz_have);
-        size_t n = pz_have + 2;
-        pz_have = 0;
-        int wrong = bgz_unlzw (pz_in, pz_mode == PZ_EXPAND ? pz_out : -1, pz_input, rest, n);
-        free (rest);
-        return wrong;
-    }
+    if (pz_head.kind == 3)
+        return pz_unlzw (shown);
     for (;;) {
         int kind = pz_head.kind, missing = 0;
         const char *why = pz_inflate (&packed, &total, &check);
@@ -847,7 +1075,7 @@ pz_expand (const char *shown)
             return 1;
         }
         unsigned long want;
-        uint64_t size = total;
+        uint64_t size = total, compressed = packed;
         if (kind == PZ_ZLIB) {
             want = 0;
             for (int i = 0; i < 4; i++)
@@ -855,41 +1083,58 @@ pz_expand (const char *shown)
         } else if (kind == PZ_ZIP) {
             want = pz_head.check;
             size = pz_head.size;
+            compressed = pz_head.packed;
             if (pz_head.later) {
                 want = (unsigned long) pz_number (4, &missing);
                 if (want == 0x08074b50)
                     want = (unsigned long) pz_number (4, &missing);
-                pz_number (pz_head.large ? 8 : 4, &missing);
+                compressed = pz_number (pz_head.large ? 8 : 4, &missing);
                 size = pz_number (pz_head.large ? 8 : 4, &missing);
             }
         } else {
             want = (unsigned long) pz_number (4, &missing);
             size = total >> 32 << 32 | pz_number (4, &missing);
         }
-        if (missing || want != check || size != total) {
-            PZ_SKIP ("%s: corrupted -- %s", pz_input,
+        if (missing || want != check || size != total || compressed != packed) {
+            PZ_SKIP ("%s: corrupted%s -- %s", pz_input, kind == PZ_ZIP ? " entry" : "",
                      missing ? "missing trailer" : want != check ? kind == PZ_ZLIB ? "adler32 mismatch" : "crc32 mismatch"
                                                                  : "length mismatch");
             return 1;
         }
+        if (kind == PZ_ZIP) {
+            uint32_t sig = (uint32_t) pz_number (4, &missing);
+            if (pz_list && pz_verbose > 1)
+                pz_zip_comment (check, sig);
+            if (sig == 0x04034b50) {
+                pz_warn ("warning: ", "%s: entries after the first were ignored", pz_input);
+                pz_keep = 1;
+            }
+        }
         if (pz_list)
             pz_show (kind, check, parts ? 0 : pz_head.when, packed, total, 0, parts ? "<...>" : shown);
-        all_check = parts ? crc32_combine (all_check, check, (z_off_t) total) : check;
+        if (!parts)
+            all_check = check;
+        else if (kind == PZ_ZLIB)
+            all_check = adler32_combine (all_check, check, (z_off_t) total);
+        else
+            all_check = crc32_combine (all_check, check, (z_off_t) total);
         all_packed += packed;
         all += total;
         parts++;
-        if (!pz_have && !pz_fill ())
+        if (kind == PZ_ZIP || (!pz_have && !pz_fill ()))
             break;
-        if (kind == PZ_ZIP) {
-            if (pz_have < 3 || pz_next[0] != 'P' || pz_next[1] != 'K' || pz_next[2] != 1)
-                pz_warn ("warning: ", "%s: entries after the first were ignored", pz_input);
-            break;
-        }
-        if (kind != PZ_GZIP || pz_get_head () != PZ_OK || pz_head.kind != PZ_GZIP) {
-            if (pz_verbose > 1)
-                pz_warn ("warning: ", "%s: trailing junk was ignored", pz_input);
-            break;
-        }
+        char *comment = pz_head.comment;
+        pz_head.comment = NULL;
+        int next = kind == PZ_GZIP ? pz_get_head () : PZ_UNKNOWN;
+        free (pz_head.comment);
+        pz_head.comment = comment;
+        if (next == PZ_OK && pz_head.kind != 3)
+            continue;
+        if (next == PZ_PLAIN && pz_force && pz_stdout && pz_mode == PZ_EXPAND)
+            pz_copy ();
+        else if (pz_verbose > 1 || kind == PZ_ZLIB)
+            pz_warn ("warning: ", "%s: trailing junk was ignored", pz_input);
+        break;
     }
     if (pz_list && parts > 1)
         pz_show (-1, all_check, 0, all_packed, all, 0, "(total)");
@@ -904,7 +1149,7 @@ pz_overwrite (const char *path)
 
     if (pz_force)
         return 1;
-    if (isatty (0)) {
+    if (pz_verbose && isatty (0)) {
         fprintf (stderr, "%s exists -- overwrite (y/n)? ", path);
         fflush (stderr);
         while ((answer = c = getchar ()) == ' ' || c == '\t')
@@ -954,13 +1199,26 @@ static void
 pz_process (const char *path)
 {
     struct stat st = { 0 };
-    int wrong = 0, links = 0;
+    int wrong = 0, links = 0, replace = pz_force;
+    int keep = pz_keep;
     size_t stem = 0;
     time_t own = 0;
 
     pz_input = path ? path : "<stdin>";
     if (path) {
         if (lstat (path, &st)) {
+            if (errno == ENOENT && (pz_list || pz_mode != PZ_COMPRESS)) {
+                char *alt = xmalloc (strlen (path) + 5);
+                for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; i++) {
+                    strcat (strcpy (alt, path), suffixes[i]);
+                    if (!lstat (alt, &st)) {
+                        pz_process (alt);
+                        free (alt);
+                        return;
+                    }
+                }
+                free (alt);
+            }
             if (errno == ENOENT || errno == ENOTDIR)
                 PZ_SKIP ("%s does not exist", path);
             else
@@ -968,8 +1226,9 @@ pz_process (const char *path)
             return;
         }
         own = st.st_mtime;              /* also of a link */
-        if (S_ISLNK (st.st_mode)) {
-            if (!pz_force && !pz_stdout && !pz_list && pz_mode != PZ_TEST) {
+        int symlink = S_ISLNK (st.st_mode);
+        if (symlink) {
+            if (!pz_force && !pz_stdout) {
                 PZ_SKIP ("%s is a symbolic link", path);
                 return;
             }
@@ -979,15 +1238,15 @@ pz_process (const char *path)
             }
         }
         if (S_ISDIR (st.st_mode)) {
-            if (pz_recursive)
+            if (pz_recursive && !symlink)
                 pz_folder (path);
             else
                 PZ_SKIP ("%s is a directory", path);
             return;
         }
         int to_file = !pz_stdout && !pz_list && pz_mode != PZ_TEST;
-        if (!S_ISREG (st.st_mode) && !pz_force && to_file) {
-            PZ_SKIP ("%s is a special file", path);
+        if (!S_ISREG (st.st_mode) && !S_ISFIFO (st.st_mode)) {
+            PZ_SKIP ("%s is a special file or device", path);
             return;
         }
         links = st.st_nlink > 1 && !pz_force && !pz_keep && to_file;
@@ -1018,12 +1277,13 @@ pz_process (const char *path)
     int plain = 0;
     if (pz_mode != PZ_COMPRESS || pz_list) {
         int what = pz_get_head ();
-        if (what == PZ_UNKNOWN && pz_force && pz_stdout && pz_mode == PZ_EXPAND && pz_read_bytes <= sizeof pz_buffer) {
-            pz_have += (size_t) (pz_next - pz_buffer);
-            pz_next = pz_buffer;
-            plain = 1;                  /* as it is */
-        } else if (what != PZ_OK) {
-            PZ_SKIP (what == PZ_EMPTY ? "%s empty" : what == PZ_METHOD ? "%s unknown compression method" : "%s unrecognized format",
+        if ((what == PZ_PLAIN || what == PZ_EMPTY) && pz_force && pz_stdout && pz_mode == PZ_EXPAND && !pz_list) {
+            if (what == PZ_EMPTY)
+                goto end;
+            plain = 1;
+        } else if (what != PZ_OK && !(what == PZ_METHOD && pz_list && pz_mode != PZ_TEST)) {
+            PZ_SKIP (what == PZ_BAD_CRC ? "%s corrupt: header crc error" :
+                     what == PZ_EMPTY ? "%s empty" : what == PZ_METHOD ? "%s unknown compression method" : "%s unrecognized format",
                      pz_input);
             goto end;
         }
@@ -1035,7 +1295,7 @@ pz_process (const char *path)
         else {
             shown = savestring (path ? path : "<stdin>");
             if (stem)
-                shown[stem] = '\0';
+                strcpy (shown + stem, !strcmp (path + stem, ".tgz") ? ".tar" : "");
         }
         if (pz_mode == PZ_TEST)
             pz_expand (shown);
@@ -1054,7 +1314,7 @@ pz_process (const char *path)
         pz_output = savestring ("<stdout>");
         pz_out = 1;
         if (pz_mode == PZ_COMPRESS && !pz_force && isatty (1))
-            pz_abort (1, "trying to write compressed data to a terminal (use -f to force)");
+            pz_abort (EINVAL, "trying to write compressed data to a terminal (use -f to force)");
     } else {
         if (pz_mode == PZ_COMPRESS) {
             pz_output = xmalloc (strlen (path) + strlen (pz_suffix) + 1);
@@ -1067,51 +1327,67 @@ pz_process (const char *path)
                 sprintf (pz_output, "%.*s%s", (int) folder, path, name);
             else
                 sprintf (pz_output, "%.*s%s", (int) stem, path, !strcmp (path + stem, ".tgz") ? ".tar" : "");
-            if (pz_restore & 1 && pz_head.when)
+            if (pz_restore & 2 && pz_head.when)
                 when = pz_head.when;
         }
-        pz_out = open (pz_output, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        if (pz_out < 0 && errno == EEXIST) {
+        struct stat dest;
+        if (lstat (pz_output, &dest) == 0) {
             if (!pz_overwrite (pz_output)) {
                 free (pz_output);
                 pz_output = NULL;
                 goto end;
             }
-            pz_out = open (pz_output, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            if (st.st_dev == dest.st_dev && st.st_ino == dest.st_ino) {
+                PZ_SKIP ("%s is the input file", pz_output);
+                free (pz_output);
+                pz_output = NULL;
+                goto end;
+            }
+            replace = 1;
         }
+        /* Publish only a complete stream. A forced overwrite must not
+           truncate a linked file or lose the old output on a bad CRC. */
+        size_t dir = (size_t) (pz_base (pz_output) - pz_output);
+        static const char pattern[] = ".pigz.XXXXXX";
+        char *temp = xmalloc (dir + sizeof pattern);
+        memcpy (temp, pz_output, dir);
+        memcpy (temp + dir, pattern, sizeof pattern);
+        pz_out = bos_temp_open (temp);
         if (pz_out < 0)
             pz_abort (errno, "write error on %s (%s)", pz_output, strerror (errno));
-        pz_unfinished = pz_output;
+        pz_unfinished = temp;
     }
     if (pz_verbose > 1) {
         fprintf (stderr, "%s to %s ", pz_input, pz_output);
         fflush (stderr);
     }
     if (plain)
-        do
-            pz_write (pz_next, pz_have);
-        while (pz_fill ());
+        pz_copy ();
     else if (pz_mode == PZ_COMPRESS)
         pz_compress (path ? pz_base (path) : NULL, when);
     else
         wrong = pz_expand (pz_input);
     if (pz_verbose > 1)
         putc ('\n', stderr);
-    if (wrong && pz_unfinished)
-        unlink (pz_unfinished);
     if (!wrong && pz_unfinished) {
         struct timespec times[2] = { st.st_atim, { when, 0 } };
-        if (pz_sync)
-            fsync (pz_out);
+        if (pz_sync && fsync (pz_out))
+            pz_abort (errno, "sync error on %s (%s)", pz_output, strerror (errno));
         if (fchown (pz_out, st.st_uid, st.st_gid))
             st.st_mode &= ~(mode_t) (S_ISUID | S_ISGID);
         fchmod (pz_out, st.st_mode & 07777);
-        if (pz_mode == PZ_COMPRESS || pz_restore & 2)
+        if (S_ISREG (st.st_mode))
             futimens (pz_out, times);
     }
     if (pz_unfinished) {
         if (close (pz_out))
             pz_abort (errno, "write error on %s (%s)", pz_output, strerror (errno));
+        if (!wrong && (replace ? rename (pz_unfinished, pz_output) : bos_rename_noreplace (pz_unfinished, pz_output)))
+            pz_abort (errno, "write error on %s (%s)", pz_output, strerror (errno));
+        if (wrong)
+            unlink (pz_unfinished);
+        bos_temp_done (pz_unfinished);
+        free (pz_unfinished);
         pz_unfinished = NULL;
         if (!wrong && !pz_keep) {
             if (links)
@@ -1123,6 +1399,7 @@ pz_process (const char *path)
     free (pz_output);
     pz_output = NULL;
 end:
+    pz_keep = keep;
     if (path)
         close (pz_in);
 }
@@ -1130,6 +1407,7 @@ end:
 /* ---- options ---- */
 
 static const struct { const char *name; char letter; } pz_longs[] = {
+    { "LZW", 'Z' }, { "lzw", 'Z' }, { "bits", 'Z' }, { "ascii", 'a' },
     { "alias", 'A' }, { "best", '9' }, { "blocksize", 'b' }, { "comment", 'C' }, { "decompress", 'd' }, { "fast", '1' },
     { "first", 'F' }, { "force", 'f' }, { "help", 'h' }, { "huffman", 'H' }, { "independent", 'i' }, { "iterations", 'I' },
     { "keep", 'k' }, { "license", 'L' }, { "list", 'l' }, { "maxsplits", 'J' }, { "name", 'N' }, { "no-name", 'n' },
@@ -1145,9 +1423,9 @@ pz_count (const char *text)
     size_t value = 0;
 
     if (!*text)
-        pz_abort (EINVAL, "invalid numeric parameter: %s", text);
+        pz_abort (EINVAL, "internal error: empty parameter");
     for (const char *p = text; *p; p++) {
-        if (*p < '0' || *p > '9' || value > SIZE_MAX / 16)
+        if (*p < '0' || *p > '9' || value > (SIZE_MAX - (size_t) (*p - '0')) / 10)
             pz_abort (EINVAL, "invalid numeric parameter: %s", text);
         value = value * 10 + (size_t) (*p - '0');
     }
@@ -1184,7 +1462,7 @@ pz_help (void)
            "  -S, --suffix .suf    the suffix in place of .gz\n"
            "  -n, --no-name        do not store the name and the time\n"
            "  -N, --name           store them; with -d: use those that are stored\n"
-           "  -m, --no-time        do not store the time, or do not set it\n"
+           "  -m, -T, --no-time    do not store the time, or do not set it\n"
            "  -M, --time           store it, or set it\n"
            "  -Y, --synchronous    wait until files are on the disk\n"
            "  -q, --quiet          no messages\n"
@@ -1203,22 +1481,24 @@ pz_option (int letter, const char *value)
     size_t n;
 
     switch (letter) {
+    case 'a': pz_abort (EINVAL, "invalid option: no ascii conversion: -a");
+    case 'Z': pz_abort (EINVAL, "invalid option: LZW output not supported: -Z");
     case 'A': pz_alias = value; break;
     case 'b':
         n = pz_count (value);
         if (n < 32)
             pz_abort (EINVAL, "block size too small (must be >= 32K)");
-        if (n > 900000)
+        if (n > 524288)
             pz_abort (EINVAL, "block size too large: %s", value);
         pz_block = n * 1024;
         break;
     case 'C': pz_comment = value; break;
     case 'c': pz_stdout = 1; break;
-    case 'd': pz_mode = pz_mode == PZ_TEST ? PZ_TEST : PZ_EXPAND; break;
+    case 'd': pz_mode = PZ_EXPAND; break;
     case 'F': case 'O': break;
     case 'f': pz_force = 1; break;
     case 'H': pz_strategy = Z_HUFFMAN_ONLY; break;
-    case 'h': pz_help ();
+    case 'h': if (pz_verbose) pz_help (); break;
     case 'I': case 'J': pz_count (value); break;
     case 'i': pz_alone = 1; break;
     case 'K': pz_format = PZ_ZIP; pz_suffix = ".zip"; break;
@@ -1226,13 +1506,15 @@ pz_option (int letter, const char *value)
     case 'L': puts ("pigz of bash-os, under the MIT licence"); fflush (stdout); _exit (0);
     case 'l': pz_list = 1; break;
     case 'M': pz_save |= 2; pz_restore |= 2; break;
-    case 'm': pz_save &= ~2; pz_restore &= ~2; break;
+    case 'T': case 'm': pz_save &= ~2; pz_restore &= ~2; break;
     case 'N': pz_save = pz_restore = 3; break;
     case 'n': pz_save = pz_restore = 0; break;
     case 'p':
         n = pz_count (value);
-        if (!n)
+        if ((int) n < 1)
             pz_abort (EINVAL, "invalid number of processes: %s", value);
+        if (n > (INT_MAX - 3) / 2)
+            pz_abort (EINVAL, "too many processes: %s", value);
         pz_threads = n > 1024 ? 1024 : (int) n;
         break;
     case 'q': pz_verbose = 0; break;
@@ -1269,7 +1551,7 @@ pz_options (int n, char **words, const char *source)
         if (only_names || w[0] != '-' || !w[1]) {
             if (source)
                 pz_abort (EINVAL, "cannot provide files in %s environment variable", source);
-            words[left++] = words[i];
+            words[left++] = !only_names && !strcmp (w, "-") ? NULL : words[i];
             continue;
         }
         if (w[1] == '-' && !w[2]) {
@@ -1296,13 +1578,14 @@ pz_options (int n, char **words, const char *source)
                     pz_abort (EINVAL, "only levels 0..9 and 11 are allowed");
                 pz_level = level > 9 ? 9 : (int) level;
             } else if (strchr ("AbCIJpS", *p)) {
-                if (p[1] || i + 1 < n) {
+                if (p[1] && (*p == 'C' || *p == 'S'))
+                    pz_abort (EINVAL, "invalid usage: -%c must be followed by space", *p);
+                if (p[1] || (i + 1 < n && words[i + 1][0] != '-')) {
                     pz_option (*p, p[1] ? p + 1 : words[++i]);
                     break;
                 }
-                pz_abort (EINVAL, letters == one ? "missing parameter after %s" : "missing parameter after -%s",
-                          letters == one ? w : p);
-            } else if (strchr ("cdFfHhiKkLlMmNnOqRrtUVvYz", *p))
+                pz_abort (EINVAL, "missing parameter after -%c", *p);
+            } else if (strchr ("acdFfHhiKkLlMmNnOqRrtTUVvYzZ", *p))
                 pz_option (*p, NULL);
             else
                 pz_abort (EINVAL, "invalid option: -%c", *p);
@@ -1314,15 +1597,17 @@ pz_options (int n, char **words, const char *source)
 static void
 pz_variable (const char *name)
 {
-    char *text = getenv (name), *words[256];
+    char *text = getenv (name);
     int n = 0;
 
     if (!text)
         return;
+    char **words = xmalloc ((strlen (text) / 2 + 2) * sizeof *words);
     text = savestring (text);
-    for (char *w = strtok (text, " \t\n"); w && n < 256; w = strtok (NULL, " \t\n"))
+    for (char *w = strtok (text, " \t\n"); w; w = strtok (NULL, " \t\n"))
         words[n++] = w;
     pz_options (n, words, name);
+    free (words);
 }
 
 static void
@@ -1337,18 +1622,21 @@ pz_main (int argc, char **argv)
 #endif
     pz_name = pz_base (argv[0]);
     pz_threads = cpus > 0 ? (int) cpus : 8;
-    if (!strncmp (pz_name, "un", 2) || !strncmp (pz_name, "gun", 3))
-        pz_mode = PZ_EXPAND;
     bos_pipe_as_given ();
     pz_variable ("GZIP");
     pz_variable ("PIGZ");
+    if (!strcmp (pz_name, "unpigz"))
+        pz_mode = PZ_EXPAND;
     int n = pz_options (argc - 1, argv + 1, NULL);
-    if (!n && isatty (pz_mode == PZ_COMPRESS && !pz_list ? 1 : 0) && !pz_force && pz_mode == PZ_COMPRESS && !pz_list)
+    if (argc == 1 && pz_verbose && isatty (pz_mode == PZ_COMPRESS ? 1 : 0))
         pz_help ();
     if (!n)
         pz_process (NULL);
-    for (int i = 0; i < n; i++)
-        pz_process (strcmp (argv[1 + i], "-") ? argv[1 + i] : NULL);
+    for (int i = 0; i < n; i++) {
+        if (i == 1 && pz_stdout && pz_mode == PZ_COMPRESS && !pz_list && pz_format == PZ_ZIP)
+            pz_warn ("warning: ", "output will be concatenated zip files -- %s will not be able to extract", pz_name);
+        pz_process (argv[1 + i]);
+    }
     fflush (stdout);
     _exit (pz_status);
 }
@@ -1382,5 +1670,5 @@ char *pigz_doc[] = {
 };
 
 struct builtin pigz_struct = {
-    "pigz", pigz_builtin, BUILTIN_ENABLED, pigz_doc, "pigz [-0..-9] [-cdfhikKlmnNqrRtvVz] [-p N] [-b KIB] [-S SUFFIX] [FILE...]", 0
+    "pigz", pigz_builtin, BUILTIN_ENABLED, pigz_doc, "pigz [-0..-9|-11] [-cdfHhikKlmMnNqrRtTUvVYz] [-p N] [-b KIB] [-S SUFFIX] [-A NAME] [-C TEXT] [FILE...]", 0
 };

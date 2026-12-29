@@ -559,6 +559,24 @@
       "timeout": 15,
       "script": "set +e; exec 2>&1; echo a > f; gzip -k f; printf x > o.gz; for a in -l -t -dc; do gzip $a f.gz o.gz f.gz 2>e; echo $?; cat e; done; gzip -Z f; echo $?\n",
       "stdout": "         compressed        uncompressed  ratio uncompressed_name\n                 24                   2 -100.0% f\n1\n\ngzip: o.gz: unexpected end of file\n1\n\ngzip: o.gz: unexpected end of file\na\n1\n\ngzip: o.gz: unexpected end of file\ngzip: -Z not supported in this version\nTry `gzip --help' for more information.\n1\n"
+    },
+    {
+      "id": "two-trailer-errors",
+      "kind": "contract",
+      "purpose": "Diagnose a damaged CRC and length separately after writing the decoded data.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '%b' '\\x1f\\x8b\\x08\\x00\\xc7\\x35\\x3a\\x42\\x02\\xff\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00' | gzip -dc 2>&1 || echo status=$?\n",
+      "stdout": "hello world\n\ngzip: stdin: invalid compressed data--crc error\n\ngzip: stdin: invalid compressed data--length error\nstatus=1\n"
+    },
+    {
+      "id": "header-options",
+      "kind": "contract",
+      "purpose": "Recognize old gzip magic, unsupported flags and the stored header checksum.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '%b' '\\x1f\\x9e\\x08\\x00\\xc7\\x35\\x3a\\x42\\x02\\xff\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' | gzip -dc\nprintf '%b' '\\x1f\\x8b\\x08\\x20' | gzip -t 2>&1 || echo status=$?\nprintf '%b' '\\x1f\\x8b\\x08\\x1a\\xc7\\x35\\x3a\\x42\\x02\\xff\\x64\\x69\\x72\\x2f\\x66\\x69\\x6c\\x65\\x00\\x63\\x6f\\x6d\\x6d\\x65\\x6e\\x74\\x00\\x00\\x00\\xcb\\x48\\xcd\\xc9\\xc9\\x57\\x28\\xcf\\x2f\\xca\\x49\\xe1\\x02\\x00\\x2d\\x3b\\x08\\xaf\\x0c\\x00\\x00\\x00' | gzip -t 2>&1 || echo status=$?\n",
+      "stdout": "hello world\ngzip: stdin is encrypted -- not supported\nstatus=1\ngzip: stdin: header checksum 0x0000 != computed checksum 0x7d44\nstatus=1\n"
     }
   ]
 }

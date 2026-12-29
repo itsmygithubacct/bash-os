@@ -406,7 +406,7 @@ tcptraceroute|tcptraceroute [OPTION]... HOST [PORT [SIZE]]
 # archives
 pax|POSIX pax ustar archives: list, -w create, -r extract, -rw copy
 cpio|cpio -o|-i|-t|-p DIR [-0dmuvV] [-H FORMAT] [-F ARCHIVE] [-D DIR] [-R USER:GROUP] [PATTERN...]
-pigz|pigz [-0..-9] [-cdfhikKlmnNqrRtvVz] [-p N] [-b KIB] [-S SUFFIX] [FILE...]
+pigz|pigz [-0..-9|-11] [-cdfHhikKlmMnNqrRtTUvVYz] [-p N] [-b KIB] [-S SUFFIX] [-A NAME] [-C TEXT] [FILE...]
 unpigz|unpigz [-cfhklNqrtv] [FILE...]
 rename|rename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
 file-rename|file-rename [-vnfd0] [-u ENCODING] CODE|-e CODE [FILE]...
@@ -723,8 +723,8 @@ bsdgames|bsdgames
 
 # Additional upstream loadables
 pcre|pcre
-zlib|zlib
-zcat|zcat
+zlib|zlib [-e|-d] [-g] [-f FORMAT|-z|-R] [-C CHECK] [-s] [-r] [-m BYTES] [-B BYTES] [-F CHAIN] [-L SIZES] [-T N] [-a] [-x] [-N] [FILE] | zlib -l [-v [-v]] [-M] [-q [-q]] -f xz FILE...
+zcat|zcat [-f] [FILE...]
 netids|netids
 more|more [-cdeflpsu] [-n LINES] [+NUM | +/PATTERN] [FILE...]
 less|less [OPTION]... [+COMMAND] [FILE]...
@@ -823,7 +823,7 @@ md5sum|md5sum [-bctwz] [--tag] [FILE...]
 iconv|iconv [-cs] [-f FROM] [-t TO] [-o FILE] [FILE...]
 iconvconfig|iconvconfig [OPTION...] [DIR...]
 patch|patch [-bEefNRst] [-p N] [-F N] [-i PATCH] [-o OUT] [-d DIR] [FILE [PATCH]]
-gzip|gzip [-cdfkntq1-9] [-S SUFFIX] [FILE...]
+gzip|gzip [-cdfklmMnNqrtv1-9] [-S SUFFIX] [--rsyncable] [FILE...]
 gunzip|gunzip [-cfkntq] [FILE...]
 uncompress|uncompress [-cfkntq] [FILE...]
 zgrep|zgrep [OPTION]... [-e] PATTERN [FILE]...

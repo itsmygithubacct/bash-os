@@ -72,6 +72,15 @@
 #include <bzlib.h>
 
 #include "loadables.h"
+#include "utility-signal.h"
+#include "trap.h"
+
+/* zlib can run with a shell trap pending while its read is interrupted. */
+static int
+bz_interrupted (void)
+{
+  return bos_stopped () || signal_is_pending (SIGINT);
+}
 
 #define BZ_BUFSZ 65536
 
@@ -129,10 +138,10 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
        * boundary is already buffered (inflateReset preserves avail_in). */
       if (s.avail_in == 0)
         {
-          n = read (in_fd, inbuf, sizeof inbuf);
+          n = bos_read (in_fd, inbuf, sizeof inbuf);
           if (n < 0)
             {
-              if (errno == EINTR) continue;
+              if (errno == EINTR && !bz_interrupted ()) continue;
               builtin_error ("read: %s", strerror (errno));
               (encode ? deflateEnd : inflateEnd) (&s);
               return 1;
@@ -160,7 +169,7 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
                   ssize_t w = write (out_fd, p, left);
                   if (w <= 0)
                     {
-                      if (w < 0 && errno == EINTR) continue;
+                      if (w < 0 && errno == EINTR && !bz_interrupted ()) continue;
                       if (w == 0) errno = EIO;
                       builtin_error ("write: %s", strerror (errno));
                       (encode ? deflateEnd : inflateEnd) (&s);
@@ -170,6 +179,10 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
                   left -= (size_t) w;
                 }
             }
+          /* A full output buffer may consume the last input byte.
+             Refill before retrying so lack of input is not an error. */
+          if (ret == Z_BUF_ERROR && !s.avail_in && n > 0)
+            break;
           if (ret == Z_STREAM_ERROR ||
               ret == Z_NEED_DICT    ||
               ret == Z_DATA_ERROR   ||
@@ -182,7 +195,7 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
               return 1;
             }
         }
-      while (s.avail_out == 0 && ret != Z_STREAM_END);
+      while (s.avail_out == 0 && ret != Z_STREAM_END && (s.avail_in || !n));
 
       if (ret == Z_STREAM_END)
         {
@@ -203,8 +216,8 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
                     memmove (inbuf, s.next_in, s.avail_in);
                   s.next_in = inbuf;
                   do
-                    n = read (in_fd, inbuf + s.avail_in, sizeof inbuf - s.avail_in);
-                  while (n < 0 && errno == EINTR);
+                    n = bos_read (in_fd, inbuf + s.avail_in, sizeof inbuf - s.avail_in);
+                  while (n < 0 && errno == EINTR && !bz_interrupted ());
                   if (n < 0)
                     {
                       builtin_error ("read: %s", strerror (errno));
@@ -228,8 +241,8 @@ bz_codec_zlib (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
                       if (s.avail_in)
                         break;
                       do
-                        n = read (in_fd, inbuf, sizeof inbuf);
-                      while (n < 0 && errno == EINTR);
+                        n = bos_read (in_fd, inbuf, sizeof inbuf);
+                      while (n < 0 && errno == EINTR && !bz_interrupted ());
                       if (n <= 0)
                         break;
                       s.next_in = inbuf;
@@ -552,11 +565,11 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
         {
           size_t want = sizeof inbuf;
           if (cut - bl_fed < want) want = (size_t) (cut - bl_fed);
-          n = read (in_fd, inbuf, want);
+          n = bos_read (in_fd, inbuf, want);
           if (n > 0) bl_fed += (uint64_t) n;
           if (n < 0)
             {
-              if (errno == EINTR) continue;
+              if (errno == EINTR && !bz_interrupted ()) continue;
               builtin_error ("read: %s", strerror (errno));
               bz_xz_end (&s);
               return 1;
@@ -580,7 +593,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
               ssize_t w = write (out_fd, p, left);
               if (w <= 0)
                 {
-                  if (w < 0 && errno == EINTR) continue;
+                  if (w < 0 && errno == EINTR && !bz_interrupted ()) continue;
                   if (w == 0) errno = EIO;
                   builtin_error ("write: %s", strerror (errno));
                   bz_xz_end (&s);
@@ -627,7 +640,7 @@ bz_codec_xz (int in_fd, int out_fd, int encode, int level, enum bz_format fmt)
             {
               if (!s.avail_in && action != LZMA_FINISH)
                 {
-                  do n = read (in_fd, inbuf, 1); while (n < 0 && errno == EINTR);
+                  do n = bos_read (in_fd, inbuf, 1); while (n < 0 && errno == EINTR && !bz_interrupted ());
                 }
               else n = s.avail_in;
               if (n != 0)
@@ -667,10 +680,10 @@ bz_codec_zstd (int in_fd, int out_fd, int encode, int level)
 
       for (;;)
         {
-          n = read (in_fd, inbuf, sizeof inbuf);
+          n = bos_read (in_fd, inbuf, sizeof inbuf);
           if (n < 0)
             {
-              if (errno == EINTR) continue;
+              if (errno == EINTR && !bz_interrupted ()) continue;
               builtin_error ("read: %s", strerror (errno));
               ZSTD_freeCStream (cctx); return 1;
             }
@@ -694,7 +707,7 @@ bz_codec_zstd (int in_fd, int out_fd, int encode, int level)
                   ssize_t w = write (out_fd, p, left);
                   if (w <= 0)
                     {
-                      if (w < 0 && errno == EINTR) continue;
+                      if (w < 0 && errno == EINTR && !bz_interrupted ()) continue;
                       if (w == 0) errno = EIO;
                       builtin_error ("write: %s", strerror (errno));
                       ZSTD_freeCStream (cctx); return 1;
@@ -718,10 +731,10 @@ bz_codec_zstd (int in_fd, int out_fd, int encode, int level)
 
       for (;;)
         {
-          n = read (in_fd, inbuf, sizeof inbuf);
+          n = bos_read (in_fd, inbuf, sizeof inbuf);
           if (n < 0)
             {
-              if (errno == EINTR) continue;
+              if (errno == EINTR && !bz_interrupted ()) continue;
               builtin_error ("read: %s", strerror (errno));
               ZSTD_freeDStream (dctx); return 1;
             }
@@ -745,7 +758,7 @@ bz_codec_zstd (int in_fd, int out_fd, int encode, int level)
                   ssize_t w = write (out_fd, p, left);
                   if (w <= 0)
                     {
-                      if (w < 0 && errno == EINTR) continue;
+                      if (w < 0 && errno == EINTR && !bz_interrupted ()) continue;
                       if (w == 0) errno = EIO;
                       builtin_error ("write: %s", strerror (errno));
                       ZSTD_freeDStream (dctx); return 1;
@@ -786,8 +799,8 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, in
       size_t used = 0;
       while (used < 4)
         {
-          n = read (in_fd, inbuf + used, 4 - used);
-          if (n < 0 && errno == EINTR) continue;
+          n = bos_read (in_fd, inbuf + used, 4 - used);
+          if (n < 0 && errno == EINTR && !bz_interrupted ()) continue;
           if (n < 0) { builtin_error ("read: %s", strerror (errno)); return 1; }
           if (!n) break;
           used += n;
@@ -801,11 +814,11 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, in
               while (pos < used)
                 {
                   ssize_t w = write (out_fd, inbuf + pos, used - pos);
-                  if (w < 0 && errno == EINTR) continue;
+                  if (w < 0 && errno == EINTR && !bz_interrupted ()) continue;
                   if (w <= 0) { builtin_error ("write failed"); return 1; }
                   pos += w;
                 }
-              do { n = read (in_fd, inbuf, sizeof inbuf); } while (n < 0 && errno == EINTR);
+              do { n = bos_read (in_fd, inbuf, sizeof inbuf); } while (n < 0 && errno == EINTR && !bz_interrupted ());
               if (n < 0) { builtin_error ("read: %s", strerror (errno)); return 1; }
               if (!n) return 0;
               used = (size_t)n;
@@ -835,10 +848,10 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, in
     {
       if (s.avail_in == 0)
         {
-          n = read (in_fd, inbuf, sizeof inbuf);
+          n = bos_read (in_fd, inbuf, sizeof inbuf);
           if (n < 0)
             {
-              if (errno == EINTR) continue;
+              if (errno == EINTR && !bz_interrupted ()) continue;
               builtin_error ("read: %s", strerror (errno));
               (encode ? BZ2_bzCompressEnd : BZ2_bzDecompressEnd) (&s);
               return 1;
@@ -902,7 +915,7 @@ bz_codec_bzip2 (int in_fd, int out_fd, int encode, int level, int force_copy, in
                   ssize_t w = write (out_fd, p, left);
                   if (w <= 0)
                     {
-                      if (w < 0 && errno == EINTR) continue;
+                      if (w < 0 && errno == EINTR && !bz_interrupted ()) continue;
                       if (w == 0) errno = EIO;
                       builtin_error ("write: %s", strerror (errno));
                       (encode ? BZ2_bzCompressEnd : BZ2_bzDecompressEnd) (&s);

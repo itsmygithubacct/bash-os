@@ -251,6 +251,18 @@
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/strace.c",
       "source": "strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/pigz.c",
+      "licence": "MIT AND Zlib",
+      "notice": "loadables/pigz.c",
+      "source": "pigz 2.8 (pigz.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/gzip-lzw.h",
+      "licence": "MIT AND Zlib",
+      "notice": "loadables/common/gzip-lzw.h",
+      "source": "pigz 2.8 (unlzw in pigz.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

@@ -352,6 +352,15 @@
       "script": "set +e\nif [[ $(type -t zlib) == builtin ]]; then\n  run() { local BASHOS_SHIM_COMMAND=zlib=xz; zlib -e -f xz $1 - < s 2>err; echo \"rc=$? $(cat err)\" >&3; }\nelse\n  run() { x=$2; xz -c $x < s 2>err; echo \"rc=$? $(cat err)\" >&3; }\nfi\nseq 4000 > s\n{ run '-T 3' '-T3'; run '-T +1' '-T+1'; run '-T 2' '-T2'; run '-T 1' '-T1'; run '-T 2 -x' '-T2 -e'; run '-T 2 -B 5000' '-T2 --block-size=5000'; run '-T 1 -B 5000' '-T1 --block-size=5000'; run '-T 2 -L 1000,3000' '-T2 --block-list=1000,3000'; run '-T 1 -L 1000,3000' '-T1 --block-list=1000,3000'; run '-T 2 -a -m 209715200' '-T2 -M 200MiB'; run '-T 1 -a -m 52428800' '-T1 -M 50MiB'; } 3>log > o; cksum < o; cat log; rm -f o log err\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "full-window",
+      "kind": "contract",
+      "purpose": "Decode two concatenated streams that each produce exactly one output buffer.",
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf '%065536d' 0 | /usr/bin/gzip -n > a\n{ cat a; cat a; } | if [[ $(type -t zlib) == builtin ]]; then zlib; else gzip -dc; fi | wc -c\n",
+      "stdout": "131072\n"
     }
   ]
 }
