@@ -71,6 +71,7 @@
 #include <zstd.h>
 #include <bzlib.h>
 
+#include "lzma-older.h"
 #include "loadables.h"
 #include "utility-signal.h"
 #include "trap.h"
@@ -308,25 +309,6 @@ static int bz_xz_sizes = 0;                   /* -v: report bytes in and out */
 static uint32_t bz_xz_extreme = 0;            /* -x: xz --extreme */
 static uint64_t bz_xz_memlimit = UINT64_MAX;  /* -m BYTES: memory limit for this operation */
 
-/* xz's default block size for CHAIN, UINT64_MAX when it has none.
-   liblzma before 5.6 does not export it; the documented rule is three
-   times the LZMA2 dictionary, and at least 1 MiB. */
-static uint64_t
-bz_xz_default_block (const lzma_filter *chain)
-{
-#if LZMA_VERSION >= UINT32_C(50060002)
-  return lzma_mt_block_size (chain);
-#else
-  for (; chain->id != LZMA_VLI_UNKNOWN; chain++)
-    if (chain->id == LZMA_FILTER_LZMA2)
-      {
-        uint64_t size = (uint64_t) ((const lzma_options_lzma *) chain->options)->dict_size * 3;
-        return size > (UINT64_C(1) << 20) ? size : UINT64_C(1) << 20;
-      }
-  return UINT64_MAX;
-#endif
-}
-
 /* Bytes as xz words a memory limit: whole MiB, rounded up. */
 #define BZ_XZ_MIB(b) ((unsigned long long) (((b) >> 20) + (((b) & 0xfffff) != 0)))
 
@@ -419,7 +401,7 @@ bz_xz_encoder (lzma_stream *s, const char *spec, int level, enum bz_format fmt, 
       mt.check = bz_xz_check;
       /* The block size: the one asked for, or xz's default for the largest
          chain in use; less when every listed block is smaller. */
-      block = bz_xz_block ? bz_xz_block : bz_xz_default_block (chain);
+      block = bz_xz_block ? bz_xz_block : bos_lzma_block_size (chain);
       for (i = 1; i < 10 && !bz_xz_block; i++)
         if (bz_xz_chains[i])
           {
@@ -427,7 +409,7 @@ bz_xz_encoder (lzma_stream *s, const char *spec, int level, enum bz_format fmt, 
             uint64_t size;
             if (lzma_str_to_filters (bz_xz_chains[i], &pos, other, 0, NULL))
               continue;
-            size = bz_xz_default_block (other);
+            size = bos_lzma_block_size (other);
             if (size != UINT64_MAX && (block == UINT64_MAX || size > block)) block = size;
             lzma_filters_free (other, NULL);
           }

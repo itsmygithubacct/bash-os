@@ -28,12 +28,14 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 #include <string.h>
 #include <poll.h>
 #include <limits.h>
+#include "lzma-older.h"
 #include "xz-name.h"
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "rename-noreplace.h"
 #include "temp-files.h"
 #include "utility-signal.h"
 #include "write-all.h"
@@ -622,7 +624,7 @@ static int xz_prepare(struct xz_job *j, struct xz_opt *o)
         for (unsigned i = 0; i < 10; i++) {
             if (!(j->used & (1U << i)))
                 continue;
-            uint64_t n = lzma_mt_block_size(xz_chain(o, i));
+            uint64_t n = bos_lzma_block_size(xz_chain(o, i));
             if (n == UINT64_MAX)
                 return xz_fail(o, "Unsupported options in filter chain %u", i);
             if (n > j->mt.block_size)
@@ -1267,7 +1269,7 @@ static int xz_one(struct xz_job *j, const char *file)
         }
         if (close(out) < 0 && rc != 1)
             rc = xz_fail(o, "%s: Closing the file failed: %s", xz_shown(dest), strerror(errno));
-        if (rc != 1 && renameat2(AT_FDCWD, temp, AT_FDCWD, dest, o->force ? 0 : RENAME_NOREPLACE) < 0)
+        if (rc != 1 && (o->force ? rename(temp, dest) : bos_rename_noreplace(temp, dest)) < 0)
             rc = xz_fail(o, errno == EISDIR ? "%s: Cannot remove: %s" : "%s: %s", xz_shown(dest), strerror(errno));
         if (rc == 1)
             unlink(temp);

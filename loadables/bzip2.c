@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "rename-noreplace.h"
 #include "temp-files.h"
 #include "utility-signal.h"
 
@@ -349,7 +350,7 @@ static int bz_one(const char *file, struct bz_opt *o)
             futimens(out, times);
         }
         if (close(out) < 0 && !rc) rc = bz_io_error(o, dest);
-        if (!rc && renameat2(AT_FDCWD, temp, AT_FDCWD, dest, o->force ? 0 : RENAME_NOREPLACE) < 0) {
+        if (!rc && (o->force ? rename(temp, dest) : bos_rename_noreplace(temp, dest)) < 0) {
             builtin_error("Can't create output file %s: %s.", dest, strerror(errno));
             rc = 1;
         }

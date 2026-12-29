@@ -1836,7 +1836,7 @@ zs_list_one (const char *name, struct zs_info *i)
           i->skips++;
           continue;
         }
-      ZSTD_FrameHeader h;
+      ZSTD_frameHeader h;       /* 1.5.7 renamed it and keeps this name */
       if (ZSTD_getFrameHeader (&h, b, (size_t) n))
         { i->dknown = 0; problem = "Error: could not decode frame header"; break; }
       if (h.frameContentSize == ZSTD_CONTENTSIZE_UNKNOWN) i->dknown = 0;
