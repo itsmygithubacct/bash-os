@@ -514,6 +514,14 @@ All notable changes to bash-os are recorded here. Versions follow
   the weeks of old years and combine options as Debian's do. `mail` keeps a last
   line without a newline. Parts of these commands are adapted from the sources of
   FreeBSD, OpenBSD, bsd-mailx and ncal.
+- `file` describes files with the magic database of the system when there is one,
+  through the libmagic that is in the shell, so that descriptions, extensions and
+  `-k` are those of Debian's. That takes as long as Debian's `file`, which is longer
+  than the table that was used before and is still there for systems without a
+  database. That table knows more scripts, time zones, message catalogues,
+  WebAssembly, LUKS, RTF, MP4 and WebP. `-c`, `-C`, `-l`, `-d`, `-P` and every test
+  of `-e` work, `-n -f` prints each name as it is read, and `-z` looks into the
+  first member of a zip file. Parts are adapted from the source of file 5.46.
 
 ### Changed
 

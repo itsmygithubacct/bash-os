@@ -365,8 +365,11 @@ files; missing replacement inputs leave the archive intact. Empty symbol indexes
 are omitted. Automatic populated-index maintenance, thin/BSD archives and atomic
 recovery from a mid-write failure remain unqualified. `file` aligns labels
 across operands and reports filesystem errors on stdout with success by default;
-`-E` makes those errors fail. Its curated magic table is not a complete libmagic
-database. Ordinary descriptions use that table. Text also goes through file
+`-E` makes those errors fail. With the magic database of the system, or that of
+`-m` or `MAGIC`, its answers come from libmagic, which is in the shell. No other
+program is started to look into compressed files, and a list of names that cannot be
+read is an error, where Debian's says nothing. Without a database a smaller table
+is used, which is not complete. There, text also goes through file
 5.46's rules for C, C++, Objective-C and Java source, makefiles, diffs, troff,
 TeX and LaTeX, Ruby, SVG, gettext catalogues, mail and news, Python without
 `#!`, PHP, DOS batch files, M3U playlists, m4 macro files, JavaScript, FORTRAN,
@@ -394,12 +397,10 @@ JntStereo` and `MPEG ADTS, AAC, v4 LC, 44.1 kHz, stereo`. FLAC and Ogg Vorbis
 files carry their bits, channels, rate, sample count, bit rates and encoder
 (`FLAC audio bitstream data, 16 bit, stereo, 44.1 kHz, length unknown`, `Ogg
 data, Vorbis audio, stereo, 44100 Hz, ~128000 bps`); other Ogg codecs keep the
-shorter curated names. `file --mime`, `--mime-type`, `--mime-encoding`, `-l`,
-and `-k` read `/usr/lib/file/magic.mgc` or `/usr/share/misc/magic.mgc` when that
-database is installed. A path that is missing is skipped, not treated as a
-loaded database. When `MAGIC` is set and `-m` is omitted, that name is the
-database for descriptions and MIME queries. An explicit `-m` still selects its
-own file. `-f` and `--files-from` use that same default database.
+shorter curated names. The database is `/usr/lib/file/magic.mgc` or
+`/usr/share/misc/magic.mgc`, with `/etc/magic` before it. A path that is missing
+is skipped, not treated as a loaded database. The first `-f` settles the database
+and the kind of output for all names.
 
 Repeated `ed` substitutions now use the correct match offsets and preserve
 beginning-of-line anchors. `signal` handles Linux standard aliases and upper

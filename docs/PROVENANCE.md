@@ -132,6 +132,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/logger.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD logger.c 1.19; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/mesg.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD mesg.c 1.18; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/whereis.c` | MIT, project code with BSD-2-Clause parts adapted from FreeBSD whereis.c; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/file.c` | MIT, project code with BSD-2-Clause parts adapted from file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

@@ -203,6 +203,12 @@
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/whereis.c",
       "source": "FreeBSD whereis.c (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/file.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/file.c",
+      "source": "file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir) (parts adapted; notice at the start of the file)"
     }
   ]
 }
