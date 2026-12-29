@@ -955,7 +955,8 @@ uz_main (int argc, char **argv)
     rc = uz_options (words, n, &at);
     if (rc < 0) _exit (bos_finish_output (0));
     if (!uz.info && !rc && at >= n && given == 1 && uz.verbose) {
-        puts ("UnZip 6.00 (bash-os)\n\n"
+        puts ("UnZip 6.00 (bash-os)\n"
+              "Changed for Bash OS; not a release of Info-ZIP. Under the MIT and Info-ZIP licences.\n\n"
               "Methods: stored, shrunk, imploded, deflated, deflate64, bzip2.\n"
               "Also zip64 archives, names in UTF-8 and the old encryption of PKZIP.");
         _exit (bos_finish_output (0));

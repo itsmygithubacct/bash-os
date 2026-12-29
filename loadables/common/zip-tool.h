@@ -137,7 +137,7 @@ zt_words (int argc, char **argv, const char *letters, const struct zt_long *name
                 zw_leave (0);
             }
             if (letter == 'v' || letter == 'L') {
-                printf ("Bash OS %s, under the MIT and Info-ZIP licences.\n", zw.program);
+                printf ("%s 3.0 (bash-os)\nChanged for Bash OS; not a release of Info-ZIP. Under the MIT and Info-ZIP licences.\n", zw.program);
                 zw_leave (0);
             }
             if (known[1] != ':') {

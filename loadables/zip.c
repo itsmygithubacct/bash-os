@@ -1524,7 +1524,8 @@ zp_option (const struct zp_option *o, const char *value, int off)
         case 'l' << 8 | 'f': zp.log = value; break;
         case 'l' << 8 | 'a': zp.log_more = !off; break;
         case 'l' << 8 | 'i': zw.log_all = !off; break;
-        case 'L': puts ("Bash OS zip is distributed under the MIT and Info-ZIP licences."); zw_leave (0); break;
+        case 'L': puts ("This is Zip 3.0 (bash-os)\n"
+                         "Changed for Bash OS; not a release of Info-ZIP. Under the MIT and Info-ZIP licences."); zw_leave (0); break;
         case 'm': zp.move = 1; break;
         case 'm' << 8 | 'm': zw_die (ZW_USAGE, 0, "-mm not supported, Must_Match is -MM"); break;
         case 'M' << 8 | 'M': zp.must = 1; break;
@@ -2080,7 +2081,8 @@ zp_main (int argc, char **argv)
     }
     if (zp.help) zp_help (zp.help == 2);
     if (zp.version || (n == 1 && !strcmp (words[0], "-v"))) {
-        puts ("This is Zip 3.0 (bash-os)\n\n"
+        puts ("This is Zip 3.0 (bash-os)\n"
+              "Changed for Bash OS; not a release of Info-ZIP. Under the MIT and Info-ZIP licences.\n\n"
               "Methods: store, deflate, bzip2. Also: the old encryption, 64-bit archives, split\n"
               "archives.");
         zw_leave (0);
