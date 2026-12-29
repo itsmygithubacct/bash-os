@@ -150,7 +150,8 @@ def routing(binary):
                 bytes(range(256)), b'<13>' + b'X'*9000]
     with udp() as (server, target), daemon(binary, ['--mode', '0620', '--forward', target]) as d:
         d.ready()
-        assert stat.S_IMODE(d.sock.stat().st_mode) == 0o620
+        # The socket is there a moment before it gets its mode.
+        wait_for(lambda: stat.S_IMODE(d.sock.stat().st_mode) == 0o620, 'mode of the socket')
         for index, msg in enumerate(messages, 1):
             d.send(msg)
             assert server.recv(10000) == scrub(msg)
@@ -269,6 +270,7 @@ def config(binary):
                 raise AssertionError(('unexpected copy', two.recv(10000)))
             except socket.timeout:
                 pass
+            two.settimeout(3)
         finally:
             d.cleanup()
         # Explicit command target wins at startup.
