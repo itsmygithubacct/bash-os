@@ -601,6 +601,21 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e\nfor ((i = 1, r = 1; i <= 50000; i++)); do r=$(((r * 1103515245 + 12345) & 0x7fffffff)); echo \"$((r >> 8 & 4095)) $((r >> 20)) $i\"; done > all\nfor n in 8191 8192 8193 16383 16384 16385 24576 50000; do head -n $n all > part\n  for o in '' -s '-s -k1,1' '-u -k1,1n' '-r -k2,2' '-n --parallel=2' '-V -k1,2 --parallel=3' '--parallel=8 -s -k1,1n' '-S 100K -s -k2,2n' '-c' '-R --random-source=all -k1,1 -s'; do echo \"$n $o\"; sort $o part 2>&1 | cksum; cat part | sort $o 2>&1 | cksum; done\ndone\nrm all part\n"
+    },
+    {
+      "id": "random-order-of-equal-digests",
+      "kind": "parity",
+      "purpose": "-R in C.UTF-8: keys that differ only in a NUL at the end have one digest and are equal, for -s, -u, -c, keys and the merge.",
+      "requires": [
+        "cksum",
+        "cat",
+        "rm",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nprintf '%s' 0123456789abcdefXYZ > salt\nprintf 'a\\000\\na\\nb\\n\\nab\\n\\000\\nb\\000\\na\\000b\\na\\nab\\000\\n' > f\nr() { sort --random-source=salt \"$@\"; }\nfor l in C C.UTF-8; do export LC_ALL=$l; for o in -R '-R -s' '-R -u' '-R -r' '-R -f -u' '-k1,1R -s' '-R -z' '-R -S 1k'; do echo \"[$l $o]\"; r $o f | cksum; r $o -o g f; r -m $o g g | cksum; r -c ${o/-S 1k} g; echo $?; done; done\nrm salt f g\n"
     }
   ]
 }

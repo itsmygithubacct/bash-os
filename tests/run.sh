@@ -318,6 +318,8 @@ check 'openssl shows again what is typed after ^C at a password' python3 tests/o
 check 'tail -f of what cannot be read or followed' python3 tests/tail-follow.py out/bash
 check 'sort workers, thread limits and signals' python3 tests/sort-threads.py out/bash
 check 'sort key comparisons under memory pressure' python3 tests/sort-memory.py out/bash
+check 'locale comparisons by comm and join under memory pressure' python3 tests/collation-memory.py out/bash
+check 'random sort keys in the active locale' python3 tests/sort-random-locale.py out/bash
 check 'several sessions on one ssh connection' python3 tests/sshd-sessions.py out/bash
 check 'ssh exec hands its output on' python3 tests/ssh-exec.py out/bash
 check 'sshd session leads its own session and group (r77-a3-006)' bash tests/r77-a3-006.sh out/bash

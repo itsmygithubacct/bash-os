@@ -271,7 +271,7 @@ bs_random_seed (const char *random_source)
     }
     bos_md5_init (&bs_random_state);
     bos_md5_add (&bs_random_state, salt, sizeof salt);
-    bs_random_collate = bs_collate_name () != NULL;
+    bs_random_collate = bs_collate_name () != NULL && bs_locale_works ();
     return 0;
 }
 
@@ -1166,11 +1166,61 @@ bs_key_mode (const bs_keydef *k)
     return BS_TEXT;
 }
 
+/* The digest where the locale has an order of its own: of each piece of the
+   key, up to a NUL or its end, what strxfrm makes of it and a NUL. Keys that
+   the locale does not tell apart then have the same digest. */
+static void
+bs_random_digest_locale (bs_keyval *kv, const bs_keydef *k)
+{
+    bos_md5 m = bs_random_state;
+    char text[512], changed[4096], *t = text, *c = changed;
+    size_t room = sizeof changed, n = 0;
+
+    if (kv->len >= sizeof text && !(t = malloc (kv->len + 1))) {
+        bs_no_copy ();
+        memset (kv->digest, 0, sizeof kv->digest);
+        return;
+    }
+    for (size_t i = 0; i < kv->len; i++) {
+        unsigned char ch = (unsigned char) kv->s[i];
+        if ((k->ignore_nonprinting && !isprint (ch))
+            || (k->dictionary_order && !bs_dictionary_byte (ch)))
+            continue;
+        t[n++] = (char) (k->ignore_case ? toupper (ch) : ch);
+    }
+    t[n] = '\0';
+    for (size_t at = 0; at < n; at += strlen (t + at) + 1) {
+        size_t len = strxfrm_l (c, t + at, room, tc_locale);
+        if (len >= room) {
+            char *more = len < SIZE_MAX / 2 ? malloc (len + 1) : NULL;
+            if (!more) {
+                bs_no_copy ();
+                break;
+            }
+            if (c != changed)
+                free (c);
+            c = more;
+            room = len + 1;
+            len = strxfrm_l (c, t + at, room, tc_locale);
+        }
+        bos_md5_add (&m, c, len + 1);
+    }
+    bos_md5_end (&m, kv->digest);
+    if (c != changed)
+        free (c);
+    if (t != text)
+        free (t);
+}
+
 /* The digest of a -R key: its text as compared (-d, -i and -f applied),
    and where the locale collates the NUL of the transformed string too. */
 static void
 bs_random_digest (bs_keyval *kv, const bs_keydef *k)
 {
+    if (bs_coll) {
+        bs_random_digest_locale (kv, k);
+        return;
+    }
     bos_md5 m = bs_random_state;
     unsigned char buf[256];
     size_t n = 0, total = 0;
@@ -1504,9 +1554,10 @@ bs_compare_key (const bs_keyval *a, const bs_keyval *b, const bs_keydef *k)
         return bs_numeric_cmp (a, b);
     if (mode == BS_GENERAL)
         return bs_general_cmp (a, b);
-    if (mode == BS_RANDOM && (cmp = memcmp (a->digest, b->digest, sizeof a->digest)) != 0)
-        return cmp;
-    if (mode == BS_TEXT || mode == BS_RANDOM)
+    /* Keys with one digest are equal: the locale may not tell them apart. */
+    if (mode == BS_RANDOM)
+        return memcmp (a->digest, b->digest, sizeof a->digest);
+    if (mode == BS_TEXT)
         return bs_cmp_bytes (a->s, a->len, b->s, b->len,
                              k->ignore_case, k->ignore_nonprinting, k->dictionary_order);
     if (mode == BS_VERSION) {

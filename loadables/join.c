@@ -387,7 +387,8 @@ bj_keycmp (bj_value a, bj_value b, const bj_opts *o)
             return tc_memcoll (a.data, a.len, b.data, b.len);
         if ((a.len > sizeof sa && !(ca = malloc (a.len))) || (b.len > sizeof sb && !(cb = malloc (b.len)))) {
             if (ca != sa) free (ca);
-            return tc_memcoll (a.data, a.len, b.data, b.len);
+            tc_no_memory = 1;
+            return 0;
         }
         for (size_t i = 0; i < a.len; i++) ca[i] = (char) toupper ((unsigned char) a.data[i]);
         for (size_t i = 0; i < b.len; i++) cb[i] = (char) toupper ((unsigned char) b.data[i]);
@@ -445,9 +446,17 @@ bj_advance (const bj_opts *o, bj_order *ord, int which, FILE *f,
         return -1;
     }
     bj_value key = bj_field (r, field);
-    if (track && o->order != BJ_ORDER_OFF && !ord->warned[which]
+    int disorder = track && o->order != BJ_ORDER_OFF && !ord->warned[which]
         && (o->order == BJ_ORDER_ON || ord->seen_unpairable)
-        && bj_keycmp (ord->prev[which], key, o) > 0) {
+        && bj_keycmp (ord->prev[which], key, o) > 0;
+    /* Without memory a comparison, this one or that before, did not follow
+       the locale. */
+    if (tc_no_memory) {
+        bj_sync_out (o);
+        builtin_error ("out of memory");
+        return -1;
+    }
+    if (disorder) {
         size_t len = (size_t) *n;
         if (len && r->line[len - 1] == bj_eol) len--;
         bj_sync_out (o);
@@ -648,6 +657,7 @@ bj_options (bos_getopt *g, bj_opts *o)
         return EXECUTION_FAILURE;
     if (o->field1 < 0) o->field1 = 1;
     if (o->field2 < 0) o->field2 = 1;
+    tc_no_memory = 0;
     tc_init ();     /* GNU compares with strcoll outside C and C.UTF-8 */
     if (!strcmp (g->operands[0], "-") && !strcmp (g->operands[1], "-")) {
         builtin_error ("both files cannot be standard input");
@@ -739,6 +749,12 @@ bj_join (const char *p1, const char *p2, bj_opts *o)
         if (na == -1)      cmp =  1;
         else if (nb == -1) cmp = -1;
         else               cmp = bj_keycmp (ka, kb, o);
+        if (tc_no_memory) {
+            bj_sync_out (o);
+            builtin_error ("out of memory");
+            rc = EXECUTION_FAILURE;
+            goto done;
+        }
         if (cmp == 0) {
             size_t keylen = ka.len;
             int oom = 0;
@@ -766,7 +782,7 @@ bj_join (const char *p1, const char *p2, bj_opts *o)
                 }
             }
 
-            if (oom) {
+            if (oom || tc_no_memory) {
                 builtin_error ("out of memory");
                 rc = EXECUTION_FAILURE;
                 goto done;

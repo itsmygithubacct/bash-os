@@ -181,6 +181,17 @@ bc_linecmp (const struct bc_line *a, const struct bc_line *b, int delim)
     return (alen > blen) - (alen < blen);
 }
 
+/* Whether the last comparison had no memory to follow the locale. */
+static int
+bc_no_memory (struct bc_obuf *ob)
+{
+    if (!tc_no_memory)
+        return 0;
+    bc_ob_sync (ob);
+    builtin_error ("memory exhausted");
+    return 1;
+}
+
 static int
 bc_check_order (const struct bc_line *prev, const struct bc_line *cur,
                 int file_no, int delim,
@@ -189,7 +200,10 @@ bc_check_order (const struct bc_line *prev, const struct bc_line *cur,
 {
     if (prev->len < 0 || mode == BC_ORDER_NOCHECK)
         return EXECUTION_SUCCESS;
-    if (bc_linecmp (prev, cur, delim) <= 0)
+    int cmp = bc_linecmp (prev, cur, delim);
+    if (bc_no_memory (ob))
+        return EXECUTION_FAILURE;
+    if (cmp <= 0)
         return EXECUTION_SUCCESS;
     if (mode == BC_ORDER_DEFAULT && !seen_unpairable)
         return EXECUTION_SUCCESS;
@@ -260,6 +274,8 @@ bc_run (FILE *fa, FILE *fb, int suppress[3], int total_option,
         if (na == -1)      cmp =  1;
         else if (nb == -1) cmp = -1;
         else               cmp = bc_linecmp (&la, &lb, delim);
+        if (bc_no_memory (&ob))
+            goto fail;
         if (cmp < 0) {
             seen_unpairable = 1;
             total[0]++;
@@ -400,6 +416,7 @@ comm_main (bos_getopt *g)
         input = bc_open_stdin ();
         if (!input) return EXECUTION_FAILURE;
     }
+    tc_no_memory = 0;
     tc_init ();     /* GNU compares with strcoll outside C and C.UTF-8 */
     FILE *fa = !strcmp (p1, "-") ? input : fopen (p1, "r");
     if (!fa) {

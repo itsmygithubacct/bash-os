@@ -151,6 +151,9 @@ All notable changes to bash-os are recorded here. Versions follow
 - From 8192 lines, `sort` uses up to eight available processors by default.
   Use `OMP_NUM_THREADS` to lower the default or `--parallel=N` to set
   the limit for a single sort.
+- `sort -R` now uses the active locale when preparing random keys.
+  `comm` and `join` report an error when they cannot allocate enough
+  memory to compare long lines in that locale.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the
