@@ -329,6 +329,40 @@
       "script": "set +e\nseq 400 > a; seq 401 > b\nfor n in 0 5 010 08 0x10 +5 -5 ' 5' '5 ' 5b b 2c 2B 2w K k 1K 1m 1M 1g 1T 0Z 1Q 1kB 1KB 1KiB 1Ki 1KK 18EB 19EB 18446744073709551615 18446744073709551616 5x x ''; do cp a c; echo \"[$n]\"\n  tail -c \"$n\" a | wc -c\n  tail -n \"$n\" a | wc -l\ndone 2>&1\nrm -f a b c\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "from-a-line-across-blocks",
+      "kind": "parity",
+      "purpose": "-n +N and -c +N where the start lies in the first, a later or no block of 64 KiB, from a file, a pipe and a shared position.",
+      "requires": [
+        "cat",
+        "cksum",
+        "head",
+        "rm",
+        "seq",
+        "tail",
+        "tr"
+      ],
+      "script": "set +e\nseq 30000 > a; { head -c 65535 a | tr '\\n' x; echo; head -c 65536 a | tr '\\n' y; echo; printf 'end without newline'; } > b; tr '\\n' '\\0' < a > z\nfor n in 0 1 2 3 4 12773 12774 12775 29999 30000 30001 99999; do\n  for f in a b; do tail -n \"+$n\" $f | cksum; cat $f | tail -n \"+$n\" | cksum; tail -n \"+$n\" < $f | cksum; done\n  tail -z -n \"+$n\" z | cksum\ndone\nfor n in 0 1 2 8192 8193 65535 65536 65537 65538 131072 131073 168894 168895 200000; do tail -c \"+$n\" a | cksum; cat a | tail -c \"+$n\" | cksum; done\n{ read x; echo \"$x\"; tail -n +3; } < a | cksum\n{ read x; tail -c +3; echo \"after $?\"; cat; } < a | cksum\n{ tail -n +29999 - -; echo \"after $?\"; cat; } < a\ntail -n +29999 a - a < a\nrm -f a b z\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "last-part-of-a-pipe",
+      "kind": "parity",
+      "purpose": "The last N lines or bytes of an input that cannot be read backwards, with counts around the size of the buffer.",
+      "requires": [
+        "cat",
+        "cksum",
+        "head",
+        "rm",
+        "seq",
+        "tail",
+        "tr"
+      ],
+      "script": "set +e\nseq 60000 > a; head -c 200000 /dev/zero | tr '\\0' '\\n' > blank; { cat a; printf 'end without newline'; } > open; head -c 200000 /dev/zero > one\nfor f in a blank open one; do\n  for n in 0 1 2 3 100 11000 12000 24000 59999 60000 60001 199999 200000 200001 9999999999 99999999999999999999; do cat $f | tail -n \"$n\" | cksum; done\n  for n in 0 1 2 32767 32768 32769 65535 65536 65537 131072 131073 199999 200000 200001 9999999999; do cat $f | tail -c \"$n\" | cksum; done\ndone\ntr '\\n' '\\0' < a | tail -z -n 12000 | cksum\nprintf 'a\\nb' | tail -n 1; echo; printf '\\n\\n' | tail -n 1 | cksum; printf '' | tail -n 1 | cksum\ntail -c 3 /proc/sys/kernel/ostype; tail -n 1 /proc/sys/kernel/ostype; tail -c +3 /proc/sys/kernel/ostype\nrm -f a blank open one\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }

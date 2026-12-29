@@ -43,6 +43,7 @@ check 'ls -lR' 'ls -lR many many many many'
 check 'du -a' 'du -a many many/../many text ./many .'
 check 'base64' 'base64 text'
 check 'xxd' 'xxd text'
+check 'tail -n +1' 'tail -n +1 text'
 # The pipe has this shell as its writer, so there is no end to read.
 check 'bashjson reads' 'bashjson type . <&7'
 check 'crypto reads' "crypto aes-gcm -e -k $(printf '01%.0s' {1..32}) -n $(printf '02%.0s' {1..12}) <&7"
@@ -50,5 +51,7 @@ check 'wg reads' 'wg pubkey <&7'
 check 'utf8 reads' 'utf8 length-fd 7'
 check 'iconv reads' 'iconv -f latin1 <&7'
 check 'cat reads' 'cat <&7'
+check 'tail -n +1 reads' 'tail -n +1 <&7'
+check 'tail reads' 'tail <&7'
 echo "signal-while-waiting: $((cases - fails)) of $cases passed"
 ((fails == 0))

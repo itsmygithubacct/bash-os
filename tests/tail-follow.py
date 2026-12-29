@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """tail -f and -F when a file cannot be read or followed: the others go on.
+What comes slowly through a pipe is written at once.
 
 Usage: tail-follow.py [BINARY]    without BINARY the tail of the system is asked
 """
 import os
 import pty
+import select
 import subprocess
 import sys
 import tempfile
@@ -15,12 +17,15 @@ binary = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else None
 checks = failed = 0
 
 
+def start(args, stdin, out):
+    command = [binary, "--norc", "-c", 'PATH=; tail "$@"', "_", *args] if binary else ["tail", *args]
+    return subprocess.Popen(command, stdin=stdin, stdout=out, stderr=out, env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+
+
 class Tail:
-    def __init__(self, *args):
-        command = [binary, "--norc", "-c", 'PATH=; tail "$@"', "_", *args] if binary else ["tail", *args]
+    def __init__(self, *args, stdin=subprocess.DEVNULL):
         self.out = open("out", "w+b")
-        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=self.out, stderr=self.out,
-                                        env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        self.process = start(args, stdin, self.out)
 
     def text(self):
         with open("out") as f:
@@ -63,6 +68,31 @@ def terminal():
         os.close(theirs)
         os.close(ours)
     return hang_up
+
+
+def slow_pipe(*args):
+    """The lines 2 and 3 are on the terminal while the writer still has the pipe open, then 4."""
+    global checks, failed
+    ours, theirs = pty.openpty()
+    tty.setraw(theirs)
+    source, writer = os.pipe()
+    process = start(args, source, theirs)
+    os.close(source)
+    got = []
+    for text, want in ((b"1\n2\n3\n", b"2\n3\n"), (b"4\n", b"4\n")):
+        os.write(writer, text)
+        have = b""
+        while len(have) < len(want) and select.select([ours], [], [], 10)[0]:
+            have += os.read(ours, 100)
+        got.append((have == want, process.poll()))
+    os.close(writer)
+    got.append(process.wait())
+    checks += 1
+    if got != [(True, None), (True, None), 0]:
+        failed += 1
+        print(f"FAIL a slow pipe, {args}: {got}")
+    os.close(ours)
+    os.close(theirs)
 
 
 with tempfile.TemporaryDirectory() as folder:
@@ -127,6 +157,22 @@ with tempfile.TemporaryDirectory() as folder:
         write("b", "5\n")
         t.expect("a file again", text + "tail: 'b' has appeared;  following new file\n5\n")
         t.end()
+
+    slow_pipe("-n", "+2")
+    slow_pipe("-c", "+3")
+
+    write("c", "1\n2\n3\n")
+    with open("c", "rb", buffering=0) as shared:
+        shared.read(2)
+        t = Tail("-n", "+2", "-f", stdin=shared)
+        t.expect("-f of standard input from its position", "3\n")
+        write("c", "4\n")
+        t.expect("and what is added to it", "3\n4\n")
+        t.end()
+        checks += 1
+        if shared.tell() != 8:
+            failed += 1
+            print(f"FAIL the shared position is {shared.tell()}, not 8")
     os.chdir("/")
 
 print(f"tail-follow: {checks} checks, {failed} failed")

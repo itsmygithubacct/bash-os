@@ -37,64 +37,42 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
-#include "free-list.h"
 #include "name-error.h"
 #include "gnu-longopt.h"
 #include "sized-number.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
 
-/* A pipe is read in large blocks: tail reads it to EOF in every mode, so
-   there is nothing to leave for a later reader, and unbuffered line reads
-   would cost one system call per byte (musl's default buffer is 1 KiB). */
-#define BT_PIPE_BUFSIZE 65536
-static char *bt_stdin_buffer;
-
+/* All reading is by descriptor, so that a file has one position and stdio never
+   reads ahead of it. */
 static FILE *
 bt_open_stdin (void)
 {
     FILE *f = bos_own_stdin ();
-    if (!f) {
+    if (!f)
         builtin_error ("cannot fstat 'standard input': %s", strerror (errno));
-        return NULL;
-    }
-    if (lseek (fileno (f), 0, SEEK_CUR) == (off_t) -1) {
-        free (bt_stdin_buffer);
-        bt_stdin_buffer = malloc (BT_PIPE_BUFSIZE);
-        if (bt_stdin_buffer)
-            setvbuf (f, bt_stdin_buffer, _IOFBF, BT_PIPE_BUFSIZE);
-    }
     return f;
 }
 
-static int
-bt_close_stdin (FILE *f)
-{
-    int rc = 0;
-    if (!f) return 0;
-    /* Return unread stdio bytes to the shared descriptor before fclose
-       drops the duplicate. */
-    if (lseek (fileno (f), 0, SEEK_CUR) != (off_t) -1 &&
-        fseeko (f, 0, SEEK_CUR) != 0)
-        rc = -1;
-    if (fclose (f) != 0)
-        rc = -1;
-    free (bt_stdin_buffer);
-    bt_stdin_buffer = NULL;
-    return rc;
-}
+/* Why an input could not be read to its end, or 0. */
+static int bt_read_error;
 
-/* These find nothing more when a signal would have ended the program. */
+/* What one read takes. */
+#define BT_BLOCK 65536
+
+/* Read what is there, up to N bytes: the lines of a slow pipe go on as they
+   come. 0 at the end, after an error, and when a signal would have ended the
+   program. */
 static size_t
-bt_read (void *to, size_t size, size_t n, FILE *f)
+bt_read (int fd, void *to, size_t n)
 {
-    return bos_program_is_dead () ? 0 : fread (to, size, n, f);
-}
+    ssize_t got;
 
-static ssize_t
-bt_getdelim (char **line, size_t *cap, int delim, FILE *f)
-{
-    return bos_program_is_dead () ? -1 : getdelim (line, cap, delim, f);
+    while ((got = bos_read (fd, to, n)) < 0 && errno == EINTR && !bos_stopped ())
+        ;
+    if (got < 0 && !bos_stopped () && !bt_read_error)
+        bt_read_error = errno;
+    return got > 0 ? (size_t) got : 0;
 }
 
 /* The first failed write ends tail, whatever files are left. */
@@ -113,41 +91,48 @@ static int
 bt_write (const void *p, size_t n)
 {
     if (n == 0) return 0;
-    if (bos_program_is_dead ())
+    if (bos_stopped ())
         return -1;
     if (fwrite (p, 1, n, stdout) != n || ferror (stdout))
         return bt_write_error ();
     return 0;
 }
 
-/* Why an input could not be read to its end, or 0. */
-static int bt_read_error;
-
-static void
-bt_note_read_error (FILE *f)
+/* Write what follows in FD, without the first SKIP lines. */
+static int
+bt_copy (int fd, long long skip, char delim)
 {
-    if (ferror (f) && !bt_read_error)
-        bt_read_error = errno ? errno : EIO;
+    char buf[BT_BLOCK];
+    size_t n;
+
+    while ((n = bt_read (fd, buf, sizeof buf)) > 0) {
+        const char *p = buf, *end = buf + n;
+        while (skip > 0 && (p = memchr (p, delim, (size_t) (end - p)))) {
+            p++;
+            skip--;
+        }
+        if (p && bt_write (p, (size_t) (end - p)) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 /* Print last N lines of a seekable file by reading it from the END: blocks
    backwards until N+1 delimiters (or the start) are found, then copy from
-   there. Measured on the appliance (2026-09-06): the ring below read an
-   89 KB log from the start for `tail -n 1` at 3.2 ms; `tail -c 100` on the
-   same file, which seeks, took 0.55 ms. Returns 1 if it did the job, 0 if
-   the stream is not seekable (a pipe, a tty) and the ring must run. */
+   there. Measured on the appliance (2026-09-06): reading the whole of an
+   89 KB log for `tail -n 1` took 3.2 ms; `tail -c 100` on the same file,
+   which seeks, took 0.55 ms. Returns 1 if it did the job, 0 if the input is
+   not seekable (a pipe, a tty) and has to be read to its end. */
 static int
-bt_tail_lines_seek (FILE *f, long long n, char delim)
+bt_tail_lines_seek (int fd, long long n, char delim)
 {
     /* the stream may not be at its start (`{ read x; tail -n 5; } < file`):
        GNU tail reads from the current offset, so never look before it */
-    off_t begin = ftello (f);
-    if (begin < 0) { clearerr (f); return 0; }
-    if (fseeko (f, 0, SEEK_END) != 0) { clearerr (f); return 0; }
-    off_t size = ftello (f);
-    if (size < 0) { clearerr (f); return 0; }
+    off_t begin = lseek (fd, 0, SEEK_CUR);
+    off_t size = begin < 0 ? -1 : lseek (fd, 0, SEEK_END);
+    if (size < 0) return 0;
     /* The end may be unknown, as in /proc. */
-    if (size <= begin) { if (fseeko (f, begin, SEEK_SET) != 0) clearerr (f); return 0; }
+    if (size <= begin) { lseek (fd, begin, SEEK_SET); return 0; }
     char buf[8192];
     off_t pos = size;
     long long seen = 0;               /* delimiters found, from the end */
@@ -158,219 +143,132 @@ bt_tail_lines_seek (FILE *f, long long n, char delim)
         pos -= (off_t) want;
         for (size_t have = 0; have < want;) {
             ssize_t r = bos_program_is_dead () ? 0
-                : pread (fileno (f), buf + have, want - have, pos + (off_t) have);
+                : pread (fd, buf + have, want - have, pos + (off_t) have);
             if (r < 0 && errno == EINTR) continue;
             if (r < 0) {
                 bt_read_error = errno;
                 return 1;
             }
             if (r == 0) {               /* shorter now: read it as it comes */
-                if (fseeko (f, begin, SEEK_SET) != 0) clearerr (f);
+                lseek (fd, begin, SEEK_SET);
                 return 0;
             }
             have += (size_t) r;
         }
-        size_t i;
-        for (i = want; i > 0; i--)
-            /* A delimiter at the very end ends the last line; it is no
-               boundary before it. */
-            if (buf[i - 1] == delim && pos + (off_t) i != size && ++seen == n) {
-                found = 1;
-                break;
-            }
+        /* A delimiter at the very end ends the last line; it is no boundary
+           before it. */
+        size_t i = want - (pos + (off_t) want == size);
+        const char *p;
+        while ((p = memrchr (buf, delim, i)) && ++seen < n)
+            i = (size_t) (p - buf);
+        found = p != NULL;
+        i = found ? (size_t) (p - buf) + 1 : 0;
         if (found || pos == begin) {
             /* Print from the block that is here; what follows is read on. */
             start = pos + (off_t) want;
             if (bt_write (buf + i, want - i) < 0) return -1;
         }
     }
-    if (fseeko (f, start, SEEK_SET) != 0) { clearerr (f); return 0; }
-    size_t r;
-    while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
-        if (bt_write (buf, r) < 0) return -1;
-    bt_note_read_error (f);
-    return 1;
+    lseek (fd, start, SEEK_SET);
+    return bt_copy (fd, 0, delim) < 0 ? -1 : 1;
 }
 
-/* Print last N lines of one file/stream. Implementation: ring buffer of
-   size N, capturing recent lines. After EOF, emit the buffer in order.
-   A seekable file takes the path above instead. */
-static int
-bt_tail_lines (FILE *f, long long n, char delim)
+/* Where the last N bytes or lines of BUF begin. A delimiter at the very end
+   ends the last line; it is no boundary before it. */
+static size_t
+bt_last_part (const char *buf, size_t len, long long n, int bytes, char delim)
 {
-    if (n <= 0) return 0;
-    int sk = bt_tail_lines_seek (f, n, delim);
-    if (sk < 0) return -1;
-    if (sk > 0) return 0;
-    /* The ring grows as lines arrive, up to N slots: a count of 2^31 or
-       more ("keep everything") must not allocate N slots up front. It
-       only wraps once it holds N lines, so before that slot 0 is the
-       oldest line. */
-    size_t cap = 0;
-    char **ring = NULL;
-    size_t *rlen = NULL;
-    size_t head = 0, count = 0;
-    int oom = 0;
-    char *line = NULL; size_t lcap = 0; ssize_t rd;
-    errno = 0;
-    while ((rd = bt_getdelim (&line, &lcap, delim, f)) != -1) {
-        if (count == cap && (unsigned long long) cap < (unsigned long long) n) {
-            size_t ncap = cap ? cap * 2 : 64;
-            if (ncap < cap || (unsigned long long) ncap > (unsigned long long) n)
-                ncap = (unsigned long long) n > SIZE_MAX / sizeof *ring
-                       ? SIZE_MAX / sizeof *ring : (size_t) n;
-            if (ncap <= cap) { oom = 1; break; }
-            char **nr = realloc (ring, ncap * sizeof *ring);
-            if (!nr) { oom = 1; break; }
-            ring = nr;
-            size_t *nl = realloc (rlen, ncap * sizeof *rlen);
-            if (!nl) { oom = 1; break; }
-            rlen = nl;
-            for (size_t i = cap; i < ncap; i++) { ring[i] = NULL; rlen[i] = 0; }
-            head = count;
-            cap = ncap;
-        }
-        /* Grow the occupied slot in place. Freeing first, then failing
-           malloc, left a dangling pointer for the emit/cleanup loops. */
-        char *p = realloc (ring[head], (size_t) rd + 1);
-        if (!p) { oom = 1; break; }
-        memcpy (p, line, (size_t) rd);
-        ring[head] = p;
-        rlen[head] = (size_t) rd;
-        head = (head + 1) % cap;
-        if (count < cap) count++;
-    }
-    if (!oom && ferror (f) && errno == ENOMEM)
-        oom = 1;
-    else if (!oom)
-        bt_note_read_error (f);
-    free (line);
-    int status = 0;
-    if (oom) {
-        builtin_error ("memory exhausted");
-        status = -1;
-    } else {
-        size_t start = (count == cap) ? head : 0;
-        for (size_t i = 0; i < count; i++) {
-            size_t idx = (start + i) % cap;
-            if (ring[idx] && bt_write (ring[idx], rlen[idx]) < 0) {
-                status = -1;
-                break;
-            }
-        }
-    }
-    bos_free_list (ring, cap); free (rlen);
-    return status;
-}
+    const char *p;
 
-static int
-bt_tail_lines_from (FILE *f, long long start, char delim)
-{
-    if (start < 1) start = 1;
-    char *line = NULL;
-    size_t cap = 0;
-    ssize_t rd;
-    long long nr = 1;
-    while ((rd = bt_getdelim (&line, &cap, delim, f)) != -1) {
-        if (nr >= start && bt_write (line, (size_t) rd) < 0) {
-            free (line);
-            return -1;
-        }
-        nr++;
-    }
-    bt_note_read_error (f);
-    free (line);
+    if (bytes)
+        return (unsigned long long) n < len ? len - (size_t) n : 0;
+    for (size_t at = len ? len - 1 : 0; (p = memrchr (buf, delim, at)); at = (size_t) (p - buf))
+        if (--n == 0)
+            return (size_t) (p - buf) + 1;
     return 0;
 }
 
-/* Print last C bytes. Seek if regular file, else buffer-and-trim. */
+/* Print the last N bytes or lines of an input that has to be read to its end
+   first. The buffer grows with what must be kept, so a count of 2^31 or more
+   ("keep everything") does not allocate that much up front: when it is full,
+   the part before the last N goes if that is half of it or more. */
 static int
-bt_tail_bytes (FILE *f, long long c)
+bt_tail_stream (int fd, long long n, int bytes, char delim)
 {
-    if (c <= 0) return 0;
-    /* Try seek-end first, but never look behind the current offset. */
-    off_t begin = ftello (f);
-    if (begin >= 0 && fseeko (f, 0, SEEK_END) == 0) {
-        off_t sz = ftello (f);
-        if (sz >= 0) {
-            off_t off = (sz - begin > c) ? sz - c : begin;
-            if (fseeko (f, off, SEEK_SET) == 0) {
-                char buf[8192];
-                size_t r;
-                while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
-                    if (bt_write (buf, r) < 0) return -1;
-                bt_note_read_error (f);
-                return 0;
-            }
+    size_t cap = BT_BLOCK, len = 0, got;
+    char *buf = malloc (cap);
+
+    while (buf && (got = bt_read (fd, buf + len, cap - len)) > 0) {
+        if ((len += got) < cap)
+            continue;
+        size_t start = bt_last_part (buf, len, n, bytes, delim);
+        if (start >= cap / 2) {
+            len -= start;
+            memmove (buf, buf + start, len);
+            continue;
         }
-        clearerr (f);
-        if (fseeko (f, begin, SEEK_SET) != 0) clearerr (f);
-    } else {
-        clearerr (f);
+        char *more = cap > SIZE_MAX / 2 ? NULL : realloc (buf, cap * 2);
+        if (!more)
+            free (buf);
+        buf = more;
+        cap *= 2;
     }
-    /* Stream fallback: keep the last C bytes. Must read to EOF before
-       any output, matching GNU. The buffer grows with the input, so a
-       count of 2^31 or more keeps all of it without allocating C bytes;
-       once it holds twice C, the older half is dropped. */
-    size_t keep = (unsigned long long) c > SIZE_MAX / 2 ? SIZE_MAX / 2 : (size_t) c;
-    char *buf = NULL;
-    size_t total = 0, bcap = 0;
-    for (;;) {
-        if (bcap - total < 8192) {
-            size_t ncap = bcap ? bcap * 2 : 65536;
-            if (ncap < bcap) { free (buf); builtin_error ("memory exhausted"); return -1; }
-            char *nb = realloc (buf, ncap);
-            if (!nb) { free (buf); builtin_error ("memory exhausted"); return -1; }
-            buf = nb; bcap = ncap;
-        }
-        size_t r = bt_read (buf + total, 1, bcap - total, f);
-        if (r == 0) break;
-        total += r;
-        if (total - keep >= keep && total > keep) {
-            memmove (buf, buf + (total - keep), keep);
-            total = keep;
-        }
+    if (!buf) {
+        builtin_error ("memory exhausted");
+        return -1;
     }
-    bt_note_read_error (f);
-    size_t off = total > keep ? total - keep : 0;
-    int status = bt_write (buf + off, total - off);
+    size_t start = bt_last_part (buf, len, n, bytes, delim);
+    int status = bt_write (buf + start, len - start);
     free (buf);
     return status;
 }
 
 static int
-bt_tail_bytes_from (FILE *f, long long start)
+bt_tail_lines (int fd, long long n, char delim)
 {
-    char buf[8192];
-    size_t r;
+    if (n <= 0) return 0;
+    int sk = bt_tail_lines_seek (fd, n, delim);
+    if (sk < 0) return -1;
+    return sk > 0 ? 0 : bt_tail_stream (fd, n, 0, delim);
+}
+
+static int
+bt_tail_bytes (int fd, long long c)
+{
+    if (c <= 0) return 0;
+    /* Never look behind the current offset. */
+    off_t begin = lseek (fd, 0, SEEK_CUR);
+    off_t size = begin < 0 ? -1 : lseek (fd, 0, SEEK_END);
+    if (size >= 0)
+        lseek (fd, size - begin > c ? size - c : begin, SEEK_SET);
+    /* The end may be unknown, as in /proc. */
+    return size > begin ? bt_copy (fd, 0, 0) : bt_tail_stream (fd, c, 1, 0);
+}
+
+static int
+bt_tail_bytes_from (int fd, long long start)
+{
     if (start < 1) start = 1;
     off_t off = (off_t) (start - 1);
     /* Relative to the current offset, as GNU tail is. A start beyond the
        end of a regular file prints nothing without reading it. */
     struct stat st;
-    off_t cur = ftello (f);
-    if (off > 0 && cur >= 0 && fstat (fileno (f), &st) == 0 &&
+    off_t cur = lseek (fd, 0, SEEK_CUR);
+    if (off > 0 && cur >= 0 && fstat (fd, &st) == 0 &&
         S_ISREG (st.st_mode) && st.st_size > 0 &&   /* /proc files say 0 */
         (st.st_size <= cur || off >= st.st_size - cur))
         return 0;
-    if (off > 0 && fseeko (f, off, SEEK_CUR) != 0) {
+    if (off > 0 && lseek (fd, off, SEEK_CUR) < 0) {
         /* Not seekable (or no such offset): read and drop START-1 bytes. */
-        clearerr (f);
-        unsigned long long left = (unsigned long long) (start - 1);
-        while (left > 0) {
-            size_t want = left > sizeof buf ? sizeof buf : (size_t) left;
-            r = bt_read (buf, 1, want, f);
-            if (r == 0) {
-                bt_note_read_error (f);
+        char buf[8192];
+        while (off > 0) {
+            size_t got = bt_read (fd, buf, off > (off_t) sizeof buf ? sizeof buf : (size_t) off);
+            if (got == 0)
                 return 0;
-            }
-            left -= r;
+            off -= (off_t) got;
         }
     }
-    while ((r = bt_read (buf, 1, sizeof buf, f)) > 0)
-        if (bt_write (buf, r) < 0) return -1;
-    bt_note_read_error (f);
-    return 0;
+    return bt_copy (fd, 0, 0);
 }
 
 /* GNU's diagnostic for a bad -n/-c value: "invalid number of lines: 'V'"
@@ -981,15 +879,15 @@ bt_follow (char **paths, int *initial_errors, int n_paths, int retry,
 }
 
 static int
-bt_process (FILE *f, long long n_bytes, int from_start, long long start_count,
+bt_process (int fd, long long n_bytes, int from_start, long long start_count,
             long long n_lines, char delim)
 {
     if (n_bytes >= 0) {
-        if (from_start) return bt_tail_bytes_from (f, start_count);
-        return bt_tail_bytes (f, n_bytes);
+        if (from_start) return bt_tail_bytes_from (fd, start_count);
+        return bt_tail_bytes (fd, n_bytes);
     }
-    if (from_start) return bt_tail_lines_from (f, start_count, delim);
-    return bt_tail_lines (f, n_lines, delim);
+    if (from_start) return bt_copy (fd, start_count - 1, delim);
+    return bt_tail_lines (fd, n_lines, delim);
 }
 
 /* The same for the input NAME, NULL for standard input, with a word when it
@@ -1005,7 +903,7 @@ bt_process_named (const char *name, FILE *f, long long n_bytes, int from_start,
     if (fstat (fileno (f), &st) == 0 && S_ISDIR (st.st_mode))
         bt_read_error = EISDIR;
     else
-        rc = bt_process (f, n_bytes, from_start, start_count, n_lines, delim);
+        rc = bt_process (fileno (f), n_bytes, from_start, start_count, n_lines, delim);
     if (!bt_read_error)
         return rc;
     fflush (stdout);
@@ -1034,24 +932,7 @@ bt_position_stdin_follow (FILE *f, int initial_zero)
             return -1;
         return fd;
     }
-    if (fseeko (f, 0, SEEK_CUR) != 0) {
-        clearerr (f);
-        return -1;
-    }
-    return fd;
-}
-
-/* Follow reads the shared descriptor directly. Point stdio at that
-   offset so closing it does not seek back over the bytes just read. */
-static void
-bt_sync_stdio_to_fd (FILE *f)
-{
-    off_t now;
-    if (!f)
-        return;
-    now = lseek (fileno (f), 0, SEEK_CUR);
-    if (now >= 0 && fseeko (f, now, SEEK_SET) != 0)
-        clearerr (f);
+    return lseek (fd, 0, SEEK_CUR) < 0 ? -1 : fd;
 }
 
 enum { BT_RETRY = BOS_OPT_FIRST, BT_PID, BT_UNCHANGED, BT_IGNORED };
@@ -1258,7 +1139,6 @@ tail_main (bos_getopt *g, const char *obsolete, WORD_LIST *rest)
             if (sfd < 0 ||
                 bt_follow (NULL, NULL, 0, 0, sfd, show_follow, 0) < 0)
                 rc = EXECUTION_FAILURE;
-            bt_sync_stdio_to_fd (stdin_f);
         }
     } else {
         /* Initial tails. */
@@ -1388,13 +1268,11 @@ tail_main (bos_getopt *g, const char *obsolete, WORD_LIST *rest)
                            last_followed == 1 ? p_idx - 1
                            : last_followed == 2 ? p_idx : -1) < 0)
                 rc = EXECUTION_FAILURE;
-            if (follow_stdin)
-                bt_sync_stdio_to_fd (stdin_f);
         }
         free (paths);
         free (initial_errors);
     }
-    if (stdin_f && bt_close_stdin (stdin_f) < 0)
+    if (stdin_f && fclose (stdin_f) != 0)
         rc = EXECUTION_FAILURE;
     if (bos_stdin_lost (stdin_operand))
         rc = EXECUTION_FAILURE;
