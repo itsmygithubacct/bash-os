@@ -106,6 +106,9 @@ int bl_key_pending (void);
  * as before (0, the default). */
 void bl_key_mouse (int on);
 
+/* Was the last arrow, Home, End or key with a number pressed with Shift? */
+int bl_key_shift (void);
+
 /* The last BL_KEY_MOUSE report: the button code as xterm sends it (64 and
  * 65 are the wheel up and down, with 4/8/16 for shift/meta/control), its
  * 1-based column and row, and whether it was a release (SGR "m"). */

@@ -105,6 +105,10 @@ All notable changes to bash-os are recorded here. Versions follow
   patches without a header, such as the `.rej` files of `patch`. It writes
   `differ` for what `diff -q` found, and control characters in a name as `\t` or
   `^[`. Parts are adapted from the MIT source of diffstat 1.67.
+- `fdupes -d` lets you choose on the whole screen which files to keep, with the
+  keys and commands of fdupes 2.3.2: marks, selections by text or by Perl
+  expressions, and `prune` to delete. `help` lists them; `-P` asks line by line
+  as before. Parts are adapted from its MIT source.
 
 ### Fixes
 
@@ -114,6 +118,13 @@ All notable changes to bash-os are recorded here. Versions follow
   files its time no longer grows with their square. The last of `-t` and `-T`
   counts, a quote in a name is doubled in tables, and `-r1` rounds as diffstat
   does.
+- `fdupes` deletes a file only if it and the copy that stays are still what was
+  compared, and never when that copy is only a symbolic link to it. `-D`
+  compares right before deleting, and the file of `-l` is no candidate. With
+  `-s` a link to a folder above it no longer lists files again and again, and a
+  file that cannot be read no longer hides the copies of others. Two large files
+  are read once instead of twice, and many small ones take less than half the
+  time.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

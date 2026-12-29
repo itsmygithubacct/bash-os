@@ -37,9 +37,9 @@
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <wchar.h>
 #include "loadables.h"
 #include "run-apart.h"
+#include "visible-text.h"
 
 enum { DF_INSERTED, DF_DELETED, DF_MODIFIED, DF_EQUAL, DF_MARKS };
 enum { DF_TEXT, DF_BINARY, DF_ONLY, DF_DIFFER };
@@ -897,60 +897,6 @@ df_count_equal (void)
 /* ---- writing ---- */
 
 static int
-df_columns (const char *s)
-{
-    int columns = 0;
-    mbstate_t state = { 0 };
-
-    while (*s) {
-        wchar_t c;
-        size_t n = mbrtowc (&c, s, strlen (s), &state);
-        if (n == (size_t) -1 || n == (size_t) -2) {
-            memset (&state, 0, sizeof state);
-            n = 1;
-            c = '?';
-        }
-        int width = wcwidth (c);
-        columns += width > 0 ? width : 0;
-        s += n;
-    }
-    return columns;
-}
-
-/* NAME with \t, ^[ or \237 for what would not show or would steer the terminal. */
-static char *
-df_visible (const char *name)
-{
-    char *text = xmalloc (4 * strlen (name) + 1), *q = text;
-    mbstate_t state = { 0 };
-
-    for (size_t n; *name; name += n) {
-        const char *at;
-        wchar_t c;
-        n = mbrtowc (&c, name, strlen (name), &state);
-        int good = n != (size_t) -1 && n != (size_t) -2;
-        if (!good) {
-            memset (&state, 0, sizeof state);
-            n = 1;
-        }
-        if (*name > 0 && *name < ' ' && (at = strchr ("\bb\nn\rr\tt", *name))) {
-            *q++ = '\\';
-            *q++ = at[1];
-        } else if ((*name > 0 && *name < ' ') || *name == 127) {
-            *q++ = '^';
-            *q++ = (char) (*name ^ 64);
-        } else if (good && wcwidth (c) >= 0) {
-            memcpy (q, name, n);
-            q += n;
-        } else
-            for (size_t i = 0; i < n; i++)
-                q += sprintf (q, "\\%03o", (unsigned char) name[i]);
-    }
-    *q = '\0';
-    return text;
-}
-
-static int
 df_by_name (const void *a, const void *b)
 {
     const struct df_file *x = *(struct df_file *const *) a, *y = *(struct df_file *const *) b;
@@ -1089,11 +1035,11 @@ df_show (const struct df_file *f, int longest, long most, int equal)
         bars = 10;
     if (df_max > 0 && field > df_max) {
         field = df_max;
-        while (df_columns (name) > field)
+        while (bos_text_columns (name) > field)
             for (name++; (*name & 0xc0) == 0x80; name++)
                 ;
     }
-    printf ("%s %s%*s|", df_comment ? "#" : "", name, field - df_columns (name), "");
+    printf ("%s %s%*s|", df_comment ? "#" : "", name, field - bos_text_columns (name), "");
     if (df_amounts) {
         if (equal)
             printf ("%*ld ", df_digits, f->marks[DF_EQUAL]);
@@ -1188,8 +1134,8 @@ df_write (void)
         if (total > most)
             most = total;
         if (!df_table && !df_list) {
-            df_files[i]->text = df_visible (df_files[i]->shown);
-            int columns = df_columns (df_files[i]->text);
+            df_files[i]->text = bos_visible_text (df_files[i]->shown);
+            int columns = bos_text_columns (df_files[i]->text);
             if (columns > longest)
                 longest = columns;
         }

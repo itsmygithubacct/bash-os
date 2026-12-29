@@ -358,6 +358,14 @@
         "_bl_screen"
       ]
     },
+    "fdupes": {
+      "helpers": [
+        "_bl_screen"
+      ],
+      "libs": [
+        "-lpcre2-8"
+      ]
+    },
     "tui": {
       "helpers": [
         "_bl_screen"

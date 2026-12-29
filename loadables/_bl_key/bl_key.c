@@ -61,9 +61,20 @@ bl_key_mouse_event (int *button, int *x, int *y, int *release)
     if (release) *release = bl_mouse_release;
 }
 
+/* xterm sends "ESC [ 1 ; 2 C" for Shift and the right arrow: the second number
+   less one has a bit for each of Shift, Alt and Control. */
+static int bl_shift;
+
+int
+bl_key_shift (void)
+{
+    return bl_shift;
+}
+
 void
 bl_key_reset (void)
 {
+    bl_shift = 0;
     bl_pushback_valid = 0;
     bl_pushback_byte = 0;
     bl_mouse_on = 0;
@@ -107,6 +118,7 @@ int
 bl_read_key_checked (int fd, void (*check) (void))
 {
     unsigned char b;
+    bl_shift = 0;
     if (check) check ();
 
     /* Drain pushback first (post-ESC peek/restore flow). */
@@ -187,6 +199,8 @@ bl_read_key_checked (int fd, void (*check) (void))
                     break;
             }
             param[plen] = '\0';
+            const char *second = strchr (param, ';');
+            bl_shift = second && atoi (second + 1) == 2;
             if (bl_mouse_on && b2 == '[' && (fb == 'M' || fb == 'm')
                 && plen > 0 && param[0] == '<') {
                 /* SGR report: ESC [ < button ; column ; row M (m on release). */

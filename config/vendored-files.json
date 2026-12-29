@@ -11,6 +11,12 @@
       "licence": "MIT",
       "notice": "loadables/diffstat.c",
       "source": "diffstat 1.67 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/fdupes.c",
+      "licence": "MIT",
+      "notice": "loadables/fdupes.c",
+      "source": "fdupes 2.3.2 (parts adapted; notice at the start of the file)"
     }
   ]
 }
