@@ -153,11 +153,11 @@
     },
     {
       "path": "loadables/ssh-keygen.c",
-      "licence": "MIT AND BSD-2-Clause",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
       "notice": "loadables/ssh-keygen.c",
-      "source": "OpenSSH 10.0p1 (sshkey.c) (parts adapted; notice at the start of the file)",
-      "notice_lines": 27,
-      "notice_sha256": "795b65787cc274bc85111c11787aaa9af5e2f34f14dbeb065ea588a7d570cbfa"
+      "source": "OpenSSH 10.0p1 (ssh-keygen.c, sshkey.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 41,
+      "notice_sha256": "8938ccc55c4b5cc99b16ae5ec47748bd556697c602a4a0db62047cd5d09f0e00"
     },
     {
       "path": "loadables/less.c",
@@ -574,6 +574,38 @@
       "source": "bzip2 1.0.8 (bzip2recover.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 59,
       "notice_sha256": "f21e27aae988541a2b3e8e2719649ba440c6ef0e22240db0da7bb7170a0ad195"
+    },
+    {
+      "path": "loadables/common/ssh-certificates.h",
+      "licence": "MIT AND SSH-OpenSSH AND ISC",
+      "notice": "loadables/common/ssh-certificates.h",
+      "source": "OpenSSH 10.0p1 (ssh-keygen.c, addrmatch.c, krl.c, sshsig.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 35,
+      "notice_sha256": "ea21cb2b100af5288a70cec2358fa2982db58094738ccb9e48239c765de1ee7e"
+    },
+    {
+      "path": "loadables/ssh-add.c",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/ssh-add.c",
+      "source": "OpenSSH 10.0p1 (ssh-add.c, authfd.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 73,
+      "notice_sha256": "56ad500a2300af3688a3f1d5ecceffac185d0c87f76fd76ab5bd00e4bae614ad"
+    },
+    {
+      "path": "loadables/ssh-agent.c",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/ssh-agent.c",
+      "source": "OpenSSH 10.0p1 (ssh-agent.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 37,
+      "notice_sha256": "03dae4f59dea7290361a6cf7f5e8b1414de20ede2543bb52154982eb86c829c1"
+    },
+    {
+      "path": "loadables/sshd.c",
+      "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
+      "notice": "loadables/sshd.c",
+      "source": "OpenSSH 10.0p1 (servconf.c, auth2.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 36,
+      "notice_sha256": "847e39a225c13de855ec96899893497ade56f5ec2cd48530027e869f41da0035"
     }
   ]
 }

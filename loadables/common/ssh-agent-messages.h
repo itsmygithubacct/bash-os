@@ -11,7 +11,7 @@
 enum { SA_FAILURE = 5, SA_SUCCESS = 6, SA_OLD_REMOVE_ALL = 9, SA_LIST = 11, SA_KEYS = 12, SA_SIGN = 13, SA_SIGNATURE = 14, SA_ADD = 17,
        SA_REMOVE = 18, SA_REMOVE_ALL = 19, SA_ADD_CARD = 20, SA_REMOVE_CARD = 21, SA_LOCK = 22, SA_UNLOCK = 23,
        SA_ADD_LIMITED = 25, SA_ADD_CARD_LIMITED = 26 };
-enum { SA_LIFETIME = 1, SA_CONFIRM = 2 };       /* limits for a key */
+enum { SA_LIFETIME = 1, SA_CONFIRM = 2, SA_MAXSIGN = 3, SA_EXTENSION = 255 };       /* limits for a key */
 enum { SA_SHA256 = 2, SA_SHA512 = 4 };          /* how an RSA key signs */
 
 static int

@@ -619,6 +619,14 @@ All notable changes to bash-os are recorded here. Versions follow
   fast, takes names with spaces and tells read errors from the end of the file. Parts of both are adapted from bzip2 1.0.8.
 - `bzmore` and `bzless` keep the messages of `bzip2` out of the pages, and give the terminal back as it was when a
   signal ends the question for the next file. `bzgrep` puts names before lines of any length without holding them in memory.
+- `ssh-add -h` limits a key to destinations, for agents that support it; `-H` names the file with their host keys and
+  `-M` is passed on. A key is never added without a limit that was asked for. `ssh-agent` closes a connection with an empty
+  or too long message, and refuses to lock when it cannot derive the password.
+- `ssh-keygen -k -s none` revokes serial numbers and names of any CA, and revocation lists take less space: `ssh-keygen`
+  chooses between lists, ranges and bitmaps as OpenSSH does. `-A` makes its files before the keys, so a folder
+  that is missing is reported at once. Options of `-Y`, times of `-V` and RFC 4716 files are checked as in OpenSSH.
+- `sshd` takes spans such as `1m30s` for `LoginGraceTime`, and answers every refused login after a minimum time, so
+  that the time tells less about accounts. Parts of these commands are adapted from OpenSSH 10.0p1.
 
 ### Changed
 

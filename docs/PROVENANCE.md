@@ -127,7 +127,6 @@ describes the binary and text copies.
 | `loadables/common/ssh-config.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/sftp-session.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (sftp.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/sftp-client.h` | MIT, project code with ISC parts adapted from OpenSSH 10.0p1 (sftp.c); notice at the start of the file; registered in `config/vendored-files.json` |
-| `loadables/ssh-keygen.c` | MIT, project code with BSD-2-Clause parts adapted from OpenSSH 10.0p1 (sshkey.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/less.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (Less License); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/lesskey.h` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lesskey_parse.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/lesskey.c` | MIT, project code with BSD-2-Clause parts adapted from less 668 (lesskey.c, Less License); notice at the start of the file; registered in `config/vendored-files.json` |
@@ -180,6 +179,11 @@ describes the binary and text copies.
 | `loadables/common/zip-extract.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (extract.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/bzip2.c` | MIT, project code with bzip2-1.0.6 parts adapted from bzip2 1.0.8 (bzip2.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/bzip2recover.c` | MIT, project code with bzip2-1.0.6 parts adapted from bzip2 1.0.8 (bzip2recover.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ssh-keygen.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh-keygen.c, sshkey.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/ssh-certificates.h` | MIT, project code with SSH-OpenSSH AND ISC parts adapted from OpenSSH 10.0p1 (ssh-keygen.c, addrmatch.c, krl.c, sshsig.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ssh-add.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh-add.c, authfd.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/ssh-agent.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh-agent.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/sshd.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (servconf.c, auth2.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

@@ -1,4 +1,76 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND SSH-OpenSSH AND BSD-2-Clause */
+/* Destination parsing and key constraints adapted from OpenSSH 10.0p1
+   ssh-add.c and authfd.c, changed for Bash OS. */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * Adds an identity to the authentication server, or removes an identity.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ *
+ * SSH2 implementation,
+ * Copyright (c) 2000, 2001 Markus Friedl.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+/*
+ * Author: Tatu Ylonen <ylo@cs.hut.fi>
+ * Copyright (c) 1995 Tatu Ylonen <ylo@cs.hut.fi>, Espoo, Finland
+ *                    All rights reserved
+ * Functions for connecting the local authentication agent.
+ *
+ * As far as I am concerned, the code I have written for this software
+ * can be used freely for any purpose.  Any derived versions of this
+ * software must be clearly marked as such, and if the derived work is
+ * incompatible with the protocol description in the RFC file, it must be
+ * called by a name other than "ssh" or "Secure Shell".
+ *
+ * SSH2 implementation,
+ * Copyright (c) 2000 Markus Friedl.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* ssh-add - give private keys to an ssh-agent, list and remove them.
  *
  * Takes the options of the ssh-add of OpenSSH 10.0. Written for bash-os from
@@ -12,7 +84,7 @@
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS 1
 #endif
 #ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
-#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
 #endif
 #include <config.h>
 
@@ -29,6 +101,8 @@
 static struct {
     int fd, quiet, confirm, certs, plain, hash;
     long life;
+    unsigned maxsign;
+    struct sp_bytes destinations;
     char *secret;                       /* the last passphrase that was right */
 } ad;
 
@@ -119,11 +193,121 @@ ad_put_certified (struct sp_bytes *request, const struct sp_key *key, const stru
     return good;
 }
 
+/* Resolve the destination here. An agent receives the allowed keys, not
+   instructions to look them up later in a possibly different file. */
+static void
+ad_host_keys (struct sp_bytes *hop, const char *host, const char *file)
+{
+    struct sp_bytes text = { 0 };
+    if (sp_read_file (strcmp (file, "-") ? file : "./-", &text)) {
+        sp_drop (&text);
+        return;
+    }
+    for (char *next = (char *) text.p, *line; (line = strsep (&next, "\n"));) {
+        struct sk_line record;
+        unsigned char key[SK_BLOB];
+        line += strspn (line, " \t");
+        if (!sk_known_line (line, &record) ||
+            (record.marker && (strncmp (line, "@cert-authority", 15) || !strchr (" \t", line[15]))) ||
+            sk_match_hosts (host, record.hosts, record.hosts_n) != 1)
+            continue;
+        size_t n = sk_parse_public (record.key, key, sizeof key, NULL);
+        if (!n || sp_check_public (key, n) != SP_OK)
+            continue;
+        sp_put_string (hop, key, n);
+        sp_put_number (hop, record.marker == 'c', 1);
+        if (hop->n > 256 * 1024) {
+            ad_say ("Too many host keys for destination \"%s\"", host);
+            _exit (255);
+        }
+    }
+    sp_drop (&text);
+}
+
+static void
+ad_hop (struct sp_bytes *rule, const char *spec, const char **files, int count)
+{
+    struct sp_bytes hop = { 0 };
+    const char *at = spec ? strrchr (spec, '@') : NULL;
+    const char *host = at ? at + 1 : spec ? spec : "";
+    if (spec && (!*spec || !strcmp (spec, "@"))) {
+        ad_say ("Invalid key destination constraint \"%s\": does not specify user or host", spec);
+        _exit (255);
+    }
+    sp_put_string (&hop, spec, at ? (size_t) (at - spec) : 0);
+    sp_put_text (&hop, host);
+    sp_put_text (&hop, "");
+    if (*host) {
+        size_t before = hop.n;
+        for (int i = 0; i < count; i++) {
+            const char *path = files[i];
+            if (path[0] == '~' && path[1] == '/') {
+                struct passwd *pw = getpwuid (getuid ());
+                if (!pw)
+                    continue;
+                char *full = sk_fmt ("%s%s", pw->pw_dir, path + 1);
+                ad_host_keys (&hop, host, full);
+                free (full);
+            } else
+                ad_host_keys (&hop, host, path);
+        }
+        if (hop.n == before) {
+            ad_say ("No host keys found for destination \"%s\"", host);
+            _exit (255);
+        }
+    }
+    sp_put_string (rule, hop.p, hop.n);
+    sp_drop (&hop);
+}
+
+static void
+ad_destination (const char *spec, const char **files, int count)
+{
+    struct sp_bytes rule = { 0 };
+    const char *split = strchr (spec, '>');
+    char *from = split ? sk_dup (spec, split - spec) : NULL;
+    ad_hop (&rule, from, files, count);
+    ad_hop (&rule, split ? split + 1 : spec, files, count);
+    if (from && strchr (from, '@')) {
+        ad_say ("Invalid key constraint %s: cannot specify user on 'from' host", from);
+        _exit (255);
+    }
+    free (from);
+    sp_put_text (&rule, "");
+    sp_put_string (&ad.destinations, rule.p, rule.n);
+    sp_drop (&rule);
+    if (ad.destinations.n > 256 * 1024) {
+        ad_say ("Too many destination constraints");
+        _exit (255);
+    }
+}
+
+/* Never retry without the constraints if an agent rejects the request. */
+static void
+ad_constraints (struct sp_bytes *request, int card)
+{
+    if (ad.life) {
+        sp_put_number (request, SA_LIFETIME, 1);
+        sp_put_number (request, ad.life, 4);
+    }
+    if (ad.confirm)
+        sp_put_number (request, SA_CONFIRM, 1);
+    if (!card && ad.maxsign) {
+        sp_put_number (request, SA_MAXSIGN, 1);
+        sp_put_number (request, ad.maxsign, 4);
+    }
+    if (ad.destinations.n) {
+        sp_put_number (request, SA_EXTENSION, 1);
+        sp_put_text (request, "restrict-destination-v00@openssh.com");
+        sp_put_string (request, ad.destinations.p, ad.destinations.n);
+    }
+}
+
 static int
 ad_send_key (const struct sp_key *key, const struct sp_bytes *cert, const char *comment)
 {
     struct sp_bytes request = { 0 };
-    sp_put_number (&request, ad.life || ad.confirm ? SA_ADD_LIMITED : SA_ADD, 1);
+    sp_put_number (&request, ad.life || ad.confirm || ad.maxsign || ad.destinations.n ? SA_ADD_LIMITED : SA_ADD, 1);
     if (!cert)
         sp_put (&request, key->private.p, key->private.n);
     else if (!ad_put_certified (&request, key, cert)) {
@@ -131,12 +315,7 @@ ad_send_key (const struct sp_key *key, const struct sp_bytes *cert, const char *
         return 0;
     }
     sp_put_text (&request, comment);
-    if (ad.life) {
-        sp_put_number (&request, SA_LIFETIME, 1);
-        sp_put_number (&request, ad.life, 4);
-    }
-    if (ad.confirm)
-        sp_put_number (&request, SA_CONFIRM, 1);
+    ad_constraints (&request, 0);
     return ad_ask (&request);
 }
 
@@ -526,16 +705,12 @@ ad_card (const char *library, int add)
 {
     char *pin = add ? sk_ask ("Enter passphrase for PKCS#11: ", SK_STDIN) : NULL;
     struct sp_bytes request = { 0 };
-    int limited = add && (ad.life || ad.confirm);
+    int limited = add && (ad.life || ad.confirm || ad.destinations.n);
     sp_put_number (&request, limited ? SA_ADD_CARD_LIMITED : add ? SA_ADD_CARD : SA_REMOVE_CARD, 1);
     sp_put_text (&request, library);
     sp_put_text (&request, pin ? pin : "");
-    if (limited && ad.life) {
-        sp_put_number (&request, SA_LIFETIME, 1);
-        sp_put_number (&request, ad.life, 4);
-    }
-    if (limited && ad.confirm)
-        sp_put_number (&request, SA_CONFIRM, 1);
+    if (limited)
+        ad_constraints (&request, 1);
     sk_forget (pin);
     if (ad_ask (&request)) {
         ad_tell ("Card %s: %s\n", add ? "added" : "removed", library);
@@ -568,7 +743,9 @@ ad_main (int argc, char **argv)
     static const char *const usual[] = { "id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk" };
     int list = 0, lock = 0, remove = 0, all = 0, test = 0, resident = 0, at = 1, bad = 0;
     const char *card = NULL;
-    int card_add = 0;
+    int card_add = 0, nfiles = 0, nrules = 0;
+    const char *defaults[] = { "~/.ssh/known_hosts", "~/.ssh/known_hosts2", "/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2" };
+    const char **files = xmalloc (argc * sizeof *files), **rules = xmalloc (argc * sizeof *rules);
     memset (&ad, 0, sizeof ad);
     ad_connect ();
     ssh_init ();
@@ -580,11 +757,11 @@ ad_main (int argc, char **argv)
         }
         while (*++p) {
             const char *arg = NULL;
-            if (!strchr ("vkKlLNCcdDTxXqEeHhMmSst", *p) || strchr ("NMm", *p)) {
+            if (!strchr ("vkKlLCcdDTxXqEeHhMmSst", *p)) {
                 ad_say ("unknown option -- %c", *p);
                 ad_usage ();
             }
-            if (strchr ("EeHhSst", *p)) {
+            if (strchr ("EeHhMmSst", *p)) {
                 arg = p[1] ? p + 1 : at + 1 < argc ? argv[++at] : NULL;
                 if (!arg) {
                     ad_say ("option requires an argument -- %c", *p);
@@ -631,9 +808,20 @@ ad_main (int argc, char **argv)
                 card = arg;
                 card_add = *p == 's';
                 break;
-            case 'h':
-                ad_say ("Destination constraints (-h) are not supported.");
-                _exit (255);
+            case 'h': rules[nrules++] = arg; break;
+            case 'H': files[nfiles++] = arg; break;
+            case 'm':
+            case 'M': {
+                char *end;
+                errno = 0;
+                long long n = strtoll (arg, &end, 10);
+                if (errno || *end || n < 1 || n > UINT_MAX)
+                    ad_usage ();
+                /* Only XMSS keys carry a remaining count for -m. */
+                if (*p == 'M')
+                    ad.maxsign = n;
+                break;
+            }
             case 't':
                 if ((ad.life = st_time (arg)) < 0) {
                     ad_tell ("Invalid lifetime\n");
@@ -668,6 +856,10 @@ ad_main (int argc, char **argv)
             ad_tell ("All identities removed.\n");
         _exit (0);
     }
+    for (int i = 0; i < nrules; i++)
+        ad_destination (rules[i], nfiles ? files : defaults, nfiles ? nfiles : 4);
+    free (files);
+    free (rules);
     if (test) {
         if (argc < 1) {
             ad_say ("no keys to test");
@@ -725,6 +917,8 @@ char *ssh_add_doc[] = {
     "  -D          remove all keys",
     "  -d          remove the keys of the files; - reads public keys",
     "  -E HASH     the hash of fingerprints: sha256 or md5",
+    "  -h DEST     restrict use to DEST or FROM>DEST with a supporting agent",
+    "  -H FILE     look up destination keys in this known_hosts file",
     "  -L, -l      list the public keys, or their fingerprints",
     "  -q          say less",
     "  -s LIBRARY, -e LIBRARY",

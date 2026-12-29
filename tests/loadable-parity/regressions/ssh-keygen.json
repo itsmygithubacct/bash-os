@@ -145,6 +145,144 @@
       "expected_status": 0,
       "stdout": "+-[ED25519-CERT]--+\n        Serial: 8\n",
       "stderr": "empty"
+    },
+    {
+      "id": "validity-order",
+      "kind": "contract",
+      "purpose": "Validate the first interval before processing subsequent options.",
+      "script": "ssh-keygen -V always:+bad -V always:forever -l -f missing",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Invalid relative certificate time +bad\r\n"
+    },
+    {
+      "id": "invalid-hex-time",
+      "kind": "contract",
+      "purpose": "Report a malformed hexadecimal endpoint.",
+      "script": "ssh-keygen -V 0xGG:forever -l -f missing",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Invalid certificate time: not a number\r\n"
+    },
+    {
+      "id": "import-alias",
+      "kind": "contract",
+      "purpose": "The older import spelling treats a dash as a filename.",
+      "script": "ssh-keygen -X -f -",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "ssh-keygen: -: No such file or directory\r\n"
+    },
+    {
+      "id": "stdin-label",
+      "kind": "contract",
+      "purpose": "Identify a damaged fingerprint input on standard input.",
+      "script": "printf 'broken\\n' | ssh-keygen -l -f -",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "(stdin) is not a public key file.\r\n"
+    },
+    {
+      "id": "signature-options",
+      "kind": "contract",
+      "purpose": "Signing rejects options meant for verification before opening the key.",
+      "script": "ssh-keygen -Y sign -n file -f missing -O print-pubkey",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Invalid option \"print-pubkey\"\r\n"
+    },
+    {
+      "id": "match-options",
+      "kind": "contract",
+      "purpose": "A bad option in match-principals has its own status.",
+      "script": "ssh-keygen -Y match-principals -I id -f missing -O hashalg=sha256",
+      "expected_status": 246,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Invalid option \"hashalg=sha256\"\r\n"
+    },
+    {
+      "id": "sign-mixed-input",
+      "kind": "contract",
+      "purpose": "A dash cannot be mixed with named files.",
+      "script": "ssh-keygen -Y sign -n file -f missing - input",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Cannot sign mix of paths and standard input\r\n"
+    },
+    {
+      "id": "empty-source",
+      "kind": "contract",
+      "purpose": "A missing source range is diagnosed before the CA is loaded.",
+      "script": "ssh-keygen -s missing -I id -O source-address= input",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Empty source-address option\r\n"
+    },
+    {
+      "id": "host-cert-options",
+      "kind": "contract",
+      "purpose": "Explicit host certificate options survive the clearing of the default permissions.",
+      "script": "ssh-keygen -q -N '' -C tag -f k\nssh-keygen -q -h -I id -s k -O force-command=true -O permit-pty k.pub\nssh-keygen -L -f k-cert.pub | while read -r word; do\n  case $word in force-command*|permit-*) echo \"$word\" ;; esac\ndone",
+      "expected_status": 0,
+      "stdout": "force-command true\npermit-pty\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "wildcard-ca",
+      "kind": "contract",
+      "purpose": "Revocation by serial for every CA and auto-increment across two outputs.",
+      "script": "ssh-keygen -q -N '' -C tag -f k\ncp k.pub a.pub\nssh-keygen -q -s k -I id -z +7 -z 20 k.pub a.pub\nprintf 'serial: 21-25\\nserial: 40\\n' | ssh-keygen -q -k -s none -f list -\nssh-keygen -Q -f list k-cert.pub a-cert.pub",
+      "expected_status": 1,
+      "stdout": "k-cert.pub (tag): ok\na-cert.pub (tag): REVOKED\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "krl-equal-ends",
+      "kind": "contract",
+      "purpose": "A range needs two distinct serials.",
+      "script": "printf 'serial: 2-2\\n' | ssh-keygen -k -s none -f list -",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "(standard input):1: invalid serial range 2:2\r\n"
+    },
+    {
+      "id": "moduli-option",
+      "kind": "contract",
+      "purpose": "Validate the generator before opening files.",
+      "script": "ssh-keygen -M screen -O generator=0 output",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Generator invalid: 0 (too small)\r\n"
+    },
+    {
+      "id": "security-key-application",
+      "kind": "contract",
+      "purpose": "Validate the FIDO application name before looking for a device.",
+      "script": "ssh-keygen -t ecdsa-sk -O application=oops",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "FIDO application string must begin with \"ssh:\"\r\n"
+    },
+    {
+      "id": "import-lines",
+      "kind": "contract",
+      "purpose": "Recognize carriage returns, require a space after a header colon and reject nonzero padding bits.",
+      "script": "for data in 'abc:' 'AB==' 'A'; do\n  printf '%s\\r' \"$data\" > sample\n  ssh-keygen -i -f sample || echo \"$?\"\ndone",
+      "expected_status": 0,
+      "stdout": "255\n255\n255\n",
+      "stderr": "exact",
+      "stderr_text": "do_convert_from_ssh2: base64 decode: invalid format\r\ndo_convert_from_ssh2: base64 decode: invalid format\r\ndo_convert_from_ssh2: base64 decode: invalid format\r\n"
     }
   ]
 }

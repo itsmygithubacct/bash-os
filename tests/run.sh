@@ -313,6 +313,8 @@ check 'input for a command over ssh that has closed its output' python3 tests/ss
 check 'where sshd listens for ssh -R' python3 tests/sshd-forward-addresses.py out/bash
 check 'whom the restrictions of sshd keep out' python3 tests/sshd-restrictions.py out/bash
 check 'who may log in to sshd, and what a session gets' python3 tests/sshd-login.py out/bash
+check 'limits of LoginGraceTime and MaxAuthTries in sshd' python3 tests/sshd-grace-time.py out/bash
+check 'keys with limits in ssh-agent and ssh-add' python3 tests/ssh-agent-constraints.py out/bash
 check 'ssh with input that is not read' python3 tests/ssh-input.py out/bash
 check 'openssl shows again what is typed after ^C at a password' python3 tests/openssl-ask.py out/bash
 check 'tail -f of what cannot be read or followed' python3 tests/tail-follow.py out/bash
