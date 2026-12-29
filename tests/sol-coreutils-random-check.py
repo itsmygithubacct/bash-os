@@ -44,9 +44,15 @@ with tempfile.TemporaryDirectory(prefix='sol-coreutils-entropy-') as tmp:
         seed.write_bytes(payload); target.write_bytes(b'x'*8193)
         run(['shred','-n','1','-u',target],success=False)
         assert target.exists()
+    # So must a source that ends after some blocks or in the second pass.
+    for passes,size,have in [(1,200000,150000),(2,100000,150000),(3,4096,9000)]:
+        seed.write_bytes(data[:have]); target.write_bytes(b'x'*size)
+        run(['shred','-x','-n',passes,'-u',target],success=False)
+        assert target.stat().st_size==size
+    # No call at all: an error before the first byte is written, not another source.
     seed.unlink(); target.write_bytes(b'x'*8193)
-    run(['shred','-n','1','-u',target],success=False)
-    assert target.read_bytes()==b'x'*8193
-    # shuf reads getrandom(2) or opens /dev/urandom itself, so this fopen
+    p=run(['shred','-n','1','-u',target],success=False)
+    assert target.read_bytes()==b'x'*8193 and b'not implemented' in p.stderr,p.stderr
+    # shuf makes the system call or opens /dev/urandom itself, so this
     # fixture does not reach it; sol-coreutils-check.py covers its entropy.
 print(f'sol-coreutils-random: {checks} production entropy fixture checks passed')

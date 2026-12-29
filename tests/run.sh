@@ -316,6 +316,7 @@ check 'who may log in to sshd, and what a session gets' python3 tests/sshd-login
 check 'ssh with input that is not read' python3 tests/ssh-input.py out/bash
 check 'openssl shows again what is typed after ^C at a password' python3 tests/openssl-ask.py out/bash
 check 'tail -f of what cannot be read or followed' python3 tests/tail-follow.py out/bash
+check 'shred random passes, resource limits and interruption' python3 tests/shred-random.py out/bash
 check 'sort workers, thread limits and signals' python3 tests/sort-threads.py out/bash
 check 'sort key comparisons under memory pressure' python3 tests/sort-memory.py out/bash
 check 'locale comparisons by comm and join under memory pressure' python3 tests/collation-memory.py out/bash

@@ -10,7 +10,7 @@ for name in coreutils tac; do
   fixture=()
   fortify=()
   if [[ $name == coreutils ]]; then
-    fixture=(tests/sol-coreutils-random.c -Wl,--wrap=fopen)
+    fixture=(tests/sol-coreutils-random.c -Wl,--wrap=getrandom)
     fortify=(-U_FORTIFY_SOURCE)
   fi
   "$CC" -O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined \

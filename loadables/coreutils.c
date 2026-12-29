@@ -74,6 +74,7 @@
 #include "free-list.h"
 #include "utility-signal.h"
 #include <sys/mman.h>
+#include <sys/random.h>
 #include "error.h"
 #include "bl-output.h"
 #include "gnu-quote.h"
@@ -4233,68 +4234,251 @@ enum { BCU_RM_NONE, BCU_RM_UNLINK, BCU_RM_WIPE, BCU_RM_WIPESYNC };
    blocks of this size, as with Debian's shred. */
 #define BCU_SHRED_BLOCK 65536
 
-/* GNU wipename: rename PATH through ever shorter names made of '0' (the
-   first free name of each length), then unlink it. */
+/* N bytes of the kernel's random generator in TO. Returns 0, or why not. */
 static int
-bcu_shred_remove (const char *path, int how, int verbose)
+bcu_shred_random (unsigned char *to, size_t n)
 {
-  if (verbose) fprintf (stderr, "shred: %s: removing\n", bos_qf (path));
-  char *old = savestring (path);
-  if (how != BCU_RM_UNLINK)
+  while (n > 0)
     {
-      char *slash = strrchr (old, '/');
-      size_t dirlen = slash ? (size_t) (slash - old) + 1 : 0;
-      char *dir = slash ? savestring (old) : NULL;
-      int dfd = -1;
-      if (dir) dir[dirlen] = '\0';
-      if (how == BCU_RM_WIPESYNC)
-        dfd = open (dir ? dir : ".", O_RDONLY | O_DIRECTORY);
-      size_t len = strlen (old + dirlen);
-      char *nw = xmalloc (dirlen + len + 1);
-      memcpy (nw, old, dirlen);
-      static const char nameset[] =
-        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.";
-      for (; len; len--)
+      ssize_t got = getrandom (to, n, 0);
+      if (got < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
+      if (got <= 0) return got < 0 ? errno : EIO;
+      to += got;
+      n -= (size_t) got;
+    }
+  return 0;
+}
+
+#include "rename-noreplace.h"
+#if defined (__linux__)
+#  include <sys/ioctl.h>
+#  include <linux/fs.h>
+#endif
+
+static int
+bcu_shred_error (const char *path, const char *action, int err)
+{
+  if (!bos_stopped ())
+    builtin_error ("%s: %s: %s", bos_qf (path), action, strerror (err));
+  return EXECUTION_FAILURE;
+}
+
+static int
+bcu_shred_sync (int fd, const char *path)
+{
+  while (!bos_stopped ())
+    {
+      if (fsync (fd) == 0) return 0;
+      if (errno != EINTR) return bcu_shred_error (path, "sync failed", errno);
+    }
+  return EXECUTION_FAILURE;
+}
+
+/* The caller opens SOURCE once for the entire operand list. Use its
+   descriptor for all reads so no bytes are lost between passes. */
+static int
+bcu_shred_fill (unsigned char *buf, size_t len, FILE *source, const char *name,
+                const char *path)
+{
+  if (!source)
+    {
+      int err = bcu_shred_random (buf, len);
+      return err ? bcu_shred_error (path, "getrandom", err) : 0;
+    }
+  while (len)
+    {
+      if (bos_stopped ()) return -1;
+      ssize_t n = read (fileno (source), buf, len);
+      if (n < 0 && errno == EINTR) continue;
+      if (n <= 0)
         {
-          char *base = nw + dirlen;
-          memset (base, nameset[0], len);
-          base[len] = '\0';
-          int ok = 0;
-          for (;;)
-            {
-              struct stat st;
-              if (lstat (nw, &st) < 0 && errno == ENOENT)
-                { ok = rename (old, nw) == 0; break; }
-              /* Next name of this length (odometer over nameset). */
-              size_t i = len;
-              while (i--)
-                {
-                  const char *at = strchr (nameset, base[i]);
-                  if (at[1]) { base[i] = at[1]; break; }
-                  base[i] = nameset[0];
-                }
-              if (i == (size_t) -1) break;
-            }
-          if (ok)
-            {
-              if (dfd >= 0) fsync (dfd);
-              if (verbose) fprintf (stderr, "shred: %s: renamed to %s\n", strcmp (old, path) ? old : bos_qf (old), nw);
-              strcpy (old + dirlen, base);
-            }
+          int err = errno;
+          if (n < 0) builtin_error ("%s: read error: %s", bos_q (name), strerror (err));
+          else builtin_error ("%s: end of file", bos_q (name));
+          return -1;
         }
-      free (nw);
-      free (dir);
-      if (dfd >= 0) close (dfd);
+      buf += n;
+      len -= (size_t) n;
     }
-  int rc = EXECUTION_SUCCESS;
-  if (unlink (old) < 0)
+  return 0;
+}
+
+/* One complete sweep. Never expose a partially filled source block. */
+static int
+bcu_shred_pass (int fd, const char *path, long long length, int zero,
+                FILE *source, const char *name)
+{
+  unsigned char buf[BCU_SHRED_BLOCK];
+  if (lseek (fd, 0, SEEK_SET) < 0)
+    return bcu_shred_error (path, "cannot rewind", errno);
+  if (zero) memset (buf, 0, length < BCU_SHRED_BLOCK ? (size_t) length : sizeof buf);
+  for (long long pos = 0; pos < length;)
     {
-      builtin_error ("%s: failed to remove: %s", bos_qf (path), strerror (errno));
-      rc = EXECUTION_FAILURE;
+      if (bos_stopped ()) return -1;
+      size_t len = length - pos > BCU_SHRED_BLOCK ? BCU_SHRED_BLOCK : (size_t) (length - pos);
+      if (!zero)
+        {
+          int rc = bcu_shred_fill (buf, len, source, name, path);
+          if (rc) return rc;
+        }
+      for (size_t done = 0; done < len;)
+        {
+          if (bos_stopped ()) return -1;
+          ssize_t n = write (fd, buf + done, len - done);
+          if (n < 0 && errno == EINTR) continue;
+          if (n <= 0)
+            {
+              int err = n < 0 ? errno : EIO;
+              builtin_error ("%s: error writing at offset %lld: %s",
+                             bos_qf (path), pos, strerror (err));
+              return EXECUTION_FAILURE;
+            }
+          done += (size_t) n;
+          pos += n;
+        }
     }
-  else if (verbose)
-    fprintf (stderr, "shred: %s: removed\n", bos_qf (path));
-  free (old);
+  return bcu_shred_sync (fd, path);
+}
+
+static int
+bcu_shred_overwrite (int fd, const char *path, const struct stat *st,
+                     long long passes, int zero_pass, long long fixed_size,
+                     int verbose, int exact, FILE *source, const char *name)
+{
+  long long length = fixed_size < 0 ? st->st_size : fixed_size;
+  /* A block device usually reports st_size == 0. Resolve its exact
+     capacity before writing anything, even for a partial overwrite. */
+  if (S_ISBLK (st->st_mode))
+    {
+#if defined (BLKGETSIZE64)
+      uint64_t bytes;
+      if (ioctl (fd, BLKGETSIZE64, &bytes) < 0)
+        return bcu_shred_error (path, "cannot get device size", errno);
+      if (!bytes || (fixed_size >= 0 && (uint64_t) fixed_size > bytes))
+        return bcu_shred_error (path, "device size", EINVAL);
+      if (fixed_size < 0)
+        {
+          if (bytes > LLONG_MAX)
+            return bcu_shred_error (path, "device size", EOVERFLOW);
+          length = (long long) bytes;
+        }
+#else
+      return bcu_shred_error (path, "cannot get device size", ENOTSUP);
+#endif
+    }
+  else if (!exact && fixed_size < 0 && st->st_blksize > 0)
+    {
+      long long tail = length % st->st_blksize;
+      if (tail && __builtin_add_overflow (length, st->st_blksize - tail, &length))
+        return bcu_shred_error (path, "file size", EOVERFLOW);
+    }
+  /* Cover a short file in place before extending it, even with -s. */
+  long long size = S_ISREG (st->st_mode) && st->st_size < st->st_blksize && st->st_size < length
+                   ? st->st_size : length;
+  for (;;)
+    {
+      for (long long i = 0; size && i < passes + zero_pass; i++)
+        {
+          if (bos_stopped ()) return -1;
+          if (verbose && size == length)
+            builtin_error ("%s: pass %lld/%lld (%s)...", bos_qf (path),
+                           i + 1, passes + zero_pass, i == passes ? "000000" : "random");
+          int rc = bcu_shred_pass (fd, path, size, i == passes, source, name);
+          if (rc) return rc;
+        }
+      if (size == length) return 0;
+      size = length;
+    }
+}
+
+/* Try another spelling of the same length on a collision. The rename
+   itself must reject an occupied destination, even after a race. */
+static int
+bcu_shred_next_name (char *base, size_t len)
+{
+  static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  while (len)
+    {
+      char *p = base + --len;
+      const char *next = strchr (digits, *p) + 1;
+      if (*next) { *p = *next; return 1; }
+      *p = '0';
+    }
+  return 0;
+}
+
+static int
+bcu_shred_verify_name (const char *path, const struct stat *original)
+{
+  struct stat named;
+  if (stat (path, &named) < 0)
+    return bcu_shred_error (path, "cannot stat", errno);
+  if (original->st_dev != named.st_dev || original->st_ino != named.st_ino)
+    {
+      builtin_error ("%s: file changed during overwrite", bos_qf (path));
+      return EXECUTION_FAILURE;
+    }
+  return 0;
+}
+
+static int
+bcu_shred_remove (const char *path, const struct stat *original, int how, int verbose)
+{
+  char *current = bcu_strdup (path), *next = bcu_strdup (path);
+  char *slash = strrchr (next, '/');
+  char *base = slash ? slash + 1 : next;
+  size_t len = strlen (base);
+  int dir = -1, renamed = 0, rc = EXECUTION_FAILURE;
+  if (verbose) builtin_error ("%s: removing", bos_qf (path));
+  if (how == BCU_RM_WIPESYNC)
+    {
+      *base = 0;
+      dir = open (slash ? next : ".", O_RDONLY | O_DIRECTORY);
+      if (dir < 0)
+        {
+          bcu_shred_error (path, "cannot open directory", errno);
+          goto out;
+        }
+    }
+  if (how != BCU_RM_UNLINK)
+    for (; len; len--)
+      {
+        memset (base, '0', len);
+        base[len] = 0;
+        do
+          {
+            if (bos_stopped () || bcu_shred_verify_name (current, original)) goto out;
+            if (bos_rename_noreplace (current, next) == 0)
+              {
+                if (verbose)
+                  builtin_error ("%s: renamed to %s", renamed ? current : bos_qf (path), next);
+                renamed = 1;
+                strcpy (current, next);
+                if (dir >= 0 && bcu_shred_sync (dir, path)) goto out;
+                break;
+              }
+            if (errno != EEXIST)
+              {
+                bcu_shred_error (current, "failed to rename", errno);
+                goto out;
+              }
+          }
+        while (bcu_shred_next_name (base, len));
+      }
+  if (bos_stopped () || bcu_shred_verify_name (current, original)) goto out;
+  if (unlink (current) < 0)
+    {
+      bcu_shred_error (current, "failed to remove", errno);
+      goto out;
+    }
+  if (dir >= 0 && bcu_shred_sync (dir, path)) goto out;
+  if (verbose) builtin_error ("%s: removed", bos_qf (path));
+  rc = EXECUTION_SUCCESS;
+out:
+  if (dir >= 0 && close (dir) < 0 && !rc)
+    rc = bcu_shred_error (path, "close failed", errno);
+  free (current);
+  free (next);
   return rc;
 }
 
@@ -4303,154 +4487,56 @@ bcu_shred_one (const char *path, long long passes, int zero_pass, int remove_how
                long long fixed_size, int verbose, int force, int exact,
                FILE *source, const char *source_name)
 {
-  /* "-" is standard output, which must not be for appending only. */
-  int own = strcmp (path, "-") != 0;
-  int fd = own ? open (path, O_WRONLY) : dup (STDOUT_FILENO);
-  if (!own)
+  int dash = strcmp (path, "-") == 0;
+  int fd, rc;
+  struct stat st;
+  if (bos_stopped ()) return -1;
+  if (dash)
     {
-      int fl = fd < 0 ? -1 : fcntl (fd, F_GETFL);
-      if (fl < 0 || fl & O_APPEND)
+      fd = STDOUT_FILENO;
+      int flags = fcntl (fd, F_GETFL);
+      if (flags < 0) return bcu_shred_error (path, "cannot get file flags", errno);
+      if (flags & O_APPEND)
         {
-          int e = errno;
-          if (fd >= 0) close (fd);
-          if (fl < 0)
-            builtin_error ("%s: fcntl failed: %s", bos_qf (path), strerror (e));
-          else
-            builtin_error ("%s: cannot shred append-only file descriptor", bos_qf (path));
+          builtin_error ("-: cannot shred append-only file descriptor");
           return EXECUTION_FAILURE;
         }
-      remove_how = BCU_RM_NONE;
-    }
-  if (own && fd < 0 && force && errno == EACCES)
-    {
-      struct stat st;
-      if (stat (path, &st) == 0 && chmod (path, st.st_mode | S_IWUSR) == 0)
-        fd = open (path, O_WRONLY);
-      else
-        errno = EACCES;
-    }
-  if (fd < 0) { builtin_error ("%s: failed to open for writing: %s", bos_qf (path), strerror (errno)); return EXECUTION_FAILURE; }
-  struct stat st;
-  const char *what = NULL;
-  if (fstat (fd, &st) < 0)
-    what = strerror (errno);
-  else if (S_ISFIFO (st.st_mode) || S_ISSOCK (st.st_mode) || (S_ISCHR (st.st_mode) && isatty (fd)))
-    what = "invalid file type";
-  if (what) { close (fd); builtin_error ("%s: %s", bos_qf (path), what); return EXECUTION_FAILURE; }
-  off_t sz = (off_t) fixed_size, small = 0;
-  int unknown = 0;      /* a device that is written to its end, wherever that is */
-  if (fixed_size >= 0)
-    {
-      if (S_ISREG (st.st_mode) && st.st_size < st.st_blksize && st.st_size < sz)
-        small = st.st_size;
-    }
-  else if (!S_ISREG (st.st_mode))
-    {
-      sz = lseek (fd, 0, SEEK_END);
-      if ((unknown = sz <= 0))
-        sz = LLONG_MAX;
     }
   else
     {
-      sz = st.st_size;
-      /* A regular file is overwritten out to the next multiple of its
-         block size, unless -x says to keep the exact length. A size
-         given with -s is already final. Zero is already a multiple. */
-      if (!exact && st.st_blksize > 1 && sz > 0)
-        {
-          off_t blk = (off_t) st.st_blksize;
-          off_t rem = sz % blk;
-          off_t add = blk - rem;
-          if (sz < blk) small = sz;
-          if (rem && (unsigned long long) sz
-                     <= (unsigned long long) LLONG_MAX - (unsigned long long) add)
-            sz += add;
-        }
+      fd = open (path, O_WRONLY | O_NONBLOCK);
+      if (fd < 0 && errno == EACCES && force && stat (path, &st) == 0
+          && S_ISREG (st.st_mode) && chmod (path, (st.st_mode & 07777) | S_IWUSR) == 0)
+        fd = open (path, O_WRONLY | O_NONBLOCK);
+      if (fd < 0) return bcu_shred_error (path, "failed to open for writing", errno);
     }
-  unsigned char *buf = xmalloc (BCU_SHRED_BLOCK);
-  if (!buf) { close (fd); return EXECUTION_FAILURE; }
-
-  int error = 0;
-  long long total = sz ? passes + (zero_pass ? 1 : 0) : 0;
-  /* --random-source is read on from pass to pass and file to file. */
-  FILE *rnd = source ? source : passes ? fopen ("/dev/urandom", "rb") : NULL;
-  if (passes && !rnd) error = errno;
-  /* A file smaller than a block may be stored next to its metadata: its own
-     bytes are overwritten first, before writes that may move it. */
-  off_t full = sz;
-  for (int round = small ? 0 : 1; round < 2 && !error; round++)
-  for (long long pass = 0; !error && pass < total; pass++)
+  if (fstat (fd, &st) < 0)
+    rc = bcu_shred_error (path, "cannot stat", errno);
+  else if (!S_ISREG (st.st_mode)
+           && !(S_ISBLK (st.st_mode) && !remove_how)
+           && !(S_ISCHR (st.st_mode) && fixed_size >= 0 && !remove_how && !isatty (fd)))
     {
-      sz = round ? full : small;
-      if (lseek (fd, 0, SEEK_SET) < 0) { error = errno; break; }
-      int is_zero_pass = (pass == passes);
-      if (verbose && round)
-        fprintf (stderr, "shred: %s: pass %lld/%lld (%s)...\n", bos_qf (path), pass + 1, total,
-                 is_zero_pass ? "000000" : "random");
-      off_t remaining = sz;
-      if (is_zero_pass)
-        memset (buf, 0, sz < BCU_SHRED_BLOCK ? (size_t) sz : BCU_SHRED_BLOCK);
-      while (remaining > 0 && !error)
-        {
-          size_t chunk = remaining < BCU_SHRED_BLOCK ? (size_t) remaining : BCU_SHRED_BLOCK;
-          if (!is_zero_pass && (errno = 0, fread (buf, 1, chunk, rnd) != chunk))
-            {
-              if (source)
-                {
-                  int err = errno;
-                  char *q = bcu_quote (source_name);
-                  builtin_error (feof (rnd) ? "%s: end of file" : "%s: read error: %s", q, strerror (err));
-                  free (q);
-                  free (buf);
-                  close (fd);
-                  return -1;
-                }
-              error = errno ? errno : EIO;
-              break;
-            }
-          size_t written = 0;
-          while (written < chunk)
-            {
-              ssize_t n = write (fd, buf + written, chunk - written);
-              if (n < 0 && errno == EINTR && !bos_program_is_dead ()) continue;
-              if (n <= 0) { error = n < 0 ? errno : EIO; break; }
-              written += (size_t) n;
-            }
-          remaining -= (off_t) written;
-          if (error == ENOSPC && unknown)
-            {
-              full = sz - remaining;
-              error = unknown = 0;
-              break;
-            }
-          if (error)
-            {
-              builtin_error ("%s: error writing at offset %lld: %s", bos_qf (path),
-                             (long long) (sz - remaining), strerror (error));
-              if (rnd && !source) fclose (rnd);
-              free (buf);
-              close (fd);
-              return EXECUTION_FAILURE;
-            }
-        }
-      if (!error && fsync (fd) < 0 && errno != EINVAL) error = errno;
+      builtin_error ("%s: invalid file type", bos_qf (path));
+      rc = EXECUTION_FAILURE;
     }
-  if (rnd && !source) fclose (rnd);
-  free (buf);
-  /* Another name, or a folder that keeps the file, is left with nothing. */
-  if (!error && remove_how != BCU_RM_NONE && ftruncate (fd, 0) < 0)
+  else
+    rc = bcu_shred_overwrite (fd, path, &st, passes, zero_pass, fixed_size,
+                              verbose, exact, source, source_name);
+  if (!rc && !dash && remove_how && !bos_stopped ())
     {
-      builtin_error ("%s: error truncating: %s", bos_qf (path), strerror (errno));
-      close (fd);
-      return EXECUTION_FAILURE;
+      if (bcu_shred_verify_name (path, &st))
+        rc = EXECUTION_FAILURE;
+      else if (ftruncate (fd, 0) < 0)
+        rc = bcu_shred_error (path, "failed to truncate", errno);
+      else
+        rc = bcu_shred_sync (fd, path);
     }
-  if (close (fd) < 0 && !error) error = errno;
-  /* Never unlink a file after an unsuccessful overwrite. */
-  if (error)
-    { builtin_error ("%s: %s", bos_qf (path), strerror (error)); return EXECUTION_FAILURE; }
-  if (remove_how != BCU_RM_NONE)
-    return bcu_shred_remove (path, remove_how, verbose);
-  return EXECUTION_SUCCESS;
+  if (!dash && close (fd) < 0 && !rc)
+    rc = bcu_shred_error (path, "close failed", errno);
+  if (bos_stopped ()) return -1;
+  if (!rc && remove_how && !dash)
+    rc = bcu_shred_remove (path, &st, remove_how, verbose);
+  return rc;
 }
 
 static int
@@ -4546,7 +4632,7 @@ bcu_shred_cmd (WORD_LIST *list)
                                source, source_name);
       if (one != EXECUTION_SUCCESS)
         rc = EXECUTION_FAILURE;
-      if (one < 0)      /* the source has no more bytes */
+      if (one < 0)      /* source exhausted or interrupted */
         break;
     }
   if (source) fclose (source);

@@ -5,7 +5,8 @@
   "coverage": [
     "Overwrite file contents and optionally remove the file.",
     "A regular file grows to the next multiple of its block size unless -x or -s says otherwise.",
-    "--random-source."
+    "--random-source.",
+    "Name collisions, source exhaustion during removal and zero-pass requests."
   ],
   "exclusions": [
     "Additional option combinations."
@@ -93,6 +94,42 @@
       ],
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt shred\nt 'shred --siz=0 -v a'\nt 'shred -v -n 1 --size=0 a'\nt 'shred -n1 -vx a; wc -c < a'\nt 'shred --iter 1 --verb --zer a'\nt 'shred -n x a'\nt 'shred -n 1K a'\nt 'shred -s 1x a'\nt 'shred --size= a'\nt 'shred -s 99999999999999999999 a'\nt 'shred -s 9223372036854775808 a'\nt 'shred -n0 -s 1K a'\nt 'shred -n0 -z -s 1KB a; wc -c < a'\nt 'shred -n0 -z -s 2b a; wc -c < a'\nt 'shred -n0 --remove=x a'\nt 'shred -n0 --rem=w a'\nt 'shred -n0 --remove=unlink -v a; ls'\nt 'shred -n0 -u -v a; ls'\nt 'shred -vn1 -s5 -s 6 a | cat'\nt 'shred --=x'\nt 'shred -Y a'\nt 'shred --nosuch a'\nt 'shred --zero=x a'\nt 'shred --iterations'\nt 'shred nosuch a -n0 -v'\nt 'shred --random-source=nosuch a'\nt 'shred --random-source=a --random-source=l a'\nt 'shred -n1 - < a | cat'\nt 'shred -v -n1 -s 10 /dev/full'\n",
       "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "wipe-collisions",
+      "kind": "contract",
+      "purpose": "Shorten only the last component and preserve every occupied candidate, including consecutive collisions.",
+      "script": "mkdir 'a b'; cd 'a b'\nfor n in 000 001 00 01 0 1 2; do printf 'keep%s' \"$n\" > \"$n\"; done\nfor how in wipe wipesync; do\n  printf private > abc; shred -n0 --remove=$how abc\n  [[ ! -e abc && ! -e 002 && ! -e 02 && ! -e 3 ]] || exit 1\n  for n in 000 001 00 01 0 1 2; do [[ $(<\"$n\") == keep\"$n\" ]] || exit 1; done\n  echo \"$how ok\"\ndone",
+      "expected_status": 0,
+      "stdout": "wipe ok\nwipesync ok\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "short-source-retain",
+      "kind": "contract",
+      "purpose": "A short final source block leaves the suffix and hard link intact, skips the zero pass and removal, and stops before the next operand.",
+      "script": "printf -v block '%65536s' ''\nprintf '%sXY' \"$block\" > seed; printf '%65536sEND' x > first; ln first alias; printf next > later\nrc=0; shred -x -n1 -zu --random-source=seed first later 2>err || rc=$?\n[[ $rc == 1 && -s err && first -ef alias && $(<first) == \"${block}END\" && $(<later) == next ]] || exit 1\necho retained",
+      "expected_status": 0,
+      "stdout": "retained\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "extend-short-file",
+      "kind": "contract",
+      "purpose": "Apply both passes to the original two bytes before extending to five. Removal flags on standard output must leave the result in place.",
+      "script": "printf abcdefghijklmn > seed; printf xx > f\nshred -n2 -s5 --random-source=seed f; cat f; echo\nshred -n1 -xu --random-source=seed - 1<> f; cat f; echo",
+      "expected_status": 0,
+      "stdout": "jklmn\nabcde\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "zero-pass-modes",
+      "kind": "contract",
+      "purpose": "With no random passes an empty source suffices. Size alone does not extend the file, a zero pass can change just the prefix, and unlink still truncates the inode.",
+      "script": ": > seed; printf abc > f\nshred -n0 -s9 --random-source=seed f; [[ $(<f) == abc ]] || exit 1\nshred -n0 -z -s2 --random-source=seed f; xxd -p f\nln f alias; shred -n0 --remove=unlink --random-source=seed f\n[[ ! -e f && -f alias && ! -s alias ]] || exit 1\necho gone",
+      "expected_status": 0,
+      "stdout": "000063\ngone\n",
       "stderr": "empty"
     },
     {
