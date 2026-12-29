@@ -9,10 +9,11 @@
     "Single-file operands, spaces, a leading-dash path after --, and missing-path error behavior.",
     "Bash type/help metadata and the documented version contract.",
     "Missing intermediate paths and total-mode errors emit no synthetic totals; subsequent calls reset status and output mode.",
-    "ncdu 1.x JSON export (-o FILE, -o -) and import (-f FILE, -f -), including re-export, hard-link accounting and malformed-input rejection."
+    "ncdu 1.x JSON export (-o FILE, -o -) and import (-f FILE, -f -), including re-export, hard-link accounting and malformed-input rejection.",
+    "Trees with paths longer than PATH_MAX, excluded directories, configuration files and saving a scan onto its source."
   ],
   "exclusions": [
-    "Interactive browser navigation, sorting, and screen refresh need a controlled PTY/key driver; this runner provides no terminal fixture.",
+    "Interactive browser navigation, sorting, and screen refresh need a controlled PTY/key driver; this runner provides no terminal fixture. tests/ncdu-browser.py checks them.",
     "The -x cross-filesystem boundary needs a private second filesystem or a reviewed stat mock; neither is available in these fixtures.",
     "Multiple operand behavior, permission-denied directories, allocation failures, and very large trees are outside this bounded suite."
   ],
@@ -170,6 +171,46 @@
       "expected_status": 0,
       "stderr": "empty",
       "stdout": "[{\"name\":\"ROOT\"},[{\"name\":\"keep\"},{\"name\":\".git\",\"dev\":0,\"excluded\":\"pattern\"},{\"name\":\"k\",\"asize\":1}],[{\"name\":\"src\"},{\"name\":\"a.o\",\"asize\":1}],{\"name\":\".git\",\"dev\":0,\"excluded\":\"pattern\"}]\n[{\"name\":\"ROOT\"},[{\"name\":\"keep\"},{\"name\":\".git\",\"dev\":0,\"excluded\":\"pattern\"},{\"name\":\"k\",\"asize\":1}],[{\"name\":\"src\"},{\"name\":\"a.o\",\"asize\":1}],{\"name\":\".git\",\"dev\":0,\"excluded\":\"pattern\"}]\n[{\"name\":\"ROOT\"},[{\"name\":\".git\"},[{\"name\":\"objects\"},{\"name\":\"pack\",\"asize\":4}]],[{\"name\":\"keep\"},[{\"name\":\".git\"}],{\"name\":\"k\",\"asize\":1}],[{\"name\":\"src\"},{\"name\":\"a.o\",\"dev\":0,\"excluded\":\"pattern\"}]]\n[{\"name\":\"ROOT\"},[{\"name\":\".git\"},[{\"name\":\"objects\"},{\"name\":\"pack\",\"asize\":4}]],[{\"name\":\"keep\"},[{\"name\":\".git\"}],{\"name\":\"k\",\"asize\":1}],[{\"name\":\"src\"},{\"name\":\"a.o\",\"dev\":0,\"excluded\":\"pattern\"}]]\n[{\"name\":\"ROOT\"},[{\"name\":\".git\"},[{\"name\":\"objects\"},{\"name\":\"pack\",\"asize\":4}]],[{\"name\":\"keep\"},[{\"name\":\".git\"}],{\"name\":\"k\",\"asize\":1}],[{\"name\":\"src\"},{\"name\":\"a.o\",\"dev\":0,\"excluded\":\"pattern\"}]]\n6\n2\n5\n1 \n"
+    },
+    {
+      "id": "deep-tree-listing",
+      "kind": "parity",
+      "purpose": "A tree whose paths are longer than PATH_MAX is listed completely and in GNU du's order. It is put together from two halves and taken apart again for the comparison of the folders.",
+      "requires": [
+        "du"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "printf -v name '%0200d' 0\npath=tree half=half\nfor ((i = 0; i < 15; i++)); do path+=/$name half+=/$name; done\nmkdir -p \"$path\" \"$half\"\nprintf 'bottom' > \"$half/f\"\nmv half \"$path/\"\nif [[ $PATH == /empty ]]; then\n  ncdu -ap tree\nelse\n  du --apparent-size --block-size=1 tree\nfi\nmv \"$path/half\" ."
+    },
+    {
+      "id": "excluded-directory-has-no-row",
+      "kind": "parity",
+      "purpose": "A directory that --exclude leaves out is neither counted nor listed, as with GNU du.",
+      "requires": [
+        "du"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "mkdir -p tree/keep tree/skip/sub tree/parent/skip\nprintf 'keep' > tree/keep/f\nprintf 'skipped' > tree/skip/sub/f\nif [[ $PATH == /empty ]]; then\n  ncdu -ap --exclude skip tree | sort\nelse\n  du --apparent-size --block-size=1 --exclude skip tree | sort\nfi"
+    },
+    {
+      "id": "configuration-file",
+      "kind": "contract",
+      "purpose": "As ncdu(1) documents, $XDG_CONFIG_HOME/ncdu/config holds one option per line with '#' comments, an '@' before an option that may be unknown, and is skipped with --ignore-config; any other unknown option is an error before the scan.",
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "stdout": "4\n11\n1 \n",
+      "script": "mkdir -p conf/ncdu tree/skip\nprintf 'keep' > tree/f\nprintf 'skipped' > tree/skip/f\nexport XDG_CONFIG_HOME=$PWD/conf\nprintf '# scan\\n--exclude skip\\n\\n@--not-an-option 3\\n' > conf/ncdu/config\nncdu -at tree\nncdu --ignore-config -at tree\nprintf -- '--not-an-option\\n' > conf/ncdu/config\nrc=0; out=$(ncdu -at tree) || rc=$?\nprintf '%s %s\\n' \"$rc\" \"$out\""
+    },
+    {
+      "id": "json-export-onto-its-source",
+      "kind": "contract",
+      "purpose": "Saving a scan into the file it is read from keeps the items, and a source with an error leaves the output file as it is.",
+      "expected_status": 0,
+      "stderr": "nonempty",
+      "stdout": "5\n5\nstatus=1 old\n",
+      "script": "mkdir tree\nprintf 'hello' > tree/f\nncdu -o scan.json tree\nncdu -f scan.json -at\nncdu -f scan.json -o scan.json\nncdu -f scan.json -at\nprintf 'old' > out.json\nprintf '[1,0,{},[{\"name\":\"/x\"},{\"name\":' > cut.json\nrc=0; ncdu -f cut.json -o out.json || rc=$?\nprintf 'status=%s %s\\n' \"$rc\" \"$(< out.json)\""
     }
   ]
 }

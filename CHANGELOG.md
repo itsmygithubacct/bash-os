@@ -117,6 +117,12 @@ All notable changes to bash-os are recorded here. Versions follow
   commands, resizing, and reading and writing the scripts of `sfdisk`. Nothing
   is written before `w`.
 - `man -K` searches the sources of all manual pages.
+- `ncdu` has the options and the browser of ncdu 1.22. It asks before
+  deleting files (`d`), reads a directory again (`r`), starts a shell in it (`b`),
+  shows graphs, percentages, item counts, times and the other links of a file,
+  and has its colours, configuration files, `--exclude-caches`,
+  `--exclude-kernfs`, `-L`, `-r` and the display options. Parts are adapted from
+  its MIT source.
 
 ### Fixes
 
@@ -129,6 +135,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `debugfs` reads unwritten extents as zeros, marks them in `bmap`,
   `stat` and `dump_extents`, and reports the request name in `htree`
   and `rdump` errors.
+- `ncdu` can scan trees with paths longer than 4096 bytes.
+  In its browser a file with several links counts once in every directory that
+  has one of them, as in ncdu. Saving a scan of 280,000 files with `-o`
+  used 6 MB of memory, down from 65 MB.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

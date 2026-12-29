@@ -429,6 +429,9 @@ avoid silently ignoring the rest of the string.
 notices, skipped missing operands and option-error statuses. `ncdu` diagnoses
 missing operands and incomplete scans instead of reporting a successful zero
 total. Interactive terminal behavior is separate from these file comparisons.
+The exports of `ncdu -o` hold the same items as those of ncdu 1.22, and either
+reads the files of the other. Its options `-a`, `-p` and `-t` are ours, and the
+version it names is not that of ncdu.
 `less` skips named devices and FIFOs with a warning unless given `-f`.
 This also applies to paths supplied by process substitution, such as
 `less -f <(printf 'one\n')`. A pipe to standard input needs no `-f`.
