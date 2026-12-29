@@ -87,6 +87,16 @@ with tempfile.TemporaryDirectory(prefix='openssl-ask-') as top:
                 code = os.waitstatus_to_exitcode(status) if status is not None else None
                 check(echo and code == expected and not Path(folder, 'made').exists(),
                       name, which, len(answers), echo, code, shown)
+    # A complete line may span several reads. The prompt must stay
+    # quiet through both entries and reject a different confirmation.
+    sample = b'input-' * 32
+    for reply, expected in ((sample, 0), (sample + b'x', 1)):
+        folder = f'{top}/line-{expected}'
+        os.mkdir(folder)
+        echo, status, shown = ask(COMMANDS['passwd'], [sample + b'\n'], reply + b'\n', folder)
+        check(echo and status == expected << 8 and sample not in shown and b'Verifying' in shown,
+              'complete line', expected, echo, status)
+        count += 1
     folder = f'{top}/trap'
     os.mkdir(folder)
     echo, status, shown = ask("trap 'echo trapped' INT; " + COMMANDS['passwd'] + '; echo "then $?"', [], b'\x03', folder)

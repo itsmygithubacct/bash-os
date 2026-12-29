@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -358,6 +359,47 @@ os_note_signal (int number)
     os_signal = number;
 }
 
+/* A signal can arrive between checking os_signal and entering a read.
+   Unblock it only in ppoll. The private terminal is nonblocking so even
+   a flush of the input queue after ppoll cannot strand the reader. */
+static ssize_t
+os_prompt_line (int fd, const sigset_t *mask, char **line, size_t *room)
+{
+    struct pollfd in = { .fd = fd, .events = POLLIN };
+    size_t n = 0;
+    while (!os_signal) {
+        if (ppoll (&in, 1, NULL, mask) < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        char c;
+        ssize_t got = read (fd, &c, 1);
+        if (got < 0) {
+            if (errno == EINTR || errno == EAGAIN)
+                continue;
+            return -1;
+        }
+        if (!got)
+            return n ? (ssize_t) n : -1;
+        if (n + 1 >= *room) {
+            if (*room > SSIZE_MAX / 2)
+                return -1;
+            size_t size = *room ? *room * 2 : 128;
+            char *p = realloc (*line, size);
+            if (!p)
+                return -1;
+            *line = p;
+            *room = size;
+        }
+        (*line)[n++] = c;
+        (*line)[n] = 0;
+        if (c == '\n')
+            return n;
+    }
+    return -1;
+}
+
 /* Without a terminal the password comes from standard input. A signal ends the
    question and not the shell before the terminal shows again what is typed;
    ^C and ^\ are only no answer. */
@@ -367,13 +409,19 @@ os_ask_once (const char *prompt)
     static const int numbers[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP };
     enum { SIGNALS = sizeof numbers / sizeof *numbers };
     struct sigaction old[SIGNALS], note = { .sa_handler = os_note_signal };
+    sigset_t block, mask;
+    sigemptyset (&block);
+    for (int i = 0; i < SIGNALS; i++)
+        sigaddset (&block, numbers[i]);
+    if (sigprocmask (SIG_BLOCK, &block, &mask) < 0)
+        return NULL;
     os_signal = 0;
     /* A shell ignores SIGQUIT for itself. */
     for (int i = 0; i < SIGNALS; i++)
         if (!sigaction (numbers[i], NULL, &old[i]) && (old[i].sa_handler != SIG_IGN || numbers[i] == SIGQUIT))
             sigaction (numbers[i], &note, NULL);
-    FILE *from = fopen ("/dev/tty", "r+e");
-    int fd = from ? fileno (from) : STDIN_FILENO;
+    int tty = open ("/dev/tty", O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    int fd = tty >= 0 ? tty : STDIN_FILENO;
     struct termios was, quiet;
     int terminal = tcgetattr (fd, &was) == 0;
     fflush (stdout);
@@ -387,14 +435,22 @@ os_ask_once (const char *prompt)
     fflush (stderr);
     char *line = NULL;
     size_t room = 0;
-    ssize_t n = os_signal ? -1 : getline (&line, &room, from ? from : stdin);
+    ssize_t n;
     if (terminal)
+        n = os_prompt_line (fd, &mask, &line, &room);
+    else {
+        sigprocmask (SIG_SETMASK, &mask, NULL);
+        n = os_signal ? -1 : getline (&line, &room, stdin);
+    }
+    if (terminal) {
         tcsetattr (fd, TCSAFLUSH, &was);
+        sigprocmask (SIG_SETMASK, &mask, NULL);
+    }
     for (int i = 0; i < SIGNALS; i++)
         sigaction (numbers[i], &old[i], NULL);
     fputc ('\n', stderr);
-    if (from)
-        fclose (from);
+    if (tty >= 0)
+        close (tty);
     else if (os_signal)
         clearerr (stdin);
     int number = os_signal;
