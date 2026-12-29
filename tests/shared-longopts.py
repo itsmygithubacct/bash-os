@@ -14,6 +14,8 @@ checks = 0
 def check(args, output=b'', error=b'', status=0, posix=False, script='"$@"'):
     global checks
     env = dict(PATH='', LC_ALL='C', SHELL='/bin/sh', TERM='dumb')
+    if args and args[0] == 'printenv':
+        env.update({'--nu': 'short', '--null': 'long', 'A': 'first'})
     if posix:
         env['POSIXLY_CORRECT'] = '1'
     p = subprocess.run([binary, '--noprofile', '--norc', '-c', script, '_', *args],
@@ -44,6 +46,15 @@ with tempfile.TemporaryDirectory(prefix='shared-longopts-') as tmp:
     usage(['realpath', '--no=x'], "option '--no-symlinks' doesn't allow an argument")
     usage(['mkfifo', '--=x'], "option '--=x' is ambiguous; possibilities:"
           " '--context' '--mode' '--help' '--version'")
+
+    check(['printenv', 'A', '--nu'], b'first\nshort\n')
+    check(['printenv', '--', '--nu'], b'short\n')
+    check(['printenv', '--nu', 'A', '--nu'], b'first\0short\0')
+
+    (root / '-bad').write_bytes(b'BROKEN\nDIR 01;32\nBAD # comment\n')
+    check(['dircolors', '--', '-bad'], status=1,
+          error=b'dircolors: -bad:1: invalid line;  missing second token\n'
+                b'dircolors: -bad:3: invalid line;  missing second token\n')
 
     (root / 'tabs').write_bytes(b'\tX\tY\n')
     (root / '-t3').write_bytes(b'\tZ\n')

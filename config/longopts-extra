@@ -42,7 +42,6 @@ pgrep: signal ignore-ancestors count cgroup delimiter list-name list-full full p
 pinky: lookup help version
 pkill: signal ignore-ancestors require-handler count cgroup full pgroup group ignore-case newest oldest older parent session terminal euid uid exact pidfile logpidfile echo ns nslist queue runstates help version
 pr: pages columns across show-control-chars double-space date-format expand-tabs form-feed header output-tabs join-lines length merge number-lines first-line-number indent no-file-warnings separator sep-string omit-header omit-pagination show-nonprinting width page-width help version
-printenv: null help version
 seq: equal-width format separator help version
 sha256sum: check ignore-missing quiet status warn strict tag zero binary text help version
 sleep: help version

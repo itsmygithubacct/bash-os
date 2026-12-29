@@ -316,7 +316,7 @@ dircolors_parse (FILE *fp, const char *name, char **out, int ls)
   char *line = NULL;
   size_t cap = 0;
   ssize_t nread;
-  int lineno = 0;
+  int lineno = 0, invalid = 0;
   int clause = 0, matched = 0, saw_data = 0;
   char *buf = NULL;
   size_t len = 0, bcap = 0;
@@ -350,7 +350,8 @@ dircolors_parse (FILE *fp, const char *name, char **out, int ls)
         {
           fprintf (stderr, "dircolors: %s:%d: invalid line;  missing second token\n",
                    name, lineno);
-          goto fail;
+          invalid = 1;
+          continue;
         }
       val = p;
       /* A hash starts a comment anywhere in the value. The key keeps its own. */
@@ -365,7 +366,8 @@ dircolors_parse (FILE *fp, const char *name, char **out, int ls)
         {
           fprintf (stderr, "dircolors: %s:%d: invalid line;  missing second token\n",
                    name, lineno);
-          goto fail;
+          invalid = 1;
+          continue;
         }
 
       if (!strcasecmp (key, "TERM") || !strcasecmp (key, "COLORTERM"))
@@ -421,7 +423,8 @@ dircolors_parse (FILE *fp, const char *name, char **out, int ls)
             continue;
           fprintf (stderr, "dircolors: %s:%d: unrecognized keyword %s\n",
                    name, lineno, key);
-          goto fail;
+          invalid = 1;
+          continue;
         }
       if (dircolors_add_code (&buf, &len, &bcap, code, val, ls) < 0)
         goto fail;
@@ -430,6 +433,10 @@ dircolors_parse (FILE *fp, const char *name, char **out, int ls)
   if (ferror (fp))
     {
       fprintf (stderr, "dircolors: %s: read error: %s\n", name, strerror (errno));
+      invalid = 1;
+    }
+  if (invalid)
+    {
       free (buf);
       return -1;
     }
