@@ -25,7 +25,8 @@ All notable changes to bash-os are recorded here. Versions follow
   a rollback timer and asks whether to keep the changes. `--ask` can
   prompt for missing connection and interface names. `monitor` prints
   changes as they happen, with `device monitor` and `connection monitor`
-  for particular devices and profiles. See
+  for particular devices and profiles. `--complete-args` lists possible
+  completions for a command line. See
   [NetworkManager connections](docs/networkmanager.md).
 - `manpath` is a new command and prints where the manual pages are, with the
   options of man-db's. `man`, `whatis` and `apropos` use the same path: they

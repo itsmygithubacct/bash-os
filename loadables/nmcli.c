@@ -25,11 +25,11 @@
 /* In the order in which the beginning of a word finds them. */
 static const struct { const char *name; int takes; } nc_options[] = {
     { "overview", 0 }, { "offline", 0 }, { "terse", 0 }, { "pretty", 0 }, { "mode", 1 }, { "colors", 1 }, { "escape", 1 }, { "fields", 1 }, { "get-values", 1 },
-    { "wait", 1 }, { "ask", 0 }, { "show-secrets", 0 }, { "version", 0 }, { "help", 0 } };
-enum { NC_OVERVIEW, NC_OFFLINE, NC_TERSE, NC_PRETTY, NC_MODE, NC_COLORS, NC_ESCAPE, NC_FIELDS, NC_VALUES, NC_WAIT, NC_ASK, NC_SECRETS, NC_SHOW_VERSION, NC_HELP, NC_OPTIONS };
+    { "nocheck", 0 }, { "wait", 1 }, { "ask", 0 }, { "show-secrets", 0 }, { "version", 0 }, { "help", 0 } };
+enum { NC_OVERVIEW, NC_OFFLINE, NC_TERSE, NC_PRETTY, NC_MODE, NC_COLORS, NC_ESCAPE, NC_FIELDS, NC_VALUES, NC_NOCHECK, NC_WAIT, NC_ASK, NC_SECRETS, NC_SHOW_VERSION, NC_HELP, NC_OPTIONS };
 
 static const char *const nc_objects[] = { "general", "monitor", "networking", "radio", "connection", "device", "agent", "help", NULL };
-static const char *const nc_connection[] = { "show", "up", "down", "add", "modify", "clone", "edit", "delete", "reload", "load", "import", "export", "monitor", "migrate", "help", NULL };
+static const char *const nc_connection[] = { "show", "up", "down", "add", "edit", "delete", "reload", "load", "modify", "clone", "import", "export", "migrate", "monitor", "help", NULL };
 
 static const char *const nc_general[] = { "status", "hostname", "permissions", "logging", "reload", "help", NULL };
 static const char *const nc_networking[] = { "on", "off", "connectivity", "help", NULL };
@@ -352,6 +352,84 @@ nc_connection_command (struct nc_state *n, char **word)
     return nc_not_yet ("connection", name);
 }
 
+/* In completion mode the last word is unfinished, even when it is
+   empty. Never dispatch the command, ask a question or open an input. */
+static int
+nc_complete (struct nc_state *n, char **word, int count)
+{
+    static const char *const agent[] = { "secret", "polkit", "all", "help", NULL };
+    static const char *const devices[] = { "checkpoint", "connect", "disconnect", "delete", "down", "lldp", "monitor",
+        "modify", "reapply", "status", "set", "show", "up", "wifi", "help", NULL };
+    const char *const *commands;
+    const char *object;
+    char **last, *value;
+    int ended = 0, is;
+
+    if (!count) return 0;
+    for (int i = 0; i < count; i++) if (strpbrk (word[i], "\r\n")) return 0;
+    last = word + count - 1;
+    while (word < last && **word == '-') {
+        char *arg = *word++;
+        if (!strcmp (arg, "-")) continue;
+        if (!strcmp (arg, "--")) { ended = 1; break; }
+        is = nc_option (arg, &value);
+        if (is < 0 || is == NC_HELP || is == NC_SHOW_VERSION) return 0;
+        if (is == NC_OFFLINE) n->nc.offline = 1;
+        if ((is == NC_TERSE || is == NC_PRETTY) && (n->seen[NC_TERSE] || n->seen[NC_PRETTY])) return 0;
+        n->seen[is] = 1;
+        if (nc_options[is].takes && !value) {
+            if (word == last) return ncomp_value (nc_options[is].name, *last, *last);
+            value = *word++;
+        }
+        if (is == NC_FIELDS || is == NC_VALUES) n->nc.fields = value;
+        if (is == NC_MODE && !nc_begins_one (value, "tabular,multiline")) return 0;
+        if (is == NC_COLORS && !nc_begins_one (value, "auto,yes,no")) return 0;
+        if (is == NC_ESCAPE && !nc_begins_one (value, "yes,no")) return 0;
+        if (is == NC_WAIT) {
+            char *end;
+            errno = 0;
+            long t = strtol (value, &end, 10);
+            if (!*value || *end || errno || t < 0 || t > INT_MAX) return 0;
+        }
+    }
+    if (word == last) {
+        if (!ended && **word == '-') {
+            static const int order[] = { NC_ASK, NC_SECRETS, NC_OVERVIEW, NC_OFFLINE, NC_TERSE, NC_PRETTY,
+                NC_MODE, NC_COLORS, NC_ESCAPE, NC_FIELDS, NC_VALUES, NC_NOCHECK, NC_WAIT, NC_SHOW_VERSION, NC_HELP };
+            const char *prefix = *word;
+            if (strchr (prefix, '=')) {
+                is = nc_option (prefix, &value);
+                return is < 0 ? 0 : ncomp_value (nc_options[is].name, prefix, value);
+            }
+            if (prefix[1] && prefix[1] != '-') return 0;
+            prefix += prefix[1] ? 2 : 1;
+            for (size_t i = 0; i < sizeof order / sizeof *order; i++) {
+                const char *name = nc_options[order[i]].name;
+                if (!strncmp (name, prefix, strlen (prefix))) printf ("--%s\n", name);
+            }
+            return 0;
+        }
+        return ncomp_choices (nc_objects, *last);
+    }
+    if ((is = nc_which (*word++, nc_objects)) < 0) return 0;
+    object = nc_objects[is];
+    if (n->nc.offline && strcmp (object, "connection")) return 0;
+    if (!strcmp (object, "connection")) commands = nc_connection;
+    else if (!strcmp (object, "general")) commands = nc_general;
+    else if (!strcmp (object, "networking")) commands = nc_networking;
+    else if (!strcmp (object, "radio")) commands = nc_radio;
+    else if (!strcmp (object, "device")) commands = devices;
+    else if (!strcmp (object, "agent")) commands = agent;
+    else return 0;
+    while (word < last && **word == '-') {
+        is = nc_option (*word++, &value);
+        if (is != NC_ASK && is != NC_SECRETS) return 0;
+    }
+    if (word == last) return ncomp_choices (commands, *last);
+    if ((is = nc_which (*word++, commands)) < 0) return 0;
+    return ncomp_args (&n->nc, object, commands[is], word, last);
+}
+
 int
 nmcli_builtin (WORD_LIST *list)
 {
@@ -363,6 +441,10 @@ nmcli_builtin (WORD_LIST *list)
     if (!(all = word = calloc (count + 1, sizeof *word))) { builtin_error ("out of memory"); return EXECUTION_FAILURE; }
     count = 0;
     for (WORD_LIST *l = list; l; l = l->next) all[count++] = l->word->word;
+    if (*word && !strcmp (*word, "--complete-args")) {
+        rc = nc_complete (&n, word + 1, count - 1);
+        goto done;
+    }
 
     while (*word && **word == '-') {
         if (!strcmp (*word, "-")) { word++; continue; }
@@ -403,6 +485,7 @@ char *nmcli_doc[] = {
     "connection files.",
     "",
     "    nmcli                                everything at a glance",
+    "    nmcli --complete-args [WORD ...] PREFIX",
     "    nmcli monitor | connection monitor [NAME ...] | device monitor [NAME ...]",
     "    nmcli general [status | hostname [NAME] | permissions |",
     "                  logging [level LEVEL] [domains A,B] | reload [WHAT,...]]",
@@ -441,6 +524,10 @@ char *nmcli_doc[] = {
     "passwords. -a asks for passwords that are needed, -w SECONDS is the longest",
     "wait; with -w 0 nothing is waited for. ORDER is made of active, name, type and",
     "path with : between them and - before one that is to be turned round.",
+    "",
+    "With --complete-args first, print possible completions of the last word,",
+    "one per line. Use an empty last word after a space. Status 65 asks the caller",
+    "to complete a file name. The command itself is never run.",
     "",
     "The NAME of a connection is its name, its UUID or its path on D-Bus; id, uuid,",
     "path or filename before it says which. A passwd-file has lines such as",

@@ -20,6 +20,21 @@ All connection types and settings of 1.52.1 are there, with the short words
 `remove SETTING`. The files belong in `/etc/NetworkManager/system-connections`,
 owned by root with mode 600.
 
+## Completing a command line
+
+Put `--complete-args` first. Pass all the words up to the cursor, including an
+empty last argument when the cursor follows a space. For example,
+
+    nmcli --complete-args connection add type e
+    nmcli --complete-args connection add type ethernet ipv4.method ''
+    nmcli --complete-args device wifi list ifname ''
+
+The first prints `ethernet`. The second lists the IPv4 methods. The third
+asks the service for wireless interface names. Each candidate has its own
+line. A status of 65 asks the caller to complete a file name instead.
+Completion does not run the command, prompt, read a connection file or
+request secrets. `--offline` keeps it off the bus as well.
+
 ## Looking at the service
 
 These commands ask a running NetworkManager over D-Bus, the one of Debian or
@@ -172,5 +187,7 @@ service that does what it is told (`react.c`). It compares the output, the exit
 status and every call that the service got. `change.own` has what differs on
 purpose. `watch.py` runs monitors while another client changes the same
 network, and checks what happens when the service or a profile disappears.
+It also checks 29 completion requests on a service that rejects changes and
+requests for secrets.
 `tests/run.sh` builds `out/bash-nmcli` for these tests. The two
 that use the private bus need `dbus-daemon` and a C compiler.

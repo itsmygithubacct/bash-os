@@ -603,6 +603,32 @@ static const struct { const char *name, *fields; int what; } nl_active_sections[
     { "IP4", "ADDRESS,GATEWAY,ROUTE,DNS,DOMAIN,SEARCHES,WINS", NL_IP4 }, { "DHCP4", "OPTION", NL_DHCP4 }, { "IP6", "ADDRESS,GATEWAY,ROUTE,DNS,DOMAIN,SEARCHES", NL_IP6 }, { "DHCP6", "OPTION", NL_DHCP6 },
     { "VPN", "TYPE,USERNAME,GATEWAY,BANNER,VPN-STATE,CFG", NL_VPN }, { NULL, NULL, 0 } };
 
+/* The fields offered by completion come from the same tables as the
+   reports. The interface flags are a group with no individual columns. */
+static void
+nl_offer_fields (struct nm_buf *names, const char *list)
+{
+    char *copy = strdup (list), *save;
+    if (!copy) abort ();
+    for (char *p = strtok_r (copy, ",", &save); p; p = strtok_r (NULL, ",", &save))
+        if (!names->s || !nm_word_in (names->s, p)) nm_buf_printf (names, "%s%s", names->n ? "," : "", p);
+    free (copy);
+}
+
+void
+nl_field_names (struct nm_buf *names)
+{
+    nl_offer_fields (names, NL_CONNECTION_FIELDS "," NL_DEVICE_FIELDS "," NL_WIFI_FIELDS "," NL_LLDP_FIELDS);
+    for (size_t i = 0; nl_device_sections[i].name; i++) {
+        nl_offer_fields (names, nl_device_sections[i].name);
+        if (nl_device_sections[i].what != NL_FLAGS) nl_offer_fields (names, nl_device_sections[i].fields);
+    }
+    for (size_t i = 0; nl_active_sections[i].name; i++) {
+        nl_offer_fields (names, nl_active_sections[i].name);
+        nl_offer_fields (names, nl_active_sections[i].fields);
+    }
+}
+
 static char *
 nl_property_names (const struct nm_section *s)
 {

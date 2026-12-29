@@ -33,7 +33,7 @@ static const struct nl_type { const char *name, *also, *port, *with; } nl_types[
     { "macsec", NULL, NULL, "802-3-ethernet,802-1x,ethtool" },
     { "macvlan", NULL, NULL, "802-3-ethernet,ethtool" },
     { "ovs-bridge", NULL, NULL, "802-3-ethernet" },
-    { "ovs-interface", NULL, NULL, "ovs-dpdk,ovs-patch,802-3-ethernet,ethtool" },
+    { "ovs-interface", NULL, NULL, "ovs-dpdk,ovs-patch,ipv4,ipv6,802-3-ethernet,ethtool" },
     { "ovs-port", NULL, NULL, "" },
     { "pppoe", NULL, NULL, "802-3-ethernet,ppp,802-1x,ethtool" },
     { "team", NULL, NULL, "802-3-ethernet,ethtool" },
@@ -61,7 +61,7 @@ static const char *const nl_ports[][2] = {
    entry of the property. */
 static const struct nl_short { const char *word, *section, *prop; int need; const char *option; } nl_shorts[] = {
     { "type", "connection", "type", 0, NULL }, { "con-name", "connection", "id", 0, NULL }, { "ifname", "connection", "interface-name", 0, NULL },
-    { "autoconnect", "connection", "autoconnect", 0, NULL }, { "master", "connection", "controller", 0, NULL }, { "controller", "connection", "controller", 0, NULL },
+    { "autoconnect", "connection", "autoconnect", 0, NULL }, { "controller", "connection", "controller", 0, NULL }, { "master", "connection", "controller", 0, NULL },
     { "slave-type", "connection", "port-type", 0, NULL }, { "port-type", "connection", "port-type", 0, NULL },
     { "ip4", "ipv4", "addresses", 0, NULL }, { "gw4", "ipv4", "gateway", 0, NULL }, { "ip6", "ipv6", "addresses", 0, NULL }, { "gw6", "ipv6", "gateway", 0, NULL },
     { "method", "proxy", "method", 0, NULL }, { "browser-only", "proxy", "browser-only", 0, NULL }, { "pac-url", "proxy", "pac-url", 0, NULL }, { "pac-script", "proxy", "pac-script", 0, NULL },
@@ -108,7 +108,7 @@ struct nl {
     struct nm_buf *say;
     char *err;
     size_t errsize;
-    int adding, typed;
+    int adding, typed, completing;
     char given[NL_SHORTS];      /* the property was named, for those that are needed */
     char asked[NL_TYPES];       /* the types that were named */
     int method[2], address[2];  /* ipv4 and ipv6: the method was named; ip4 or ip6 was */
@@ -248,6 +248,11 @@ nl_set_type (struct nl *n, const char *word)
     const struct nl_type *t = nl_find_type (n, word);
 
     if (!t) return -1;
+    if (n->completing) {
+        const char *old = nm_text (n->c, "connection", "type");
+        if (old && strcmp (old, t->name)) return -1;
+        if (!strcmp (t->name, "pppoe")) nm_setting_add (n->c, nm_section_named ("802-3-ethernet"));
+    }
     n->typed = 1;
     n->asked[t - nl_types] = 1;
     nm_put (n->c, "connection", "type", t->name);
@@ -266,7 +271,7 @@ nl_full_type (struct nl *n, const char *value)
 
     for (i = 0; i < NL_TYPES && (nl_types[i].port || strcmp (nl_types[i].name, value)); i++) ;
     if (i < NL_TYPES) return nl_set_type (n, value);
-    if (*value && n->adding) return nl_no (n, "'%s' is no type of a connection", value);
+    if (*value && (n->adding || n->completing)) return nl_no (n, "'%s' is no type of a connection", value);
     n->typed = 1;
     /* the setting that came with these does not count when the type is looked for */
     if (!*value && (wired = nm_setting_get (n->c, "802-3-ethernet")) && !wired->n && (nm_setting_get (n->c, "bridge") || nm_setting_get (n->c, "vlan"))) nm_setting_remove (n->c, "802-3-ethernet");
@@ -300,14 +305,27 @@ nl_controller (struct nl *n, char op, const char *value)
     int found = 0;
 
     for (int i = 0; i < 3 && !how; i++) if (!strncmp (value, by[i], strlen (by[i])) && value[strlen (by[i])] == '/') { how = by[i]; value += strlen (how) + 1; }
-    if (!*value) return nl_no (n, "a controller has to be named");
-    if (n->known) found = n->known->controller (n->known->data, how, value, port, uuid, type);
+    if (!*value && !n->completing) return nl_no (n, "a controller has to be named");
+    if (n->known && *value) found = n->known->controller (n->known->data, how, value, port, uuid, type);
     if (!found && n->say) nm_buf_printf (n->say, "Warning: controller='%s' doesn't refer to any existing profile.\n", value);
     if (nm_prop_change (n->c, s, nm_prop_named (s, "controller"), op, found == 2 ? uuid : value, n->say, n->err, n->errsize)) return -1;
     if (!found || port) return 0;
     if (nm_prop_change (n->c, s, nm_prop_named (s, "port-type"), '=', type, n->say, n->err, n->errsize)) return -1;
-    if (n->adding) nl_port_section (n);
+    if (n->adding || n->completing) nl_port_section (n);
     return 0;
+}
+
+/* When completing a line, only the presence of settings and the simple
+   values that decide which settings are allowed matter. Do not interpret
+   input that can name a file, carry credentials or run a secondary parser. */
+static int
+nl_apply (struct nl *n, const struct nm_section *s, const struct nm_prop *p, char op, const char *value)
+{
+    if (n->completing && ((p->flags & NM_SECRET) || p->kind == NM_CERT || nm_word_in ("pac-script,config", p->name))) {
+        nm_setting_add (n->c, s);
+        return 0;
+    }
+    return nm_prop_change (n->c, s, p, op, value, n->say, n->err, n->errsize);
 }
 
 /* A short word. */
@@ -340,8 +358,8 @@ nl_word (struct nl *n, const char *word, char op, const char *value)
         value = option;
         if (op == '=') op = '+';
     }
-    if (nm_prop_change (n->c, s, nm_prop_named (s, w->prop), op, value, n->say, n->err, n->errsize)) return -1;
-    if (n->adding && !strcmp (w->prop, "port-type")) nl_port_section (n);
+    if (nl_apply (n, s, nm_prop_named (s, w->prop), op, value)) return -1;
+    if ((n->adding || n->completing) && !strcmp (w->prop, "port-type")) nl_port_section (n);
     return 0;
 }
 
@@ -393,8 +411,8 @@ nl_change (struct nl *n, const char *name, const char *value)
         free (uuids.s);
         return bad ? -1 : 0;
     }
-    if (nm_prop_change (n->c, s, p, op, value, n->say, n->err, n->errsize)) return -1;
-    if (n->adding && !strcmp (s->name, "connection") && nm_word_in ("port-type,slave-type", p->name)) nl_port_section (n);
+    if (nl_apply (n, s, p, op, value)) return -1;
+    if ((n->adding || n->completing) && !strcmp (s->name, "connection") && nm_word_in ("port-type,slave-type", p->name)) nl_port_section (n);
     return 0;
 }
 
@@ -481,4 +499,238 @@ nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_b
     if (known) known->save = save;
     if (!nm_text (c, "connection", "uuid")) { nm_new_uuid (text); nm_put (c, "connection", "uuid", text); }
     return 0;
+}
+
+/* Completion uses the public spelling of the two DHCP switches. */
+const char *
+nm_complete_prop (const struct nm_prop *p)
+{
+    if (p->flags & NM_HIDDEN) return NULL;
+    if (!strcmp (p->name, "dhcp-send-hostname-deprecated")) return "dhcp-send-hostname";
+    if (!strcmp (p->name, "dhcp-send-hostname")) return "dhcp-send-hostname-v2";
+    return p->name;
+}
+
+static void
+nl_offer (struct nm_buf *out, const char *prefix, const char *name)
+{
+    if (name && !strncmp (name, prefix, strlen (prefix))) nm_buf_printf (out, "%s\n", name);
+}
+
+static void
+nl_choices (struct nm_buf *out, const char *prefix, const char *names)
+{
+    const char *after;
+    for (; names && *names; names = after ? after + 1 : NULL) {
+        size_t len = strcspn (names, ",=");
+        if (len >= strlen (prefix) && !strncmp (names, prefix, strlen (prefix)))
+            nm_buf_printf (out, "%.*s\n", (int) len, names);
+        after = strchr (names, ',');
+    }
+}
+
+static int
+nl_alphabetical (const void *a, const void *b)
+{
+    const struct nm_section *const *s = a, *const *t = b;
+    return strcmp ((*s)->name, (*t)->name);
+}
+
+/* Short words are offered only for settings already in the profile.
+   Within one setting their order follows the corresponding properties. */
+static void
+nl_short_names (const struct nm_conn *c, const char *prefix, struct nm_buf *out)
+{
+    const struct nm_section **order = calloc (c->n, sizeof *order);
+    if (!order) abort ();
+    for (size_t i = 0; i < c->n; i++) order[i] = c->setting[i].section;
+    qsort (order, c->n, sizeof *order, nl_alphabetical);
+    for (size_t i = 0; i < c->n; i++) {
+        const struct nm_section *s = order[i];
+        if (!strcmp (s->name, "bond-port")) nl_choices (out, prefix, "queue-id,prio");
+        for (int j = 0; j < s->count; j++) {
+            const char *name = s->prop[j].name;
+            for (size_t k = 0; k < NL_SHORTS; k++) {
+                const struct nl_short *w = &nl_shorts[k];
+                if (strcmp (s->name, w->section) || strcmp (name, w->prop)) continue;
+                nl_offer (out, prefix, w->word);
+            }
+        }
+    }
+    free (order);
+}
+
+static void
+nl_keys (struct nm_buf *out, const struct nm_section *s, const char *sign,
+         const char *spelling, const char *part)
+{
+    for (int j = 0; j < s->count; j++) {
+        const char *prop = nm_complete_prop (&s->prop[j]);
+        if (!prop || strncmp (prop, part, strlen (part))) continue;
+        if (!spelling && s->alias) nm_buf_printf (out, "%s%s.%s\n", sign, s->alias, prop);
+        nm_buf_printf (out, "%s%s.%s\n", sign, spelling ? spelling : s->name, prop);
+    }
+}
+
+static void
+nl_key_list (struct nm_buf *out, const char *sections, const char *sign, const char *part)
+{
+    char *list = strdup (sections), *save;
+    if (!list) abort ();
+    for (char *name = strtok_r (list, ",", &save); name; name = strtok_r (NULL, ",", &save)) {
+        const struct nm_section *s = nm_section_named (name);
+        if (s && (!strncmp (s->name, part, strlen (part)) || (s->alias && !strncmp (s->alias, part, strlen (part)))))
+            nl_keys (out, s, sign, NULL, "");
+    }
+    free (list);
+}
+
+static void
+nl_key_names (struct nl *n, const char *word, struct nm_buf *out)
+{
+    const struct nl_type *t = nl_type_of (n);
+    const char *port = nm_text (n->c, "connection", "port-type");
+    const char *sign = *word == '+' ? "+" : *word == '-' ? "-" : "";
+    const char *prefix = word + strlen (sign), *dot = strchr (prefix, '.');
+    char *section = dot ? strndup (prefix, (size_t) (dot - prefix)) : NULL;
+    if (dot && !section) abort ();
+    if (!n->adding && strcmp (prefix, "remove")) nl_offer (out, prefix, "remove");
+    if (dot) {
+        const struct nm_section *s = nl_find_section (n, section);
+        if (s) nl_keys (out, s, sign, section, dot + 1);
+    } else {
+        const char *extra = NL_ALL;
+        nl_key_list (out, "connection", sign, prefix);
+        if (t) {
+            nl_key_list (out, t->name, sign, prefix);
+            nl_key_list (out, t->with, sign, prefix);
+        }
+        for (size_t i = 0; port && i < sizeof nl_ports / sizeof *nl_ports; i++)
+            if (!strcmp (port, nl_ports[i][0])) extra = nl_ports[i][1];
+        nl_key_list (out, extra, sign, prefix);
+    }
+    if (!*sign) nl_short_names (n->c, section ? section : prefix, out);
+    free (section);
+}
+
+/* Only public choices, never a value from the profile. Dynamic candidates
+   come from the caller, which can see the service, when it is online. */
+static enum nm_hint
+nl_values (const struct nm_section *s, const struct nm_prop *p, const char *prefix, struct nm_buf *out)
+{
+    const char *name = p->name, *choices = p->names;
+    if (!strcmp (s->name, "connection")) {
+        if (!strcmp (name, "type")) {
+            for (size_t i = 0; i < NL_TYPES; i++) {
+                nl_offer (out, prefix, nl_types[i].also);
+                if (!nl_types[i].port) nl_offer (out, prefix, nl_types[i].name);
+            }
+            return NM_HINT_DONE;
+        }
+        if (!strcmp (name, "interface-name")) return NM_HINT_DEVICE;
+        if (nm_word_in ("master,controller", name)) return NM_HINT_CONTROLLER;
+        if (!strcmp (name, "slave-type")) choices = nm_prop_named (s, "port-type")->names;
+        if (!strcmp (name, "autoconnect-slaves")) choices = "default,no,yes";
+        if (!strcmp (name, "metered")) return NM_HINT_DONE;
+    }
+    if (!strcmp (name, "parent") && nm_word_in ("ip-tunnel,ipvlan,macvlan,vlan,vxlan", s->name))
+        return NM_HINT_DEVICE;
+    if (!strcmp (s->name, "vpn") && !strcmp (name, "service-type")) return NM_HINT_VPN;
+    if (!strcmp (s->name, "bond") && !strcmp (name, "options")) {
+        const char *option;
+        for (size_t i = 0; (option = nm_bond_at (i, NULL)); i++) nl_offer (out, prefix, option);
+        return NM_HINT_DONE;
+    }
+    if (!strcmp (name, "s390-options")) choices = nm_s390_options;
+    if (p->kind == NM_BOOL || p->kind == NM_TBOOL) choices = *prefix ? "yes,no,true,false,on,off,1,0" : "yes,no";
+    if (p->kind == NM_TERN) choices = "true,false,default";
+    if (p->kind == NM_ONOFF) choices = !strncmp (name, "feature-", 8) ? "on,off,ignore" : NULL;
+    if (p->kind == NM_FLAGS && nm_word_in ("vlan,dcb,ethtool", s->name)) choices = NULL;
+    nl_choices (out, prefix, choices);
+    if (nm_word_in ("dhcp-send-hostname,ip-ping-addresses-require-all", name)) nl_choices (out, prefix, "no,yes");
+    if (nm_word_in ("mptcp-flags,ip6-privacy", name)) nl_offer (out, prefix, "default");
+    if (!strcmp (name, "wake-on-lan")) nl_choices (out, prefix, "none,disable,disabled");
+    if (!strcmp (name, "wake-on-wlan")) nl_offer (out, prefix, "disabled");
+    if (!strcmp (name, "lldp")) nl_offer (out, prefix, "enable");
+    if (!strcmp (name, "parity")) nl_choices (out, prefix, "E,e,O,o,N,n");
+    return NM_HINT_DONE;
+}
+
+static enum nm_hint
+nl_value_names (struct nl *n, const char *key, const char *prefix, struct nm_buf *out)
+{
+    if (*key == '+' || *key == '-') key++;
+    const char *dot = strchr (key, '.');
+    if (!n->adding && !strcmp (key, "remove")) {
+        for (size_t i = 0; i < n->c->n; i++) {
+            const struct nm_section *s = n->c->setting[i].section;
+            nl_offer (out, "", s->name);
+            nl_offer (out, "", s->alias);
+        }
+    } else if (dot) {
+        char *sec = strndup (key, (size_t) (dot - key));
+        if (!sec) abort ();
+        const struct nm_section *s = nm_section_named (sec);
+        int match = s && !strcmp (sec, s->name) && nl_allows (n, sec);
+        free (sec);
+        if (match) for (int i = 0; i < s->count; i++) {
+            const char *prop = nm_complete_prop (&s->prop[i]);
+            if (prop && !strcmp (prop, dot + 1)) return nl_values (s, &s->prop[i], prefix, out);
+        }
+    } else {
+        for (size_t i = 0; i < NL_SHORTS; i++) {
+            const struct nl_short *w = &nl_shorts[i];
+            if (strcmp (w->word, key) || !nl_allows (n, w->section)) continue;
+            const struct nm_section *s = nm_section_named (w->section);
+            if (w->option && !strcmp (w->word, "mode")) {
+                const char *modes;
+                if (nm_bond_at (0, &modes)) nl_choices (out, prefix, modes);
+                break;
+            }
+            if (*prefix && !strcmp (w->prop, "controller")) nl_controller (n, '=', prefix);
+            return nl_values (s, nm_prop_named (s, w->prop), prefix, out);
+        }
+    }
+    return NM_HINT_DONE;
+}
+
+/* Build a private outline of the connection, applying complete pairs only.
+   Never alter a cached profile, read a key file or normalize a connection. */
+enum nm_hint
+nm_line_complete (const struct nm_conn *old, int adding, struct nm_known *known,
+                  char **word, char **last, struct nm_buf *out)
+{
+    struct nm_conn *c = nm_conn_new ();
+    char err[160];
+    struct nl n = { .c = c, .adding = adding, .completing = 1, .err = err, .errsize = sizeof err,
+                    .known = known, .say = out };
+    enum nm_hint result = NM_HINT_DONE;
+    int ended = 0, save;
+
+    nm_setting_add (c, nm_section_named ("connection"));
+    if (old) {
+        static const char *const names[] = { "type", "port-type" };
+        for (size_t i = 0; i < old->n; i++) nm_setting_add (c, old->setting[i].section);
+        for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+            const char *value = nm_text (old, "connection", names[i]);
+            if (value) nm_put (c, "connection", names[i], value);
+        }
+    }
+    while (word < last) {
+        if (adding && !ended && !strcmp (*word, "--")) { ended = 1; word++; continue; }
+        if (word + 1 == last) {
+            result = nl_value_names (&n, *word, *last, out);
+            goto done;
+        }
+        if (adding && !ended && !strcmp (*word, "save")) {
+            if (nm_yes_no (word[1], &save)) goto done;
+        } else if (!adding && !strcmp (*word, "remove")) {
+            if (nl_remove (&n, word[1])) goto done;
+        } else if (nl_change (&n, word[0], word[1])) goto done;
+        word += 2;
+    }
+    nl_key_names (&n, *last, out);
+done:
+    nm_conn_free (c);
+    return result;
 }

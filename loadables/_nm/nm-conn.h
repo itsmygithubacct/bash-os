@@ -88,6 +88,14 @@ struct nm_known {
 };
 int nm_line_modify (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize);
 int nm_line_add (struct nm_conn *c, char **word, struct nm_known *known, struct nm_buf *say, char *err, size_t errsize);
+
+/* Fill OUT with public completions. The caller supplies device and profile names. */
+enum nm_hint { NM_HINT_DONE, NM_HINT_CONTROLLER, NM_HINT_DEVICE, NM_HINT_VPN };
+enum nm_hint nm_line_complete (const struct nm_conn *old, int adding, struct nm_known *known,
+                                char **word, char **last, struct nm_buf *out);
+const char *nm_bond_at (size_t i, const char **choices);
+extern const char *const nm_s390_options;
+const char *nm_complete_prop (const struct nm_prop *p);
 void nm_new_uuid (char out[37]);
 
 /* For people to read (NICE) or short, as `connection show` has it: the sections in

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Change a private network while another client is watching it or typing a name."""
+"""Completion, concurrent changes and monitoring on an isolated bus."""
 from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
@@ -44,7 +44,7 @@ def stop(p):
 
 
 @contextmanager
-def network():
+def network(read_only=False):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         def start(argv):
             proc = stack.enter_context(sp.Popen(argv, env=env, stdout=sp.PIPE, stdin=sp.PIPE, bufsize=0))
@@ -52,13 +52,18 @@ def network():
             return proc
 
         def service():
-            p = start([sys.argv[2], address, HERE / 'change.world', Path(tmp) / 'calls', 'watch'])
+            p = start([sys.argv[2], address, HERE / 'change.world', Path(tmp) / 'calls', 'readonly' if read_only else 'watch'])
             expect(p, 'ready\n')
             return p
 
-        def run(*args, status=0):
-            p = sp.run(CLIENT + list(args), env=env, stdin=sp.DEVNULL, capture_output=True, timeout=TIMEOUT)
-            if p.returncode != status:
+        def run(*args, status=0, client=CLIENT):
+            p = sp.run(client + list(args), env=env, stdin=sp.DEVNULL, capture_output=True, timeout=TIMEOUT)
+            # The reference prints a library diagnostic when an offline
+            # completion would need the list of devices. Still check the
+            # response and require the builtin to be quiet.
+            offline = args == ('--complete-args', '--offline', 'c', 'add', 'ifname', '')
+            diagnostic = client is not CLIENT and offline and b'nm-CRITICAL' in p.stderr
+            if p.returncode != status or (read_only and p.stderr and not diagnostic):
                 raise AssertionError((args, p.returncode, p.stderr))
             return p.stdout
 
@@ -78,7 +83,57 @@ def network():
         expect(bus, address)
         world = service()
         yield watch, run, world, service
+        if read_only and (world.poll() is not None or (Path(tmp) / 'calls').stat().st_size):
+            raise AssertionError('completion did more than read public properties')
 
+
+# These use the same private service as the monitors. A request for the
+# next word must not dispatch the command, prompt, or consume a key file.
+def completions(run):
+    tests = [
+        (['con'], ['connection']),
+        (['--m=mult'], ['--m=multiline']),
+        (['-f', 'NAME,PAT'], ['NAME,PATH']),
+        (['-g', 'NAME'], ['NAME,']),
+        (['general', 'logging', ''], ['help', 'level', 'domains']),
+        (['networking', 'connectivity', 'ch'], ['check']),
+        (['r', 'w', 'o'], ['on', 'off']),
+        (['d', 'set', 'eth0', 'managed', ''], ['true', 'yes', 'on', 'false', 'no', 'off']),
+        (['d', 'wifi', 'list', 'ifname', ''], ['wlan0']),
+        (['d', 'wifi', 'connect', 'O'], ['Open sea']),
+        (['d', 'checkpoint', 'eth0', 'e'], ['eth1', 'eth0', 'eth2', 'eth7']),
+        (['c', 'show', 'path', '1'], ['1', '10', '11', '12', '13', '14', '15']),
+        (['c', 'show', 'apath', '1'], ['1']),
+        (['c', 'up', 'id', 'c'], ['cable']),
+        (['c', 'up', 'id', 'cable', ''], ['ifname', 'ap', 'passwd-file']),
+        (['c', 'up', 'missing', ''], []),
+        (['c', 'modify', 'cable', 'remove', ''], ['connection', '802-3-ethernet', 'ethernet', 'ipv4', 'ipv6', 'proxy']),
+        (['c', 'modify', 'cable', '+ipv4.method'], ['+ipv4.method']),
+        (['c', 'modify', 'cable', 'ipv4.method', 'm'], ['manual']),
+        (['c', 'modify', 'cable', 'ipv4.method', 'bad', ''], []),
+        (['c', 'add', 'type', 'wifi', 'mode', ''], ['infrastructure', 'adhoc', 'ap', 'mesh']),
+        (['c', 'add', 'type', 'ethernet', 'ifname', 'e'], ['eth0', 'eth1', 'eth7', 'eth2']),
+        (['c', 'add', 'autoconnect', 'o'], ['on', 'off']),
+        (['--offline', 'c', 'add', 'type', 'e'], ['ethernet']),
+        (['--offline', 'c', 'add', 'ifname', ''], []),
+        (['--offline', 'c', 'modify', 'ipv6.method', 'd'], ['dhcp', 'disabled']),
+    ]
+    clients = [CLIENT]
+    if len(sys.argv) > 3:
+        clients.append([sys.argv[3]])
+    for client in clients:
+        for args, expected in tests:
+            actual = run('--complete-args', *args, client=client)
+            if actual != ''.join(name + '\n' for name in expected).encode():
+                raise AssertionError((args, expected, actual))
+        for args in (['c', 'load', '/'], ['c', 'up', 'cable', 'passwd-file', ''], ['c', 'import', 'file', '']):
+            if run('--complete-args', *args, status=65, client=client):
+                raise AssertionError(args)
+    print(f'{len(tests) + 3} completion requests')
+
+
+with network(read_only=True) as (_, run, *_):
+    completions(run)
 
 with network() as (watch, run, world, service):
     p = watch('monitor')

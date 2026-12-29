@@ -25,6 +25,10 @@ int *nc_choose (struct nc *, const char *all, const char *common);
 int nc_show (struct nc *, struct nt *, const char *all, const char *common, const char *title);
 
 /* The commands; WORD is what follows, ended by NULL. They give the exit status. */
+void nl_field_names (struct nm_buf *);
+int ncomp_value (const char *option, const char *word, const char *value);
+int ncomp_choices (const char *const *list, const char *prefix);
+int ncomp_args (struct nc *, const char *object, const char *cmd, char **word, char **last);
 enum nw_scope { NW_ALL, NW_DEVICE, NW_CONNECTION };
 int nw_monitor (struct nc *, enum nw_scope, char **word);
 const char *nl_connectivity_word (uint64_t);
@@ -53,6 +57,7 @@ int ne_delete (struct nc *, char **word);
 int ne_migrate (struct nc *, char **word);
 int ne_checkpoint (struct nc *, char **word);
 int nc_child (char **argv);                            /* run a command and return errno, or 0 */
+struct nm_known ne_known (struct nc *);
 int ne_add (struct nc *, char **word);
 int ne_modify (struct nc *, char **word, int temporary);
 int ne_clone (struct nc *, char **word, int temporary);

@@ -684,10 +684,16 @@ ne_make (struct nc *n, const struct nm_conn *c, int save, const char *old)
     return 0;
 }
 
+struct nm_known
+ne_known (struct nc *n)
+{
+    return (struct nm_known) { ne_controller, ne_taken, ne_vpn, n, 1 };
+}
+
 int
 ne_add (struct nc *n, char **word)
 {
-    struct nm_known known = { ne_controller, ne_taken, ne_vpn, n, 1 };
+    struct nm_known known = ne_known (n);
     struct nm_buf say = { 0 };
     struct nm_conn *c = nm_conn_new ();
     char err[512] = "", unused[512];
@@ -728,7 +734,7 @@ ne_put (struct nc *n, const struct nk_obj *o, const struct nm_conn *c, unsigned 
 static int
 ne_words (struct nc *n, struct nm_conn *c, char **word)
 {
-    struct nm_known known = { ne_controller, ne_taken, ne_vpn, n, 1 };
+    struct nm_known known = ne_known (n);
     struct nm_buf say = { 0 };
     char err[512] = "";
     int bad;

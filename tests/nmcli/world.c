@@ -180,6 +180,11 @@ main (int argc, char **argv)
         struct pollfd p = { c->fd, POLLIN, 0 };
         long wait;
         while ((m = nb_next (c))) {
+            if (argc > 4 && !strcmp (argv[4], "readonly") && m->type == NB_CALL &&
+                (!m->member || !nm_word_in ("GetManagedObjects,GetSettings,GetAll,Get,Introspect,Ping", m->member))) {
+                fputs ("unexpected service request during completion\n", stderr);
+                return 1;
+            }
             int snapshot = argc > 4 && !strcmp (argv[4], "watch") && m->type == NB_CALL &&
                            m->member && !strcmp (m->member, "GetManagedObjects");
             if (reacts && m->type != NB_CALL) react_reply (m);

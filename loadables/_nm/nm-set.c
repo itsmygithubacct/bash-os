@@ -10,7 +10,6 @@
 #include "nm-conn.h"
 
 int nm_wifi_channel (const char *band, int64_t c);
-extern const char *const nm_s390_options;
 
 /* The change being made. OP is '+', '-' or '='. */
 struct ns { struct nm_conn *c; struct nm_setting *s; const struct nm_prop *p; const char *section; char op; char *err; size_t size; int old; };

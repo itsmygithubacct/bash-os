@@ -23,6 +23,14 @@ static const struct { const char *name; char kind; int64_t min, max; const char 
     { "packets_per_slave", 'i', 0, 65535, NULL }, { "tlb_dynamic_lb", 'i', 0, 1, NULL }, { "lp_interval", 'i', 1, INT32_MAX, NULL }, { "peer_notif_delay", 'i', 0, INT32_MAX, NULL }, { "arp_missed_max", 'i', 0, 255, NULL }, { "lacp_active", 'w', 0, 0, "off,on" }, { "ns_ip6_target", '6', 0, 0, NULL } };
 #define BOND_OPTIONS (sizeof bond_option / sizeof bond_option[0])
 
+const char *
+nm_bond_at (size_t i, const char **choices)
+{
+    if (i >= BOND_OPTIONS) return NULL;
+    if (choices) *choices = bond_option[i].words;
+    return bond_option[i].name;
+}
+
 /* The number of a word, or of a number that stands for one; -1. */
 static int
 bond_word (const char *words, const char *value)
