@@ -6,9 +6,9 @@
  *   totp uri      -k SECRET_B32 -l LABEL -i ISSUER [-d DIGITS] [-s STEP] [-a ALG]
  *   totp keygen
  *
- * HMAC is deliberately delegated to crypto (`hmac-sha1`,
- * `hmac-sha256`, `hmac-sha512`) so this loadable owns only RFC 3548
- * base32 handling, HOTP dynamic truncation, and CLI policy.
+ * HMAC comes from mbed TLS, in this process: the key never appears in the
+ * arguments of another one. This file owns RFC 3548 base32 handling, HOTP
+ * dynamic truncation, and CLI policy.
  *
  * Verify path uses a byte-wise constant-time compare against each
  * candidate window step so a timing attacker cannot distinguish the
@@ -28,54 +28,21 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 
 #include "loadables.h"
-#include "child-wait.h"
 #include "hex.h"
 #include "utility-signal.h"
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS 1      /* mbedtls_md_hmac */
+#include "_mbedtls_md.h"
 
 /* Genuine RFC 6238 secrets are small (keygen emits 20 bytes). Keep a
  * generous decoded-key ceiling so pathological argv input is rejected before
  * decoder/HMAC allocations grow without bound. */
 #define BT_MAX_SECRET_BYTES 8192U
-
-static void
-bt_to_hex (const unsigned char *buf, size_t n, char *out)
-{
-  static const char d[] = "0123456789abcdef";
-  for (size_t i = 0; i < n; i++)
-    {
-      out[i * 2] = d[(buf[i] >> 4) & 0xf];
-      out[i * 2 + 1] = d[buf[i] & 0xf];
-    }
-  out[n * 2] = '\0';
-}
-
-static int
-bt_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t o = 0;
-  int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      if (isspace ((unsigned char) *p)) continue;
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) { hi = v; continue; }
-      if (o >= outsz) return -1;
-      out[o++] = (unsigned char) ((hi << 4) | v);
-      hi = -1;
-    }
-  if (hi >= 0) return -1;
-  return (int) o;
-}
 
 static int
 bt_b32val (int c)
@@ -188,153 +155,29 @@ bt_alg_uri (const char *alg)
   return "SHA1";
 }
 
+/* The HMAC of the counter, computed here: a key in the arguments of another
+   program could be read by every user in the list of processes. */
 static int
-bt_hmac_hex_via_bashcrypto (const char *alg, const unsigned char *key,
-                            size_t key_len, uint64_t counter,
-                            unsigned char *digest, size_t *digest_len)
+bt_hmac (const char *alg, const unsigned char *key, size_t key_len,
+         uint64_t counter, unsigned char *digest, size_t *digest_len)
 {
-  char key_hex_stack[512];
-  char *key_hex = key_hex_stack;
-  if (key_len * 2 + 1 > sizeof key_hex_stack)
-    {
-      key_hex = malloc (key_len * 2 + 1);
-      if (!key_hex) { builtin_error ("hmac: oom"); return -1; }
-    }
-  bt_to_hex (key, key_len, key_hex);
-
+  mbedtls_md_type_t type = !strcmp (alg, "sha512") ? MBEDTLS_MD_SHA512
+                           : !strcmp (alg, "sha256") ? MBEDTLS_MD_SHA256
+                           : MBEDTLS_MD_SHA1;
+  const mbedtls_md_info_t *info = mbedtls_md_info_from_type (type);
   unsigned char msg[8];
+
   for (int i = 7; i >= 0; i--)
     {
       msg[i] = (unsigned char) (counter & 0xff);
       counter >>= 8;
     }
-
-  char path[] = "/tmp/totp-counter.XXXXXX";
-  int fd = mkstemp (path);
-  if (fd < 0)
+  if (!info || mbedtls_md_hmac (info, key, key_len, msg, sizeof msg, digest) != 0)
     {
-      builtin_error ("mkstemp: %s", strerror (errno));
-      if (key_hex != key_hex_stack) free (key_hex);
+      builtin_error ("hmac-%s failed", alg);
       return -1;
     }
-  if (write (fd, msg, sizeof msg) != (ssize_t) sizeof msg)
-    {
-      builtin_error ("write counter: %s", strerror (errno));
-      close (fd);
-      unlink (path);
-      if (key_hex != key_hex_stack) free (key_hex);
-      return -1;
-    }
-  close (fd);
-
-  /* Build only the verb name (closed enum sha1/sha256/sha512 via
-   * bt_alg_norm). All other dynamic data (key_hex, path) is passed to
-   * bash as positional parameters so the inline `-c` script body
-   * remains a constant string literal — bash never re-parses the
-   * dynamic values for metacharacters. See execlp call site below. */
-  char alg_verb[32];
-  if ((size_t) snprintf (alg_verb, sizeof alg_verb, "hmac-%s", alg) >= sizeof alg_verb)
-    {
-      builtin_error ("hmac alg name too long");
-      unlink (path);
-      if (key_hex != key_hex_stack) free (key_hex);
-      return -1;
-    }
-
-  int p[2];
-  if (pipe (p) < 0)
-    {
-      builtin_error ("pipe crypto: %s", strerror (errno));
-      unlink (path);
-      if (key_hex != key_hex_stack) free (key_hex);
-      return -1;
-    }
-
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    {
-      builtin_error ("SIGCHLD guard: %s", strerror (errno));
-      close (p[0]);
-      close (p[1]);
-      unlink (path);
-      if (key_hex != key_hex_stack) free (key_hex);
-      return -1;
-    }
-
-  pid_t pid = fork ();
-  if (pid < 0)
-    {
-      builtin_error ("fork crypto: %s", strerror (errno));
-      bos_child_wait_end (&guard);
-      close (p[0]);
-      close (p[1]);
-      unlink (path);
-      if (key_hex != key_hex_stack) free (key_hex);
-      return -1;
-    }
-  if (pid == 0)
-    {
-      bos_child_wait_child (&guard);
-      close (p[0]);
-      if (dup2 (p[1], STDOUT_FILENO) < 0)
-        _exit (127);
-      close (p[1]);
-      /* crypto is a builtin baked into the running bash-os bash.
-       * Re-exec this same binary first; falling back to PATH "bash" is
-       * only for non-/proc hosts and may not carry the compiled-in builtin.
-       * The script body stays literal; dynamic values arrive via "$@". */
-      execl ("/proc/self/exe", "bash", "-c", "builtin crypto \"$@\"",
-             "_", alg_verb, "-k", key_hex, "-x", path, (char *) NULL);
-      execlp ("bash", "bash", "-c", "builtin crypto \"$@\"", "_", alg_verb, "-k", key_hex, "-x", path, (char *) NULL);
-      _exit (127);
-    }
-
-  close (p[1]);
-  char hex[257];
-  size_t n = 0;
-  while (n < sizeof hex - 1)
-    {
-      ssize_t r = read (p[0], hex + n, sizeof hex - 1 - n);
-      if (r < 0)
-        {
-          if (errno == EINTR) continue;
-          break;
-        }
-      if (r == 0) break;
-      n += (size_t) r;
-    }
-  hex[n] = '\0';
-  close (p[0]);
-  int status = 0;
-  pid_t w;
-  while ((w = bos_waitpid (pid, &status, 0)) < 0 && errno == EINTR)
-    ;
-  bos_child_wait_end (&guard);
-  unlink (path);
-  if (key_hex != key_hex_stack) free (key_hex);
-  if (w < 0)
-    {
-      builtin_error ("waitpid crypto: %s", strerror (errno));
-      return -1;
-    }
-  if (!WIFEXITED (status) || WEXITSTATUS (status) != 0)
-    {
-      builtin_error ("crypto hmac-%s failed", alg);
-      return -1;
-    }
-
-  char compact[257];
-  size_t j = 0;
-  for (size_t i = 0; i < n && j + 1 < sizeof compact; i++)
-    if (!isspace ((unsigned char) hex[i])) compact[j++] = hex[i];
-  compact[j] = '\0';
-  int dn = bt_unhex (compact, digest, 64);
-  if (dn <= 0)
-    {
-      builtin_error ("crypto hmac-%s emitted invalid hex", alg);
-      return -1;
-    }
-  *digest_len = (size_t) dn;
+  *digest_len = mbedtls_md_get_size (info);
   return 0;
 }
 
@@ -380,12 +223,10 @@ bt_totp_code (const char *secret_b32, int64_t when, int digits,
   unsigned char digest[64];
   size_t dlen = 0;
   uint64_t counter = (uint64_t) (when / step);
-  if (bt_hmac_hex_via_bashcrypto (alg, key, key_len, counter, digest, &dlen) < 0)
-    {
-      free (key);
-      return -1;
-    }
+  int failed = bt_hmac (alg, key, key_len, counter, digest, &dlen) < 0;
+  explicit_bzero (key, key_len);
   free (key);
+  if (failed) return -1;
   if (dlen < 20)
     {
       builtin_error ("hmac digest too short");

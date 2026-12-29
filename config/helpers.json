@@ -578,6 +578,11 @@
         "_mbedtls"
       ]
     },
+    "totp": {
+      "helpers": [
+        "_mbedtls"
+      ]
+    },
     "login": {
       "helpers": [
         "_bashauth"
