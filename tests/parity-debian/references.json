@@ -2797,14 +2797,20 @@
       "loadables": [
         "mesg"
       ],
-      "kind": "cli",
+      "kind": "adapter",
       "packages": [
-        "util-linux"
+        "python3"
       ],
       "programs": [
-        "mesg"
+        "python3"
       ],
-      "notes": "The Debian 13 reference guest has no mesg. A private PTY checks the permission bits, the output and the statuses."
+      "notes": "Use a private PTY and check the group write permission with os.fstat. The mesg text and exit statuses follow the terminal contract.",
+      "python_modules": [
+        "os",
+        "pty",
+        "stat",
+        "tty"
+      ]
     },
     {
       "loadables": [
@@ -2849,14 +2855,26 @@
         "lzmore",
         "xzless",
         "lzless",
-        "lzmainfo",
-        "xzdec"
+        "lzmainfo"
       ],
       "kind": "cli",
       "packages": [
         "xz-utils"
       ],
       "notes": "Compare only the common operations and options selected by each fixture."
+    },
+    {
+      "loadables": [
+        "xzdec"
+      ],
+      "kind": "adapter",
+      "packages": [
+        "xz-utils"
+      ],
+      "programs": [
+        "xz"
+      ],
+      "notes": "Compare decoded bytes for valid streams with xz -dc. Check the decoder's own quiet flags and error statuses separately."
     },
     {
       "loadables": [

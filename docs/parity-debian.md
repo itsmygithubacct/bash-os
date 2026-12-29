@@ -44,10 +44,15 @@ The installed tools cover these areas:
   Supporting tools are installed, but an independently specified model, protocol
   peer or separately qualified backend remains necessary.
 
-For 0.1.13, the 797 standard loadables and three optional ones have
-800 mappings in total. Of these, 686 use `cli`, 102 use `adapter` and 12 use
+For 0.1.13, the 799 standard loadables and three optional ones have
+802 mappings in total. Of these, 686 use `cli`, 104 use `adapter` and 12 use
 `contract-only`. Run `python3 tests/parity-debian/inventory.py --check` to
 verify the counts for a checkout without building either image.
+
+The pinned Debian image has no standalone `mesg` or `xzdec`. For `mesg`, a
+private terminal lets the fixture inspect the group write bit before and
+after each change. For `xzdec`, compare valid streams with `xz -dc`. The
+fixtures check messages and error statuses separately.
 
 The contract cases include the project authority ABI, package and payload
 policy, membership protocol, integrity policy and shell-local queues and

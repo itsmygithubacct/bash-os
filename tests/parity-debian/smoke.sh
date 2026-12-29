@@ -14,6 +14,9 @@ gzip -c data > data.gz
 gzip -dc data.gz | cmp -s - data
 zstd -qc data > data.zst
 zstd -qdc data.zst | cmp -s - data
+xz -T1 -c data > data.xz
+xz -dc data.xz data.xz > decoded
+cat data data | cmp -s - decoded
 tar -cf data.tar data
 mkdir unpack
 tar -xf data.tar -C unpack
@@ -33,8 +36,18 @@ utmpdump --version | grep -q 'util-linux 2.41.5'
 uv --version | grep -Eq '^uv 0\.12\.15( |$)'
 python3 - <<'PY'
 import json,sqlite3,tomllib,regex,numpy,pyte
+import os, pty, stat, tty
 from PIL import Image
 import OpenGL.EGL
+master, slave = pty.openpty()
+try:
+    tty.setraw(slave)
+    for mode in (0o640, 0o660, 0o640):
+        os.fchmod(slave, mode)
+        assert stat.S_IMODE(os.fstat(slave).st_mode) == mode
+finally:
+    os.close(slave)
+    os.close(master)
 assert tomllib.loads('value = 42')['value']==42
 assert regex.findall(r'\X','a\u0308b')==['a\u0308','b']
 assert numpy.add([1,2],[3,4]).tolist()==[4,6]

@@ -70,6 +70,16 @@ class ScopeChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'not shell commands'):
             inventory.scope()
 
+    def test_terminal_mode_and_xz_decoder_use_available_references(self):
+        rows = {row['name']: row for row in inventory.scope()['loadables']}
+        self.assertEqual(rows['mesg']['kind'], 'adapter')
+        self.assertEqual(rows['mesg']['programs'], ['python3'])
+        self.assertIn('pty', rows['mesg']['python_modules'])
+        self.assertEqual(rows['xzdec']['kind'], 'adapter')
+        self.assertEqual(rows['xzdec']['programs'], ['xz'])
+        self.assertEqual(rows['xz']['kind'], 'cli')
+        self.assertNotIn('xzdec', rows['xz']['programs'])
+
     def test_contract_only_entries_remain_visible(self):
         report = inventory.scope()
         rows = {row['name']: row for row in report['loadables']}
