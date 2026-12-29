@@ -245,6 +245,12 @@
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/zstd.c",
       "source": "Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/strace.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/strace.c",
+      "source": "strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

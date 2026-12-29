@@ -549,6 +549,11 @@ All notable changes to bash-os are recorded here. Versions follow
 - `lz4` compresses with several threads, links blocks (`-BD`), goes through folders
   (`-r`), writes sparse files and measures with `-b`. When it fails it keeps the file
   that was to be overwritten, unless that has several names or another owner.
+- `strace` finds descriptors in the sets of poll and select for `-P` and `--trace-fds`,
+  and prints message vectors, more ioctl requests, the full `statx` and what a
+  descriptor is. A thread that calls exec keeps the right file with `-ff`. Its options,
+  messages and summary columns follow Debian 13. Parts are adapted from the source of
+  strace 4.25.
 
 ### Changed
 

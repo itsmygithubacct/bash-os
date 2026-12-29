@@ -141,6 +141,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/crontab.c` | MIT, project code with ISC parts adapted from OpenBSD cron (crontab.c 1.97); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/cron-table.h` | MIT, project code with ISC parts adapted from OpenBSD cron (env.c 1.34, misc.c 1.72); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/zstd.c` | MIT, project code with BSD-3-Clause parts adapted from Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/strace.c` | MIT, project code with BSD-3-Clause parts adapted from strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

@@ -486,6 +486,7 @@ check 'shell descriptor cycles' python3 tests/secreview-shell-fds.py out/bash
 check screen-broker python3 tests/screen-broker.py --bash out/bash
 check pty-primitives python3 tests/pty-primitives.py out/bash
 check large-smoke python3 tests/large-smoke.py out/bash
+check 'strace of a terminal, a socket pair and poll' python3 tests/strace-terminal.py out/bash
 check 'jq colors on a terminal and Ctrl-C' python3 tests/jq-terminal.py out/bash
 check 'uclampset setters and validation' python3 tests/sol-uclampset.py out/bash
 check 'bsdgames byte and stream contracts' python3 tests/sol-bsdgames-contracts.py out/bash

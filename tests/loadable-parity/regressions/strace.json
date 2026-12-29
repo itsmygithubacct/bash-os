@@ -1,7 +1,7 @@
 {
   "version": 1,
   "loadable": "strace",
-  "reference": "Debian 13 strace 6.13 in the reference container",
+  "reference": "Debian 13 strace 6.13 in the reference VM",
   "coverage": [
     "Option parsing, diagnostics and status without ptrace"
   ],
@@ -78,6 +78,69 @@
       "kind": "contract",
       "script": "strace -V | head -n 1\nfor opt in -h --help; do text=$(strace \"$opt\") || exit 1; [[ $text == Usage:* && $text == *--trace* && $text == *--summary* ]] || exit 2; echo help; done\n",
       "stdout": "strace -- version 6.13\nhelp\nhelp\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "sets",
+      "purpose": "Handle optional names, repeated separators, inversions, and empty sets",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -e ',read,,write,' --signal=!!INT,,TERM --trace-fds=!!01,,2, --status=!!successful,; echo $?\nstrace -e '??read,?no_such_syscall'; echo $?\nstrace --trace='!!'; echo $?\nstrace --trace=none,read; echo $?\nstrace --signal=1,all; echo $?\nstrace --trace-fds=none,2; echo $?\nstrace --status=successful,all; echo $?\n",
+      "stdout": "strace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: invalid system call '!!'\n1\nstrace: invalid system call 'none'\n1\nstrace: invalid signal 'all'\n1\nstrace: invalid descriptor 'none'\n1\nstrace: invalid status 'all'\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "patterns",
+      "purpose": "Report unmatched and malformed expressions separately from ABI errors",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -e '/^no_such_syscall$'; echo $?\nstrace -e '?/^no_such_syscall$'; echo $?\nstrace -e '/['; echo $?\nstrace --trace=read@bad; echo $?\nstrace -e '/read@bad'; echo $?\n",
+      "stdout": "strace: invalid system call '/^no_such_syscall$'\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: regcomp: [: Invalid regular expression\n1\nstrace: incorrect personality designator 'bad' in qualification 'read@bad'\nTry 'strace -h' for more information.\n1\nstrace: incorrect personality designator 'bad' in qualification '/read@bad'\nTry 'strace -h' for more information.\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "signals",
+      "purpose": "Validate real-time signal names and numeric signal selectors",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace --signal=SIGIO,RTMIN,RT_32,255; echo $?\nstrace --signal=SIGRT_0; echo $?\nstrace --signal=RTMAX; echo $?\nstrace --signal=256; echo $?\nstrace --signal=POLL; echo $?\n",
+      "stdout": "strace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: invalid signal 'SIGRT_0'\n1\nstrace: invalid signal 'RTMAX'\n1\nstrace: invalid signal '256'\n1\nstrace: invalid signal 'POLL'\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "summary-columns",
+      "purpose": "Reject duplicate summary fields including aliases and preserve the remainder",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -U calls,count,errors; echo $?\nstrace -U name,name,calls; echo $?\nstrace -U calls,errors,name -c -S errors; echo $?\n",
+      "stdout": "strace: call summary column has been provided more than once: 'count' (-U option residual: 'count,errors')\nTry 'strace -h' for more information.\n1\nstrace: call summary column has been provided more than once: 'name' (-U option residual: 'name,calls')\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "formats",
+      "purpose": "Validate timestamp precision, hex style, and output option conflicts",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace --absolute-timestamps=precision:bad; echo $?\nstrace --absolute-timestamps=format:bad; echo $?\nstrace --relative-timestamps=seconds; echo $?\nstrace --strings-in-hex=non-ascii-chars; echo $?\nstrace -D -p 2147483647; echo $?\nstrace --kill-on-exit -p 2147483647; echo $?\n",
+      "stdout": "strace: invalid --absolute-timestamps argument: 'precision:bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --absolute-timestamps argument: 'format:bad'\nTry 'strace -h' for more information.\n1\nstrace: invalid --relative-timestamps argument: 'seconds'\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: PROG [ARGS] must be specified with -D/--daemonize\nTry 'strace -h' for more information.\n1\nstrace: --kill-on-exit and -p/--attach are mutually exclusive options\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "inject-validation",
+      "purpose": "Validate error names, delays, duplicate actions and occurrence limits",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace --inject=read:error=eio; echo $?\nstrace --inject=write:retval=0x1; echo $?\nstrace --inject=read:delay_enter=0; echo $?\nstrace --inject=write:delay_exit=1:delay_exit=2; echo $?\nstrace --inject=write:signal=TERM:signal=INT; echo $?\nstrace --fault=read:when=65536; echo $?\nstrace --inject=missingcall; echo $?\n",
+      "stdout": "strace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: must have PROG [ARGS] or -p PID\nTry 'strace -h' for more information.\n1\nstrace: invalid inject argument 'write:delay_exit=1:delay_exit=2'\n1\nstrace: invalid inject argument 'write:signal=TERM:signal=INT'\n1\nstrace: invalid fault argument 'read:when=65536'\n1\nstrace: invalid system call 'missingcall'\n1\n",
+      "stderr": "empty",
+      "expected_status": 0
+    },
+    {
+      "id": "output-errors",
+      "purpose": "Open the output file before resolving the program and report deprecated switches",
+      "kind": "contract",
+      "script": "exec 2>&1\nset +e\nstrace -o missing/trace missing-command; echo $?\nstrace -o trace missing-command; echo $?\nstrace -F missing-command; echo $?\nstrace -fF missing-command; echo $?\nstrace --output-separately missing-command; echo $?\n[[ -f trace && ! -s trace ]] && echo empty\n",
+      "stdout": "strace: Can't fopen 'missing/trace': No such file or directory\n1\nstrace: Cannot find executable 'missing-command'\n1\nstrace: option -F is deprecated, please use -f/--follow-forks instead\nstrace: Cannot find executable 'missing-command'\n1\nstrace: deprecated option -F ignored\nstrace: Cannot find executable 'missing-command'\n1\nstrace: --output-separately has no effect without -o/--output\nstrace: Cannot find executable 'missing-command'\n1\nempty\n",
       "stderr": "empty",
       "expected_status": 0
     }

@@ -25,7 +25,7 @@
       "id": "metadata-help-contract",
       "kind": "contract",
       "purpose": "Verify that Bash help exposes the documented command synopsis, summary/filter options, and ptrace requirement without invoking tracing.",
-      "script": "help_text=$(help strace) || exit 1\n[[ $help_text == *\"Minimal ptrace(2) syscall tracer\"* ]] || exit 2\n[[ $help_text == *\"trace=LIST\"* && $help_text == *\"--summary|-c\"* ]] || exit 3\n[[ $help_text == *\"requires either CAP_SYS_PTRACE\"* ]] || exit 4\nprintf 'documented synopsis, options, and ptrace requirement present\\n'",
+      "script": "help_text=$(help strace) || exit 1\n[[ $help_text == *\"Trace Linux system calls and signals\"* ]] || exit 2\n[[ $help_text == *\"trace=LIST\"* && $help_text == *\"--summary|-c\"* ]] || exit 3\n[[ $help_text == *\"requires either CAP_SYS_PTRACE\"* ]] || exit 4\nprintf 'documented synopsis, options, and ptrace requirement present\\n'",
       "expected_status": 0,
       "stdout": "documented synopsis, options, and ptrace requirement present\n",
       "stderr": "empty"
