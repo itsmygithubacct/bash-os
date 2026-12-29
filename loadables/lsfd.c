@@ -40,6 +40,7 @@
 #include "bos-gnu-help.h"
 #include "finish-output.h"
 #include "list-options.h"
+#include "proc-stat.h"
 #include "table-filter.h"
 
 #define S "<string>|"
@@ -1286,7 +1287,7 @@ lf_scan_thread (int pid, int tid)
         { "ns/uts", "uts" }
     };
     enum { VM = 1, FILES = 2, FS = 3 };
-    char dir[64], path[320], text[1024] = "";
+    char dir[64], path[320], text[1024], *name, *rest;
     struct stat st;
     if (pid == tid)
         snprintf (dir, sizeof dir, "/proc/%d", pid);
@@ -1297,20 +1298,11 @@ lf_scan_thread (int pid, int tid)
     lf_process *p = xmalloc (sizeof *p);
     *p = (lf_process) { .pid = pid, .tid = tid, .uid = st.st_uid };
     snprintf (path, sizeof path, "%s/stat", dir);
-    FILE *f = fopen (path, "re");
-    if (f) {
-        /* "PID (COMMAND) STATE ..."; the flags are the 7th word after that. */
-        size_t n = fread (text, 1, sizeof text - 1, f);
-        text[n] = '\0';
-        fclose (f);
-    }
-    char *from = strchr (text, '('), *to = strrchr (text, ')');
     unsigned flags;
-    if (from && to && from < to) {
-        if (sscanf (to + 1, " %*c %*d %*d %*d %*d %*d %u", &flags) == 1)
+    if ((rest = proc_stat_read (path, text, sizeof text, &name))) {
+        if (sscanf (rest, " %*c %*d %*d %*d %*d %*d %u", &flags) == 1)
             p->kthread = (flags & 0x200000) != 0;
-        *to = '\0';
-        p->command = strdup (from + 1);
+        p->command = strdup (name);
     } else
         p->command = strdup ("");
     snprintf (path, sizeof path, "%s/ns/mnt", dir);

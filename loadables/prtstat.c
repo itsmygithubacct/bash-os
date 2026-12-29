@@ -12,6 +12,7 @@
 #include "loadables.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
+#include "proc-stat.h"
 
 /* The fields of the file after the name, by their number in the manual. */
 enum {
@@ -163,7 +164,7 @@ ps_raw (const struct ps_stat *p)
 static void
 ps_process (int pid, int raw)
 {
-    char path[64], text[4096], *open_at, *close_at, *s;
+    char path[64], text[4096], *name, *rest;
     struct ps_stat p = { .pid = pid };
     FILE *f;
     size_t n;
@@ -181,22 +182,13 @@ ps_process (int pid, int raw)
     n = fread (text, 1, sizeof text - 1, f);
     fclose (f);
     text[n] = '\0';
-    open_at = strchr (text, '(');
-    close_at = strrchr (text, ')');
+    rest = proc_stat_split (text, &name);
     int field = PS_PPID;
-    if (open_at && close_at && close_at > open_at + 1 && close_at[1] == ' ' && close_at[2]) {
-        *close_at = '\0';
-        p.comm = open_at + 1;
-        p.state = close_at[2];
-        for (s = close_at + 3; field < PS_END; field++) {
-            char *end;
-            while (*s == ' ')
-                s++;
-            p.v[field] = *s == '-' ? (unsigned long long) strtoll (s, &end, 10) : strtoull (s, &end, 10);
-            if (end == s)
-                break;
-            s = end;
-        }
+    if (rest && *name && *rest == ' ' && rest[1]) {
+        p.comm = name;
+        p.state = rest[1];
+        rest += 2;
+        field = proc_stat_numbers (&rest, p.v, PS_END, 0);
         p.pid = atoi (text);
     }
     if (field < PS_END) {

@@ -35,6 +35,7 @@
 #include "loadables.h"
 #include "env.h"
 #include "pid-width.h"
+#include "proc-stat.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -168,8 +169,7 @@ bps_proc_task_path (char *buf, size_t bufsz, int pid, int tid, const char *name)
 }
 
 /* Read all of /proc/PID/stat (or one thread's, TID > 0) into buf and slot
-   fields. Returns 0 on success. The `comm` field is in `()` parens and may
-   contain spaces; we anchor on the LAST `)` to find the rest of the line. */
+   fields. Returns 0 on success. */
 static int
 bps_read_task (int pid, int tid, bps_proc *p)
 {
@@ -178,50 +178,26 @@ bps_read_task (int pid, int tid, bps_proc *p)
         errno = ENAMETOOLONG;
         return -1;
     }
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char buf[BPS_BUF];
-    ssize_t n = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-    /* Find last `)` to skip past comm. */
-    char *last = strrchr (buf, ')');
-    if (!last) return -1;
-    /* Extract comm: between first '(' and last ')'. */
-    char *first = strchr (buf, '(');
-    if (!first || first > last) return -1;
-    size_t clen = (size_t) (last - first - 1);
-    if (clen >= sizeof p->comm) clen = sizeof p->comm - 1;
-    memcpy (p->comm, first + 1, clen);
-    p->comm[clen] = '\0';
+    char buf[BPS_BUF], *name, *rest = proc_stat_read (path, buf, sizeof buf, &name);
+    if (!rest || !*rest || !rest[1]) return -1;
+    p->comm[0] = '\0';
+    strncat (p->comm, name, sizeof p->comm - 1);
     bps_escape (p->comm);
 
     p->pid = pid;
     p->lwp = tid > 0 ? tid : pid;
-    /* Skip past `) ` and parse the rest. Field 3 = state. */
-    char *rest = last + 2;
     /* Layout per proc(5):
        (3) state, (4) ppid, (5) pgrp, (6) session, (7) tty_nr, (8) tpgid,
        (9) flags ... (14) utime, (15) stime, (18) priority, (19) nice,
        (20) num_threads, ... (22) starttime, (23) vsize, (24) rss.
        We capture tpgid/nice/num_threads for the procps STAT flag chars. */
     /* Numeric fields from (4) on; records may stop after (24). */
-    long long f[53];
-    memset (f, 0, sizeof f);
-    if (!*rest) return -1;
-    p->state = *rest;
-    char *q = rest + 1;
-    int nf;
-    for (nf = 4; nf < 53; nf++) {
-        while (*q == ' ') q++;
-        if (!*q || *q == '\n') break;
-        char *e;
-        f[nf] = strtoll (q, &e, 10);
-        if (e == q) return -1;
-        q = e;
-    }
-    if (nf < 25) return -1;
+    unsigned long long f[53] = { 0 };
+    p->state = rest[1];
+    rest += 2;
+    rest[strcspn (rest, "\n")] = '\0';
+    int nf = proc_stat_numbers (&rest, f, 53, 1);
+    if (nf < 25 || (nf < 53 && *rest)) return -1;
     p->ppid = (int) f[4]; p->pgrp = (int) f[5]; p->sid = (int) f[6];
     p->tty_nr = (int) f[7]; p->tpgid = (int) f[8];
     p->flags = (unsigned long) f[9];
@@ -232,8 +208,8 @@ bps_read_task (int pid, int tid, bps_proc *p)
     p->processor = (long) f[39]; p->rt_priority = (long) f[40]; p->policy = (long) f[41];
     p->maj_flt = (long) f[12];
     p->min_flt = (long) f[10];
-    p->start_code = (unsigned long long) f[26]; p->end_code = (unsigned long long) f[27];
-    p->start_stack = (unsigned long long) f[28];
+    p->start_code = f[26]; p->end_code = f[27];
+    p->start_stack = f[28];
     p->vmrss_kb = -1;
 
     /* uid: read /proc/PID/status. */
@@ -241,7 +217,7 @@ bps_read_task (int pid, int tid, bps_proc *p)
         errno = ENAMETOOLONG;
         return -1;
     }
-    fd = open (path, O_RDONLY | O_CLOEXEC);
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         char sbuf[BPS_BUF];
         ssize_t sn = read (fd, sbuf, sizeof sbuf - 1);

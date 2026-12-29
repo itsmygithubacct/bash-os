@@ -57,6 +57,7 @@
 
 #include "loadables.h"
 #include "clock.h"
+#include "proc-stat.h"
 #include "trap.h"   /* decode_signal */
 
 #define BTOP_BUF       4096
@@ -239,14 +240,13 @@ btop_user (uid_t uid)
     return buf;
 }
 
-/* Read /proc/[pid]/stat into p. Anchor on the LAST ')' to skip past comm
-   (which may contain spaces or parentheses). */
 static long
 btop_task_ticks (const btop_proc *p)
 {
     return p->cpu_total + (btop_set.cumulative ? p->ctime : 0);
 }
 
+/* Read /proc/[pid]/stat into p. */
 static int
 btop_read_stat (int pid, btop_proc *p)
 {
@@ -257,21 +257,10 @@ btop_read_stat (int pid, btop_proc *p)
     else
         snprintf (dir, sizeof dir, "/proc/%d", pid);
     snprintf (path, sizeof path, "%s/stat", dir);
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char buf[BTOP_BUF];
-    ssize_t n = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-
-    char *first = strchr (buf, '(');
-    char *last  = strrchr (buf, ')');
-    if (!first || !last || first >= last) return -1;
-    size_t clen = (size_t)(last - first - 1);
-    if (clen >= sizeof p->comm) clen = sizeof p->comm - 1;
-    memcpy (p->comm, first + 1, clen);
-    p->comm[clen] = '\0';
+    char buf[BTOP_BUF], *name, *rest = proc_stat_read (path, buf, sizeof buf, &name);
+    if (!rest || !*rest) return -1;
+    p->comm[0] = '\0';
+    strncat (p->comm, name, sizeof p->comm - 1);
 
     /* Per proc(5): after `pid (comm) `:
        (3) state (4) ppid (5) pgrp (6) sid (7) tty_nr (8) tpgid (9) flags
@@ -279,9 +268,8 @@ btop_read_stat (int pid, btop_proc *p)
        (14) utime (15) stime (16) cutime (17) cstime
        (18) priority (19) nice ...
        (23) vsize (24) rss */
-    char *rest = last + 2;
     long cutime, cstime;
-    int got = sscanf (rest,
+    int got = sscanf (rest + 1,
         "%c %d %*d %*d %*d %*d %*u "             /* state ppid pgrp sid tty tpgid flags */
         "%*u %*u %*u %*u "                       /* minflt cminflt majflt cmajflt */
         "%ld %ld %ld %ld "                       /* utime stime cutime cstime */
@@ -300,7 +288,7 @@ btop_read_stat (int pid, btop_proc *p)
 
     /* The exact resident size; that of stat can lag behind. */
     snprintf (path, sizeof path, "%s/statm", dir);
-    fd = open (path, O_RDONLY | O_CLOEXEC);
+    int fd = open (path, O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         char mbuf[128];
         ssize_t mn = read (fd, mbuf, sizeof mbuf - 1);
@@ -948,49 +936,41 @@ static void
 btop_field_key (btop_proc *p, int id)
 {
     char buf[BTOP_BUF];
-    long long f[53];
     long page_kb = btop_page_size () / 1024;
     p->skey = 0;
     p->sstr[0] = '\0';
 
-    /* The whole stat line, numbered as proc(5) from (4) ppid on. */
-    memset (f, 0, sizeof f);
-    if (btop_proc_read (p, "stat", buf, sizeof buf) > 0) {
-        char *q = strrchr (buf, ')');
-        if (q && q[1] == ' ' && q[2]) {
-            q += 3;
-            for (int i = 4; i < 53; i++) {
-                while (*q == ' ') q++;
-                if (!*q || *q == '\n') break;
-                char *e;
-                f[i] = strtoll (q, &e, 10);
-                if (e == q) break;
-                q = e;
-            }
-        }
-    }
     switch (id) {
     case F_PPID:  p->skey = p->ppid; return;
-    case F_PGRP:  p->skey = f[5]; return;
-    case F_SID:   p->skey = f[6]; return;
-    case F_TTY:   p->skey = f[7]; return;
-    case F_TPGID: p->skey = f[8]; return;
-    case F_FLAGS: p->skey = f[9]; return;
-    case F_NMIN: case F_VMN: p->skey = f[10]; return;
-    case F_NMAJ: case F_VMJ: p->skey = f[12]; return;
     case F_PR:    p->skey = p->prio; return;
     case F_NI:    p->skey = p->nice; return;
-    case F_NTH:   p->skey = f[20]; return;
-    case F_P:     p->skey = f[39]; return;
-    case F_NU:    p->skey = btop_cpu_node ((long) f[39]); return;
     case F_STARTED: p->skey = (long long) p->starttime; return;
     case F_ELAPSED: p->skey = -(long long) p->starttime; return;
-    case F_CUC:   p->skey = btop_life_cpu (f); return;
-    case F_CUU:   f[16] = f[17] = 0; p->skey = btop_life_cpu (f); return;
     case F_VIRT:  p->skey = p->vsize_bytes / 1024; return;
     case F_S:     p->skey = (unsigned char) p->state; return;
     case F_TGID:  p->skey = p->tgid > 0 ? p->tgid : p->pid; return;
     case F_LXC:   snprintf (p->sstr, sizeof p->sstr, "-"); return;
+    case F_PGRP: case F_SID: case F_TTY: case F_TPGID: case F_FLAGS: case F_NMIN: case F_VMN:
+    case F_NMAJ: case F_VMJ: case F_NTH: case F_P: case F_NU: case F_CUU: case F_CUC: {
+        static const unsigned char field[] = {
+            [F_PGRP] = 5, [F_SID] = 6, [F_TTY] = 7, [F_TPGID] = 8, [F_FLAGS] = 9, [F_NMIN] = 10,
+            [F_VMN] = 10, [F_NMAJ] = 12, [F_VMJ] = 12, [F_NTH] = 20, [F_P] = 39, [F_NU] = 39,
+            [F_CUU] = 0, [F_CUC] = 0
+        };
+        long long f[53] = { 0 };
+        char *name, *rest;
+        if (btop_proc_read (p, "stat", buf, sizeof buf) > 0
+            && (rest = proc_stat_split (buf, &name)) && *rest == ' ' && rest[1]) {
+            rest += 2;
+            rest[strcspn (rest, "\n")] = '\0';
+            proc_stat_numbers (&rest, (unsigned long long *) f, 53, 1);
+        }
+        p->skey = f[field[id]];
+        if (id == F_NU) p->skey = btop_cpu_node ((long) p->skey);
+        if (id == F_CUU) f[16] = f[17] = 0;
+        if (id == F_CUU || id == F_CUC) p->skey = btop_life_cpu (f);
+        return;
+    }
     case F_NSIPC:  p->skey = btop_ns_inode (p, "ipc"); return;
     case F_NSMNT:  p->skey = btop_ns_inode (p, "mnt"); return;
     case F_NSNET:  p->skey = btop_ns_inode (p, "net"); return;

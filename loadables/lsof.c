@@ -54,6 +54,7 @@
 #include "loadables.h"
 #include "free-list.h"
 #include "order.h"
+#include "proc-stat.h"
 #include "utility-signal.h"
 #include "execute_cmd.h"
 
@@ -460,23 +461,13 @@ bl_table_add (bl_table *t, const bl_row *r)
 static int
 bl_read_proc (int pid, bl_proc *p)
 {
-    char path[64], buf[1024];
+    char path[64], buf[1024], *name, *rest, state;
     memset (p, 0, sizeof *p);
     p->pid = pid;
     snprintf (path, sizeof path, "/proc/%d/stat", pid);
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t n = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-    char *open_paren = strchr (buf, '('), *close_paren = strrchr (buf, ')');
-    if (!open_paren || !close_paren || close_paren < open_paren) return -1;
-    size_t cl = (size_t) (close_paren - open_paren - 1);
-    if (cl >= sizeof p->comm) cl = sizeof p->comm - 1;
-    memcpy (p->comm, open_paren + 1, cl); p->comm[cl] = '\0';
-    char state;
-    if (sscanf (close_paren + 1, " %c %d %d", &state, &p->ppid, &p->pgid) != 3) return -1;
+    if (!(rest = proc_stat_read (path, buf, sizeof buf, &name))) return -1;
+    strncat (p->comm, name, sizeof p->comm - 1);
+    if (sscanf (rest, " %c %d %d", &state, &p->ppid, &p->pgid) != 3) return -1;
     /* lsof lists nothing for a zombie: it has no files left. */
     if (state == 'Z') return -1;
     snprintf (path, sizeof path, "/proc/%d/status", pid);

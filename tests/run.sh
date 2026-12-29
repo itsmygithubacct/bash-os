@@ -849,5 +849,6 @@ check 'tiv block tables' python3 tests/tiv-block-tables.py
 check 'escaped bytes in mount and swap tables' python3 tests/mount-escapes.py out/bash
 check 'compile legacy authority request checks' "$CC" -std=c11 -Wall -Wextra tests/authority-next/privcmd-legacy.c -o "$scratch/privcmd-legacy"
 check 'preserve authority inputs and reset reply fields' "$scratch/privcmd-legacy"
+check 'process viewers read stat fields after complex names' python3 tests/proc-stat-viewers.py out/bash
 printf '\nrun: %s passed, %s failed\n' "$pass" "$fail"
 [[ $fail == 0 ]]

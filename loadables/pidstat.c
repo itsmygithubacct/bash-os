@@ -13,6 +13,7 @@
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include "bos-gnu-help.h"
+#include "proc-stat.h"
 #include "run-apart.h"
 #include "system-stats.h"
 
@@ -137,25 +138,17 @@ pd_open_files (const char *folder)
 static int
 pd_read_task (const char *folder, struct pd_task *t, struct pd_values *v)
 {
-    char text[4096], *open, *close;
+    char text[4096], *name, *p;
     ss_count f[50] = { 0 };
     memset (v, 0, sizeof *v);
-    if (pd_read_file (folder, "stat", text, sizeof text) <= 0
-        || !(open = strchr (text, '(')) || !(close = strrchr (text, ')')) || close < open)
+    if (pd_read_file (folder, "stat", text, sizeof text) <= 0 || !(p = proc_stat_split (text, &name)))
         return -1;
-    *close = 0;
-    snprintf (t->name, sizeof t->name, "%s", open + 1);
+    snprintf (t->name, sizeof t->name, "%s", name);
     /* The state is field 3 and a letter; numbers follow. */
-    char *p = close + 1 + strspn (close + 1, " ");
+    p += strspn (p, " ");
     if (*p)
         p++;
-    for (int i = 4; i < 50 && *p; i++) {
-        char *end;
-        f[i] = strtoull (p, &end, 10);
-        if (end == p)
-            break;
-        p = end;
-    }
+    proc_stat_numbers (&p, f, 50, 0);
     v->c[PD_MINOR] = f[10], v->c[PD_CHILD_MINOR] = f[11], v->c[PD_MAJOR] = f[12], v->c[PD_CHILD_MAJOR] = f[13];
     v->c[PD_USER] = f[14], v->c[PD_SYSTEM] = f[15], v->c[PD_CHILD_USER] = f[16], v->c[PD_CHILD_SYSTEM] = f[17];
     v->level[PD_THREADS] = (long long) f[20];

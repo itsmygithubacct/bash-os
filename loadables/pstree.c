@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #include "order.h"
+#include "proc-stat.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -217,22 +218,18 @@ pt_label (const char *dir)
 static int
 pt_stat (const char *dir, char **comm, long *ppid, long *pgid, unsigned long long *start)
 {
-    char path[96], *text, *open_at, *close_at;
+    char path[96], *text, *name, *rest;
     int ok;
 
     snprintf (path, sizeof path, "%s/stat", dir);
     text = pt_file (path, 8192, NULL);
     if (!text)
         return 0;
-    open_at = strchr (text, '(');
-    close_at = strrchr (text, ')');
-    ok = open_at && close_at && close_at > open_at
-        && sscanf (close_at + 1, " %*c %ld %ld %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s"
+    rest = proc_stat_split (text, &name);
+    ok = rest && sscanf (rest, " %*c %ld %ld %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s %*s"
                    " %*s %*s %*s %*s %llu", ppid, pgid, start) == 3;
-    if (ok) {
-        *close_at = '\0';
-        *comm = savestring (open_at + 1);
-    }
+    if (ok)
+        *comm = savestring (name);
     free (text);
     return ok;
 }
