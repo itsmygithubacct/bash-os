@@ -608,7 +608,7 @@ static int
 bt_lookup (const bt_capidx *caps, const char *name)
 {
   for (int i = 0; caps[i].name; i++)
-    if (strcmp (caps[i].name, name) == 0)
+    if (caps[i].name[0] == name[0] && strcmp (caps[i].name, name) == 0)
       return caps[i].idx;
   return -1;
 }
@@ -981,6 +981,52 @@ bt_load_tput_term (const char *term, unsigned char **out, size_t *out_len)
   return -1;
 }
 
+/* The entry of the command that runs now, for its many questions. */
+static struct { int on; char *term; unsigned char *data; size_t size; } bt_held;
+
+/* Start with ON, then stop, to keep the entry that is looked up. */
+void
+bt_compiled_hold (int on)
+{
+  free (bt_held.term);
+  free (bt_held.data);
+  memset (&bt_held, 0, sizeof bt_held);
+  bt_held.on = on;
+}
+
+/* Load TERM's entry into *E. *OWN: what to free after its use. */
+static int
+bt_open_term (const char *term, bt_entry *e, unsigned char **own)
+{
+  size_t size = 0;
+
+  *own = NULL;
+  if (!term || !*term || strchr (term, '/'))
+    return -1;
+  if (bt_held.term && !strcmp (bt_held.term, term))
+    return bt_parse (bt_held.data, bt_held.size, e);
+  if (bt_load_tput_term (term, own, &size) < 0)
+    return -1;
+  if (bt_parse (*own, size, e) < 0)
+    {
+      free (*own);
+      *own = NULL;
+      return -1;
+    }
+  if (bt_held.on)
+    {
+      bt_compiled_hold (1);
+      bt_held.term = strdup (term);
+      if (bt_held.term)
+        {
+          bt_held.data = *own;
+          bt_held.size = size;
+          *own = NULL;
+        }
+    }
+  return 0;
+}
+
 /* 1 when CAP is a standard terminfo capability name (long or short),
    whether or not any entry defines it. */
 int
@@ -991,6 +1037,22 @@ bt_standard_cap (const char *cap)
                  || bt_lookup (bt_str_caps, cap) >= 0);
 }
 
+/* 1 when TERM's compiled entry has an extended name CAP, even a cancelled one. */
+int
+bt_compiled_names (const char *term, const char *cap)
+{
+  unsigned char *buf;
+  bt_entry e;
+  int found = 0;
+
+  if (!cap || !*cap || bt_open_term (term, &e, &buf) < 0)
+    return 0;
+  for (int kind = 0; kind < 3 && !found; kind++)
+    found = bt_ext_name_index (&e, cap, kind) >= 0;
+  free (buf);
+  return found;
+}
+
 /* 0 bool (*flag), 1 number (*num; -1 when absent), 2 string (*str malloc'd),
    4 entry loaded but the capability is absent, -1 no entry.
    *npc is 1 when the loaded entry sets npc. */
@@ -998,8 +1060,7 @@ int
 bt_compiled_lookup (const char *term, const char *cap,
                     int *flag, int32_t *num, char **str, int *npc)
 {
-  unsigned char *buf = NULL;
-  size_t len = 0;
+  unsigned char *buf;
   bt_entry e;
   int v = 0;
   int32_t number = -1;
@@ -1010,15 +1071,8 @@ bt_compiled_lookup (const char *term, const char *cap,
 
   if (npc) *npc = 0;
   if (str) *str = NULL;
-  if (!term || !*term || !cap || !*cap || strchr (term, '/'))
+  if (!cap || !*cap || bt_open_term (term, &e, &buf) < 0)
     return -1;
-  if (bt_load_tput_term (term, &buf, &len) < 0)
-    return -1;
-  if (bt_parse (buf, len, &e) < 0)
-    {
-      free (buf);
-      return -1;
-    }
   if (npc && bt_get_flag (&e, "npc", &v) == 0 && v)
     *npc = 1;
 

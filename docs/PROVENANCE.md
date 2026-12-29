@@ -106,6 +106,7 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/common/sed-regex.h` | LGPL-2.1-or-later, GNU sed 4.9 gnulib regex; notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
 | `loadables/diffstat.c` | MIT, project code with parts adapted from diffstat 1.67 by Thomas E. Dickey; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/fdupes.c` | MIT, project code with parts adapted from fdupes 2.3.2 by Adrian Lopez; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/terminfo-expand.h`, `loadables/tabs.c` | MIT, project code with parts adapted from ncurses 6.5 by Thomas E. Dickey and the Free Software Foundation, under the MIT licence of ncurses; notices at the start of the files; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |
@@ -185,8 +186,9 @@ duplicate definition; the redundant copy is dropped.
 coreutils and util-linux (all identical), round-trips `uuencode`/`uudecode`
 both ways, and checks the host's `ar` can read an archive this `ar` wrote.
 `tput` carries a curated capability table (`xterm`, `screen`, `tmux`,
-`linux`, `vt100`, `dumb`) with a side-file path for anything else; an
-unlisted `TERM` is a clean exit 3, which the test pins.
+`linux`, `vt100`, `dumb`) with a side-file path for anything else; a `TERM`
+without an entry anywhere is a clean exit 3, which the test pins. Later it learned
+to read compiled entries, and then the parameter language of ncurses.
 
 Fixed on the way in, all found by `gcc -fanalyzer` and all crash-on-
 allocation-failure paths of the kind the earlier `diff` fix addressed:

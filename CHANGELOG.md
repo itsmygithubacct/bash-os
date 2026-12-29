@@ -112,6 +112,19 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- `tput` handles every compiled terminal entry: all of terminfo's parameter
+  language, texts, extended names, and the messages of `-v`. Colours and moves on
+  terminals outside its own table of seven, such as `foot` or `alacritty`, no
+  longer fail with "unknown terminal". `-S` goes on after a capability that is not
+  there. `init` and `reset` work without a column count, keep half a window size,
+  and return at once instead of a second later. The interpreter is adapted from
+  the MIT source of ncurses 6.5.
+- `tset` and `reset` wait a second only on a serial line, not in a window, and
+  report a file of tab stops that cannot be read after finishing the rest.
+- `tabs` sets the margins of all kinds of terminals, sends the delays they need,
+  and shows the right ruler for lists, small windows and wide margins. Its lists
+  and output are adapted from the MIT source of ncurses 6.5.
+- `clear` says when `TERM` is not set and why it refuses an entry.
 - `diffstat -S -D` counts the lines of the right file when two folders have a
   file of the same name, lists files that did not change even if a file of that
   name did elsewhere, and leaves out `.git`, `.svn`, `CVS` and `RCS`. With many

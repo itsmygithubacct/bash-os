@@ -17,6 +17,18 @@
       "licence": "MIT",
       "notice": "loadables/fdupes.c",
       "source": "fdupes 2.3.2 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/terminfo-expand.h",
+      "licence": "MIT",
+      "notice": "loadables/common/terminfo-expand.h",
+      "source": "ncurses 6.5 (lib_tparm.c, tparm_type.c, tput.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/tabs.c",
+      "licence": "MIT",
+      "notice": "loadables/tabs.c",
+      "source": "ncurses 6.5 (tabs.c; parts adapted; notice at the start of the file)"
     }
   ]
 }
