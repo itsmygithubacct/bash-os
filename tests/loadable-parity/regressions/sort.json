@@ -583,6 +583,24 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e\nfor ((i = 1; i < 256; i++)); do printf -v h '\\\\x%02x' $i; printf \"a${h}b\\\\0ab\\\\0a$h\\\\0${h}b x\\\\0B${h}2 1\\\\0\"; done > all\nprintf 'a\\nb\\0a b\\0ab\\0a\\tb\\0a\\n\\0\\n\\0\\0' > few\nfor o in '' -d -i -f -df -b -V -Vd -Vi -M -n -g -h '-k2' '-k2d' '-k1.2d' '-k2b' '-k1.2bd'; do for u in '' -u -s -r; do echo \"[$o $u]\"; sort -z $o $u all | cksum; sort -z $o $u few | cksum; done; done\nrm all few\n"
+    },
+    {
+      "id": "sizes-around-the-threads",
+      "kind": "parity",
+      "purpose": "Numbers of lines just below, at and above those from which threads sort, by default and with --parallel, with ties for -s, -u and -r.",
+      "requires": [
+        "cat",
+        "cksum",
+        "head",
+        "rm",
+        "seq",
+        "sort",
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nfor ((i = 1, r = 1; i <= 50000; i++)); do r=$(((r * 1103515245 + 12345) & 0x7fffffff)); echo \"$((r >> 8 & 4095)) $((r >> 20)) $i\"; done > all\nfor n in 8191 8192 8193 16383 16384 16385 24576 50000; do head -n $n all > part\n  for o in '' -s '-s -k1,1' '-u -k1,1n' '-r -k2,2' '-n --parallel=2' '-V -k1,2 --parallel=3' '--parallel=8 -s -k1,1n' '-S 100K -s -k2,2n' '-c' '-R --random-source=all -k1,1 -s'; do echo \"$n $o\"; sort $o part 2>&1 | cksum; cat part | sort $o 2>&1 | cksum; done\ndone\nrm all part\n"
     }
   ]
 }

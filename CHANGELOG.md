@@ -148,6 +148,9 @@ All notable changes to bash-os are recorded here. Versions follow
   keeps embedded newlines and `sort -c` ends the offending record with NUL.
 - If `sort` runs out of memory while comparing long keys, it reports
   the error and exits with status 2. It used to accept a different order.
+- From 8192 lines, `sort` uses up to eight available processors by default.
+  Use `OMP_NUM_THREADS` to lower the default or `--parallel=N` to set
+  the limit for a single sort.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

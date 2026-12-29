@@ -56,6 +56,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <pthread.h>
+#include <sched.h>
 #include <signal.h>
 #include <locale.h>
 #include <stdarg.h>
@@ -1647,8 +1648,8 @@ bs_merge_sort (bs_elem *items, bs_elem *scratch, size_t n)
     }
 }
 
-/* Sort disjoint halves with a shared merge buffer. Each subtree has its
-   own worker allowance and writes only its slice of each array. */
+/* One part of the sort: COUNT elements, room for half of them and how many
+   threads may sort them. */
 typedef struct {
     bs_elem *items, *scratch;
     size_t count;
@@ -1659,14 +1660,27 @@ static void *
 bs_sort_partition (void *arg)
 {
     bs_sort_job *job = arg;
-    size_t n = job->count, mid = n / 2;
+    size_t n = job->count;
     if (job->workers > 1 && n >= 8192) {
+        /* As many elements for each thread. The two sides together need no
+           more room than the merge of them. */
         unsigned long half = job->workers / 2;
+        size_t mid = n / job->workers * half;
         bs_sort_job left = { job->items, job->scratch, mid, half };
-        bs_sort_job right = { job->items + mid, job->scratch + mid,
+        bs_sort_job right = { job->items + mid, job->scratch + mid / 2,
                               n - mid, job->workers - half };
         pthread_t thread;
-        if (pthread_create (&thread, NULL, bs_sort_partition, &left) == 0) {
+        sigset_t all, old;
+        int wrong;
+        /* The shell's signal handlers are for its own thread, which goes on
+           taking signals. They only take note: no handler leaves the sort. */
+        sigfillset (&all);
+        wrong = pthread_sigmask (SIG_BLOCK, &all, &old);
+        if (!wrong) {
+            wrong = pthread_create (&thread, NULL, bs_sort_partition, &left);
+            pthread_sigmask (SIG_SETMASK, &old, NULL);
+        }
+        if (!wrong) {
             bs_sort_partition (&right);
             pthread_join (thread, NULL);
             bs_merge (job->items, job->scratch, mid, n);
@@ -1677,33 +1691,34 @@ bs_sort_partition (void *arg)
     return NULL;
 }
 
+/* How many threads sort when up to ASKED are wanted, 0 for the default:
+   $OMP_NUM_THREADS or one for each processor this process may use, and no more
+   than 8. More threads than processors would not help. */
+static unsigned long
+bs_sort_workers (unsigned long asked)
+{
+    cpu_set_t set;
+    long cpus = sched_getaffinity (0, sizeof set, &set) == 0 ? CPU_COUNT (&set) : sysconf (_SC_NPROCESSORS_ONLN);
+
+    if (!asked) {
+        const char *omp = getenv ("OMP_NUM_THREADS");
+        asked = omp ? strtoul (omp, NULL, 10) : 0;
+        if (!asked || asked > 8)
+            asked = 8;
+    }
+    if (cpus < 1)
+        return 1;
+    return asked > (unsigned long) cpus ? (unsigned long) cpus : asked;
+}
+
 static void
 bs_sort_elements (bs_elem *items, size_t n, unsigned long workers)
 {
-    if (workers > 1 && n >= 8192) {
-        long cpus = sysconf (_SC_NPROCESSORS_ONLN);
-        if (cpus > 0 && workers > (unsigned long) cpus)
-            workers = cpus;
-        bs_elem *scratch = workers > 1 ? malloc (n * sizeof *items) : NULL;
-        if (scratch) {
-            /* Keep shell signal handlers away from worker stacks and defer
-               a nonlocal exit from the builtin until all workers join. */
-            sigset_t all, oldmask;
-            sigfillset (&all);
-            if (pthread_sigmask (SIG_BLOCK, &all, &oldmask) == 0) {
-                bs_sort_job job = { items, scratch, n, workers };
-                bs_sort_partition (&job);
-                free (scratch);
-                pthread_sigmask (SIG_SETMASK, &oldmask, NULL);
-                return;
-            }
-            free (scratch);
-        }
-    }
     bs_elem *scratch = malloc ((n / 2 + 1) * sizeof *items);
-    if (scratch)
-        bs_merge_sort (items, scratch, n);
-    else
+    if (scratch) {
+        bs_sort_job job = { items, scratch, n, n >= 8192 ? bs_sort_workers (workers) : 1 };
+        bs_sort_partition (&job);
+    } else
         qsort (items, n, sizeof *items, bs_compare_all);
     free (scratch);
 }
@@ -2939,7 +2954,7 @@ bs_sort (bos_getopt *g, char **names)
     size_t buffer_size = 0;
     int have_buffer_size = 0;
     /* Parse flags. */
-    unsigned long workers = 1;
+    unsigned long workers = 0;      /* --parallel, or 0 */
     const char *files0 = NULL;
     int c;
     int posix = getenv ("POSIXLY_CORRECT") != NULL;
@@ -3476,7 +3491,8 @@ char *sort_doc[] = {
     "         or version: the same as -g, -h, -M, -n, -R or -V",
     "         --random-source=FILE  seed random ordering from FILE bytes",
     "    -M   month compare (Jan..Dec; unknown names sort before Jan)",
-    "    --parallel=N  use up to N concurrent sorting workers",
+    "    --parallel=N  sort with up to N threads, one per available processor",
+    "                  by default (at most 8, or fewer with OMP_NUM_THREADS)",
     "    -S, --buffer-size=SIZE  main memory buffer (b, K, M, G, T... or %;",
     "         K is the default); larger input is sorted in runs on disk",
     "    -T, --temporary-directory=DIR  directory for those runs",
