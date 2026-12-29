@@ -53,5 +53,6 @@ check 'iconv reads' 'iconv -f latin1 <&7'
 check 'cat reads' 'cat <&7'
 check 'tail -n +1 reads' 'tail -n +1 <&7'
 check 'tail reads' 'tail <&7'
+check 'sort reads' 'sort <&7'
 echo "signal-while-waiting: $((cases - fails)) of $cases passed"
 ((fails == 0))

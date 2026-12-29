@@ -73,6 +73,7 @@
 #include "gnu-quote.h"
 #include "sized-number.h"
 #include "gnu-longopt.h"
+#include "byte-order.h"
 #include "read-all.h"
 #include "md5-digest.h"
 #include "text-collate.h"
@@ -1214,8 +1215,9 @@ bs_load_key (bs_keyval *kv, const char *buf, size_t len, const bs_opts *o, const
 /* A 64-bit prefix of a key that orders like the key: unequal prefixes give
    the key order, equal ones say nothing. For -n: 2^63 for zero, above it
    for positive and below for negative by a code of the digit count (13
-   bits) and the first 14 digits, integer then fraction, right-padded with
-   zeros; so two 14-digit-or-shorter numbers are ordered by the prefix alone.
+   bits), the first 14 digits, integer then fraction, right-padded with
+   zeros, and one bit for a number with more digits; so two 14-digit-or-shorter
+   numbers are ordered by the prefix alone, and equal if it is.
    For text: the first 8 compared bytes, big-endian, zero-padded. */
 static uint64_t
 bs_prefix (const bs_keyval *kv, const bs_keydef *k)
@@ -1228,13 +1230,19 @@ bs_prefix (const bs_keyval *kv, const bs_keydef *k)
 
         if (kv->sign == 0)
             return half;
-        for (i = 0; i < kv->ilen && nd < 14; i++, nd++)
-            d = d * 10 + (uint64_t) (kv->ip[i] - '0');
-        for (i = 0; i < kv->flen && nd < 14; i++, nd++)
-            d = d * 10 + (uint64_t) (kv->fp[i] - '0');
-        for (; nd < 14; nd++)
-            d *= 10;
-        code = ((uint64_t) (kv->ilen < 8191 ? kv->ilen : 8191) << 50) | d;
+        /* Once the length field fills, the leading digits cannot decide
+           the order. Set the low bit so we compare the full numbers. */
+        if (kv->ilen >= 8191)
+            code = (UINT64_C (8191) << 50) | 1;
+        else {
+            for (i = 0; i < kv->ilen && nd < 14; i++, nd++)
+                d = d * 10 + (uint64_t) (kv->ip[i] - '0');
+            for (i = 0; i < kv->flen && nd < 14; i++, nd++)
+                d = d * 10 + (uint64_t) (kv->fp[i] - '0');
+            for (; nd < 14; nd++)
+                d *= 10;
+            code = ((uint64_t) kv->ilen << 50) | (d << 1) | (kv->ilen + kv->flen > 14);
+        }
         return kv->sign > 0 ? half + code : half - code;
     }
     if (mode == BS_GENERAL) {
@@ -1300,30 +1308,56 @@ bs_plain_text (const bs_opts *o)
     return 1;
 }
 
-static uint64_t
-bs_line_text_prefix (const bs_line *ln)
+/* How many bytes all lines begin with alike, up to a limit: these say nothing
+   of the order. */
+static size_t
+bs_common_start (const bs_line *lines, size_t n)
 {
-    uint64_t p = 0;
-    size_t llen = ln->len ? ln->len - 1 : 0;
-    size_t n = llen < 8 ? llen : 8;
-    size_t i;
+    size_t same = lines[0].len - 1 < 256 ? lines[0].len - 1 : 256;
 
-    if (bs_coll)
-        return 0;
+    for (size_t i = 1; i < n && same; i++) {
+        size_t k = 0, most = lines[i].len - 1 < same ? lines[i].len - 1 : same;
+        while (k < most && lines[i].buf[k] == lines[0].buf[k])
+            k++;
+        same = k;
+    }
+    return same;
+}
 
-    for (i = 0; i < n; i++)
-        p = (p << 8) | (unsigned char) ln->buf[i];
-    return n ? p << (8 * (8 - (int) n)) : 0;
+/* The low byte that bs_line_prefix gives a line that goes on behind it, or -1
+   when the elements have other prefixes. Lines with an equal prefix and another
+   low byte are equal. */
+static int bs_goes_on = -1;
+/* When a line has one key, for -n: the low bit of the prefix of a number that
+   is all in it, or -1. */
+static int bs_whole_number = -1;
+
+/* For whole lines as bytes: the seven bytes behind the common start, big-endian
+   and with zeros for those that are not there, and how many bytes the line has
+   from there on, 8 for more than seven. */
+static uint64_t
+bs_line_prefix (const bs_line *ln, size_t start)
+{
+    const char *p = ln->buf + start;
+    size_t left = ln->len - 1 - start;
+    uint64_t pre = 0;
+
+    if (left > 7)
+        return ((uint64_t) bos_be32 (p) << 32 | (bos_be32 (p + 4) & 0xffffff00)) | 8;
+    for (size_t i = 0; i < 7; i++)
+        pre = pre << 8 | (i < left ? (unsigned char) p[i] : 0);
+    return pre << 8 | left;
 }
 
 /* Compute the keys of every line -- one bs_keyval per key, in a single
-   block -- and the array the sort permutes: the first key's prefix beside a
-   pointer to the line. The caller frees both. Default text sort stores
-   only the prefix array. */
+   block -- and the array the sort permutes: the first key's prefix, turned
+   round if that key has -r, beside a pointer to the line. The caller frees
+   both. Default text sort stores only the prefix array. */
 static int
 bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp, bs_elem **elemsp)
 {
     size_t nslots = (size_t) o->nkeys;
+    uint64_t turn = o->keys[0].reverse ? UINT64_MAX : 0;
     bs_keyval *blk = NULL;
     bs_elem *el = NULL;
 
@@ -1334,10 +1368,14 @@ bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp,
     el = malloc (n * sizeof *el);
     if (!el)
         return -1;
+    bs_goes_on = bs_whole_number = -1;
     if (bs_plain_text (o)) {
+        size_t start = bs_coll ? 0 : bs_common_start (lines, n);
+        if (!bs_coll)
+            bs_goes_on = (8 ^ turn) & 0xff;
         for (size_t i = 0; i < n; i++) {
             lines[i].keys = NULL;
-            el[i].pre = bs_line_text_prefix (&lines[i]);
+            el[i].pre = bs_coll ? 0 : bs_line_prefix (&lines[i], start) ^ turn;
             el[i].ln = &lines[i];
         }
         *elemsp = el;
@@ -1353,6 +1391,8 @@ bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp,
         return -1;
     }
     bs_init_tables ();
+    if (nslots == 1 && bs_key_mode (&o->keys[0]) == BS_NUMERIC)
+        bs_whole_number = turn & 1;
     for (size_t i = 0; i < n; i++) {
         bs_keyval *kv = blk + i * nslots;
         /* Every stored record ends with the delimiter; keys exclude it. */
@@ -1361,7 +1401,7 @@ bs_prepare_keys (bs_line *lines, size_t n, const bs_opts *o, bs_keyval **blockp,
         lines[i].keys = kv;
         for (size_t s = 0; s < nslots; s++)
             bs_load_key (&kv[s], lines[i].buf, llen, o, &o->keys[s]);
-        el[i].pre = bs_prefix (&kv[0], &o->keys[0]);
+        el[i].pre = bs_prefix (&kv[0], &o->keys[0]) ^ turn;
         el[i].ln = &lines[i];
     }
     *blockp = blk;
@@ -1523,32 +1563,73 @@ bs_full_compare (const bs_line *la, const bs_line *lb, const bs_opts *o)
     return bs_last_resort (la, lb, o);
 }
 
-/* The prefix order is reversed by the first key's -r, as the full comparison would reverse a first-key decision. */
-static int bs_pre_reverse;
-
 static int
 bs_compare (const void *va, const void *vb)
 {
     const bs_elem *ea = (const bs_elem *) va;
     const bs_elem *eb = (const bs_elem *) vb;
     const bs_opts *o = bs_cmp_opts;
-    int cmp;
 
     /* The prefixes are order-preserving: unequal ones settle the first key
        without touching the lines. */
-    if (ea->pre != eb->pre) {
-        cmp = (ea->pre < eb->pre) ? -1 : 1;
-        return bs_pre_reverse ? -cmp : cmp;
-    }
-    if (!ea->ln->keys) {
-        cmp = bs_last_resort (ea->ln, eb->ln, o);
-        if (cmp)
-            return cmp;
-        if (o->sflag || o->uflag)
-            return bs_index_order (ea->ln, eb->ln);
+    if (ea->pre != eb->pre)
+        return ea->pre < eb->pre ? -1 : 1;
+    if (bs_goes_on >= 0 && (int) (ea->pre & 0xff) != bs_goes_on)
         return 0;
-    }
+    if ((int) (ea->pre & 1) == bs_whole_number && (o->sflag || o->uflag))
+        return 0;
+    if (bs_goes_on >= 0 || (int) (ea->pre & 1) == bs_whole_number || !ea->ln->keys)
+        return bs_last_resort (ea->ln, eb->ln, o);
     return bs_full_compare (ea->ln, eb->ln, o);
+}
+
+/* For a sort that is not stable. */
+static int
+bs_compare_all (const void *va, const void *vb)
+{
+    int cmp = bs_compare (va, vb);
+    return cmp ? cmp : bs_index_order (((const bs_elem *) va)->ln, ((const bs_elem *) vb)->ln);
+}
+
+/* Put together the sorted parts [0, MID) and [MID, N) of ITEMS; SCRATCH takes
+   the first one. Most comparisons end with the prefixes, here in the loop, and
+   the element is chosen without a jump, which nobody could predict. */
+static void
+bs_merge (bs_elem *items, bs_elem *scratch, size_t mid, size_t n)
+{
+    const bs_elem *a = scratch, *a_end = scratch + mid, *b = items + mid, *b_end = items + n;
+
+    if (bs_compare (b - 1, b) <= 0)
+        return;
+    memcpy (scratch, items, mid * sizeof *items);
+    while (a < a_end && b < b_end) {
+        int later = a->pre != b->pre ? a->pre > b->pre : bs_compare (a, b) > 0;
+        const bs_elem *next = later ? b : a;
+        *items++ = *next;
+        b += later;
+        a += !later;
+    }
+    memcpy (items, a, (size_t) (a_end - a) * sizeof *items);
+}
+
+/* A stable sort. SCRATCH has room for half of the N elements. */
+static void
+bs_merge_sort (bs_elem *items, bs_elem *scratch, size_t n)
+{
+    if (n > 8) {
+        size_t mid = n / 2;
+        bs_merge_sort (items, scratch, mid);
+        bs_merge_sort (items + mid, scratch, n - mid);
+        bs_merge (items, scratch, mid, n);
+        return;
+    }
+    for (size_t i = 1; i < n; i++) {
+        bs_elem e = items[i];
+        size_t j = i;
+        for (; j > 0 && bs_compare (&items[j - 1], &e) > 0; j--)
+            items[j] = items[j - 1];
+        items[j] = e;
+    }
 }
 
 /* Sort disjoint halves with a shared merge buffer. Each subtree has its
@@ -1573,18 +1654,11 @@ bs_sort_partition (void *arg)
         if (pthread_create (&thread, NULL, bs_sort_partition, &left) == 0) {
             bs_sort_partition (&right);
             pthread_join (thread, NULL);
-            size_t i = 0, j = mid;
-            for (size_t k = 0; k < n; k++) {
-                if (j == n || (i < mid && bs_compare (&job->items[i], &job->items[j]) <= 0))
-                    job->scratch[k] = job->items[i++];
-                else
-                    job->scratch[k] = job->items[j++];
-            }
-            memcpy (job->items, job->scratch, n * sizeof *job->items);
+            bs_merge (job->items, job->scratch, mid, n);
             return NULL;
         }
     }
-    qsort (job->items, n, sizeof *job->items, bs_compare);
+    bs_merge_sort (job->items, job->scratch, n);
     return NULL;
 }
 
@@ -1611,7 +1685,12 @@ bs_sort_elements (bs_elem *items, size_t n, unsigned long workers)
             free (scratch);
         }
     }
-    qsort (items, n, sizeof *items, bs_compare);
+    bs_elem *scratch = malloc ((n / 2 + 1) * sizeof *items);
+    if (scratch)
+        bs_merge_sort (items, scratch, n);
+    else
+        qsort (items, n, sizeof *items, bs_compare_all);
+    free (scratch);
 }
 
 /* --- output: one buffer rather than a stdio call per line ----------------- */
@@ -1926,12 +2005,19 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
         bs_debug_say ("option '-r' only applies to last-resort comparison");
 }
 
+/* The lines lie anywhere in memory, so ask for those that come next: first for
+   where they are, then for the text. */
 static void
 bs_emit_lines (bs_out *ob, const bs_elem *elems, size_t n, const bs_opts *o)
 {
     for (size_t i = 0; i < n; i++) {
         const bs_line *ln = elems[i].ln;
-        if (o->uflag && i > 0 && bs_compare_keys (elems[i - 1].ln, ln, o) == 0)
+        if (n - i > 16) {
+            __builtin_prefetch (elems[i + 16].ln);
+            __builtin_prefetch (elems[i + 8].ln->buf);
+        }
+        if (o->uflag && i > 0 && elems[i - 1].pre == elems[i].pre
+            && bs_compare_keys (elems[i - 1].ln, ln, o) == 0)
             continue;
         bs_write_line (ob, ln, o);
     }
@@ -1988,7 +2074,8 @@ typedef struct {
 static size_t
 bs_ext_record_overhead (const bs_opts *o)
 {
-    return sizeof (bs_line) + sizeof (bs_elem) + (size_t) o->nkeys * sizeof (bs_keyval);
+    /* The merge takes half an element more. */
+    return sizeof (bs_line) + sizeof (bs_elem) + sizeof (bs_elem) / 2 + (size_t) o->nkeys * sizeof (bs_keyval);
 }
 
 /* GNU's SIZE: a number with an optional suffix b (bytes), K M G T P E Z Y R
@@ -3038,7 +3125,6 @@ bs_sort (bos_getopt *g, char **names)
             x.limit = 4096;
         if (have_buffer_size || bs_ext_needed (files, n_files, &o, &x)) {
             bs_cmp_opts = &o;
-            bs_pre_reverse = o.keys[0].reverse;
             sigset_t blocked, original;
             if (x.compress) {
                 /* Bash's SIGCHLD handler otherwise reaps the compressor. */
@@ -3125,7 +3211,6 @@ bs_sort (bos_getopt *g, char **names)
         goto out;
     }
     bs_cmp_opts = &o;
-    bs_pre_reverse = o.keys[0].reverse;
 
     if (o.cflag) {
         /* -c / -C: check if input is already sorted, by the whole order the
@@ -3242,7 +3327,6 @@ bs_stream_merge (const char **files, size_t n_files, const bs_opts *o)
     if (rc == EXECUTION_SUCCESS) {
         bs_init_tables ();
         bs_cmp_opts = o;
-        bs_pre_reverse = o->keys[0].reverse;
         bs_ext_names = names;
         clearerr (stdout);
         bs_out_total = 0;

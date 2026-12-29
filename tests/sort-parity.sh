@@ -54,8 +54,16 @@ open("nonl", "w").write("3\n1\n2")
 open("znums", "wb").write(b"\0".join(s.encode() for s in ["b 2", "\n3", "a\n1", "10", "-4", "x"]) + b"\0")
 open("sorted", "w").write("\n".join(str(v) for v in sorted(ints)) + "\n")
 open("m1", "w").write("1\n3\n5\n"); open("m2", "w").write("2\n4\n6\n")
+# Longer numbers can have smaller leading digits even when the digit
+# count in a sort prefix has reached its limit.
+with open("long-ints", "w") as f:
+    for sign in ("", "-"):
+        for digits, first in ((8192, "2"), (8191, "9"), (8193, "1"), (8190, "8"), (8192, "3")):
+            print(sign + first + "0" * (digits - 1), file=f)
 PYX
 for loc in C C.UTF-8; do
+  cmp_out "long digit counts" $loc -n long-ints
+  cmp_out "long digit counts reversed" $loc -nru long-ints
   cmp_out "options after files" $loc ints -n
   cmp_out "separated parallel count" $loc ints --parallel 3 -nu
   cmp_out "parallel stable" $loc --parallel=4 ints -ns

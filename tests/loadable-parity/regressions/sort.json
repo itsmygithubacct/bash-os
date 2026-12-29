@@ -518,6 +518,21 @@
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'sort --rev a'\nt 'sort a -r'\nt 'sort --reverse=x a'\nt 'sort --key 2 a'\nt 'sort -k'\nt 'sort --key'\nt 'sort --che a'\nt 'sort --check=q a'\nt 'sort --check=x a'\nt 'sort --sort=x a'\nt 'sort --so=n a'\nt 'sort +1 -2 a'\nt 'sort +1 a'\nt 'sort -- +1'\nt 'sort a +1'\nt 'sort -y a'\nt 'sort -y0 a'\nt 'sort -y 0 a'\nt 'sort -y'\nt 'sort --files0-from=nosuch'\nt 'sort --files0-from=a a'\nt 'sort --files0-from=/dev/null'\nt 'sort --files0-from=dir'\nt 'printf '\"'\"'a\\0a'\"'\"' > n; sort --files0-from=n'\nt 'printf '\"'\"'a\\0\\0'\"'\"' > n; sort --files0 n'\nt 'sort -t ab a'\nt 'sort -t '\"'\"''\"'\"' a'\nt 'sort -o x -o y a'\nt 'sort -c -C a'\nt 'sort --batch=1 a'\nt 'sort --par=0 a'\nt 'sort -S x a'\nt 'sort --=x'\nt 'sort -Y'\nt 'sort --nosuch'\nt 'sort --random-source=a --random-source=l a'\nt 'POSIXLY_CORRECT=1 sort a -r'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "whole-lines-and-numbers-in-the-prefix",
+      "kind": "parity",
+      "purpose": "Lines that differ before, in and behind the first bytes the sort keeps beside each line; NULs, common beginnings, long numbers; with ties for -s and -u.",
+      "requires": [
+        "cat",
+        "cksum",
+        "rm",
+        "seq",
+        "sort"
+      ],
+      "script": "set +e\nr=1; next() { r=$(((r * 1103515245 + 12345) & 0x7fffffff)); v=$((r >> 8)); }\nwords() { local i j n w; for ((i = 0; i < $1; i++)); do w=; next; n=$((v % 12)); for ((j = 0; j < n; j++)); do next; case $((v % 3)) in 0) w+=a;; 1) w+=b;; 2) w+=$3;; esac; done; printf \"$2$w\\n\"; done; }\nnumbers() { local i a b; for ((i = 0; i < $1; i++)); do next; a=$((v % 4)); next; b=$((v % 4)); case $((v / 7 % 9)) in 0) echo $a;; 1) echo \"-$a.$b\";; 2) echo \"1234567890123$a$b\";; 3) echo \"12345678901234.$a$b\";; 4) echo \"0.1234567890123$a$b\";; 5) echo \"-1234567890123$a$b\";; 6) echo \"00$a.${b}0\";; 7) echo \"$a x\";; 8) echo;; esac; done; }\nfor n in 1 2 8 9 17 700; do\n  words $n '' c > w; words $n /usr/share/ c > s; words $n '' '\\0' > nul; words $n '' '\\xff' > high; numbers $n > n\n  for o in '' -r -s -u -ru -rs -f -fu; do for f in w s nul high; do echo \"$n $f $o: $(sort $o $f | cksum)\"; done; done\n  for o in -n -nr -ns -nu -nrs -nru '-n -k1,1' '-k1n -k1r' '-k1nr -s' -g; do echo \"$n n $o: $(sort $o n | cksum)\"; done\n  sort w s nul high n | cksum; cat w s | sort --parallel=3 | cksum; sort -m w s | cksum; sort w > sorted; sort sorted | cksum; sort -r sorted | cksum; sort -c sorted; echo $?\ndone\nseq 200000 | sort --parallel=3 | cksum; seq 200000 | sort -rn --parallel=3 | cksum; seq 50000 | sort -S 100K | cksum\nrm -f w s nul high n sorted\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
