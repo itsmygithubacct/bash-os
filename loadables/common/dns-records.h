@@ -44,6 +44,7 @@ enum {
 #define DN_COUNT(a) (sizeof (a) / sizeof *(a))
 
 struct dn_style {
+    int idnout;
     int multi;                          /* on several lines */
     int comments;                       /* about single records */
     int nocrypto, unknown, wide6, yaml;
@@ -77,6 +78,8 @@ BOS_SHARED void dn_put (struct dn_text *t, const char *s, size_t n);
 BOS_SHARED void dn_puts (struct dn_text *t, const char *s);
 BOS_SHARED void dn_printf (struct dn_text *t, const char *format, ...) __attribute__ ((format (printf, 2, 3)));
 BOS_SHARED int dn_name_read (const char *s, uint8_t *wire, int *absolute, const char **why);
+BOS_SHARED int dn_idn_read (const char *s, uint8_t *wire, int *absolute, const char **why, int convert);
+BOS_SHARED void dn_show_name (struct dn_text *t, const uint8_t *name, int dot, int idnout);
 BOS_SHARED void dn_name_text (struct dn_text *t, const uint8_t *name, int dot);
 BOS_SHARED int dn_name_size (const uint8_t *name);
 BOS_SHARED int dn_name_same (const uint8_t *a, const uint8_t *b);
@@ -216,14 +219,20 @@ full:
     return 0;
 }
 
+#include "dig-idn.h"
+
 /* Write a name; with DOT = 0 without the dot at its end. */
 BOS_SHARED void
-dn_name_text (struct dn_text *t, const uint8_t *name, int dot)
+dn_show_name (struct dn_text *t, const uint8_t *name, int dot, int idnout)
 {
     if (!*name)
         dn_puts (t, ".");
     while (*name) {
         int n = *name++;
+        if (idnout && dn_idn_label (t, name, n)) {
+            name += n;
+            n = 0;
+        }
         for (; n--; name++) {
             int c = *name;
             if (c <= ' ' || c >= 127)
@@ -238,6 +247,12 @@ dn_name_text (struct dn_text *t, const uint8_t *name, int dot)
         if (dot || *name)
             dn_puts (t, ".");
     }
+}
+
+BOS_SHARED void
+dn_name_text (struct dn_text *t, const uint8_t *name, int dot)
+{
+    dn_show_name (t, name, dot, 0);
 }
 
 BOS_SHARED int
@@ -583,7 +598,7 @@ dn_inner_name (struct dn_data *d)
         return why;
     d->p += at;
     dn_gap (d);
-    dn_name_text (d->t, name, 1);
+    dn_show_name (d->t, name, 1, d->style->idnout);
     return NULL;
 }
 
@@ -2084,7 +2099,7 @@ dn_record_text (struct dn_text *t, const struct dn_style *style, const struct dn
         if (style->nottl && style->noclass)
             columns[2] = 24, columns[3] = 32;
     }
-    dn_name_text (t, r->name, 1);
+    dn_show_name (t, r->name, 1, style->idnout);
     at = (int) (t->n - start);
     if (!question && !style->nottl) {
         if (style->yaml)

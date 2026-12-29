@@ -1,4 +1,20 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* TCP connection reuse and bounded CNAME traversal adapted from
+ * BIND 9.10.8, bin/dig/dighost.c and bin/dig/host.c.
+ * Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH
+ * REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS.  IN NO EVENT SHALL ISC BE LIABLE FOR ANY SPECIAL, DIRECT,
+ * INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+ * LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+ * OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+ * PERFORMANCE OF THIS SOFTWARE.
+ */
 /* dns-lookup.h - ask name servers, for dig, host and nslookup.
  *
  * A lookup is a question together with everything that says how to ask it.
@@ -44,8 +60,18 @@ static struct {
     char *domains[32];                  /* its search list */
     int domains_n, ndots, timeout, attempts;
     int status;                         /* of the command in the end */
+    int keep_open, saved_fd;
+    struct sockaddr_storage peer, source;
     int unconnected;                    /* the last server could not even be sent to */
-} dn = { .v4 = 1, .v6 = 1, .port = 53, .ndots = 1 };
+} dn = { .saved_fd = -1, .v4 = 1, .v6 = 1, .port = 53, .ndots = 1 };
+
+static void __attribute__ ((noreturn))
+dn_finish (int status)
+{
+    if ((fflush (stdout) == EOF || ferror (stdout)) && !status)
+        status = 1;
+    _exit (status);
+}
 
 /* An error that ends the command. */
 static void __attribute__ ((noreturn, format (printf, 2, 3)))
@@ -322,6 +348,7 @@ struct dn_lookup {
     int edns, dnssec, compact, edns_flags, bufsize;     /* edns -1: without */
     int cookie, nsid, expire, keepalive, padding;
     uint8_t cookie_value[40];
+    char *cookie_text;
     int cookie_size;
     int subnet;                         /* its bits, or -1 */
     struct sockaddr_storage subnet_at;
@@ -330,7 +357,7 @@ struct dn_lookup {
     int any_tcp;                        /* ask for ANY over TCP */
     int tcp, tcp_given, ignore, fail_stops, need_ra, negotiate, badcookie, lenient, bare;
     int tries, wait;                    /* in seconds; 0: as usual */
-    int search, showsearch;
+    int search, showsearch, noidnin;
     int notes;                          /* say why something is asked again */
     int show_badcookie, show_badvers, seen_badcookie;
 
@@ -384,6 +411,7 @@ dn_lookup_copy (const struct dn_lookup *from)
     *l = *from;
     l->next = NULL;
     l->own = NULL;
+    l->cookie_text = from->cookie_text ? dn_copy (from->cookie_text) : NULL;
     l->text = from->text ? dn_copy (from->text) : NULL;
     l->servers = NULL;
     l->options = NULL;
@@ -413,10 +441,36 @@ dn_options_free (struct dn_lookup *l)
 static void
 dn_lookup_free (struct dn_lookup *l)
 {
+    free (l->own);
+    free (l->cookie_text);
     dn_options_free (l);
     dn_servers_free (&l->servers);
     free (l->text);
     free (l);
+}
+
+/* Follow the first matching CNAME independently of record order. A loop
+   cannot take more steps than there are answers in this message. */
+static inline const uint8_t *
+dn_canonical (const struct dn_lookup *l, const struct dn_message *m)
+{
+    const uint8_t *name = l->name;
+    for (int left = m->count[DN_ANSWER] < m->n ? m->count[DN_ANSWER] : m->n; left > 0; left--) {
+        const uint8_t *next = NULL;
+        for (int i = 0; i < m->n; i++) {
+            const struct dn_record *r = &m->records[i];
+            if (r->section == DN_ANSWER && r->type == DN_CNAME && r->data && dn_name_same (r->name, name)) {
+                next = r->data;
+                break;
+            }
+        }
+        if (!next)
+            break;
+        if (dn_name_same (next, l->name))
+            return l->name;
+        name = next;
+    }
+    return name;
 }
 
 static void
@@ -608,6 +662,16 @@ dn_socket (const struct dn_server *server, int tcp, const struct timeval *from, 
     socklen_t size = sizeof error;
     if (fd < 0)
         return -1;
+    /* A closed standard stream must never write to the server. */
+    if (fd <= STDERR_FILENO) {
+        int copy = fcntl (fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        if (copy < 0) {
+            error = errno;
+            goto bad;
+        }
+        close (fd);
+        fd = copy;
+    }
     if (dn.from_size) {
         setsockopt (fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
         if (dn.from.ss_family != family || bind (fd, (void *) &dn.from, dn.from_size) < 0) {
@@ -794,6 +858,10 @@ dn_transfer (struct dn_lookup *l, struct dn_query *q, int fd, struct timeval *fr
         q->bytes += q->in_n;
         q->messages++;
         dn_cookie_check (l, q, &m);
+        if (m.rcode == 2 && !l->fail_stops) {
+            char host[INET6_ADDRSTRLEN + 16];
+            dn_say (dn_front->note, l, "Got SERVFAIL reply from %s", dn_host_of (&q->server->at, host));
+        }
         if (m.rcode || (!m.count[1] && !rows)) {
             dn_front->transfer_failed (l, q, &m, "");
             break;
@@ -841,6 +909,24 @@ dn_transfer (struct dn_lookup *l, struct dn_query *q, int fd, struct timeval *fr
     return NULL;
 }
 
+/* Reuse only an idle stream. Pending bytes may be a late answer or EOF. */
+static int
+dn_connection (const struct dn_server *server, int tcp, const struct timeval *from, long ms)
+{
+    if (tcp && dn.saved_fd >= 0) {
+        struct sockaddr_storage peer = server->at;
+        struct pollfd p = { .fd = dn.saved_fd, .events = POLLIN };
+        dn.saved_fd = -1;
+        if (!dn_port_of (&peer))
+            dn_port_set (&peer, dn.port);
+        if (dn.keep_open && !memcmp (&peer, &dn.peer, sizeof peer) &&
+            !memcmp (&dn.from, &dn.source, sizeof dn.from) && poll (&p, 1, 0) == 0)
+            return p.fd;
+        close (p.fd);
+    }
+    return dn_socket (server, tcp, from, ms);
+}
+
 /* Ask SERVER once. */
 static int
 dn_attempt (struct dn_lookup *l, struct dn_query *q, struct dn_server *server, int *tries)
@@ -857,7 +943,7 @@ dn_attempt (struct dn_lookup *l, struct dn_query *q, struct dn_server *server, i
     dn.unconnected = 0;
     dn_host_of (&server->at, host);
     gettimeofday (&from, NULL);
-    int fd = dn_socket (server, q->tcp, &from, ms);
+    int fd = dn_connection (server, q->tcp, &from, ms);
     if (fd < 0) {
         int error = errno;
         if (error == ETIMEDOUT) {
@@ -973,6 +1059,13 @@ dn_attempt (struct dn_lookup *l, struct dn_query *q, struct dn_server *server, i
             dn_front->answer (l, q, &m);
         if (m.rcode == 3 && l->more_names)
             result = -1;
+        if (dn.keep_open && q->tcp && !m.damaged && !m.extra) {
+            dn.peer = server->at;
+            dn_port_set (&dn.peer, port);
+            dn.source = dn.from;
+            dn.saved_fd = fd;
+            fd = -1;
+        }
         goto out;
     }
 comm:
@@ -1005,7 +1098,7 @@ dn_ask (struct dn_lookup *l, struct dn_query *q, int *tries)
         if (result == DN_DONE)
             return 1;
         if (result == DN_OVER_TCP)
-            q->tcp = 1;
+            l->tcp = q->tcp = 1;
         if (result == DN_OVER_TCP || cookie != l->cookie_size || edns != l->edns)
             dn_build (l, q);
         if (dn_front->trying && (result == DN_OVER_TCP || (result == DN_AGAIN && q->tcp)))
@@ -1018,25 +1111,6 @@ dn_ask (struct dn_lookup *l, struct dn_query *q, int *tries)
     dn_front->no_server (l);
     dn.status = dn_front->no_server_status;
     return 1;
-}
-
-/* Make the name to ask for from the text of L and DOMAIN. */
-static void
-dn_set_name (struct dn_lookup *l, const char *domain, int status)
-{
-    uint8_t more[DN_NAME];
-    const char *why;
-    int absolute;
-    l->name_size = dn_name_read (l->root ? "." : l->text, l->name, &absolute, &why);
-    if (!l->name_size)
-        dn_die (status, "'%s' is not a legal name (%s)", l->text, why);
-    if (!domain)
-        return;
-    int n = dn_name_read (domain, more, &absolute, &why);
-    if (!n || l->name_size - 1 + n > DN_NAME)
-        dn_die (status, "'%s' is not a legal name (%s)", n ? l->text : domain, n ? "ran out of space" : why);
-    memcpy (l->name + l->name_size - 1, more, n);
-    l->name_size += n - 1;
 }
 
 static int
@@ -1056,24 +1130,34 @@ static void
 dn_do (struct dn_lookup *l, int name_status)
 {
     static struct dn_query q;
-    uint8_t wire[DN_NAME];
     const char *why;
-    int absolute = 0, tries = l->tries ? l->tries : dn.attempts ? dn.attempts : 3, searched = 0;
+    int absolute, tries = l->tries ? l->tries : dn.attempts ? dn.attempts : 3;
     if (tries < 1)
         tries = 1;
-    dn_name_read (l->text, wire, &absolute, &why);
+    /* A UTF-8 label can be longer than its wire form. Determine whether
+       the name is absolute only after conversion. */
+    int size = dn_idn_read (l->root ? "." : l->text, l->name, &absolute, &why, !l->noidnin);
+    if (!size)
+        dn_die (name_status, "'%s' is not a legal name (%s)", l->text, why);
     memset (&q, 0, offsetof (struct dn_query, out));
     q.bytes = q.records = q.messages = 0;
-    if (l->search && !l->root && !absolute && dn_dots (l->text) < dn.ndots)
+    if (l->search && !absolute && dn_dots (l->text) < dn.ndots)
         for (int i = 0; i < dn.domains_n; i++) {
-            dn_set_name (l, dn.domains[i], name_status);
+            const char *domain = dn.domains[i];
+            uint8_t more[DN_NAME];
+            int n = dn_idn_read (domain, more, &absolute, &why, !l->noidnin);
+            if (!n || size - 1 + n > DN_NAME)
+                dn_die (name_status, "'%s' is not a legal name (%s)", n ? l->text : domain, n ? "ran out of space" : why);
+            memcpy (l->name + size - 1, more, n);
+            l->name_size = size - 1 + n;
             l->more_names = 1;
-            searched = dn_ask (l, &q, &tries);
+            int found = dn_ask (l, &q, &tries);
             l->more_names = 0;
-            if (searched)
+            if (found)
                 return;
         }
-    dn_set_name (l, NULL, name_status);
+    l->name[size - 1] = 0;
+    l->name_size = size;
     dn_ask (l, &q, &tries);
 }
 
@@ -1087,7 +1171,8 @@ dn_run (int name_status)
         l->next = NULL;
         dn_do (l, name_status);
         dn_lookup_free (l);
-        fflush (stdout);
+        if (fflush (stdout) == EOF || ferror (stdout))
+            dn_finish (dn.status);
     }
 }
 
@@ -1128,7 +1213,7 @@ dn_servers_of (struct dn_message *m, int section, const uint8_t **zone)
 
 /* Ask every server of the zone for its SOA, all at the same time. The result
    is how many of them answered, or -1 when M names none. */
-static int
+static inline int
 dn_ask_all (struct dn_lookup *l, struct dn_message *m,
             void (*show) (struct dn_lookup *, struct dn_query *, struct dn_message *))
 {
@@ -1217,13 +1302,13 @@ dn_hexdump (FILE *out, const uint8_t *p, size_t n)
                 fputs ("   ", out);
         fputs ("         ", out);
         for (size_t k = i; k < i + 16 && k < n; k++)
-            fputc (p[k] > 32 && p[k] < 127 ? p[k] : '.', out);
+            fputc (p[k] > 32 && p[k] < 126 ? p[k] : '.', out);
         fputc ('\n', out);
     }
 }
 
 /* The flags in the header, each after a space. */
-static void
+static inline void
 dn_flags_text (FILE *out, int flags)
 {
     static const struct { int bit; const char *name; } names[] = {
@@ -1236,11 +1321,11 @@ dn_flags_text (FILE *out, int flags)
 
 /* "invalid timeout 'x': not a valid number" on the standard output; the
    result is then 0. */
-static int
+static inline int
 dn_read_number (const char *s, unsigned long most, const char *what, unsigned long *value)
 {
     char *end;
-    int hex = !strncasecmp (s, "0x", 2);
+    int hex = !strcmp (what, "ednsflags") && !strncasecmp (s, "0x", 2);
     errno = 0;
     *value = isdigit ((unsigned char) *s) ? strtoul (s, &end, hex ? 16 : 10) : 0;
     if (!isdigit ((unsigned char) *s) || *end) {

@@ -359,6 +359,30 @@
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/common/login-list.h",
       "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/dig.c",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/dig.c",
+      "source": "BIND 9.10.8 (bin/dig/dig.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/host.c",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/host.c",
+      "source": "BIND 9.10.8 (bin/dig/host.c, usage lines) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/nslookup.c",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/nslookup.c",
+      "source": "BIND 9.10.8 (bin/dig/nslookup.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/dns-lookup.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/dns-lookup.h",
+      "source": "BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

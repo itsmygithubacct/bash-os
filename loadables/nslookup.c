@@ -1,4 +1,20 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Bounded input for nonterminal commands and SERVFAIL handling.
+ * Adapted from BIND 9.10.8, bin/dig/nslookup.c.
+ * Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH
+ * REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS.  IN NO EVENT SHALL ISC BE LIABLE FOR ANY SPECIAL, DIRECT,
+ * INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+ * LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+ * OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+ * PERFORMANCE OF THIS SOFTWARE.
+ */
 /* nslookup - ask name servers, also in a small shell of its own.
  *
  * Takes the options and commands of the nslookup of BIND 9.20 and prints what
@@ -18,14 +34,13 @@
 /* What a lookup is for (struct dn_lookup.task). */
 enum {
     NS_FIRST = 1,                       /* addresses of a name: IPv6 comes next */
-    NS_NEXT = 2,                        /* and this is it */
-    NS_EMPTY = 4                        /* there was no IPv4 address */
+    NS_EMPTY = 2                        /* there was no IPv4 address */
 };
 
 static struct {
     int seen;                           /* 0: a good answer came, 1: a bad one, -1: none */
     int type, class, type_given;
-    const char *type_word, *class_word; /* as they were given */
+    char *type_word, *class_word;       /* as they were given */
     int debug, d2, search, recurse, fail;
     int vc;                             /* -1: as the type says */
     int own_server;                     /* one was named, those of resolv.conf are not used */
@@ -170,7 +185,7 @@ ns_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
         ns_section (l, m, DN_ANSWER);
     else if (l->task & NS_FIRST)
         l->task |= NS_EMPTY;
-    else if (!(l->task & NS_NEXT) || l->task & NS_EMPTY)
+    else if (ns.type_given || (l->task & NS_EMPTY))
         printf ("*** Can't find %s: No answer\n", l->text);
     if (!known && l->type != DN_A && l->type != DN_AAAA) {
         puts ("\nAuthoritative answers can be found from:");
@@ -180,19 +195,13 @@ ns_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
     if (l->task & NS_FIRST) {
         /* The same for IPv6, of the name that aliases lead to. */
         struct dn_lookup *more = dn_lookup_copy (l);
-        const uint8_t *name = l->name;
         struct dn_text t = { 0 };
-        for (int i = 0; i < m->n; i++) {
-            struct dn_record *r = &m->records[i];
-            if (r->section == DN_ANSWER && r->type == DN_CNAME && r->data && dn_name_same (r->name, name))
-                name = r->data;
-        }
-        dn_name_text (&t, name, 0);
+        dn_name_text (&t, dn_canonical (l, m), 0);
         free (more->text);
         more->text = t.s;
         more->type = DN_AAAA;
         more->search = 0;
-        more->task = NS_NEXT | (l->task & NS_EMPTY);
+        more->task = l->task & NS_EMPTY;
         dn_enqueue (more);
     }
 }
@@ -200,18 +209,21 @@ ns_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
 static void
 ns_say (struct dn_lookup *l, const char *text)
 {
+    (void) l;
     printf (";; %s\n", text);
 }
 
 static void
 ns_no_server (struct dn_lookup *l)
 {
+    (void) l;
     puts (";; no servers could be reached");
 }
 
 static void
 ns_bad_packet (struct dn_lookup *l, struct dn_query *q, const char *why)
 {
+    (void) l;
     printf (";; Got bad packet: %s\n", why);
     dn_hexdump (stdout, q->in, q->in_n);
 }
@@ -271,10 +283,6 @@ static int
 ns_number (const char *s, unsigned long most, const char *what, unsigned long *to)
 {
     unsigned long value;
-    if (!strncasecmp (s, "0x", 2)) {
-        printf ("invalid %s '%s': not a valid number\n", what, s);
-        return 0;
-    }
     if (!dn_read_number (s, most, what, &value))
         return 0;
     *to = value;
@@ -302,10 +310,10 @@ ns_option (const char *word)
     unsigned long number;
     for (size_t i = 0; i < DN_COUNT (values); i++) {
         size_t size = strlen (values[i].word);
-        const char *value = word + size;
         int found;
         if (strncasecmp (word, values[i].word, size))
             continue;
+        const char *value = word + size;
         switch (values[i].does) {
         case 'c':
             if ((found = dn_class_read (value)) < 0) {
@@ -313,6 +321,7 @@ ns_option (const char *word)
                 return;
             }
             ns.class = found;
+            free (ns.class_word);
             ns.class_word = dn_copy (value);
             break;
         case 't':
@@ -321,6 +330,7 @@ ns_option (const char *word)
                 return;
             }
             ns.type = found;
+            free (ns.type_word);
             ns.type_word = dn_copy (value);
             ns.type_given = 1;
             break;
@@ -391,7 +401,8 @@ static void
 ns_do (struct dn_lookup *l)
 {
     l->need_ra = !ns.own_server;
-    l->rd = ns.recurse && l->type != DN_AXFR;
+    l->fail_stops = ns.fail;
+    l->rd = ns.recurse && l->type != DN_AXFR && l->type != DN_IXFR;
     l->search = l->search && ns.search;
     l->showsearch = ns.debug;
     l->tcp = ns.vc < 0 ? l->type == DN_ANY : ns.vc;
@@ -439,7 +450,6 @@ static void
 ns_shell (void)
 {
     char *line = NULL;
-    size_t room = 0;
     if (isatty (0)) {
         while ((line = readline ("> "))) {
             if (*line)
@@ -452,7 +462,8 @@ ns_shell (void)
         }
         return;
     }
-    while (getline (&line, &room, stdin) >= 0 && ns_command (line))
+    line = dn_alloc (DN_MESSAGE);
+    while (fgets (line, DN_MESSAGE, stdin) && ns_command (line))
         fflush (stdout);
     free (line);
 }
@@ -473,14 +484,15 @@ ns_usage (void)
 static void
 ns_main (int argc, char **argv)
 {
+    bos_pipe_as_given ();
     struct dn_lookup *l = NULL;
     int named = 0;
     memset (&ns, 0, sizeof ns);
     ns.seen = ns.vc = -1;
     ns.type = DN_A;
     ns.class = 1;
-    ns.type_word = "A";
-    ns.class_word = "IN";
+    ns.type_word = dn_copy ("A");
+    ns.class_word = dn_copy ("IN");
     ns.search = ns.recurse = 1;
     dn.program = "nslookup";
     dn_front = &ns_front;
@@ -494,8 +506,7 @@ ns_main (int argc, char **argv)
         if (*word == '-' && word[1]) {
             if (!strncasecmp (word + 1, "ver", 3)) {
                 puts ("nslookup " DN_VERSION);
-                fflush (stdout);
-                _exit (0);
+                dn_finish (0);
             }
             ns_option (word + 1);
         } else if (!strcmp (word, "-"))
@@ -515,8 +526,7 @@ ns_main (int argc, char **argv)
     else
         ns_do (l);
     putchar ('\n');
-    fflush (stdout);
-    _exit (ns.seen != 0);
+    dn_finish (ns.seen != 0);
 }
 
 int
@@ -552,7 +562,8 @@ char *nslookup_doc[] = {
     "  [no]recurse       let the server ask others",
     "  [no]vc            use TCP",
     "  [no]debug         show everything in an answer",
-    "  [no]fail, [no]d2  taken and ignored",
+    "  [no]fail          stop at a server that answers SERVFAIL",
+    "  [no]d2            keep the debugging setting",
     "  version           print the version (on the command line)",
     "",
     "Exit Status:",

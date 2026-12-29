@@ -588,6 +588,11 @@ All notable changes to bash-os are recorded here. Versions follow
   `-R` with `-a`, `-d` or `-i`, and name a damaged row. Parts are adapted from the source of
   wtmpdb. `lsb_release` writes a distribution's name as the distribution does and, on a
   terminal, says that there are no modules.
+- `dig`, `host` and `nslookup` accept names in UTF-8, follow aliases in any order, and stay
+  with TCP after a cut answer. `dig +keepopen` asks several questions over one
+  connection, `+idnout` shows names in UTF-8, and `-f` reads lines as BIND does. An answer that
+  cannot be written gives status 1, and a closed standard output no longer sends text to
+  the server. Parts are adapted from BIND 9.10.8.
 
 ### Changed
 

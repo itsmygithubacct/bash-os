@@ -160,6 +160,10 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/figlet.c` | MIT, project code with BSD-3-Clause parts adapted from FIGlet 2.2.5 (figlet.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/last.c` | MIT, project code with BSD-2-Clause parts adapted from wtmpdb 0.73.0 (src/wtmpdb.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/login-list.h` | MIT, project code with BSD-2-Clause parts adapted from wtmpdb 0.73.0 (src/wtmpdb.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/dig.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/dig.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/host.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/host.c, usage lines); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/nslookup.c` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/nslookup.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/dns-lookup.h` | MIT, project code with ISC parts adapted from BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

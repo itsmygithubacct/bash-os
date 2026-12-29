@@ -1,4 +1,20 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Question suffix check, batch argument handling and reverse query defaults.
+ * Adapted from BIND 9.10.8, bin/dig/dig.c.
+ * Copyright (C) Internet Systems Consortium, Inc. ("ISC")
+ *
+ * Permission to use, copy, modify, and/or distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH
+ * REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS.  IN NO EVENT SHALL ISC BE LIABLE FOR ANY SPECIAL, DIRECT,
+ * INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM
+ * LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE
+ * OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+ * PERFORMANCE OF THIS SOFTWARE.
+ */
 /* dig - ask name servers and show the whole answer.
  *
  * Takes the options of the dig of BIND 9.20 and prints what it prints. What
@@ -34,6 +50,7 @@ static struct {
     int greeted;                        /* the first one was made */
     int first;                          /* it is the one not printed yet */
     int found;                          /* how many addresses the last @SERVER has */
+    const char *unsupported;
     int soas;                           /* of a transfer, for +onesoa */
 } dg;
 
@@ -62,7 +79,7 @@ dg_invalid (const char *option)
 /* ---- printing ---- */
 
 static void
-dg_greet (void)
+dg_greet (int keep)
 {
     if (dg.greeting && dg.cmd && !dg.brief) {
         fputs (dg.greeting, stdout);
@@ -71,6 +88,8 @@ dg_greet (void)
         if (dg.first)
             puts (";; global options: +cmd");
     }
+    if (keep)
+        return;
     dg.first = 0;
     free (dg.greeting);
     dg.greeting = NULL;
@@ -162,6 +181,8 @@ dg_option_value (int code, const uint8_t *p, int n, int yaml, int state)
                     (unsigned long long) bos_be32 (p + 6) << 32 | bos_be32 (p + 10), bos_be32 (p + 14));
         return 1;
     case 2:
+        if (n != 4 && n != 8)
+            return 0;
         if (yaml) {
             printf ("\n%sLEASE: %u", in, bos_be32 (p));
             dg_seconds (" # ", bos_be32 (p), "\n");
@@ -229,12 +250,16 @@ dg_option_value (int code, const uint8_t *p, int n, int yaml, int state)
         return 1;
     }
     case 14:
+        if (n % 2)
+            return 0;
         fputs (yaml ? " [ " : " ", stdout);
         for (int i = 0; i < n; i += 2)
             printf ("%s%d", i ? ", " : "", p[i] << 8 | p[i + 1]);
         fputs (yaml ? " ]\n" : "\n", stdout);
         return 1;
     case 15: {
+        if (n < 2)
+            return 0;
         int info = p[0] << 8 | p[1];
         printf (yaml ? "\n            INFO-CODE: %d" : " %d", info);
         if (info < (int) DN_COUNT (dg_ede))
@@ -253,6 +278,8 @@ dg_option_value (int code, const uint8_t *p, int n, int yaml, int state)
     }
     case 16:
     case 17:
+        if (n != 2)
+            return 0;
         printf (" %d\n", p[0] << 8 | p[1]);
         return 1;
     }
@@ -362,6 +389,21 @@ dg_yaml_start (struct dn_query *q, int answer, int rd)
     printf ("    %s_message_data:\n", answer ? "response" : "query");
 }
 
+/* Match a whole final label, even in a question with quoted dots. */
+static int
+dg_local (const struct dn_message *m)
+{
+    static const uint8_t local[] = "\005local";
+    for (int i = 0; i < m->n && m->records[i].section == DN_QUESTION; i++) {
+        const uint8_t *p = m->records[i].name;
+        while (*p && p[1 + *p])
+            p += 1 + *p;
+        if (dn_name_same (p, local))
+            return 1;
+    }
+    return 0;
+}
+
 /* Everything in a message but the statistics. */
 static void
 dg_message (struct dn_lookup *l, struct dn_query *q, struct dn_message *m, int answer)
@@ -386,17 +428,16 @@ dg_message (struct dn_lookup *l, struct dn_query *q, struct dn_message *m, int a
         for (int i = 0; i < 4; i++)
             printf ("      %s: %d\n", title[i], m->count[i]);
     } else if (show & DG_COMMENTS) {
+        if (dg_local (m))
+            puts (";; WARNING: .local is reserved for Multicast DNS\n"
+                  ";; You are currently testing what happens when an mDNS query is leaked to DNS");
         printf (";; ->>HEADER<<- opcode: %s, status: %s, id: %d\n;; flags:", dn_opcodes[m->flags >> 11 & 15],
                 dn_status_name (m->rcode, room), m->id);
         dn_flags_text (stdout, m->flags);
         if (m->flags & 0x40)
             fputs ("; MBZ: 0x4", stdout);
-        const char *first = title == update ? "ZONE" : "QUERY", *second = title == update ? "PREREQ" : "ANSWER",
-            *third = title == update ? "UPDATE" : "AUTHORITY";
-        if (title == update)
-            first = "QUERY", second = "ANSWER", third = "AUTHORITY";
-        printf ("; %s: %d, %s: %d, %s: %d, ADDITIONAL: %d\n", first, m->count[0], second, m->count[1], third, m->count[2],
-                m->count[3]);
+        printf ("; QUERY: %d, ANSWER: %d, AUTHORITY: %d, ADDITIONAL: %d\n",
+                m->count[0], m->count[1], m->count[2], m->count[3]);
         if (answer && (m->flags & 0x180) == 0x100 && l->rd)
             puts (";; WARNING: recursion requested but not available");
         edns = answer && l->edns >= 0 && m->opt < 0 && (m->rcode == 1 || m->rcode == 4);
@@ -456,6 +497,9 @@ dg_brief (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
 static void
 dg_silent (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
 {
+    (void) l;
+    (void) q;
+    (void) m;
 }
 
 /* What is said after an answer. */
@@ -593,7 +637,7 @@ dg_sent (struct dn_lookup *l, struct dn_query *q)
         dn_message_free (&m);
         return;
     }
-    dg_greet ();
+    dg_greet (0);
     dg_message (l, q, &m, 0);
     if (l->task & DG_STATS && !l->style.yaml)
         printf (";; QUERY SIZE: %zu\n\n", q->out_n);
@@ -605,6 +649,8 @@ dg_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
 {
     int transfer = q->messages > 0;
     dk_check (l, q, m);
+    if (q->messages == 1)
+        dg.soas = 0;
     if (l->task & DG_NSSEARCH) {
         free (dg.greeting);
         dg.greeting = NULL;
@@ -626,7 +672,7 @@ dg_answer (struct dn_lookup *l, struct dn_query *q, struct dn_message *m)
         if (l->task & DG_ANSWER)
             dg_brief (l, q, m);
     } else {
-        dg_greet ();
+        dg_greet (l->more_names && m->rcode == 3 && l->showsearch);
         dg_message (l, q, m, 1);
     }
     if (l->task & DG_DNS64)
@@ -660,7 +706,7 @@ dg_no_server (struct dn_lookup *l)
         return;
     }
     if (!dn.unconnected)
-        dg_greet ();
+        dg_greet (0);
     puts (";; no servers could be reached");
 }
 
@@ -677,7 +723,7 @@ static void
 dg_transfer_failed (struct dn_lookup *l, struct dn_query *q, struct dn_message *m, const char *why)
 {
     dk_check (l, q, m);
-    dg_greet ();
+    dg_greet (0);
     dg_message (l, q, m, 1);
     printf ("; Transfer failed.%s\n", why);
 }
@@ -692,8 +738,8 @@ static const struct dn_front dg_front = {
 enum {
     PL_AA, PL_AD, PL_ADDITIONAL, PL_ALL, PL_ANSWER, PL_AUTHORITY, PL_BADCOOKIE, PL_BESTEFFORT, PL_BUFSIZE, PL_CD, PL_CLASS,
     PL_CMD, PL_CO, PL_COMMENTS, PL_COOKIE, PL_CRYPTO, PL_DEFNAME, PL_DNS64, PL_DNSSEC, PL_DOMAIN, PL_EDNS, PL_EDNSFLAGS,
-    PL_EDNSNEG, PL_EDNSOPT, PL_EXPANDAAAA, PL_EXPIRE, PL_FAIL, PL_BARE, PL_IDENTIFY, PL_IDN, PL_IGNORE, PL_KEEPALIVE,
-    PL_NOTHING, PL_MULTILINE, PL_NDOTS, PL_NSID, PL_NSSEARCH, PL_ONESOA, PL_OPCODE, PL_PADDING, PL_QID, PL_QR, PL_QUESTION,
+    PL_EDNSNEG, PL_EDNSOPT, PL_EXPANDAAAA, PL_EXPIRE, PL_FAIL, PL_BARE, PL_IDENTIFY, PL_IDN, PL_IDNIN, PL_IDNOUT, PL_IGNORE, PL_KEEPALIVE,
+    PL_KEEPOPEN, PL_MULTILINE, PL_NDOTS, PL_NSID, PL_NSSEARCH, PL_ONESOA, PL_OPCODE, PL_PADDING, PL_QID, PL_QR, PL_QUESTION,
     PL_RA, PL_RD, PL_RETRY, PL_RRCOMMENTS, PL_SEARCH, PL_SHORT, PL_SHOWBADCOOKIE, PL_SHOWBADVERS, PL_SHOWSEARCH, PL_SPLIT,
     PL_STATS, PL_SUBNET, PL_TC, PL_TCP, PL_TIMEOUT, PL_TRACE, PL_TRIES, PL_TTLID, PL_TTLUNITS, PL_UNKNOWN, PL_YAML, PL_Z,
     PL_GONE, PL_ABSENT
@@ -718,17 +764,18 @@ static const struct dg_plus {
     { "fail", 2, PL_FAIL, 0 }, { "header-only", 2, PL_BARE, 0 }, { "https", 2, PL_ABSENT, 0 },
     { "https-get", 6, PL_ABSENT, 0 }, { "https-post", 7, PL_ABSENT, 0 }, { "http-plain", 5, PL_ABSENT, 0 },
     { "http-plain-get", 11, PL_ABSENT, 0 }, { "http-plain-post", 12, PL_ABSENT, 0 }, { "identify", 3, PL_IDENTIFY, 0 },
-    { "idn", 3, PL_IDN, 0 }, { "ignore", 1, PL_IGNORE, 0 }, { "keepalive", 5, PL_KEEPALIVE, 0 },
-    { "keepopen", 5, PL_NOTHING, 0 }, { "mapped", 2, PL_GONE, 0 }, { "multiline", 2, PL_MULTILINE, 0 },
+    { "idn", 3, PL_IDN, 0 }, { "idnin", 4, PL_IDNIN, 0 }, { "idnout", 4, PL_IDNOUT, 0 },
+    { "ignore", 1, PL_IGNORE, 0 }, { "keepalive", 5, PL_KEEPALIVE, 0 },
+    { "keepopen", 5, PL_KEEPOPEN, 0 }, { "mapped", 2, PL_GONE, 0 }, { "multiline", 2, PL_MULTILINE, 0 },
     { "ndots", 2, PL_NDOTS, V_YES | V_NO }, { "nsid", 3, PL_NSID, 0 }, { "nssearch", 3, PL_NSSEARCH, 0 },
-    { "onesoa", 2, PL_ONESOA, 0 }, { "opcode", 2, PL_OPCODE, V_YES }, { "padding", 2, PL_PADDING, V_YES },
-    { "proxy", 3, PL_ABSENT, 0 }, { "proxy-plain", 6, PL_ABSENT, 0 }, { "qid", 2, PL_QID, V_YES }, { "qr", 2, PL_QR, 0 },
+    { "onesoa", 2, PL_ONESOA, 0 }, { "opcode", 2, PL_OPCODE, V_YES }, { "padding", 2, PL_PADDING, V_YES | V_NO },
+    { "proxy", 4, PL_ABSENT, 0 }, { "proxy-plain", 6, PL_ABSENT, 0 }, { "qid", 2, PL_QID, V_YES }, { "qr", 2, PL_QR, 0 },
     { "question", 2, PL_QUESTION, 0 }, { "raflag", 2, PL_RA, 0 }, { "rdflag", 2, PL_RD, 0 }, { "recurse", 3, PL_RD, 0 },
     { "retry", 3, PL_RETRY, V_YES | V_NO }, { "rrcomments", 2, PL_RRCOMMENTS, 0 }, { "search", 2, PL_SEARCH, 0 },
     { "short", 4, PL_SHORT, 0 }, { "showbadcookie", 8, PL_SHOWBADCOOKIE, 0 }, { "showbadvers", 8, PL_SHOWBADVERS, 0 },
     { "showsearch", 5, PL_SHOWSEARCH, 0 }, { "sigchase", 2, PL_GONE, 0 }, { "split", 2, PL_SPLIT, 0 },
     { "stats", 2, PL_STATS, 0 }, { "subnet", 2, PL_SUBNET, V_YES }, { "tcflag", 3, PL_TC, 0 }, { "tcp", 3, PL_TCP, 0 },
-    { "timeout", 2, PL_TIMEOUT, V_YES | V_NO }, { "tls", 2, PL_ABSENT, 0 }, { "tls-ca", 4, PL_ABSENT, 0 },
+    { "timeout", 2, PL_TIMEOUT, V_YES | V_NO }, { "tls", 3, PL_ABSENT, 0 }, { "tls-ca", 6, PL_ABSENT, 0 },
     { "tls-hostname", 5, PL_ABSENT, 0 }, { "tls-certfile", 6, PL_ABSENT, 0 }, { "tls-keyfile", 5, PL_ABSENT, 0 },
     { "topdown", 2, PL_GONE, 0 }, { "trace", 3, PL_TRACE, 0 }, { "tries", 3, PL_TRIES, V_YES | V_NO },
     { "trusted-key", 3, PL_GONE, 0 }, { "ttlid", 3, PL_TTLID, 0 }, { "ttlunits", 4, PL_TTLUNITS, 0 },
@@ -834,10 +881,11 @@ dg_plus_option (struct dn_lookup *l, const char *word)
 {
     char *copy = dn_copy (word), *value = strchr (copy, '='), *name = copy;
     const struct dg_plus *o = NULL;
-    char full[strlen (word) + 2];
+    char *full = dn_alloc (strlen (word) + 2);
     int on = 1;
     sprintf (full, "+%s", word);
     if (!*word) {
+        free (full);
         puts (";; Invalid option ");
         free (copy);
         return;
@@ -914,15 +962,8 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             l->edns = 0;
         l->cookie = on;
         l->cookie_size = 0;
-        if (on && value) {
-            int size;
-            uint8_t *raw = dg_hex (value, &size);
-            if (size > 40)
-                dn_die (1, "COOKIE data too large");
-            memcpy (l->cookie_value, raw, size);
-            l->cookie_size = size;
-            free (raw);
-        }
+        free (l->cookie_text);
+        l->cookie_text = on && value ? dn_copy (value) : NULL;
         break;
     case PL_CRYPTO: l->style.nocrypto = !on; break;
     case PL_DEFNAME:
@@ -977,7 +1018,11 @@ dg_plus_option (struct dn_lookup *l, const char *word)
         break;
     case PL_EXPIRE: l->expire = on; break;
     case PL_KEEPALIVE: l->keepalive = on; break;
-    case PL_PADDING: l->padding = on ? (int) dg_number (value, 512, "padding", 10) : 0; break;
+    case PL_PADDING:
+        if (l->edns < 0)
+            l->edns = 0;
+        l->padding = (int) dg_number (value, 512, "padding", 10);
+        break;
     case PL_SUBNET:
         if (!on) {
             l->subnet = -1;
@@ -1013,7 +1058,7 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             dg_flag (l, DG_COMMENTS | DG_STATS | DG_MORE | DG_QUESTION, 0);
             l->task |= DG_IDENTIFY | DG_AUTHORITY;
             l->rd = 0;
-            l->dnssec = 1;
+            l->dnssec = l->cookie = 1;
             l->search = 0;
             if (l->edns < 0)
                 l->edns = 0;
@@ -1030,14 +1075,17 @@ dg_plus_option (struct dn_lookup *l, const char *word)
             l->opcode = (int) dg_number (value, 15, "opcode", 10);
         break;
     case PL_QID: l->id = on ? (int) dg_number (value, 65535, "qid", 10) : -1; break;
-    case PL_RETRY: l->tries = (int) dg_number (value, 100, "retries", 10) + 1; break;
-    case PL_TRIES:
-        l->tries = (int) dg_number (value, 100, "tries", 10);
+    case PL_RETRY:
+    case PL_TRIES: {
+        int retry = o->what == PL_RETRY;
+        unsigned long count = dg_number (value, UINT32_MAX, retry ? "retries" : "tries", 10);
+        l->tries = count >= INT_MAX ? INT_MAX : (int) count + retry;
         if (!l->tries)
             l->tries = 1;
         break;
+    }
     case PL_TIMEOUT:
-        l->wait = (int) dg_number (value, 43200, "timeout", 10);
+        l->wait = (int) dg_number (value, 65535, "timeout", 10);
         if (!l->wait)
             l->wait = 1;
         break;
@@ -1067,16 +1115,31 @@ dg_plus_option (struct dn_lookup *l, const char *word)
         l->tcp = on;
         l->tcp_given = 1;
         break;
+    case PL_KEEPOPEN: dn.keep_open = on; break;
     case PL_IDN:
-    case PL_NOTHING:
+    case PL_IDNIN:
+    case PL_IDNOUT:
+        if (o->what != PL_IDNOUT)
+            l->noidnin = !on;
+        if (o->what != PL_IDNIN)
+            l->style.idnout = on && MB_CUR_MAX > 1;
         break;
     case PL_GONE:
         dn_die (1, "+%s option no longer supported", o->name);
     case PL_ABSENT:
-        if (on)
-            dn_die (1, "+%s is not supported", o->name);
+        if (on) {
+            const char *need = !strcmp (o->name, "tls-hostname") ? "hostname" :
+                !strcmp (o->name, "tls-certfile") ? "certificate file" :
+                !strcmp (o->name, "tls-keyfile") ? "private key file" : NULL;
+            if (need && !value) {
+                fprintf (stderr, ";; TLS %s is not specified\n", need);
+                dg_invalid (full);
+            }
+            dg.unsupported = o->name;
+        }
         break;
     }
+    free (full);
     free (copy);
 }
 
@@ -1092,6 +1155,7 @@ dg_default (void)
     l->cookie = l->negotiate = l->badcookie = l->lenient = l->fail_stops = l->stay = l->any_tcp = 1;
     l->bufsize = -1;
     l->style.split = -1;
+    l->style.idnout = isatty (STDOUT_FILENO) && MB_CUR_MAX > 1;
     l->task = DG_ALL;
     return l;
 }
@@ -1150,7 +1214,7 @@ struct dg_line {
     struct dn_lookup *made;             /* the lookups of this line */
     int types;                          /* a word may still be a type or class */
     char *batch;
-    int only_options, argc;
+    int only_options, in_batch, skip, argc;
     char **argv;
 };
 
@@ -1171,11 +1235,10 @@ dg_new_name (struct dg_line *w, const char *name)
 
 /* -OPTION in WORD; the result says whether NEXT was used too. */
 static int
-dg_dash_option (struct dg_line *w, const char *word, const char *next, int first)
+dg_dash_option (struct dg_line *w, const char *word, const char *next)
 {
     struct dn_lookup *l = w->now;
     const char *o = word + 1;
-    (void) first;
     if (!*o)
         dg_invalid (word);
     for (; *o; o++) {
@@ -1198,13 +1261,11 @@ dg_dash_option (struct dg_line *w, const char *word, const char *next, int first
             continue;
         case 'v':
             puts ("DiG " DN_VERSION);
-            fflush (stdout);
-            _exit (0);
+            dn_finish (0);
         case 'h':
             if (!bos_gnu_help ("dig"))
                 fputs (dg_usage, stdout);
-            fflush (stdout);
-            _exit (0);
+            dn_finish (0);
         case 'i':
         case 'n':
             dn_die (1, "-%c removed", *o);
@@ -1213,12 +1274,12 @@ dg_dash_option (struct dg_line *w, const char *word, const char *next, int first
     }
     if (!*o)
         return 0;
-    if (!strchr ("bcfkpqtxy", *o))
-        dg_invalid (word);
+    if (!strchr ("bcfkpqtxy", *o) || (!o[1] && !next)) {
+        fprintf (stderr, "Invalid option: -%s\n", o);
+        dg_misuse ();
+    }
     const char *value = o[1] ? o + 1 : next;
     int used = !o[1];
-    if (!value)
-        dg_invalid (word);
     switch (*o) {
     case 'b': {
         char *copy = dn_copy (value), *port = strchr (copy, '#');
@@ -1245,6 +1306,7 @@ dg_dash_option (struct dg_line *w, const char *word, const char *next, int first
         break;
     }
     case 'f':
+        free (w->batch);
         w->batch = dn_copy (value);
         break;
     case 'k':
@@ -1268,21 +1330,23 @@ dg_dash_option (struct dg_line *w, const char *word, const char *next, int first
         char *name = dn_reverse (value);
         if (!name) {
             struct dn_text t = { 0 };
-            char *copy = dn_copy (value), *dot;
-            while ((dot = strrchr (copy, '.'))) {
-                dn_puts (&t, dot + 1);
+            /* Reverse arbitrary labels too, as used for classless delegations. */
+            const char *end = value + strlen (value);
+            for (const char *p = end; p != value;) {
+                if (*--p != '.')
+                    continue;
+                dn_put (&t, p + 1, (size_t) (end - p - 1));
                 dn_puts (&t, ".");
-                *dot = 0;
+                end = p;
             }
-            dn_puts (&t, copy);
+            dn_put (&t, value, (size_t) (end - value));
             dn_puts (&t, ".in-addr.arpa.");
-            free (copy);
             name = t.s;
         }
         if (!w->only_options) {
             l = dg_new_name (w, name);
-            l->type = DN_PTR;
-            l->task |= DG_TYPE;
+            if (!(l->task & DG_TYPE))
+                l->type = DN_PTR;
             if (!(l->task & DG_CLASS))
                 l->class = 1;
         }
@@ -1304,11 +1368,25 @@ dg_words (struct dg_line *w)
     w->now = w->global;
     for (int i = 1; i < w->argc; i++) {
         const char *word = w->argv[i];
+        if (*word == '%')
+            break;
         if (*word == '@') {
             struct dn_server *found = NULL;
             const char *why = dn_server_find (&found, word + 1);
-            if (why)
-                dn_die (1, "couldn't get address for '%s': %s", word + 1, why);
+            if (why) {
+                if (!w->in_batch)
+                    dn_die (1, "couldn't get address for '%s': %s", word + 1, why);
+                fprintf (stderr, "couldn't get address for '%s': %s: skipping lookup\n", word + 1, why);
+                if (w->made) {
+                    struct dn_lookup **last = &w->made;
+                    while ((*last)->next)
+                        last = &(*last)->next;
+                    dn_lookup_free (*last);
+                    *last = NULL;
+                }
+                w->skip = !w->made;
+                return;
+            }
             struct dn_server **end = &w->now->servers;
             while (*end)
                 end = &(*end)->next;
@@ -1318,7 +1396,7 @@ dg_words (struct dg_line *w)
         } else if (*word == '+')
             dg_plus_option (w->now, word + 1);
         else if (*word == '-')
-            i += dg_dash_option (w, word, w->argv[i + 1], !w->made);
+            i += dg_dash_option (w, word, w->argv[i + 1]);
         else {
             if (w->types) {
                 int class;
@@ -1350,6 +1428,8 @@ dg_words (struct dg_line *w)
 static void
 dg_run_line (struct dg_line *w)
 {
+    if (dg.unsupported)
+        dn_die (1, "+%s is not supported", dg.unsupported);
     if (!w->made && !w->batch) {
         /* Without a name: the servers of the root. */
         int prefixes = w->global->task & DG_DNS64;
@@ -1365,6 +1445,13 @@ dg_run_line (struct dg_line *w)
         l->style.comments = !l->style.yaml && (dg.rrcomments < 0 ? l->style.multi : dg.rrcomments);
         if (l->edns < 0 && (l->bufsize >= 0 || l->dnssec || l->subnet >= 0 || l->options))
             l->edns = 0;
+        if (l->edns >= 0 && l->cookie && l->cookie_text) {
+            uint8_t *raw = dg_hex (l->cookie_text, &l->cookie_size);
+            if (l->cookie_size > (int) sizeof l->cookie_value)
+                dn_die (1, "COOKIE data too large");
+            memcpy (l->cookie_value, raw, l->cookie_size);
+            free (raw);
+        }
         if (l->bufsize < 0)
             l->bufsize = 1232;
         if (l->style.yaml)
@@ -1390,27 +1477,25 @@ dg_run_line (struct dg_line *w)
     dn_run (10);
 }
 
-/* Cut LINE into words, after those in FIRST. */
-static char **
-dg_split (char *line, char *zero, int *count)
+/* BIND reads up to thirteen arguments per line, including options. */
+static void
+dg_split (struct dg_line *w, char *line, char **words)
 {
-    int n = 1;
-    char **words = dn_alloc ((strlen (line) / 2 + 3) * sizeof *words), *rest;
-    words[0] = zero;
-    for (char *w = strtok_r (line, " \t\r\n", &rest); w; w = strtok_r (NULL, " \t\r\n", &rest)) {
-        words[n++] = w;
-    }
-    words[n] = NULL;
-    *count = n;
-    return words;
+    char *rest;
+    w->argv = words;
+    w->argc = 1;
+    words[0] = "dig";
+    for (char *p = strtok_r (line, " \t\r\n", &rest); p && w->argc < 14; p = strtok_r (NULL, " \t\r\n", &rest))
+        words[w->argc++] = p;
+    words[w->argc] = NULL;
+    dg_words (w);
 }
 
 static void
 dg_batch (const char *path, struct dn_lookup *global)
 {
     FILE *f = !strcmp (path, "-") ? stdin : fopen (path, "r");
-    char *line = NULL;
-    size_t room = 0;
+    char line[DN_NAME_TEXT], *words[15];
     int asked = 0;
     if (!f) {
         int error = errno;
@@ -1418,22 +1503,20 @@ dg_batch (const char *path, struct dn_lookup *global)
         fprintf (stderr, "%s: %s\n", path, strerror (error));
         dn_die (8, "couldn't open specified batch file");
     }
-    while (getline (&line, &room, f) >= 0) {
-        struct dg_line w = { 0 };
+    while (fgets (line, sizeof line, f)) {
+        struct dg_line w = { .in_batch = 1 };
         /* Before the first question, more lines are passed over. */
-        if (*line == ';' || (!asked && strchr ("\r\n#", *line)))
+        if (!asked && strchr ("\r\n#;", *line))
             continue;
         asked = 1;
         w.global = dn_lookup_copy (global);
-        w.argv = dg_split (line, "dig", &w.argc);
-        dg_words (&w);
+        dg_split (&w, line, words);
         free (w.batch);
         w.batch = NULL;
-        dg_run_line (&w);
+        if (!w.skip)
+            dg_run_line (&w);
         dn_lookup_free (w.global);
-        free (w.argv);
     }
-    free (line);
     if (f != stdin)
         fclose (f);
 }
@@ -1441,6 +1524,7 @@ dg_batch (const char *path, struct dn_lookup *global)
 static void
 dg_main (int argc, char **argv)
 {
+    bos_pipe_as_given ();
     struct dg_line w = { .global = dg_default (), .argc = argc, .argv = argv };
     const char *home = getenv ("HOME");
     int startup = 1;
@@ -1463,20 +1547,16 @@ dg_main (int argc, char **argv)
         struct dn_text path = { 0 };
         dn_printf (&path, "%s/.digrc", home);
         FILE *f = fopen (path.s, "r");
-        char *line = NULL;
-        size_t room = 0;
-        while (f && getline (&line, &room, f) >= 0) {
+        char line[DN_NAME_TEXT], *words[15];
+        while (f && fgets (line, sizeof line, f)) {
             struct dg_line rc = { .global = w.global, .only_options = 1 };
             if (*line == ';' || *line == '#')
                 continue;
-            rc.argv = dg_split (line, "dig", &rc.argc);
-            dg_words (&rc);
+            dg_split (&rc, line, words);
             free (rc.batch);
-            free (rc.argv);
         }
         if (f)
             fclose (f);
-        free (line);
         free (path.s);
     }
     w.global->task &= ~(DG_TYPE | DG_CLASS);
@@ -1486,8 +1566,9 @@ dg_main (int argc, char **argv)
         dg_run_line (&w);
     if (w.batch)
         dg_batch (w.batch, w.global);
-    fflush (stdout);
-    _exit (dn.status);
+    if (dn.saved_fd >= 0)
+        close (dn.saved_fd);
+    dn_finish (dn.status);
 }
 
 int
@@ -1531,6 +1612,7 @@ char *dig_doc[] = {
     "                   the class, the time to live, that time with units",
     "  +crypto +split=N keys and signatures, in groups of N characters",
     "  +expandaaaa      IPv6 addresses in full",
+    "  +idnin +idnout   convert UTF-8 names on input or output, +idn for both",
     "  +identify        which server answered",
     "  +multiline +rrcomments",
     "                   long records on several lines, with comments",
@@ -1541,6 +1623,7 @@ char *dig_doc[] = {
     "  +yaml            everything as YAML",
     "",
     "How to ask:",
+    "  +keepopen        reuse a TCP connection for further queries",
     "  +tcp +ignore     use TCP; do not turn to it for a cut answer",
     "  +timeout=N +tries=N +retry=N",
     "                   seconds to wait, how often to ask, or to ask again",
