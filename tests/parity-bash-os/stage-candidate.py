@@ -69,6 +69,9 @@ for name in ('perl', 'python'):
     shutil.copytree(f'/usr/lib/bash-os/{name}/share/licenses/{name}',
                     IMAGE / f'usr/share/doc/bash-os/{name}')
 shutil.copytree('/build-deps/share/licenses', IMAGE / 'usr/share/doc/bash-os/dependencies')
+notices = ROOT / 'out/bash-parity-static.manifest.notices.txt'
+assert hashlib.sha256(notices.read_bytes()).hexdigest() == manifest['notices_sha256']
+copy(notices, '/usr/share/doc/bash-os/NOTICES.txt')
 copy(ROOT / 'LICENSE', '/usr/share/doc/bash-os/LICENSE')
 copy(ROOT / 'docs/PROVENANCE.md', '/usr/share/doc/bash-os/PROVENANCE.md')
 copy(ROOT / 'docs/sol-sed-regex-LGPL-2.1.txt', '/usr/share/doc/bash-os/sed-regex-LGPL-2.1.txt')
@@ -86,6 +89,7 @@ os_file.write_text(os_release)
 (IMAGE / 'etc/os-release').symlink_to('../usr/lib/os-release')
 receipt = {'schema': 1, 'qualification': 'source build and catalog accounting; behavioral parity is separate',
            'project_version': manifest['bashos_version'], 'target': manifest['target'],
+           'notices_sha256': manifest['notices_sha256'],
            'binary_sha256': manifest['binary_sha256'], 'binary_bytes': manifest['bytes'],
            'full_count': len(full), 'optional_count': len(optional), 'names': manifest['names'],
            'inputs_sha256': {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()

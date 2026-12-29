@@ -5,6 +5,7 @@ set -euo pipefail
 [[ $(id -u) != 0 ]]
 [[ $(type -t ls) == builtin ]]
 [[ -w /work ]]
+[[ -s /usr/share/doc/bash-os/NOTICES.txt ]]
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"

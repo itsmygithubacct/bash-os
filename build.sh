@@ -59,7 +59,7 @@ Build options:
 Selecting bashperl builds pinned static libperl automatically on native builds.
 Selecting bashpython builds pinned static libpython automatically on native builds.
 Environment: CC, JOBS, CFLAGS, CPPFLAGS, LOCAL_LIBS, LDFLAGS_EXTRA,
-CONFIGURE_EXTRA, STRIPTOOL, BASH_TARBALL, EXTRA_LOADABLES (space-separated source directories).
+CONFIGURE_EXTRA, STRIPTOOL, OBJCOPY, BASH_TARBALL, EXTRA_LOADABLES (space-separated source directories).
 BASHOS_KDIR=DIR also builds the kernel authority modules and their native
 helpers against the prepared kernel build tree DIR, into out/authority (or
 BASHOS_AUTHORITY_OUT); see kernel/bashos-auth/DEPLOY.txt. Unset: not built.
@@ -214,14 +214,23 @@ fi
 mkdir -p "$OUTDIR" "$DL" build
 exec {BUILD_LOCK}> "$HERE/build/.lock"
 flock "$BUILD_LOCK"
+NOTICE_ARGS=(--bash-copying COPYING)
+[[ -z $COMMAND_DEPS ]] || NOTICE_ARGS+=(--deps-prefix "$COMMAND_DEPS")
+[[ -z $PERL_CONFIG ]] || NOTICE_ARGS+=(--perl-prefix "$PERL_PREFIX")
+[[ -z $PYTHON_CONFIG ]] || NOTICE_ARGS+=(--python-prefix "$PYTHON_PREFIX")
 STAMP=$( { echo "$BASH_SRC_SHA256 ${BASH_PATCHES[*]} $BASH_PATCHLEVEL static=$STATIC strip=$STRIP cc=$CC target=$TARGET cflags=$CFLAGS cppflags=$CPPFLAGS ldflags=$LDFLAGS local_libs=$LOCAL_LIBS extra=${CONFIGURE_EXTRA:-}";
            printf '%s\n' "$SELECTION" "$GNU_REFERENCE"; "$CC" --version;
-           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/bash-loadables.h config/standalone-commands.list config/gen-longopts.py config/longopt-expand.inc config/longopts-extra config/gen-help-longopts.py config/help-longopts build.sh patches/*.patch;
+           cat VERSION config/versions.sh config/helpers.json config/profiles.json config/loadables.py config/bash-loadables-optional.list config/stage-helpers.py config/build-cache.py config/relocate-build.py config/publish-binary.py config/notices.py config/vendored-files.json config/bash-loadables.h LICENSE docs/sol-sed-regex-LGPL-2.1.txt config/standalone-commands.list config/gen-longopts.py config/longopt-expand.inc config/longopts-extra config/gen-help-longopts.py config/help-longopts build.sh patches/*.patch;
            for _u in config/gnu-usage/*; do printf "%s\n" "$_u"; cat "$_u"; done;
            printf '%s\n' "$PERL_CONFIG";
            printf '%s\n' "$PYTHON_CONFIG";
+           for prefix in "$COMMAND_DEPS" "$PERL_PREFIX" "$PYTHON_PREFIX"; do
+             if [[ -n $prefix && -d $prefix/share/licenses ]]; then
+               find "$prefix/share/licenses" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum
+             fi
+           done;
            [[ -z $COMMAND_DEPS ]] || find "$COMMAND_DEPS/include" "$COMMAND_DEPS/lib" -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum;
-           find -L loadables "${EXTRA_DIRS[@]}" -type f \( -name '*.c' -o -name '*.h' -o -name '*.data' \) -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -c1-64)
+           find -L loadables "${EXTRA_DIRS[@]}" -type f \( -name '*.c' -o -name '*.h' -o -name '*.data' -o -name '*.txt' \) -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -c1-64)
 if [[ "$CLEAN" != 1 ]] && python3 config/build-cache.py "$OUTBIN" "$SRC" "$STAMP"; then
   say "up to date — $OUTBIN (pass --clean to force)"; build_authority; exit 0
 fi
@@ -619,7 +628,11 @@ make -j"$JOBS" >>"$LOG" 2>&1 || { grep -nE 'error|Error' "$LOG" | tail -30; die 
 
 # --- 9. output + manifest --------------------------------------------------
 STRIP_ARGS=(); [[ $STRIP != 1 ]] || STRIP_ARGS=("$STRIPTOOL")
-python3 "$HERE/config/publish-binary.py" bash "$OUTBIN" "${STRIP_ARGS[@]}"
+if [[ -z ${OBJCOPY:-} ]]; then
+  OBJCOPY=objcopy
+  [[ $STRIPTOOL != *strip ]] || OBJCOPY=${STRIPTOOL%strip}objcopy
+fi
+python3 "$HERE/config/publish-binary.py" --notices "$OBJCOPY" "${NOTICE_ARGS[@]}" bash "$OUTBIN" "${STRIP_ARGS[@]}"
 {
   echo "# bash-os manifest  $(date -u +%FT%TZ)"
   echo "bash-os $BASHOS_VERSION"
@@ -628,13 +641,15 @@ python3 "$HERE/config/publish-binary.py" bash "$OUTBIN" "${STRIP_ARGS[@]}"
   echo "cflags=$CFLAGS"
   echo "selection=$LIST_DESCRIPTION"
   echo "injected builtins (${#NAMES[@]}): ${NAMES[*]}"
-  ( cd "$OUTDIR" && sha256sum "$NAME" && wc -c "$NAME" )
+  ( cd "$OUTDIR" && sha256sum "$NAME" "$NAME.manifest.notices.txt" && wc -c "$NAME" )
 } | tee "$MANIFEST"
 python3 - "$OUTBIN" "$TARGET" "$STATIC" "$STRIP" "$BASHOS_VERSION" <<'PYMANIFEST'
 import hashlib, json, os, sys
 from pathlib import Path
 p = Path(sys.argv[1]); selection = json.loads(os.environ['SELECTION'])
-selection.update(bashos_version=sys.argv[5], target=sys.argv[2], static=sys.argv[3]=='1', stripped=sys.argv[4]=='1',
+notices = p.with_name(p.name + '.manifest.notices.txt')
+selection.update(notices_sha256=hashlib.sha256(notices.read_bytes()).hexdigest(),
+                 bashos_version=sys.argv[5], target=sys.argv[2], static=sys.argv[3]=='1', stripped=sys.argv[4]=='1',
                  binary_sha256=hashlib.sha256(p.read_bytes()).hexdigest(), bytes=p.stat().st_size)
 if os.environ.get('PERL_CONFIG'):
     selection['perl'] = json.loads(os.environ['PERL_CONFIG'])

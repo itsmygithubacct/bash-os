@@ -66,9 +66,11 @@ to build both. The `full` profile already includes the `uv` builtin, which
 runs the [separately installed uv executable](docs/packages.md#uv).
 
 Outputs are stripped (`--no-strip` keeps symbols). Each binary comes with a
-resolved `.loadables.list`, a `.manifest.json` with its selection and checksum,
-and a readable `.manifest.txt`. The Bash 5.3 source and official patches 001–020
-are pinned by SHA-256 in `config/versions.sh`.
+resolved `.loadables.list`, a `.manifest.json` with its selection and checksums,
+a readable `.manifest.txt` and a `.manifest.notices.txt` with GNU Bash’s
+licence and the project, command and private dependency notices.
+The Bash 5.3 source and official patches 001–020 are pinned by SHA-256 in
+`config/versions.sh`.
 
 All builds need Python 3 and the usual C build tools. The `shell` and `pure`
 profiles need no additional development libraries. The `core` and `device`
@@ -382,13 +384,16 @@ directory.
 
 ## Licence
 
-The project sources are MIT (`LICENSE`). Vendored helpers retain their own
-licences, including MIT, ISC, BSD, Apache-2.0, LGPL-2.1, LGPL-2.1-or-later,
-Unicode terms, and public-domain dedications. The inventory in
+Original project code is MIT (`LICENSE`). Adapted sources and helpers retain
+their own terms, including MIT, ISC, BSD, 0BSD, Zlib, curl, Apache-2.0,
+LGPL-2.1, LGPL-2.1-or-later, Unicode terms and public-domain dedications.
+The inventory in
 `config/helpers.json` names each helper’s licence and notice file, and
 `config/vendored-files.json` names each other vendored file the same way; see
 [provenance](docs/PROVENANCE.md) for versions and adaptations.
-`tests/licence-check.sh` holds the tree to that.
+`tests/licence-check.sh` verifies the inventory and the source notices.
+See [build outputs](docs/build-profiles.md#inspecting-and-reproducing-a-selection)
+for the copies shipped in executable files and images.
 
 A built bash-os links GNU bash and is therefore distributed under the GPLv3,
 whatever the loadables' own terms. Reusing an MIT wrapper also requires

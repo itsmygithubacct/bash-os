@@ -125,12 +125,29 @@ to save a reusable list. Both options skip compilation.
 Customized selections get `out/bash-custom-HASH` unless `--name TAG` is set.
 An unmodified full build uses `out/bash`; other profiles use `out/bash-PROFILE`.
 `--static` appends `-static`, and cross builds add an `out/TARGET/` directory.
-Each binary has three companion files:
+Each binary has four companion files.
 
 - `.loadables.list`: its resolved, reusable inclusion list.
 - `.manifest.json`: command names, helpers, libraries, target, link mode, size
-  and binary SHA-256.
-- `.manifest.txt`: a short human-readable build record.
+  and SHA-256 digests for the binary and its source notices.
+- `.manifest.txt` records the build settings and both digests.
+- `.manifest.notices.txt` contains the project licence, GNU Bash's `COPYING`,
+  the selected command, header and helper notices, and notices from private
+  library and interpreter prefixes used by the build.
+
+Keep this file with the binary in release archives. Supply any additional
+notices for system libraries, custom inputs and separately installed data.
+Both images install the text as `/usr/share/doc/bash-os/NOTICES.txt`. The
+executable also carries these bytes in the non-allocated ELF section
+`.bashos.notices`. To extract them from a standalone binary, use the target
+toolchain's `objcopy` with a separate output file.
+
+```sh
+objcopy --dump-section .bashos.notices=NOTICES.txt out/bash /dev/null
+```
+
+Set `OBJCOPY` if the tool is not beside the target's `strip` under the
+same prefix. Keep the section when repacking executables.
 
 `python3 tests/profile-smoke.py out/bash-core` checks the binary checksum and
 proves that its injected builtin set matches the manifest, with `PATH` empty.

@@ -14,6 +14,13 @@ two members:
   the object with;
 - `loadable/NAME.so`: the builtin as a shared object.
 
+The package builder appends the source notices to `MANIFEST` as comment
+lines. This includes notices for shared command sources, common headers
+and selected helpers, plus the available notices for linked private
+libraries. The installed copy lives at
+`/var/lib/pkg/installed/NAME/MANIFEST`. Supply any additional licences
+needed for system libraries, externally built modules and runtime data with those inputs.
+
 The object needs no shared library but glibc's own: `libc.so.6`, `libm.so.6`
 and the dynamic loader, which are present beside every dynamic bash. Linking
 against them records the symbol version of each reference; an unversioned

@@ -7,6 +7,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### New
 
+- Builds include the source notices in the executable and in
+  `.manifest.notices.txt`. Both images install them under
+  `/usr/share/doc/bash-os`. Command packages keep them in `MANIFEST`.
 - `bash-os-update` selects a user-installed stable, development or local
   shell. It checks the delivered file and supports rollback. Both images
   include the script. See [Updating Bash OS](docs/updates.md).

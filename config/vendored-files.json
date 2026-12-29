@@ -4,385 +4,512 @@
       "path": "loadables/common/sed-regex.h",
       "licence": "LGPL-2.1-or-later",
       "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
-      "source": "GNU sed 4.9 (gnulib regex)"
+      "source": "GNU sed 4.9 (gnulib regex)",
+      "notice_sha256": "2fe734f35f2a747f9fe850cbc17fde077c2480560c4ccb2fb8b549112256c8bb"
     },
     {
       "path": "loadables/ncdu.c",
       "licence": "MIT",
       "notice": "loadables/ncdu.c",
-      "source": "ncdu 1.22 (parts adapted; notice at the start of the file)"
+      "source": "ncdu 1.22 (parts adapted; notice at the start of the file)",
+      "notice_lines": 57,
+      "notice_sha256": "d05ead33162870d72104704d3f7b9b7c6698ab7418080a66f452577cb5c07341"
     },
     {
       "path": "loadables/diffstat.c",
       "licence": "MIT",
       "notice": "loadables/diffstat.c",
-      "source": "diffstat 1.67 (parts adapted; notice at the start of the file)"
+      "source": "diffstat 1.67 (parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "e2100fd5ba22ab208269ef665db86445957e50db0695dce91011be7c2969d549"
     },
     {
       "path": "loadables/fdupes.c",
       "licence": "MIT",
       "notice": "loadables/fdupes.c",
-      "source": "fdupes 2.3.2 (parts adapted; notice at the start of the file)"
+      "source": "fdupes 2.3.2 (parts adapted; notice at the start of the file)",
+      "notice_lines": 28,
+      "notice_sha256": "7bb6077bdc177b2b64e3ee1d9cbbb5d46c9a4c4793d6a0b4b49cb927e37dd924"
     },
     {
       "path": "loadables/common/terminfo-expand.h",
       "licence": "MIT",
       "notice": "loadables/common/terminfo-expand.h",
-      "source": "ncurses 6.5 (lib_tparm.c, tparm_type.c, tput.c; parts adapted; notice at the start of the file)"
+      "source": "ncurses 6.5 (lib_tparm.c, tparm_type.c, tput.c; parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "b32b6872dc91864f4d7c427e76dfd6168d21eb42d9c4f319295895c169fd3b7d"
     },
     {
       "path": "loadables/tabs.c",
       "licence": "MIT",
       "notice": "loadables/tabs.c",
-      "source": "ncurses 6.5 (tabs.c; parts adapted; notice at the start of the file)"
+      "source": "ncurses 6.5 (tabs.c; parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "8113eaa5c46fb918e267cd76451a7d56b0af17b878415195652bf473beeaf61b"
     },
     {
       "path": "loadables/common/terminfo-source.h",
       "licence": "MIT",
       "notice": "loadables/common/terminfo-source.h",
-      "source": "ncurses 6.5 (comp_scan.c, parse_entry.c, comp_parse.c, comp_error.c, captoinfo.c; parts adapted; notice at the start of the file)"
+      "source": "ncurses 6.5 (comp_scan.c, parse_entry.c, comp_parse.c, comp_error.c, captoinfo.c; parts adapted; notice at the start of the file)",
+      "notice_lines": 33,
+      "notice_sha256": "9e113d2544132dd927971f0d930ccbe6eed87053b2cb0baaeeca70eb892dafa2"
     },
     {
       "path": "loadables/common/terminfo-check.h",
       "licence": "MIT",
       "notice": "loadables/common/terminfo-check.h",
-      "source": "ncurses 6.5 (tic.c, tparm_type.c, comp_parse.c, lib_tgoto.c; parts adapted; notice at the start of the file)"
+      "source": "ncurses 6.5 (tic.c, tparm_type.c, comp_parse.c, lib_tgoto.c; parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "06b7220bbb11adb94edf2bfd1d65c28a38ab749f964a6962c3be173c61db3ba8"
     },
     {
       "path": "loadables/common/terminfo-print.h",
       "licence": "MIT",
       "notice": "loadables/common/terminfo-print.h",
-      "source": "ncurses 6.5 (dump_entry.c, comp_expand.c, captoinfo.c, trim_sgr0.c, capdefaults.c; parts adapted; notice at the start of the file)"
+      "source": "ncurses 6.5 (dump_entry.c, comp_expand.c, captoinfo.c, trim_sgr0.c, capdefaults.c; parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "8f5748ab69c03b8de1c20e2ada98e4a6bee5271194c15de0216534d02557d3e6"
     },
     {
       "path": "loadables/common/terminfo-compare.h",
       "licence": "MIT",
       "notice": "loadables/common/terminfo-compare.h",
-      "source": "ncurses 6.5 (infocmp.c, dump_entry.c, alloc_ttype.c; parts adapted; notice at the start of the file)"
+      "source": "ncurses 6.5 (infocmp.c, dump_entry.c, alloc_ttype.c; parts adapted; notice at the start of the file)",
+      "notice_lines": 33,
+      "notice_sha256": "41ba48c1e0c5aee0dfbf56804ec65d40d43d511cfc0111b35a4255525816786e"
     },
     {
       "path": "loadables/column.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/column.c",
-      "source": "OpenBSD column.c 1.27 and col.c 1.21, FreeBSD column.c and col.c (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD column.c 1.27 and col.c 1.21, FreeBSD column.c and col.c (parts adapted; notice at the start of the file)",
+      "notice_lines": 67,
+      "notice_sha256": "b05a76ec2c22a8a8710bd61b30457edba164deb22e1ce09ad79fea84ccccf146"
     },
     {
       "path": "loadables/hexdump.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/hexdump.c",
-      "source": "OpenBSD hexdump display.c 1.25 (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD hexdump display.c 1.25 (parts adapted; notice at the start of the file)",
+      "notice_lines": 31,
+      "notice_sha256": "98aa3fa28bfbb3ed7d38fef49097b554d4559623c91e71f91079f70460ede001"
     },
     {
       "path": "loadables/look.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/look.c",
-      "source": "OpenBSD look.c 1.27 (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD look.c 1.27 (parts adapted; notice at the start of the file)",
+      "notice_lines": 34,
+      "notice_sha256": "29ab973088823e07e62f4d3d61f939374cefdf66e8b8457190e12d0aa8bc368b"
     },
     {
       "path": "loadables/rev.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/rev.c",
-      "source": "OpenBSD rev.c 1.16 (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD rev.c 1.16 (parts adapted; notice at the start of the file)",
+      "notice_lines": 30,
+      "notice_sha256": "aed51c4d71e7ae20e27e8f92858c0beef57a65c7c903974f9f3bb100fc3081a7"
     },
     {
       "path": "loadables/ul.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/ul.c",
-      "source": "FreeBSD ul.c (parts adapted; notice at the start of the file)"
+      "source": "FreeBSD ul.c (parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "c9c97046e0f47fa1a5105fb876e1e0d84fddb070dbb55dddbe31631de94ed783"
     },
     {
       "path": "loadables/common/ssh-options.h",
       "licence": "MIT AND ISC AND BSD-3-Clause",
       "notice": "loadables/common/ssh-options.h",
-      "source": "OpenSSH 10.0p1 (misc.c, ISC; openbsd-compat/fmt_scaled.c, BSD-3-Clause) (parts adapted; notice at the start of the file)"
+      "source": "OpenSSH 10.0p1 (misc.c, ISC; openbsd-compat/fmt_scaled.c, BSD-3-Clause) (parts adapted; notice at the start of the file)",
+      "notice_lines": 45,
+      "notice_sha256": "671cf3c6c354342ca47f23bc4193fa0e0f7d945a2fec19bfe87948dcbe2ac23c"
     },
     {
       "path": "loadables/common/ssh-config.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/ssh-config.h",
-      "source": "OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c) (parts adapted; notice at the start of the file)"
+      "source": "OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 35,
+      "notice_sha256": "e85e4d83332b996dcc99aaf8bd82d141506ded8389ca6d2a8fa8757ad815894a"
     },
     {
       "path": "loadables/common/sftp-session.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/sftp-session.h",
-      "source": "OpenSSH 10.0p1 (sftp.c) (parts adapted; notice at the start of the file)"
+      "source": "OpenSSH 10.0p1 (sftp.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 17,
+      "notice_sha256": "01a71f3242e440d07fac49178889749bee9bcfa058a9d1562fc9419cf7fa6edc"
     },
     {
       "path": "loadables/common/sftp-client.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/sftp-client.h",
-      "source": "OpenSSH 10.0p1 (sftp.c) (parts adapted; notice at the start of the file)"
+      "source": "OpenSSH 10.0p1 (sftp.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 17,
+      "notice_sha256": "d17fffcb8d90aa05c388f576eb170ba6cd37bd07bb034662a4091a8aea351435"
     },
     {
       "path": "loadables/ssh-keygen.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/ssh-keygen.c",
-      "source": "OpenSSH 10.0p1 (sshkey.c) (parts adapted; notice at the start of the file)"
+      "source": "OpenSSH 10.0p1 (sshkey.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 27,
+      "notice_sha256": "795b65787cc274bc85111c11787aaa9af5e2f34f14dbeb065ea588a7d570cbfa"
     },
     {
       "path": "loadables/less.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/less.c",
-      "source": "less 668 (Less License) (parts adapted; notice at the start of the file)"
+      "source": "less 668 (Less License) (parts adapted; notice at the start of the file)",
+      "notice_lines": 31,
+      "notice_sha256": "6191ad5549782fa523e3c81c82113d688164fd5edcf11fd798171798dbd429b7"
     },
     {
       "path": "loadables/common/lesskey.h",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/common/lesskey.h",
-      "source": "less 668 (lesskey_parse.c, Less License) (parts adapted; notice at the start of the file)"
+      "source": "less 668 (lesskey_parse.c, Less License) (parts adapted; notice at the start of the file)",
+      "notice_lines": 27,
+      "notice_sha256": "41089a729deb8fe678118e981ac09316af15fa8fdf3d2461e047cea2e851fe81"
     },
     {
       "path": "loadables/lesskey.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/lesskey.c",
-      "source": "less 668 (lesskey.c, Less License) (parts adapted; notice at the start of the file)"
+      "source": "less 668 (lesskey.c, Less License) (parts adapted; notice at the start of the file)",
+      "notice_lines": 26,
+      "notice_sha256": "76621b29fae45d65c91d70261bc013e92900bf95e5f6fbcc4c016198daabdf3b"
     },
     {
       "path": "loadables/lessecho.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/lessecho.c",
-      "source": "less 668 (lessecho.c, Less License) (parts adapted; notice at the start of the file)"
+      "source": "less 668 (lessecho.c, Less License) (parts adapted; notice at the start of the file)",
+      "notice_lines": 26,
+      "notice_sha256": "ba1601e6ca1152b93af6def571935ba92a808da1aabd4a7299800a20b1ee80de"
     },
     {
       "path": "loadables/ping.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/ping.c",
-      "source": "ping of iputils 20240905 (ping.c, ping_common.c, ping6_common.c, node_info.c) (parts adapted; notice at the start of the file)"
+      "source": "ping of iputils 20240905 (ping.c, ping_common.c, ping6_common.c, node_info.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 55,
+      "notice_sha256": "b2030905bebaa7944862a38afa28ad3cb52de7f1444cd3cc49b584252c0fa23e"
     },
     {
       "path": "loadables/common/nc-debian.h",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/nc-debian.h",
-      "source": "OpenBSD netcat 1.229 (netcat.c) (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD netcat 1.229 (netcat.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 30,
+      "notice_sha256": "0ed13b596b2189ff0e05db492d8b4fa7a0f3ebe438ac622759e638ccd7d423bc"
     },
     {
       "path": "loadables/xz.c",
       "licence": "MIT AND 0BSD",
       "notice": "loadables/xz.c",
-      "source": "XZ Utils 5.8.1 (src/xz) (parts adapted; notice at the start of the file)"
+      "source": "XZ Utils 5.8.1 (src/xz) (parts adapted; notice at the start of the file)",
+      "notice_lines": 18,
+      "notice_sha256": "224759e22469e096558ffdc5c6a6eb5b2b3b4cb9b2c830ec01e6000e9dc10dab"
     },
     {
       "path": "loadables/xzdec.c",
       "licence": "MIT AND 0BSD",
       "notice": "loadables/xzdec.c",
-      "source": "XZ Utils 5.8.1 (src/xzdec/xzdec.c) (parts adapted; notice at the start of the file)"
+      "source": "XZ Utils 5.8.1 (src/xzdec/xzdec.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 16,
+      "notice_sha256": "edbf2913e1005934e044cd4b836b8296760fbb452b3d150f34c11ec1a162203e"
     },
     {
       "path": "loadables/cal.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/cal.c",
-      "source": "ncal 12.1.8 of Debian (ncal.c, calendar.c) (parts adapted; notice at the start of the file)"
+      "source": "ncal 12.1.8 of Debian (ncal.c, calendar.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 59,
+      "notice_sha256": "8227968e08cf70f5709743d97dd1b9c6d2adcf142da11a863d7faacfa66c1618"
     },
     {
       "path": "loadables/common/mail-read.h",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/mail-read.h",
-      "source": "bsd-mailx (list.c, OpenBSD 1.20) (parts adapted; notice at the start of the file)"
+      "source": "bsd-mailx (list.c, OpenBSD 1.20) (parts adapted; notice at the start of the file)",
+      "notice_lines": 30,
+      "notice_sha256": "0cabd34610958d01f02165abd0c26c6f80ef6b1ff6a495bafdee1172368545ae"
     },
     {
       "path": "loadables/common/script-log.h",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/script-log.h",
-      "source": "FreeBSD script.c (parts adapted; notice at the start of the file)"
+      "source": "FreeBSD script.c (parts adapted; notice at the start of the file)",
+      "notice_lines": 32,
+      "notice_sha256": "177dd5fc5948a59ba5ac0e38d2d199f63935a0eb630ff6aced99abebc10de790"
     },
     {
       "path": "loadables/logger.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/logger.c",
-      "source": "OpenBSD logger.c 1.19 (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD logger.c 1.19 (parts adapted; notice at the start of the file)",
+      "notice_lines": 30,
+      "notice_sha256": "7bba92c6bf9f8d7d155bb829d14d78ca9b98be567f1ef9c2aa118a6fa16d3268"
     },
     {
       "path": "loadables/mesg.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/mesg.c",
-      "source": "OpenBSD mesg.c 1.18 (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD mesg.c 1.18 (parts adapted; notice at the start of the file)",
+      "notice_lines": 35,
+      "notice_sha256": "f041c26e85760a5654ba28dff683756782e5392a52b2c74bc8b3d74272d7aa39"
     },
     {
       "path": "loadables/whereis.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/whereis.c",
-      "source": "FreeBSD whereis.c (parts adapted; notice at the start of the file)"
+      "source": "FreeBSD whereis.c (parts adapted; notice at the start of the file)",
+      "notice_lines": 27,
+      "notice_sha256": "5adca906862ddb252ef101aa63d2f35c02ca1aaa732ef127ae014ffb114bd8dc"
     },
     {
       "path": "loadables/file.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/file.c",
-      "source": "file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir) (parts adapted; notice at the start of the file)"
+      "source": "file 5.46 (src/file.c, file_opts.h, funcs.c, encoding.c and rules of magic/Magdir) (parts adapted; notice at the start of the file)",
+      "notice_lines": 92,
+      "notice_sha256": "5b9e102a52944ba8e86d679c45105faaa81ea67e22ca39bf62c4a7ecdada12d5"
     },
     {
       "path": "loadables/curl.c",
       "licence": "MIT AND curl",
       "notice": "loadables/curl.c",
-      "source": "curl 8.14.1 (lib/urlapi.c, curl_range.c, http.c, parsedate.c, file.c, transfer.c, hostip.c, url.c and src/tool_urlglob.c, tool_getparam.c, tool_parsecfg.c, tool_writeout.c, tool_operate.c, tool_paramhlp.c) (parts adapted; notice at the start of the file)"
+      "source": "curl 8.14.1 (lib/urlapi.c, curl_range.c, http.c, parsedate.c, file.c, transfer.c, hostip.c, url.c and src/tool_urlglob.c, tool_getparam.c, tool_parsecfg.c, tool_writeout.c, tool_operate.c, tool_paramhlp.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 79,
+      "notice_sha256": "4f4b21c672ea81bc496a4a9ddcf04ca325aa2fc9cdb7db56c277de1e3a7ec9cc"
     },
     {
       "path": "loadables/jq.c",
       "licence": "MIT",
       "notice": "loadables/jq.c",
-      "source": "jq 1.7.1 (src/main.c) (parts adapted; notice at the start of the file)"
+      "source": "jq 1.7.1 (src/main.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 25,
+      "notice_sha256": "bedd6e71d2e144ff1b30d61b2a23892b19f0a1c833004198bf84e761f068000f"
     },
     {
       "path": "loadables/cron.c",
       "licence": "MIT AND ISC",
       "notice": "loadables/cron.c",
-      "source": "OpenBSD cron (do_command.c 1.63, database.c 1.38, cron.c 1.82) (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD cron (do_command.c 1.63, database.c 1.38, cron.c 1.82) (parts adapted; notice at the start of the file)",
+      "notice_lines": 20,
+      "notice_sha256": "0f05e3d8f027475c1e8099d8ac5db83bf84d4702a6b093d80c333324ca7c98c8"
     },
     {
       "path": "loadables/crontab.c",
       "licence": "MIT AND ISC",
       "notice": "loadables/crontab.c",
-      "source": "OpenBSD cron (crontab.c 1.97) (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD cron (crontab.c 1.97) (parts adapted; notice at the start of the file)",
+      "notice_lines": 19,
+      "notice_sha256": "df65d18b226b0c20fd7cb487d9dc6f41472aa737afef32320e108421bd7b54ad"
     },
     {
       "path": "loadables/common/cron-table.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/cron-table.h",
-      "source": "OpenBSD cron (env.c 1.34, misc.c 1.72) (parts adapted; notice at the start of the file)"
+      "source": "OpenBSD cron (env.c 1.34, misc.c 1.72) (parts adapted; notice at the start of the file)",
+      "notice_lines": 19,
+      "notice_sha256": "ad394321f0470cb350572af8a1b54229dbddf830142557e97baf9ed526e8be92"
     },
     {
       "path": "loadables/zstd.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/zstd.c",
-      "source": "Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c) (parts adapted; notice at the start of the file)"
+      "source": "Zstandard 1.5.7 (programs/fileio.c, zstdcli.c, dibio.c, util.c and benchzstd.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 57,
+      "notice_sha256": "88c2e6c63e6e8a3d2b53265626ef385ce4436178bdc985ea089ae1337aff8a22"
     },
     {
       "path": "loadables/strace.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/strace.c",
-      "source": "strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c) (parts adapted; notice at the start of the file)"
+      "source": "strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 52,
+      "notice_sha256": "3ca7bfe87af952db14368ee483727921f406585313cb1b0d188cd838d75e8513"
     },
     {
       "path": "loadables/pigz.c",
       "licence": "MIT AND Zlib",
       "notice": "loadables/pigz.c",
-      "source": "pigz 2.8 (pigz.c) (parts adapted; notice at the start of the file)"
+      "source": "pigz 2.8 (pigz.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 24,
+      "notice_sha256": "94b098087ef948c42a8ae4012e5ae1492bb2aecdc160d03d4f6ced20c5360d79"
     },
     {
       "path": "loadables/common/gzip-lzw.h",
       "licence": "MIT AND Zlib",
       "notice": "loadables/common/gzip-lzw.h",
-      "source": "pigz 2.8 (unlzw in pigz.c) (parts adapted; notice at the start of the file)"
+      "source": "pigz 2.8 (unlzw in pigz.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 23,
+      "notice_sha256": "539e2333ee52ee014009fbe26490e7aac4fa79c893395313cdaf6617b80e4736"
     },
     {
       "path": "loadables/capsh.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/capsh.c",
-      "source": "libcap 2.75 (progs/capsh.c, libcap/cap_proc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+      "source": "libcap 2.75 (progs/capsh.c, libcap/cap_proc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)",
+      "notice_lines": 38,
+      "notice_sha256": "9e7096c1506192d7ad1b945ab75ee5083d760ea822b2d1c65e4fc546f52f312f"
     },
     {
       "path": "loadables/getcap.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/getcap.c",
-      "source": "libcap 2.75 (progs/getcap.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+      "source": "libcap 2.75 (progs/getcap.c), taken under its BSD licence (parts adapted; notice at the start of the file)",
+      "notice_lines": 35,
+      "notice_sha256": "43b427ab709a8b058d01f4da22e8e42b83d9e12cefa93599a6681853d8d349cf"
     },
     {
       "path": "loadables/setcap.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/setcap.c",
-      "source": "libcap 2.75 (progs/setcap.c and libcap/cap_file.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+      "source": "libcap 2.75 (progs/setcap.c and libcap/cap_file.c), taken under its BSD licence (parts adapted; notice at the start of the file)",
+      "notice_lines": 36,
+      "notice_sha256": "85b1ec134362d6cdbc143baba977dda12d1648f2c4d5d73ccd6a4fd808a3eb7e"
     },
     {
       "path": "loadables/getpcaps.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/getpcaps.c",
-      "source": "libcap 2.75 (progs/getpcaps.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+      "source": "libcap 2.75 (progs/getpcaps.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)",
+      "notice_lines": 37,
+      "notice_sha256": "c392326aa81fe4f6a75ac6dcc64c5e90a0b4786f926c2699f9ff1ed6ce525cc8"
     },
     {
       "path": "loadables/common/capsh-doc.h",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/capsh-doc.h",
-      "source": "libcap 2.75 (progs/capshdoc.c and progs/capsh.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+      "source": "libcap 2.75 (progs/capshdoc.c and progs/capsh.c), taken under its BSD licence (parts adapted; notice at the start of the file)",
+      "notice_lines": 35,
+      "notice_sha256": "ec2078c36b692906e8140c2d53f97b3245d5b5d1cd1faed095eefb69c3bd7f13"
     },
     {
       "path": "loadables/common/cap-text.h",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/cap-text.h",
-      "source": "libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+      "source": "libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)",
+      "notice_lines": 37,
+      "notice_sha256": "d0331197669078840a986548cdf18a7110fb2e669accb346406cd2a28f34e509"
     },
     {
       "path": "loadables/common/doas-check.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/doas-check.h",
-      "source": "OpenDoas 6.8.2 (parse.y and doas.c) (parts adapted; notice at the start of the file)"
+      "source": "OpenDoas 6.8.2 (parse.y and doas.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 18,
+      "notice_sha256": "415df5c1d530ab6e81a4f413620b66ace2cea47f881bf19a05e1b6e834249a95"
     },
     {
       "path": "loadables/common/sudo-cli.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/sudo-cli.h",
-      "source": "sudo 1.9.16p2 (src/parse_args.c) (parts adapted; notice at the start of the file)"
+      "source": "sudo 1.9.16p2 (src/parse_args.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 21,
+      "notice_sha256": "d6da009ce34435e8aaa965b38bf44f8e126caaa1abbdcbbf2f2f35644137558b"
     },
     {
       "path": "loadables/common/sudo-env.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/sudo-env.h",
-      "source": "sudo 1.9.16p2 (plugins/sudoers/env_pattern.c) (parts adapted; notice at the start of the file)"
+      "source": "sudo 1.9.16p2 (plugins/sudoers/env_pattern.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 18,
+      "notice_sha256": "117af549ee6b2804033fa165e4ef5aef9ca104fd7829acb7004169e08771ae0c"
     },
     {
       "path": "loadables/common/sudo-list.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/sudo-list.h",
-      "source": "sudo 1.9.16p2 (plugins/sudoers/display.c) (parts adapted; notice at the start of the file)"
+      "source": "sudo 1.9.16p2 (plugins/sudoers/display.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 18,
+      "notice_sha256": "40f0451a83bea2fcc21286349f4df8638b5e2296e1aba77a9ce872dbb4eae885"
     },
     {
       "path": "loadables/common/visudo-check.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/visudo-check.h",
-      "source": "sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers) (parts adapted; notice at the start of the file)"
+      "source": "sudo 1.9.16p2 (toke.l, gram.y, defaults.c, timeout.c and gentime.c in plugins/sudoers) (parts adapted; notice at the start of the file)",
+      "notice_lines": 30,
+      "notice_sha256": "65715699a66266ff3b929bb34a4b6528f606e8acdaba845063c61e033057dbb6"
     },
     {
       "path": "loadables/dos2unix.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/dos2unix.c",
-      "source": "dos2unix 7.5.2 (common.c) (parts adapted; notice at the start of the file)"
+      "source": "dos2unix 7.5.2 (common.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 29,
+      "notice_sha256": "5f7a11805288ca0f53f4c9c75cd6ec78ea7ab59f2ba08c13aa0d6dba03f52492"
     },
     {
       "path": "loadables/entr.c",
       "licence": "MIT AND ISC",
       "notice": "loadables/entr.c",
-      "source": "entr 5.7 (entr.c and status.c) (parts adapted; notice at the start of the file)"
+      "source": "entr 5.7 (entr.c and status.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 20,
+      "notice_sha256": "6990734d1b2e8bb3b9bb4d0963bd03ed77e88f053bf6a0e8a6a12e552fe4c174"
     },
     {
       "path": "loadables/figlet.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/figlet.c",
-      "source": "FIGlet 2.2.5 (figlet.c) (parts adapted; notice at the start of the file)"
+      "source": "FIGlet 2.2.5 (figlet.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 41,
+      "notice_sha256": "d670c951ba061f3c72424792df742b1cbf62b0bfa3e401fd8149518f929a4d58"
     },
     {
       "path": "loadables/last.c",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/last.c",
-      "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)"
+      "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 29,
+      "notice_sha256": "2c66b7ffe7ee5ccc6ababf1c1c4999db2e5bd8adda906d96b5df4aac8be5064f"
     },
     {
       "path": "loadables/common/login-list.h",
       "licence": "MIT AND BSD-2-Clause",
       "notice": "loadables/common/login-list.h",
-      "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)"
+      "source": "wtmpdb 0.73.0 (src/wtmpdb.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 29,
+      "notice_sha256": "7840955d8d609dad078bb202032f5de69edd771c82cb5fe3c3d4727bd5f796d5"
     },
     {
       "path": "loadables/dig.c",
       "licence": "MIT AND ISC",
       "notice": "loadables/dig.c",
-      "source": "BIND 9.10.8 (bin/dig/dig.c) (parts adapted; notice at the start of the file)"
+      "source": "BIND 9.10.8 (bin/dig/dig.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 17,
+      "notice_sha256": "544fac6f233d50c213ecef6081c26075203a4aaed9bc0426bc9655365548a9b8"
     },
     {
       "path": "loadables/host.c",
       "licence": "MIT AND ISC",
       "notice": "loadables/host.c",
-      "source": "BIND 9.10.8 (bin/dig/host.c, usage lines) (parts adapted; notice at the start of the file)"
+      "source": "BIND 9.10.8 (bin/dig/host.c, usage lines) (parts adapted; notice at the start of the file)",
+      "notice_lines": 16,
+      "notice_sha256": "bb4581e26cc36e739b008b3930a480ffa13e79b501d357a6dc6f4a5f86d2edc9"
     },
     {
       "path": "loadables/nslookup.c",
       "licence": "MIT AND ISC",
       "notice": "loadables/nslookup.c",
-      "source": "BIND 9.10.8 (bin/dig/nslookup.c) (parts adapted; notice at the start of the file)"
+      "source": "BIND 9.10.8 (bin/dig/nslookup.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 17,
+      "notice_sha256": "bbe0774e24ed69fe977fa839d21ab88abf06b8862e2842e2557505f087ed542f"
     },
     {
       "path": "loadables/common/dns-lookup.h",
       "licence": "MIT AND ISC",
       "notice": "loadables/common/dns-lookup.h",
-      "source": "BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c) (parts adapted; notice at the start of the file)"
+      "source": "BIND 9.10.8 (bin/dig/dighost.c and bin/dig/host.c) (parts adapted; notice at the start of the file)",
+      "notice_lines": 17,
+      "notice_sha256": "f77e92d2e9c32a0f3126a77cc4f806a14f207188bf3a741078e8bcf9117e2e79"
     }
   ]
 }

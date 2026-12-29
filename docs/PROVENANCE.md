@@ -102,9 +102,17 @@ private environment because Bash exports versions that mutate shell variables.
 The standard native extension registrations are generated from Perl's build
 configuration. See [Perl inside Bash](perl.md).
 
+The build reads `config/vendored-files.json` to collect source notices.
+For an inline notice, `notice_lines` counts complete lines from the start
+of the file, including every applicable copyright and disclaimer. The
+`notice_sha256` field pins those exact bytes. A separate licence file for
+the combined regex header follows its original copyright blocks. Review
+the extracted text before updating a digest. The [build guide](build-profiles.md)
+describes the binary and text copies.
+
 | Files | Licence |
 |---|---|
-| command sources and `loadables/common/` except `sed-regex.h` and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
+| command sources and `loadables/common/` except the entries below and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
 | `loadables/common/sed-regex.h` | LGPL-2.1-or-later, GNU sed 4.9 gnulib regex; notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
 | `loadables/diffstat.c` | MIT, project code with parts adapted from diffstat 1.67 by Thomas E. Dickey; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/fdupes.c` | MIT, project code with parts adapted from fdupes 2.3.2 by Adrian Lopez; notice at the start of the file; registered in `config/vendored-files.json` |

@@ -26,6 +26,9 @@ def valid(binary, tree, stamp, selection):
             return False
         if not companion('.manifest.txt').read_text().strip():
             return False
+        notices = companion('.manifest.notices.txt').read_bytes()
+        if not notices or hashlib.sha256(notices).hexdigest() != manifest.get('notices_sha256'):
+            return False
         if not os.access(binary, os.X_OK):
             return False
         data = binary.read_bytes()

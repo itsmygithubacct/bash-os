@@ -44,6 +44,10 @@ Use the same snapshot for the parity image and the board, even if the branch
 moves. Two development builds can have the same release number and different
 code. Compare the full tree IDs. Executable digests differ across architectures.
 
+A current standalone build carries the [source notices](build-profiles.md#inspecting-and-reproducing-a-selection)
+in its `.bashos.notices` ELF section. Copy the complete executable when
+delivering it. Keep all accompanying licences in the release archive.
+
 Run builds and smoke checks in disposable VMs. Build a static binary for the
 target CPU and ABI. Include the same optional commands where the platform
 supports them. A standalone shell does not install the parity image's Perl,

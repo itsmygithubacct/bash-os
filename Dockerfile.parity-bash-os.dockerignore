@@ -11,6 +11,7 @@ scripts/**
 !scripts/bash-os-update
 !config/
 config/**
+!config/bash-loadables.h
 !config/*.py
 !config/*.json
 !config/*.sh

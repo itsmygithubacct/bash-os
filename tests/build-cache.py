@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix='bashos-cache-test-') as directory:
         binary: b'complete executable\n',
         root / 'bash.stamp': b'input-stamp\n',
         root / 'bash.loadables.list': selection['list'].encode(),
+        root / 'bash.manifest.notices.txt': b'original notices\n',
         root / 'bash.manifest.txt': b'build record\n',
         tree / '.bash-os-stamp': b'input-stamp\n',
         **{tree / name: b'configured\n' for name in
@@ -27,6 +28,7 @@ with tempfile.TemporaryDirectory(prefix='bashos-cache-test-') as directory:
     }
     files[root / 'bash.manifest.json'] = json.dumps({
         **selection, 'bytes': len(files[binary]),
+        'notices_sha256': hashlib.sha256(files[root / 'bash.manifest.notices.txt']).hexdigest(),
         'binary_sha256': hashlib.sha256(files[binary]).hexdigest(),
     }).encode()
     for path, data in files.items():
@@ -46,6 +48,10 @@ with tempfile.TemporaryDirectory(prefix='bashos-cache-test-') as directory:
         path.write_bytes(b'')
         assert not check(), f'empty {path.name} accepted'
         path.write_bytes(data)
+    notices = root / 'bash.manifest.notices.txt'
+    notices.write_bytes(b'x' * len(files[notices]))
+    assert not check(), 'changed notice text accepted'
+    notices.write_bytes(files[notices])
     binary.chmod(0o600)
     assert not check(), 'nonexecutable binary accepted'
     binary.chmod(0o700)

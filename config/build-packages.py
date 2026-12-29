@@ -56,6 +56,7 @@ import tarfile
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from notices import Notices, append_notices, linked_notices  # noqa: E402
 from loadables import helpers_for, parse_list, private_dependencies, required_commands  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -258,6 +259,7 @@ def main():
         if library in allowed_needed:
             glibc_symbols |= symbols
 
+    notices = Notices()
     manifest = json.loads((ROOT/'config/helpers.json').read_text())
     sources = {}
 
@@ -439,6 +441,14 @@ def main():
                 f'abi: bash-{bash_version}\narch: {tools.arch}\nsha256: {sha256(body)}\n'
                 f'description: {catalog[name]}\nmode: {LOADABLES_DIR}/{name}.so 0755\n'
                 + ''.join(f'data: {path} {mode:04o} {sha256(content)}\n' for path, content, mode in extra))
+            # pkg preserves MANIFEST on install and ignores comment lines.
+            # Keep the two-file package format and include sibling definers.
+            sources = closures.get(name, [name])
+            helpers, flags = helpers_for(ROOT, sources, include_required=True)
+            credits = notices.render(sources, helpers)
+            if name not in prebuilt:
+                credits = append_notices(credits, linked_notices(prefixes, flags))
+            manifest_text += ''.join('# ' + line + '\n' for line in credits.decode().split('\n'))
             archive = tar_bytes([('MANIFEST', manifest_text.encode(), 0o644),
                                  (f'loadable/{name}.so', body, 0o755), *extra])
             if extra:

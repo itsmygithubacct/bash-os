@@ -132,6 +132,7 @@ with tempfile.TemporaryDirectory(prefix='packages-') as directory:
           report)
     records = (first / 'INDEX').read_text().splitlines()
     check(len(records) == len(NAMES), records)
+    credits = {}
     for record in records:
         fields = dict(word.split('=', 1) for word in record.split()[1:])
         name, package = fields['name'], first / fields['package']
@@ -146,6 +147,14 @@ with tempfile.TemporaryDirectory(prefix='packages-') as directory:
             body = archive.extractfile(f'loadable/{name}.so').read()
         check(f'sha256: {sha256(body)}\n' in manifest and
               f'mode: /usr/lib/bash-os/loadables/{name}.so 0755\n' in manifest, manifest)
+        credits[name] = '\n'.join(line[2:] for line in manifest.splitlines() if line.startswith('# '))
+        check((ROOT / 'LICENSE').read_text() in credits[name], name)
+        if name == 'col':
+            check('=== loadables/column.c ' in credits[name], name)
+        if name == 'gzip':
+            check('=== loadables/common/gzip-lzw.h ' in credits[name], name)
+        if name == 'seq':
+            check('=== loadables/column.c ' not in credits[name], name)
         shared = tmp / f'{name}.so'
         shared.write_bytes(body)
         needed = re.findall(r'\(NEEDED\)\s+Shared library: \[([^\]]+)\]',
@@ -226,6 +235,9 @@ with tempfile.TemporaryDirectory(prefix='packages-') as directory:
         server.shutdown()
     installed = root / 'usr/lib/bash-os/loadables'
     for name in NAMES:
+        manifest = (root / 'var/lib/pkg/installed' / name / 'MANIFEST').read_text()
+        check(credits[name] == '\n'.join(line[2:] for line in manifest.splitlines() if line.startswith('# ')),
+              name, 'installed notices differ')
         check((installed / f'{name}.so').stat().st_mode & 0o777 == 0o755, name)
 
     for name, body in CASES.items():

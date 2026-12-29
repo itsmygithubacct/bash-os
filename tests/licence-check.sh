@@ -2,6 +2,7 @@
 # Check the project's MIT sources and the explicit third-party licence inventory.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd); cd "$HERE"
+python3 tests/notices.py
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -10,9 +11,10 @@ manifest=json.loads(Path('config/helpers.json').read_text())['helpers']
 vendored_doc=json.loads(Path('config/vendored-files.json').read_text())
 problems=[]
 allowed={'MIT','ISC','Public domain','Apache-2.0','LGPL-2.1','LGPL-2.1-or-later',
-         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','0BSD','Zlib','curl','MIT AND Unicode-DFS-2016'}
-# A file may combine parts under several of these licences.
-def known(licence): return licence in allowed or set((licence or '').split(' AND ')) <= allowed
+         'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','Zlib','MIT AND Unicode-DFS-2016'}
+# Only the registered combinations used by adapted command sources.
+combined={'MIT AND ISC', 'MIT AND BSD-2-Clause', 'MIT AND BSD-3-Clause',
+          'MIT AND 0BSD', 'MIT AND Zlib', 'MIT AND curl', 'MIT AND ISC AND BSD-3-Clause'}
 for directory in Path('loadables').glob('_*'):
     if directory.is_dir() and directory.name not in manifest:
         problems.append(f'unregistered helper: {directory}')
@@ -21,7 +23,7 @@ for name, entry in manifest.items():
     notice=directory/entry['notice']
     for extra in entry.get('additional_notices', []):
         if not (directory/extra).is_file(): problems.append(f'missing additional notice: {directory/extra}')
-    if not known(entry['license']): problems.append(f'unknown licence for {name}')
+    if entry['license'] not in allowed: problems.append(f'unknown licence for {name}')
     if not directory.is_dir() or not notice.is_file() or not notice.read_text().strip():
         problems.append(f'missing licence notice: {notice}')
 vendored=set()
@@ -39,7 +41,7 @@ for entry in entries:
     if not entry.get('path') or not entry.get('source') or not entry.get('licence') or not entry.get('notice'):
         problems.append(f'incomplete vendored row: {key or entry}')
     if key in vendored: problems.append(f'duplicate vendored file: {key}')
-    if not known(entry.get('licence')): problems.append(f'unknown licence for {key}')
+    if entry.get('licence') not in allowed | combined: problems.append(f'unknown licence for {key}')
     if not notice.is_file() or not notice.read_text().strip():
         problems.append(f'missing licence notice: {notice}')
     # Files under 0BSD name their authors and the licence, without a copyright line.

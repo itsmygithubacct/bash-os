@@ -3,6 +3,7 @@
 
 Usage: build-version.py BINARY
 """
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -20,4 +21,10 @@ assert manifest.get('bashos_version') == version, \
 lines = binary.with_name(binary.name + '.manifest.txt').read_text().splitlines()
 assert f'bash-os {version}' in lines, f'manifest.txt has no "bash-os {version}" line'
 
-print(f'{binary.name}: manifests record bash-os {version}')
+notices = binary.with_name(binary.name + '.manifest.notices.txt').read_bytes()
+digest = hashlib.sha256(notices).hexdigest()
+assert manifest['notices_sha256'] == digest
+assert f'{digest}  {binary.name}.manifest.notices.txt' in lines
+assert b'=== GNU Bash/COPYING ===' in notices and b'GNU GENERAL PUBLIC LICENSE' in notices
+assert notices in binary.read_bytes(), 'executable lost its notices'
+print(f'{binary.name}: manifests record bash-os {version} and source notices')

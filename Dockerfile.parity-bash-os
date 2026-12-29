@@ -12,6 +12,7 @@ RUN /bin/sh /usr/local/sbin/parity-apt-snapshot "$DEBIAN_SNAPSHOT" && \
     rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY VERSION LICENSE build.sh build-deps.sh build-perl.sh build-python.sh ./
+COPY docs/PROVENANCE.md docs/sol-sed-regex-LGPL-2.1.txt ./docs/
 COPY config/ ./config/
 COPY patches/ ./patches/
 COPY loadables/ ./loadables/
@@ -21,7 +22,6 @@ COPY tests/parity-bash-os/build-candidate.sh ./tests/parity-bash-os/build-candid
 RUN /bin/bash tests/parity-bash-os/build-candidate.sh "$BUILD_JOBS"
 COPY Dockerfile.parity-bash-os ./Dockerfile.parity-bash-os
 COPY scripts/bash-os-update ./scripts/bash-os-update
-COPY docs/PROVENANCE.md docs/sol-sed-regex-LGPL-2.1.txt ./docs/
 COPY tests/parity-bash-os/ ./tests/parity-bash-os/
 RUN python3 tests/parity-bash-os/stage-candidate.py
 
