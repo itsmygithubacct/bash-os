@@ -30,7 +30,7 @@ typedef struct {
     unsigned char valid_signal[NSIG];
     sigset_t mask;
     int fd[3], fd_flags[3], status_flags[3], cwd;
-    int have_mask, have_umask, have_env, errors;
+    int have_mask, have_umask, have_env, have_children, errors;
     pid_t pid;
     mode_t mask_value;
 #if defined(__linux__)
@@ -111,6 +111,10 @@ bp_restore(bp_state *state)
     for (int sig = 1; sig < NSIG; sig++)
         if (state->valid_signal[sig] && sigaction(sig, &state->signals[sig], NULL) < 0)
             state->errors = 1;
+    /* Jobs of the shell may have ended while Perl ran: its handler looks now. */
+    if (state->have_children)
+        raise(SIGCHLD);
+    state->have_children = 0;
     bp_free_vector(state->argv);
     bp_free_vector(state->env);
     free(state->locale);
@@ -207,6 +211,15 @@ bashperl_builtin(WORD_LIST *list)
     state->saved_env = environ;
     environ = state->env;
     state->have_env = 1;
+    /* The shell's handler would collect a child that ends before Perl waits
+       for it, and Perl would get no status. */
+    if (state->valid_signal[SIGCHLD] && state->signals[SIGCHLD].sa_handler != SIG_IGN) {
+        struct sigaction action = { .sa_handler = SIG_DFL };
+        sigemptyset(&action.sa_mask);
+        if (sigaction(SIGCHLD, &action, NULL) < 0)
+            goto unavailable;
+        state->have_children = 1;
+    }
     status = bos_perl_run(argc, state->argv);
     if (getpid() != state->pid) {
         /* A Perl fork child finishes its Perl program, never the surrounding

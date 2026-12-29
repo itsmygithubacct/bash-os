@@ -209,6 +209,16 @@ XS(boot_BashPerlProbe) {
                  'waitpid($p,0); print "parent:", $? >> 8, "\\n"')
         check('bashperl -e '+shlex.quote(child)+'; printf "shell\\n"',
               b'child\nparent:3\nshell\n')
+        # A child that has ended before Perl waits is still Perl's.
+        check('bashperl -e \'my $p=fork; if (!$p) { exit 3 } select(undef,undef,undef,0.2); '
+              'print waitpid($p,0)==$p ? "own" : "lost", " ", $? >> 8, "\\n"\'', b'own 3\n')
+        check('bashperl -e \'for (1..40) { my $o=`/bin/sh -c "exit 5"`; $n++ if $? >> 8 == 5 } print "$n\\n"\'', b'40\n')
+        check('bashperl -e \'$SIG{CHLD}=sub { $got++ }; my $p=fork; if (!$p) { exit 4 } '
+              'select(undef,undef,undef,0.2) until $got; waitpid($p,0); print $? >> 8, "\\n"\'', b'4\n')
+        # A job of the shell that ends meanwhile is still the shell's.
+        check('trap "echo chld" CHLD; bashperl -e \'select(undef,undef,undef,0.2); exit 17\' & child=$!; '
+              'bashperl -e \'select(undef,undef,undef,0.8); print "perl\\n"\'; trap - CHLD; '
+              'jobs -r; wait "$child"; echo "$?"', b'perl\nchld\n17\n')
         parity(['-e', 'system $ARGV[0], "-e", "exit 4"; print $? >> 8', str(reference)])
         # Process effects are intentionally in the embedding process. Exercise
         # these in separate shells so exec and descriptor changes are observable.
