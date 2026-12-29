@@ -31,8 +31,8 @@ builds. No host utility is invoked. `clear` and `bashclear` are described in
 | `nologin` | As in util-linux 2.41, prints the refusal in `/etc/nologin.txt` or a default message and exits with status 1. A command supplied with `-c` is ignored. |
 | `red` | Runs `ed -r`. Restricted mode rejects shell commands and filenames containing a slash. |
 | `nawk`, `netcat` | `nawk` uses the same implementation as `mawk`. `netcat` accepts the options of `nc`. |
-| `getcap`, `setcap`, `getpcaps` | As in libcap 2.75, `getcap` and `setcap` operate on files and `getpcaps` reads process capabilities by PID. `setcap` accepts multiline input and names the file in diagnostics where Debian names `setcap` itself. `getpcaps` rejects an empty PID. |
-| `capsh` | libcap 2.75. The help and the descriptions of capabilities (`--explain`, `--suggest`) are its own; `--print` reports a write error. |
+| `getcap`, `setcap`, `getpcaps` | As in libcap 2.75, `getcap` and `setcap` operate on files and `getpcaps` reads process capabilities by PID. `setcap` accepts multiline input and names the file in diagnostics where Debian names `setcap` itself. `getpcaps` rejects an empty PID. `setcap -n` prints no debug line and refuses a user ID that does not fit. |
+| `capsh` | The options and texts of libcap 2.75. Numbers that do not fit are refused, `--has-a` and `--has-b` fail for a capability that the kernel does not know, and `--print` reports a write error. |
 | `editor`, `pager` | Follow the corresponding link under `/etc/alternatives`, with `nano` and `less` as fallbacks. |
 | `sensible-editor`, `select-editor` | As in sensible-utils 0.0.25, `sensible-editor` tries `VISUAL`, `EDITOR` and `SENSIBLE_EDITOR` before `SELECTED_EDITOR` or the choice saved by `select-editor` in `~/.selected_editor`. |
 | `sensible-pager`, `sensible-browser` | `sensible-pager` tries `PAGER`, then `pager` and `more`. `sensible-browser` tries `BROWSER` before the system choices and requires an available browser. |

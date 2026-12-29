@@ -7,20 +7,6 @@
 #include <unistd.h>
 #include "cap-text.h"
 
-/* A set from /proc, as KEY names it; that of this process for PID 0. */
-static uint64_t
-cap_status (long pid, const char *key)
-{
-    char path[64], line[256];
-    uint64_t value = 0;
-    snprintf (path, sizeof path, pid ? "/proc/%ld/status" : "/proc/self/status", pid);
-    FILE *in = fopen (path, "r");
-    while (in && fgets (line, sizeof line, in))
-        if (!strncmp (line, key, strlen (key))) value = strtoull (line + strlen (key), NULL, 16);
-    if (in) fclose (in);
-    return value;
-}
-
 static int
 cap_of_process (long pid, cap_state *c)
 {
@@ -37,14 +23,15 @@ cap_of_process (long pid, cap_state *c)
 }
 
 /* What it may pass on: ! is out of the bounding set, ^ is ambient. */
-static void
-cap_show_passed (long pid)
+static inline void
+cap_show_passed (uint64_t inherit, uint64_t ambient, uint64_t bound, int count)
 {
-    uint64_t inherit = cap_status (pid, "CapInh:"), ambient = cap_status (pid, "CapAmb:"), bound = cap_status (pid, "CapBnd:");
     int some = 0;
-    for (int cap = 0; cap < cap_count (); cap++) {
+    for (int cap = 0; cap < count; cap++) {
+        char number[12];
         int i = inherit >> cap & 1, a = ambient >> cap & 1, no = !(bound >> cap & 1);
-        if (i || a || no) printf ("%s%s%s%s", some++ ? "," : "", no ? "!" : "", a ? "^" : i && no ? "%" : "", cap_name (cap));
+        if (i || a || no)
+            printf ("%s%s%s%s", some++ ? "," : "", no ? "!" : "", a ? "^" : i && no ? "%" : "", cap_name (cap, number));
     }
 }
 

@@ -1,14 +1,14 @@
 {
   "version": 1,
   "loadable": "setcap",
-  "reference": "libcap2-bin 2.75 of Debian 13: the expected output is what it wrote for the same script in a container.",
+  "reference": "libcap2-bin 2.75 of Debian 13. New cases recorded in the reference VM.",
   "coverage": [
-    "How the text of capabilities is read, seen with -v on a file without any, and wrong use."
+    "How the text of capabilities is read, seen with -v on a file without any, and wrong use.",
+    "Empty input, blank lines, bad text, repeated operations and verification"
   ],
   "exclusions": [
-    "Files that have capabilities need privileges; they were compared by hand in a container, some 400 texts.",
-    "The wording of the help is bash-os's own.",
-    "Debian's setcap writes a line \"got here\" for -n, left over from its making; bash-os does not."
+    "Changing file capabilities requires privileges.",
+    "The debug line for -n is omitted."
   ],
   "cases": [
     {
@@ -20,6 +20,16 @@
       "script": "exec 2> messages\nexport LC_ALL=C.UTF-8 HOME=$PWD\nset +e +o pipefail\nq() { echo \"\\$ $*\"; \"$@\" 2>/dev/null; echo \"rc $?\"; }; echo hi > f; mkdir d; echo hi > d/g; ln -s ../f d/l; ln -s f lk\nfor c in cap_kill=ep cap_kill=p cap_kill=i Cap_Kill=ip all=eip ALL=p =ep '=p cap_kill-p' 'all=p all-p' = '= cap_kill+p' cap_kill= cap_kill+p-p cap_kill+ep-e 5=p 0x5=i 063=p 40=p 63=p 64=p cap_kill,cap_chown=p $'cap_kill=p\\tcap_chown=i' chown=p cap_foo=p cap_kill cap_kill+ cap_kill-p +p -p =p-p cap_kill=x cap_kill=P cap_kill,=p ,cap_kill=p 'cap_kill =p' 'cap_kill=p;' '' ' '; do q setcap -v \"$c\" f; done\nq setcap -v = f = d/g; q setcap -v = f cap_kill=p f = f; q setcap -qv cap_kill=p f; q setcap -q -v = f; q setcap -v -r f; q setcap -v -n 1000 = f; q setcap -v = nofile; q setcap -v = d; q setcap; q setcap -v; q setcap -v =; q setcap -n; q setcap -n x = f; q setcap -n 0 = f; q setcap -z\necho cap_kill=p | setcap -v - f 2>/dev/null; echo $?\n",
       "stdout": "$ setcap -v cap_kill=ep f\nf differs in [pe]\nrc 1\n$ setcap -v cap_kill=p f\nf differs in [p]\nrc 1\n$ setcap -v cap_kill=i f\nf differs in [i]\nrc 1\n$ setcap -v Cap_Kill=ip f\nf differs in [pi]\nrc 1\n$ setcap -v all=eip f\nf differs in [pie]\nrc 1\n$ setcap -v ALL=p f\nf differs in [p]\nrc 1\n$ setcap -v =ep f\nf differs in [pe]\nrc 1\n$ setcap -v =p cap_kill-p f\nf differs in [p]\nrc 1\n$ setcap -v all=p all-p f\nf: OK\nrc 0\n$ setcap -v = f\nf: OK\nrc 0\n$ setcap -v = cap_kill+p f\nf differs in [p]\nrc 1\n$ setcap -v cap_kill= f\nf: OK\nrc 0\n$ setcap -v cap_kill+p-p f\nf: OK\nrc 0\n$ setcap -v cap_kill+ep-e f\nf differs in [p]\nrc 1\n$ setcap -v 5=p f\nf differs in [p]\nrc 1\n$ setcap -v 0x5=i f\nf differs in [i]\nrc 1\n$ setcap -v 063=p f\nf differs in [p]\nrc 1\n$ setcap -v 40=p f\nf differs in [p]\nrc 1\n$ setcap -v 63=p f\nf differs in [p]\nrc 1\n$ setcap -v 64=p f\nargument: 64=p\nrc 1\n$ setcap -v cap_kill,cap_chown=p f\nf differs in [p]\nrc 1\n$ setcap -v cap_kill=p\tcap_chown=i f\nf differs in [pi]\nrc 1\n$ setcap -v chown=p f\nargument: chown=p\nrc 1\n$ setcap -v cap_foo=p f\nargument: cap_foo=p\nrc 1\n$ setcap -v cap_kill f\nargument: cap_kill\nrc 1\n$ setcap -v cap_kill+ f\nargument: cap_kill+\nrc 1\n$ setcap -v cap_kill-p f\nf: OK\nrc 0\n$ setcap -v +p f\nargument: +p\nrc 1\n$ setcap -v -p f\nargument: -p\nrc 1\n$ setcap -v =p-p f\nargument: =p-p\nrc 1\n$ setcap -v cap_kill=x f\nargument: cap_kill=x\nrc 1\n$ setcap -v cap_kill=P f\nargument: cap_kill=P\nrc 1\n$ setcap -v cap_kill,=p f\nargument: cap_kill,=p\nrc 1\n$ setcap -v ,cap_kill=p f\nargument: ,cap_kill=p\nrc 1\n$ setcap -v cap_kill =p f\nargument: cap_kill =p\nrc 1\n$ setcap -v cap_kill=p; f\nargument: cap_kill=p;\nrc 1\n$ setcap -v  f\nrc 1\n$ setcap -v   f\nrc 1\n$ setcap -v = f = d/g\nf: OK\nd/g: OK\nrc 0\n$ setcap -v = f cap_kill=p f = f\nf: OK\nf differs in [p]\nrc 1\n$ setcap -qv cap_kill=p f\nargument: -qv\nrc 1\n$ setcap -q -v = f\nrc 0\n$ setcap -v -r f\nf: OK\nrc 0\n$ setcap -v -n 1000 = f\nnsowner[got=0, want=1000],f differs in []\nrc 1\n$ setcap -v = nofile\nnofile: OK\nrc 0\n$ setcap -v = d\nd: OK\nrc 0\n$ setcap\nrc 1\n$ setcap -v\nrc 0\n$ setcap -v =\nrc 1\n$ setcap -n\nrc 1\n$ setcap -n x = f\nrc 1\n$ setcap -n 0 = f\nrc 1\n$ setcap -z\nargument: -z\nrc 1\nf differs in [p]\n1\n",
       "timeout": 15
+    },
+    {
+      "id": "input",
+      "kind": "contract",
+      "purpose": "Empty input, blank lines, bad text, repeated operations and verification",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e +o pipefail\nexport LC_ALL=C\n: >f\nprintf '0=p\\n1=i\\n\\n' | setcap -v -q - f\necho $?\nprintf '\\v\\f\\n' | setcap -q - f 2>&1\necho $?\nprintf '' | setcap -v -q - f 2>&1\necho $?\nsetcap -v 0= f -r f '0=+ei-p' f\necho $?\nsetcap -v '0=p+' f 2>&1\necho $?\nsetcap -h 2>&1\necho $?\n",
+      "stdout": "1\nempty space is an invalid capability, did you mean -r?\n1\nusage: setcap [--license] [-f] [-h] [-n <rootid>] [-q] [-v] (-r|-|<caps>) <filename> [ ... (-r|-|<capsN>) <filenameN> ]\n\n Note <filename> must be a regular (non-symlink) file.\n -r          remove capability from file\n -           read capability text from stdin\n <capsN>     cap_from_text(3) formatted file capability\n [ Note: capsh --suggest=\"something...\" might help you pick. ]\n --license   display the license info\n -f          force setting even when the capability is invalid\n -h          this message and exit status 0\n -n <rootid> write a user namespace (!= 0) limited capability\n -q          quietly\n -v          validate supplied capability matches file\n1\nf: OK\nf: OK\nf differs in [ie]\n1\nfatal error: Invalid argument\nusage: setcap [--license] [-f] [-h] [-n <rootid>] [-q] [-v] (-r|-|<caps>) <filename> [ ... (-r|-|<capsN>) <filenameN> ]\n\n Note <filename> must be a regular (non-symlink) file.\n -r          remove capability from file\n -           read capability text from stdin\n <capsN>     cap_from_text(3) formatted file capability\n [ Note: capsh --suggest=\"something...\" might help you pick. ]\n --license   display the license info\n -f          force setting even when the capability is invalid\n -h          this message and exit status 0\n -n <rootid> write a user namespace (!= 0) limited capability\n -q          quietly\n -v          validate supplied capability matches file\nargument: 0=p+\n1\nusage: setcap [--license] [-f] [-h] [-n <rootid>] [-q] [-v] (-r|-|<caps>) <filename> [ ... (-r|-|<capsN>) <filenameN> ]\n\n Note <filename> must be a regular (non-symlink) file.\n -r          remove capability from file\n -           read capability text from stdin\n <capsN>     cap_from_text(3) formatted file capability\n [ Note: capsh --suggest=\"something...\" might help you pick. ]\n --license   display the license info\n -f          force setting even when the capability is invalid\n -h          this message and exit status 0\n -n <rootid> write a user namespace (!= 0) limited capability\n -q          quietly\n -v          validate supplied capability matches file\n0\n"
     }
   ]
 }

@@ -263,6 +263,42 @@
       "licence": "MIT AND Zlib",
       "notice": "loadables/common/gzip-lzw.h",
       "source": "pigz 2.8 (unlzw in pigz.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/capsh.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/capsh.c",
+      "source": "libcap 2.75 (progs/capsh.c, libcap/cap_proc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/getcap.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/getcap.c",
+      "source": "libcap 2.75 (progs/getcap.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/setcap.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/setcap.c",
+      "source": "libcap 2.75 (progs/setcap.c and libcap/cap_file.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/getpcaps.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/getpcaps.c",
+      "source": "libcap 2.75 (progs/getpcaps.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/capsh-doc.h",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/common/capsh-doc.h",
+      "source": "libcap 2.75 (progs/capshdoc.c and progs/capsh.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/cap-text.h",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/common/cap-text.h",
+      "source": "libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence (parts adapted; notice at the start of the file)"
     }
   ]
 }

@@ -144,6 +144,12 @@ configuration. See [Perl inside Bash](perl.md).
 | `loadables/strace.c` | MIT, project code with BSD-3-Clause parts adapted from strace 4.25 (basic_filters.c, filter_qualify.c, pathtrace.c, strace.c, ioctl.c, poll.c, io.c, net.c, msghdr.c, flock.c and print_struct_stat.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/pigz.c` | MIT, project code with Zlib parts adapted from pigz 2.8 (pigz.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/gzip-lzw.h` | MIT, project code with Zlib parts adapted from pigz 2.8 (unlzw in pigz.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/capsh.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/capsh.c, libcap/cap_proc.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/getcap.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/getcap.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/setcap.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/setcap.c and libcap/cap_file.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/getpcaps.c` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/getpcaps.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/capsh-doc.h` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (progs/capshdoc.c and progs/capsh.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/cap-text.h` | MIT, project code with BSD-3-Clause parts adapted from libcap 2.75 (libcap/cap_alloc.c and libcap/cap_text.c), taken under its BSD licence; notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |

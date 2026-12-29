@@ -562,6 +562,11 @@ All notable changes to bash-os are recorded here. Versions follow
   `pigz` decode files of `compress` in constant memory. `gzip`, `pigz` and `zlib` stop on
   Ctrl-C while they wait for input. `gzip` and `pigz` also write to file systems without
   hard links.
+- `capsh` explains and suggests capabilities with the texts of libcap 2.75, has `--dropped`,
+  reads the current sets after `--chroot`, and raises CAP_SETPCAP only where it is needed.
+  `getcap` takes options after file names, `getpcaps` goes on after a wrong PID, and
+  `setcap` reads at most 2,048 bytes, refuses special files and uses CAP_SETFCAP when it is
+  only permitted. Parts are adapted from libcap under its BSD licence.
 
 ### Changed
 
