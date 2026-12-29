@@ -1,9 +1,45 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Domain, IPQoS and tunnel parsing adapted from OpenSSH 10.0p1 misc.c.
+   Network validation adapted from OpenSSH 10.0p1 addr.c and addrmatch.c. */
+/*
+ * Copyright (c) 2000 Markus Friedl.  All rights reserved.
+ * Copyright (c) 2005-2020 Damien Miller.  All rights reserved.
+ * Copyright (c) 2004 Henning Brauer <henning@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+/*
+ * Copyright (c) 2004-2008 Damien Miller <djm@mindrot.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
 /* ssh-config.h: the options of the OpenSSH client: their names and values,
    the files that set them and the listing of -G. Written for bash-os from
    ssh_config(5) and the observed behaviour of OpenSSH 10.0. */
 #ifndef BASHOS_SSH_CONFIG_H
 #define BASHOS_SSH_CONFIG_H
+
+#define SC_VERSION "OpenSSH_10.0p2 bash-os"
 
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -16,6 +52,7 @@
 #include <setjmp.h>
 
 #include "ssh-keys.h"
+#include "ssh-options.h"
 
 enum { OC_QUIET, OC_FATAL, OC_ERROR, OC_INFO, OC_VERBOSE, OC_DEBUG, OC_DEBUG2, OC_DEBUG3 };
 
@@ -27,7 +64,8 @@ enum { OC_QUIET, OC_FATAL, OC_ERROR, OC_INFO, OC_VERBOSE, OC_DEBUG, OC_DEBUG2, O
     "sk-ssh-ed25519@openssh.com,sk-ecdsa-sha2-nistp256@openssh.com,rsa-sha2-512,rsa-sha2-256"
 #define OC_CIPHERS "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com," \
     "aes128-ctr,aes192-ctr,aes256-ctr"
-#define OC_MACS "hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com," \
+#define OC_MACS "umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com," \
+    "hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com," \
     "hmac-sha2-256,hmac-sha2-512,hmac-sha1"
 #define OC_KEX "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com," \
     "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384," \
@@ -326,15 +364,40 @@ oc_text (enum oc_key key)
     return value && *value && strcasecmp (value, "none") ? value : NULL;
 }
 
-/* A port number, or 0. */
-static int
-oc_port (const char *text)
+/* Tunnel numbers reserve the last two positive ints for special values. */
+static char *
+oc_tunnel (const char *text)
 {
-    char *end;
-    if (!isdigit ((unsigned char) *text))
-        return 0;
-    long port = strtol (text, &end, 10);
-    return *end || port < 1 || port > 65535 ? 0 : (int) port;
+    char *copy = sk_fmt ("%s", text), *second = strchr (copy, ':');
+    if (second)
+        *second++ = 0;
+    char parts[2][16];
+    for (int i = 0; i < 2; i++) {
+        const char *part = i ? (second ? second : "any") : copy;
+        if (!strcasecmp (part, "any"))
+            strcpy (parts[i], "any");
+        else {
+            char *end;
+            errno = 0;
+            long v = strtol (part, &end, 10);
+            if (part == end || *end || errno || v < 0 || v > INT_MAX - 2) {
+                free (copy);
+                return NULL;
+            }
+            snprintf (parts[i], sizeof parts[i], "%d", (int) v);
+        }
+    }
+    free (copy);
+    return sk_fmt ("%s:%s", parts[0], parts[1]);
+}
+
+static int
+oc_fingerprint_hash (void)
+{
+    for (int i = 0; i < SK_HASHES; i++)
+        if (oc_is (O_FingerprintHash, sk_hashes[i]))
+            return i;
+    return SK_SHA256;
 }
 
 /* A span of time like 1h30m, or -1. */
@@ -482,11 +545,15 @@ oc_expand (const char *text, const char *letters, int env)
             p += n + 3;
         } else if (*p == '%') {
             char c = p[1];
-            snprintf (port, sizeof port, "%d", oc.port);
-            const char *user = oc.user ? oc.user : oc.me, *host = oc.host ? oc.host : oc.given;
+            snprintf (port, sizeof port, "%s", oc_get (O_Port));
+            const char *user = oc.user ? oc.user : oc_get (O_User) ? oc_get (O_User) : oc.me;
+            const char *host = oc.host ? oc.host : oc.name ? oc.name : "";
             const char *jump = oc_text (O_ProxyJump), *alias = oc_get (O_HostKeyAlias);
             if (c != '%' && (!c || !strchr (letters, c))) {
-                oc_say (OC_ERROR, "vdollar_percent_expand: unknown key %%%c", c);
+                if (c)
+                    oc_say (OC_ERROR, "vdollar_percent_expand: unknown key %%%c", c);
+                else
+                    oc_say (OC_ERROR, "vdollar_percent_expand: invalid format");
                 oc_die (env ? "percent_dollar_expand: failed" : "percent_expand: failed");
             }
             switch (c) {
@@ -496,7 +563,7 @@ oc_expand (const char *text, const char *letters, int env)
             case 'h': piece = sk_fmt ("%s", host); break;
             case 'i': piece = sk_fmt ("%lu", (unsigned long) getuid ()); break;
             case 'j': piece = sk_fmt ("%s", jump ? jump : ""); break;
-            case 'k': piece = sk_fmt ("%s", alias ? alias : host); break;
+            case 'k': piece = sk_fmt ("%s", alias ? alias : oc.given); break;
             case 'l': piece = sk_fmt ("%s", local); break;
             case 'n': piece = sk_fmt ("%s", oc.given); break;
             case 'p': piece = sk_fmt ("%s", port); break;
@@ -604,7 +671,7 @@ oc_parse_forward (const char *spec, struct oc_forward *f, int dynamic, int remot
         good = i < n;
         if (good) {
             int zero = remote && !strcmp (part[i], "0");
-            f->listen_port = oc_port (part[i++]);
+            f->listen_port = ssh_option_port (part[i++]);
             good = f->listen_port || zero;
         }
     }
@@ -618,7 +685,7 @@ oc_parse_forward (const char *spec, struct oc_forward *f, int dynamic, int remot
         good = i + 2 == n && !path[i];
         if (good) {
             f->to = part[i];
-            f->to_port = oc_port (part[i + 1]);
+            f->to_port = ssh_option_port (part[i + 1]);
             good = f->to_port && *f->to;
         }
     }
@@ -675,7 +742,7 @@ oc_parse_place (const char *text, char **user, char **host, int *port)
         *host = colon ? sk_dup (p, colon - p) : sk_fmt ("%s", p);
     }
     if (colon) {
-        *port = oc_port (colon + 1);
+        *port = ssh_option_port (colon + 1);
         if (!*port)
             return 0;
     }
@@ -733,39 +800,116 @@ oc_good_jump (const char *text)
 
 /* ---- lines ---- */
 
-/* The words of TEXT, with quotes and backslashes; # ends them. NULL when a
-   quote is not closed. */
-static char **
-oc_split (const char *text, int *count)
+/* Host patterns are case sensitive and have only two metacharacters.
+   Retry at the most recent star, without recursing for each possible match. */
+static int
+oc_pattern (const char *text, const char *pattern, size_t n)
 {
-    char **words = NULL;
-    int n = 0;
-    for (const char *p = text;;) {
-        p += strspn (p, " \t");
-        words = realloc (words, (n + 2) * sizeof *words);
-        words[n] = NULL;
-        if (!*p || *p == '#')
-            break;
-        char *word = malloc (strlen (p) + 1), *w = word, quote = 0;
-        for (; *p; p++) {
-            if (*p == '\\' && (p[1] == '\'' || p[1] == '"' || p[1] == '\\' || (!quote && p[1] == ' ')))
-                *w++ = *++p;
-            else if (!quote && (*p == ' ' || *p == '\t'))
-                break;
-            else if (!quote && (*p == '"' || *p == '\''))
-                quote = *p;
-            else if (quote && *p == quote)
-                quote = 0;
-            else
-                *w++ = *p;
-        }
-        *w = '\0';
-        if (quote)
-            return NULL;
-        words[n++] = word;
+    const char *end = pattern + n, *star = NULL, *retry = NULL;
+    while (*text) {
+        if (pattern < end && *pattern == '*') {
+            star = ++pattern;
+            retry = text;
+        } else if (pattern < end && (*pattern == '?' || *pattern == *text)) {
+            pattern++;
+            text++;
+        } else if (star) {
+            pattern = star;
+            text = ++retry;
+        } else
+            return 0;
     }
-    *count = n;
-    return words;
+    while (pattern < end && *pattern == '*')
+        pattern++;
+    return pattern == end;
+}
+
+static int
+oc_patterns (const char *text, const char *list)
+{
+    int match = 0;
+    while (*list) {
+        int negate = *list == '!';
+        list += negate;
+        size_t n = strcspn (list, ",");
+        if (oc_pattern (text, list, n)) {
+            if (negate)
+                return 0;
+            match = 1;
+        }
+        list += n;
+        list += *list == ',';
+    }
+    return match;
+}
+
+/* Validate every entry, even after a match or when there are no interfaces. */
+static int
+oc_networks (const char *list)
+{
+    struct ifaddrs *all = NULL;
+    int hit = 0;
+    if (getifaddrs (&all))
+        all = NULL;
+    char *copy = sk_fmt ("%s", list), *rest = copy, *net;
+    while ((net = strsep (&rest, ","))) {
+        if (!*net) {
+            oc_say (OC_ERROR, "addr_match_cidr_list: empty entry in list \"%.100s\"", copy);
+            goto bad;
+        }
+        if (strlen (net) > INET6_ADDRSTRLEN + 3) {
+            oc_say (OC_ERROR, "addr_match_cidr_list: list entry \"%.100s\" too long", net);
+            goto bad;
+        }
+        int wrong = net[strspn (net, "0123456789abcdefABCDEF.:/")] != 0;
+        if (wrong)
+            oc_say (OC_ERROR, "addr_match_cidr_list: list entry \"%.100s\" contains invalid characters", net);
+        char *slash = strchr (net, '/'), *end;
+        if (slash)
+            *slash = 0;
+        int family = strchr (net, ':') ? AF_INET6 : AF_INET;
+        int size = family == AF_INET ? 32 : 128;
+        unsigned char want[16];
+        struct in_addr v4;
+        int valid = family == AF_INET ? inet_aton (net, &v4) : inet_pton (family, net, want);
+        if (valid && family == AF_INET)
+            memcpy (want, &v4, sizeof v4);
+        long bits = size;
+        if (slash) {
+            *slash = '/';
+            bits = strtol (slash + 1, &end, 10);
+            valid &= end != slash + 1 && !*end && bits >= 0 && bits <= INT_MAX;
+        }
+        if (!valid || wrong) {
+            oc_say (OC_ERROR, "Invalid network entry \"%.100s\"", net);
+            goto bad;
+        }
+        int clean = bits <= size;
+        for (int b = clean ? (int) bits : size; b < size; b++)
+            clean &= !(want[b / 8] & (128 >> (b % 8)));
+        if (!clean) {
+            oc_say (OC_ERROR, "Inconsistent mask length for network \"%.100s\"", net);
+            goto bad;
+        }
+        for (struct ifaddrs *a = all; a && !hit; a = a->ifa_next) {
+            if (!a->ifa_addr || a->ifa_addr->sa_family != family || !(a->ifa_flags & IFF_UP))
+                continue;
+            const unsigned char *have = family == AF_INET ?
+                (unsigned char *) &((struct sockaddr_in *) a->ifa_addr)->sin_addr :
+                (unsigned char *) &((struct sockaddr_in6 *) a->ifa_addr)->sin6_addr;
+            hit = 1;
+            for (int b = 0; hit && b < bits; b++)
+                hit = !((have[b / 8] ^ want[b / 8]) & (128 >> (b % 8)));
+        }
+    }
+    goto done;
+bad:
+    hit = -1;
+done:
+    free (copy);
+    if (all)
+        freeifaddrs (all);
+    return hit;
 }
 
 struct oc_place {
@@ -773,6 +917,7 @@ struct oc_place {
     int line;                           /* 0: an option of the command line */
     int user;                           /* a file of the user */
     int depth;
+    int inactive;                     /* syntax check only, even after Host */
 };
 
 static int oc_read_file (const char *path, int user, int depth, int *active, int must);
@@ -810,28 +955,31 @@ oc_shell_status (const char *command);
 static int
 oc_match (char **words, int n, const struct oc_place *at)
 {
-    int result = 1, single = n == 1;
-    if (!n)
-        return oc_wrong (at, "no argument after keyword \"match\""), -2;
+    int result = 1, attributes = 0;
+    if (!n) {
+        (void) oc_wrong (at, "no argument after keyword \"match\"");
+        return -2;
+    }
     for (int i = 0; i < n; i++) {
         const char *name = words[i];
         int not = *name == '!', hit = 0;
         name += not;
+        attributes++;
         if (!strcasecmp (name, "all")) {
-            if (!single && !(n == 2 && i == 1 && (!strcasecmp (words[0], "canonical") || !strcasecmp (words[0], "final"))))
+            if (i != n - 1 || attributes > 2)
                 return oc_say (OC_ERROR, "%s line %d: 'all' cannot be combined with other Match attributes",
                                at->file, at->line), -1;
             hit = 1;
         } else if (!strcasecmp (name, "canonical") || !strcasecmp (name, "final")) {
             oc.wants_final |= !strcasecmp (name, "final");
-            hit = !strcasecmp (name, "final") ? oc.final_pass : oc.canonical;
+            hit = oc.final_pass;
         } else {
             if (i + 1 >= n)
                 return oc_say (OC_ERROR, "%s line %d: missing argument for Match '%s'", at->file, at->line, name), -1;
             const char *list = words[++i], *subject = NULL, *host = oc_get (O_Hostname);
             char *made = NULL;
             if (!strcasecmp (name, "host"))
-                subject = made = host ? oc_expand (host, "h", 0) : sk_fmt ("%s", oc.name);
+                subject = host && !oc.final_pass ? (made = oc_expand (host, "h", 0)) : oc.name;
             else if (!strcasecmp (name, "originalhost"))
                 subject = oc.given;
             else if (!strcasecmp (name, "user"))
@@ -846,41 +994,27 @@ oc_match (char **words, int n, const struct oc_place *at)
                 subject = oc_is (O_SessionType, "none") ? "none" : oc_is (O_SessionType, "subsystem") ? "subsystem" :
                           oc.command ? "exec" : "shell";
             else if (!strcasecmp (name, "version"))
-                subject = "OpenSSH_10.0";
+                subject = SC_VERSION;
             else if (!strcasecmp (name, "exec")) {
-                if (result) {
+                if (result && !at->inactive) {
                     made = oc_expand (list, OC_SIGNS, 0);
                     hit = !oc_shell_status (made);
                 }
             } else if (!strcasecmp (name, "localnetwork")) {
-                struct ifaddrs *all = NULL;
-                if (!getifaddrs (&all))
-                    for (struct ifaddrs *a = all; a; a = a->ifa_next)
-                        for (const char *p = list; a->ifa_addr && *p; p += strcspn (p, ","), p += *p == ',') {
-                            char *net = sk_dup (p, strcspn (p, ",")), *slash = strchr (net, '/');
-                            int bits = slash ? atoi (slash + 1) : 128, family = a->ifa_addr->sa_family;
-                            unsigned char want[16], *have = NULL;
-                            if (slash)
-                                *slash = '\0';
-                            if (family == AF_INET)
-                                have = (unsigned char *) &((struct sockaddr_in *) a->ifa_addr)->sin_addr;
-                            else if (family == AF_INET6)
-                                have = (unsigned char *) &((struct sockaddr_in6 *) a->ifa_addr)->sin6_addr;
-                            if (have && inet_pton (family, net, want) == 1) {
-                                int size = family == AF_INET ? 32 : 128, same = 1;
-                                bits = bits > size ? size : bits;
-                                for (int b = 0; b < bits && same; b++)
-                                    same = !((have[b / 8] ^ want[b / 8]) >> (7 - b % 8) & 1);
-                                hit |= same;
-                            }
-                            free (net);
-                        }
-                if (all)
-                    freeifaddrs (all);
+                hit = oc_networks (list);
+                if (hit < 0)
+                    return -1;
             } else
-                return oc_say (OC_ERROR, "%s line %d: Unsupported Match attribute %s", at->file, at->line, name), -1;
-            if (subject)
-                hit = sk_match_list (subject, list, strlen (list)) == 1;
+                return oc_say (OC_ERROR, "Unsupported Match attribute %s", name), -1;
+            if (subject) {
+                if (!strcasecmp (name, "host") || !strcasecmp (name, "originalhost")) {
+                    char *low = oc_lower (subject), *patterns = oc_lower (list);
+                    hit = oc_patterns (low, patterns);
+                    free (low);
+                    free (patterns);
+                } else
+                    hit = oc_patterns (subject, list);
+            }
             free (made);
         }
         if (hit == not)
@@ -919,12 +1053,14 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             return 1;
         oc_say (OC_ERROR, "%s: line %d: Bad configuration option: %s", at->file, at->line, low);
         oc.wrong++;
-        if (!oc_split (rest, &n))
+        char **check = ssh_option_words (rest, &n);
+        if (!check)
             oc_say (OC_ERROR, "%s line %d: invalid quotes", at->file, at->line);
+        free (check);
         return 0;
     }
     const struct oc_option *o = &oc_options[key];
-    char **words = oc_split (rest, &n);
+    char **words = ssh_option_words (rest, &n);
     if (!words)
         return oc_wrong (at, "invalid quotes");
     if (o->kind == OK_IGNORED || o->kind == OK_UNSUPPORTED) {
@@ -964,16 +1100,29 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             value = sk_fmt ("%s", word);
             break;
         }
-        for (int i = 0; i < n; i++)
+        for (int i = 0; i < n; i++) {
+            if (key == O_SendEnv && strchr (words[i], '='))
+                return oc_wrong (at, "Invalid environment name.");
+            if ((key == O_CanonicalDomains || key == O_GlobalKnownHostsFile || key == O_UserKnownHostsFile) &&
+                n > 1 && !strcasecmp (words[i], "none"))
+                return oc_wrong (at, "keyword %s \"none\" argument must appear alone.", low);
             if (key == O_CanonicalDomains && strcasecmp (words[i], "none")) {
+                if (!*words[i])
+                    return oc_wrong (at, "empty domain name");
                 if (!isalnum ((unsigned char) words[i][0]) && words[i][0] != '_')
                     return oc_wrong (at, "domain name \"%.100s\" starts with invalid character", words[i]);
                 for (char *p = words[i]; *p; p++) {
+                    if (*p == '.' && p[1] == '.')
+                        return oc_wrong (at, "domain name \"%.100s\" contains consecutive separators", words[i]);
                     if (!isalnum ((unsigned char) *p) && !strchr ("-._", *p))
                         return oc_wrong (at, "domain name \"%.100s\" contains invalid characters", words[i]);
                     *p = tolower ((unsigned char) *p);
                 }
+                size_t last = strlen (words[i]) - 1;
+                if (words[i][last] == '.')
+                    words[i][last] = 0;
             }
+        }
         if (set && (o->kind == OK_ADD || !oc.value[key].n))
             for (int i = 0; i < n; i++) {
                 if (key == O_SendEnv && words[i][0] == '-') {
@@ -981,7 +1130,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                     struct oc_values *v = &oc.value[key];
                     int kept = 0;
                     for (int k = 0; k < v->n; k++)
-                        if (!sk_glob (v->v[k], words[i] + 1, strlen (words[i] + 1)))
+                        if (!oc_pattern (v->v[k], words[i] + 1, strlen (words[i] + 1)))
                             v->v[kept++] = v->v[k];
                     v->n = kept;
                 } else
@@ -1034,13 +1183,15 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
     }
     case OK_OTHER:
         switch (key) {
-        case O_Port:
-            if (!oc_port (word))
+        case O_Port: {
+            int port = ssh_option_port (word);
+            if (!port)
                 return oc_wrong (at, "Bad port '%s'.", word);
-            value = sk_fmt ("%d", oc_port (word));
+            value = sk_fmt ("%d", port);
             break;
+        }
         case O_FingerprintHash:
-            value = oc_choose (word, "md5=MD5 sha256=SHA256");
+            value = oc_choose (word, "MD5 SHA1 SHA256 SHA384 SHA512");
             if (!value)
                 return oc_wrong (at, "Invalid hash algorithm \"%s\".", word);
             break;
@@ -1062,10 +1213,12 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                 if (stop == word + 9 || *stop)
                     return oc_wrong (at, "integer value invalid.");
                 if (gap <= 0 || gap > 1000)
-                    return oc_wrong (at, "value too %s.", gap <= 0 ? "small" : "large");
+                    return oc_wrong (at, "value out of range.");
                 value = sk_fmt ("%ld", gap);
-            } else if (!strcmp (word, "yes") || !strcmp (word, "no"))
-                value = sk_fmt ("%s", word);
+            } else if (!strcmp (word, "yes") || !strcmp (word, "true"))
+                value = sk_fmt ("yes");
+            else if (!strcmp (word, "no") || !strcmp (word, "false"))
+                value = sk_fmt ("no");
             else
                 return oc_wrong (at, "unsupported argument \"%s\"", word);
             if (n > 1)
@@ -1095,10 +1248,17 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         }
         case O_SetEnv:
             for (int i = 0; i < n; i++)
-                if (!strchr (words[i], '=') || words[i][0] == '=')
+                if (!strchr (words[i], '='))
                     return oc_wrong (at, "Invalid SetEnv.");
-            for (int i = 0, first = !oc.value[key].n; i < n && set && first; i++)
-                oc_add (key, words[i]);
+            for (int i = 0, first = !oc.value[key].n; i < n && set && first; i++) {
+                size_t len = strcspn (words[i], "=") + 1;
+                int duplicate = 0;
+                for (int j = 0; j < i; j++)
+                    if (!strncmp (words[j], words[i], len))
+                        duplicate = 1;
+                if (!duplicate)
+                    oc_add (key, words[i]);
+            }
             used = n;
             set = 0;
             break;
@@ -1123,7 +1283,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                     const char *colon = strrchr (w, ':');
                     if (strchr (w, '/'))
                         return oc_wrong (at, "missing host in %s", low);
-                    if (!colon || strchr (w, ':') != colon || (!oc_port (colon + 1) && strcmp (colon + 1, "*")))
+                    if (!colon || strchr (w, ':') != colon || (!ssh_option_port (colon + 1) && strcmp (colon + 1, "*")))
                         return oc_wrong (at, "bad port number in %s", low);
                 }
                 if (set && first)
@@ -1148,22 +1308,12 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             value = choice;
             break;
         }
-        case O_TunnelDevice: {
-            char *colon = strchr (words[0], ':');
-            if (colon)
-                *colon = '\0';
-            for (int i = 0; i < 2; i++) {
-                const char *w = i ? colon ? colon + 1 : "any" : word;
-                if (strcasecmp (w, "any") && (!*w || w[strspn (w, "0123456789")] || strlen (w) > 9))
-                    return oc_wrong (at, "Bad tun device.");
-            }
-            value = sk_fmt ("%s:%s", word, colon ? colon + 1 : "any");
+        case O_TunnelDevice:
+            if (!(value = oc_tunnel (word)))
+                return oc_wrong (at, "Bad tun device.");
             break;
-        }
         case O_ControlPersist: {
             value = oc_choose (word, "yes no true=yes false=no");
-            if (!strcasecmp (word, "true") || !strcasecmp (word, "false"))
-                value = NULL;
             long seconds = value ? 0 : oc_time (word);
             if (!value && seconds < 0)
                 return oc_wrong (at, "Bad ControlPersist argument.");
@@ -1172,7 +1322,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             break;
         }
         case O_EscapeChar: {
-            char *escape = !strcmp (word, "none") ? sk_fmt ("none") : !word[1] ? sk_fmt ("%s", word) :
+            char *escape = !strcmp (word, "none") ? sk_fmt ("none") : *word && !word[1] ? sk_fmt ("%s", word) :
                 *word == '^' && !word[2] && (unsigned char) word[1] >= 64 && (unsigned char) word[1] < 128 ?
                 sk_fmt ("\\^%c", toupper ((unsigned char) word[1])) : NULL;
             if (!escape)
@@ -1188,27 +1338,34 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                 const char *w = i && n > 1 ? words[1] : word;
                 char *stop;
                 q[i] = oc_choose (w, names);
-                long number = q[i] ? 0 : strtol (w, &stop, 0);
+                long number = q[i] ? 0 : strtol (w, &stop, 10);
                 if (!q[i] && (stop == w || *stop || number < 0 || number > 255))
                     return oc_wrong (at, "Bad IPQoS value: %s", w);
-                if (!q[i])
-                    q[i] = number ? sk_fmt ("0x%02lx", (unsigned long) number) : sk_fmt ("cs0");
+                if (!q[i]) {
+                    int group = number / 32, part = number % 32;
+                    if (!part)
+                        q[i] = sk_fmt ("cs%d", group);
+                    else if (group >= 1 && group <= 4 && (part == 8 || part == 16 || part == 24))
+                        q[i] = sk_fmt ("af%d%d", group, part / 8);
+                    else if (number == 4 || number == 184)
+                        q[i] = sk_fmt ("%s", number == 4 ? "le" : "ef");
+                    else
+                        q[i] = sk_fmt ("0x%02lx", (unsigned long) number);
+                }
             }
             used = n > 1 ? 2 : 1;
             value = sk_fmt ("%s %s", q[0], q[1]);
+            free (q[0]);
+            free (q[1]);
             break;
         }
         case O_RekeyLimit: {
             long long bytes = 0;
             long seconds = 0;
             if (strcmp (word, "default")) {
-                char *stop;
-                bytes = strtoll (word, &stop, 10);
-                int unit = toupper ((unsigned char) *stop);
-                int shift = unit == 'K' ? 10 : unit == 'M' ? 20 : unit == 'G' ? 30 : 0;
-                if (stop == word || (*stop && (!shift || stop[1])))
-                    return oc_wrong (at, "Bad number '%s': Invalid argument", word);
-                bytes = bytes > 0 ? bytes << shift : bytes;
+                int error = ssh_scaled (word, &bytes);
+                if (error)
+                    return oc_wrong (at, "Bad number '%s': %s", word, strerror (error));
                 if (bytes && bytes < 16)
                     return oc_wrong (at, "RekeyLimit too small");
             }
@@ -1224,7 +1381,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         case O_StreamLocalBindMask: {
             char *stop;
             long mask = strtol (word, &stop, 8);
-            if (stop == word || mask < 0 || mask > 0777 || (*stop && strspn (stop, "89")))
+            if (stop == word || mask < 0 || mask > 0777 || *stop)
                 return oc_wrong (at, "Bad mask.");
             value = sk_fmt ("0%lo", (unsigned long) mask);
             break;
@@ -1245,7 +1402,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             if (key == O_Host) {
                 for (int i = 0; i < n; i++) {
                     int not = words[i][0] == '!';
-                    if (sk_glob (oc.name, words[i] + not, strlen (words[i] + not))) {
+                    if (oc_pattern (oc.name, words[i] + not, strlen (words[i] + not))) {
                         hit = !not;
                         if (not)
                             break;
@@ -1258,7 +1415,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
                 if (hit < 0)
                     return oc_wrong (at, "Bad Match condition");
             }
-            *active = hit;
+            *active = hit && !at->inactive;
             if (hit)
                 oc_say (OC_DEBUG, "%s line %d: Applying options for %s", at->file, at->line,
                         key == O_Host ? word : "Match");
@@ -1270,15 +1427,17 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
             if (!at->line)
                 oc_die ("Include directive not supported as a command-line option");
             for (int i = 0; i < n; i++) {
-                char *pattern = words[i][0] == '/' ? sk_fmt ("%s", words[i]) : words[i][0] == '~' ?
-                    oc_path (words[i]) : at->user ? sk_fmt ("%s/.ssh/%s", oc.home, words[i]) :
-                    sk_fmt ("/etc/ssh/%s", words[i]);
+                char *expanded = oc_expand (words[i], OC_SIGNS, 1);
+                char *pattern = expanded[0] == '/' ? sk_fmt ("%s", expanded) : expanded[0] == '~' ?
+                    oc_tilde (expanded) : at->user ? sk_fmt ("%s/.ssh/%s", oc.home, expanded) :
+                    sk_fmt ("/etc/ssh/%s", expanded);
+                free (expanded);
                 glob_t found;
                 if (!glob (pattern, 0, NULL, &found))
-                    for (size_t k = 0; k < found.gl_pathc && set; k++) {
+                    for (size_t k = 0; k < found.gl_pathc; k++) {
                         if (at->depth >= 16)
                             oc_die ("Too many recursive configuration includes");
-                        int inner = 1;
+                        int inner = set;
                         oc_read_file (found.gl_pathv[k], at->user, at->depth + 1, &inner, 0);
                     }
                 globfree (&found);
@@ -1297,6 +1456,7 @@ oc_option_line (const char *line, const struct oc_place *at, int *active)
         else
             oc_put (key, value);
     }
+    free (words);
     free (value);
     free (copy);
     free (name);
@@ -1316,7 +1476,7 @@ oc_read_file (const char *path, int user, int depth, int *active, int must)
         ((st.st_uid && st.st_uid != getuid ()) || st.st_mode & 022))
         oc_die ("Bad owner or permissions on %s", path);
     oc_say (OC_DEBUG, "Reading configuration data %s", path);
-    struct oc_place at = { .file = path, .user = user, .depth = depth };
+    struct oc_place at = { .file = path, .user = user, .depth = depth, .inactive = !*active };
     char *line = NULL;
     size_t room = 0;
     int before = oc.wrong;

@@ -89,6 +89,36 @@
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/ul.c",
       "source": "FreeBSD ul.c (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/ssh-options.h",
+      "licence": "MIT AND ISC AND BSD-3-Clause",
+      "notice": "loadables/common/ssh-options.h",
+      "source": "OpenSSH 10.0p1 (misc.c, ISC; openbsd-compat/fmt_scaled.c, BSD-3-Clause) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/ssh-config.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/ssh-config.h",
+      "source": "OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/sftp-session.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/sftp-session.h",
+      "source": "OpenSSH 10.0p1 (sftp.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/sftp-client.h",
+      "licence": "MIT AND ISC",
+      "notice": "loadables/common/sftp-client.h",
+      "source": "OpenSSH 10.0p1 (sftp.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/ssh-keygen.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/ssh-keygen.c",
+      "source": "OpenSSH 10.0p1 (sshkey.c) (parts adapted; notice at the start of the file)"
     }
   ]
 }

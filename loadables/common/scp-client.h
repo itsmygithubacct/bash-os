@@ -1044,7 +1044,8 @@ sn_main (int argc, char **argv)
     int agent = 0;
     while ((ch = sf_option (&o, "12346ABCTdfOpqRrstvD:F:J:M:P:S:c:i:l:o:X:", &value)))
         switch (ch) {
-        case '1': case '2': break;
+        case '1': sf_die ("SSH protocol v.1 is no longer supported");
+        case '2': break;
         case 'A':
             agent = 1;
             /* fall through */
@@ -1085,8 +1086,8 @@ sn_main (int argc, char **argv)
         case 'D': sn.direct = value; break;
         case 'S': sn.program = value; break;
         case 'P': {
-            long long v = sf_number (value, 1, 65535);
-            if (v < 0)
+            int v = ssh_option_port (value);
+            if (!v)
                 sf_die ("bad port \"%s\"\n", value);
             sn.port = v;
             break;

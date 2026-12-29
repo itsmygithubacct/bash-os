@@ -456,6 +456,19 @@ All notable changes to bash-os are recorded here. Versions follow
 - `col`, `column`, `hexdump`, `look`, `rev` and `ul` stop at Ctrl-C and at an
   output that cannot be written. Parts of all six are adapted from the BSD
   sources of FreeBSD and OpenBSD.
+- `ssh` reads its configuration more as OpenSSH does: patterns of `Host` and
+  `Match` tell upper from lower case where OpenSSH does, the second pass of
+  `Match final` cannot send the connection to another host, `localnetwork` checks
+  every entry, and an `Include` that does not apply is still checked for errors but
+  never runs a command. Ports may be service names. Wrong masks are refused.
+- `ssh-keygen` finds a host in a large `known_hosts` more than three times as fast.
+  When it edits the file, an unknown marker or a hashed name it cannot read stops
+  the edit. Serial numbers, labels of certificates and RFC 4716 files are as in
+  OpenSSH.
+- `sftp` reads quotes and comments in `-D`, and stops at a batch line that is too
+  long or holds a NUL, instead of running part of it. `sftp` and `scp` check the
+  values of `-X`. `ssh-agent` and `ssh-keyscan` check their options as OpenSSH
+  does. Parts of these commands are adapted from the source of OpenSSH 10.0p1.
 
 ### Changed
 

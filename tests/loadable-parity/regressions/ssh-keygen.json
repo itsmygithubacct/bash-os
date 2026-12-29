@@ -106,6 +106,45 @@
       "script": "set +e\nk='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP7ApyCRDUL4aSZ5cE4YpeCbMfAUMfr4pXyOWPSS2lT4'\nfor n in Example.ORG example.org; do\n  echo \"$n $k\" > plain; echo \"$n $k\" > hashed; ssh-keygen -H -f hashed > /dev/null 2>&1; echo \"$n $?\"\n  for q in Example.ORG example.org EXAMPLE.org; do for f in plain hashed; do\n    ssh-keygen -F $q -f $f > out; echo \"$q $f $? $(wc -l < out)\"\n  done; done\n  ssh-keygen -R Example.ORG -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\n  ssh-keygen -R example.org -f hashed > /dev/null 2>&1; echo \"$? $(wc -l < hashed)\"\ndone\nrm hashed hashed.old",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "damaged-hashed-record",
+      "kind": "contract",
+      "purpose": "Keep a malformed hashed record and reject the edit. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "printf '%s\\n' '|1|x|y ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea' > known\nrc=0\nssh-keygen -R '*' -f known || rc=$?\n[[ ! -e known.old ]]\ncat known\nexit \"$rc\"",
+      "expected_status": 1,
+      "stdout": "|1|x|y ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea\n",
+      "stderr": "exact",
+      "stderr_text": "known:1: invalid line\r\nknown is not a valid known_hosts file.\r\nNot replacing existing known_hosts file because of errors\r\n"
+    },
+    {
+      "id": "unknown-host-marker",
+      "kind": "contract",
+      "purpose": "An unrecognized marker prevents replacement even with a valid public key. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "printf '%s\\n' '@unknown * ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Ea' > known\nssh-keygen -H -f known",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "known:1: invalid line\r\nknown is not a valid known_hosts file.\r\nNot replacing existing known_hosts file because of errors\r\n"
+    },
+    {
+      "id": "rfc4716-length",
+      "kind": "contract",
+      "purpose": "Report the input line limit before decoding a key. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "printf '%01023d\\n' 0 > keytext\nssh-keygen -i -f keytext",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "input line too long.\r\n"
+    },
+    {
+      "id": "certificate-serial",
+      "kind": "contract",
+      "purpose": "Read a zero-padded decimal serial and show the certificate label in randomart. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "ssh-keygen -q -t ed25519 -C test -f key -N ''\nssh-keygen -q -s key -I test -z 08 -V 20250101:20350101 key.pub\nssh-keygen -lv -f key-cert.pub | sed -n '2p'\nssh-keygen -L -f key-cert.pub | grep 'Serial:'",
+      "expected_status": 0,
+      "stdout": "+-[ED25519-CERT]--+\n        Serial: 8\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -257,6 +257,53 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "config-values",
+      "kind": "contract",
+      "purpose": "Check fractional sizes, expanded service ports, tunnel numbers, fingerprint selection and environment deduplication. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "export LC_ALL=C\nssh -G -F none -p +0022 -w ANY:004 -o 'SetEnv A=1 A=2 B=3' -o ControlPersist=true -o FingerprintHash=sha512 -o IPQoS=184 -o 'RekeyLimit=1.5M 2m' \"${LC_ALL:-C}\" true | grep -E '^(port|tunneldevice|setenv|controlpersist|fingerprinthash|ipqos|rekeylimit) '",
+      "expected_status": 0,
+      "stdout": "port 22\nfingerprinthash SHA512\nsetenv A=1\nsetenv B=3\ntunneldevice any:4\ncontrolpersist yes\nipqos ef ef\nrekeylimit 1572864 120\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "case-and-include",
+      "kind": "contract",
+      "purpose": "Host patterns and tags preserve case. Include expands a variable and restores the enclosing block. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "export LC_ALL=C\nexport CFGDIR=$PWD\nprintf '%s\\n' 'Port 2244' 'Host !*' > part\nprintf '%s\\n' 'Host *c*' '  Port 2255' 'Host *' '  Include ${CFGDIR}/part' '  Compression yes' 'Match tagged red' '  BatchMode yes' > cfg\nssh -G -F cfg -P Red \"${LC_ALL:-C}\" true | grep -E '^(port|compression|batchmode) '",
+      "expected_status": 0,
+      "stdout": "port 2244\nbatchmode no\ncompression yes\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "invalid-include",
+      "kind": "contract",
+      "purpose": "A nonmatching block still checks the syntax of an included file. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "export LC_ALL=C\nprintf 'Port invalid\\n' > part\nprintf 'Host !*\\nInclude %s/part\\n' \"$PWD\" > cfg\nrc=0\nssh -G -F cfg \"${LC_ALL:-C}\" true >out 2>err || rc=$?\nwhile IFS= read -r line; do printf '%s\\n' \"${line#\"$PWD\"/}\"; done <err\nexit \"$rc\"",
+      "expected_status": 255,
+      "stdout": "part line 1: Bad port 'invalid'.\r\npart: terminating, 1 bad configuration options\r\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "rekey-overflow",
+      "kind": "contract",
+      "purpose": "Reject overflow before multiplying a size by its unit. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "ssh -G -F none -o RekeyLimit=34359738368G",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "command-line line 0: Bad number '34359738368G': Numerical result out of range\r\n"
+    },
+    {
+      "id": "invalid-network",
+      "kind": "contract",
+      "purpose": "Validate the entire Match network list before applying options. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "export LC_ALL=C\nprintf 'Match localnetwork invalid\\n  Compression yes\\n' > cfg\nssh -G -F cfg \"${LC_ALL:-C}\" true",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "addr_match_cidr_list: list entry \"invalid\" contains invalid characters\r\nInvalid network entry \"invalid\"\r\ncfg line 1: Bad Match condition\r\ncfg: terminating, 1 bad configuration options\r\n"
     }
   ]
 }

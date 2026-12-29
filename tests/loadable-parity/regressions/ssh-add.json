@@ -37,6 +37,16 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null > .o 2> .e && echo \"status 0\" || echo \"status $?\"; sed 's/SHA256:[^ ]*/PRINT/g; s/[0-9]*; export SSH_AGENT_PID/N; export SSH_AGENT_PID/; s/pid [0-9]*/pid N/' .o; tr -d '\\r' < .e | sed '/^[Uu]sage:/,$d; s/^/2: /'; }\nend () { p=$SSH_AGENT_PID; ssh-agent -k | sed 's/[0-9][0-9]*/N/'; while kill -0 \"$p\" 2> /dev/null; do sleep .05; done; unset SSH_AGENT_PID SSH_AUTH_SOCK; }\nunset SSH_AGENT_PID SSH_AUTH_SOCK; ssh-keygen -q -t ed25519 -N '' -C made-up -f k; ssh-keygen -q -t rsa -N '' -C '' -f r\nmkdir d; ssh-keygen -q -y -f r | cut -d' ' -f1,2 > n.pub; eval \"$(ssh-agent)\" > /dev/null; ssh-add -q k r\nt ssh-add -D -l; t ssh-add -D -x; t ssh-add -D -X; t ssh-add -T -l k.pub; t ssh-add -d n.pub; t ssh-add -d k.pub; ssh-add -q k r; t ssh-add -d r; t ssh-add d; chmod 700 d; t ssh-add d; t ssh-add -T -D k.pub; t ssh-add -l\nend; rmdir d; rm -f .o .e k k.pub r r.pub n.pub\n"
+    },
+    {
+      "id": "agent-unset",
+      "kind": "contract",
+      "purpose": "Check the agent connection before processing listing options. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "unset SSH_AUTH_SOCK\nssh-add -lL",
+      "expected_status": 2,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "Could not open a connection to your authentication agent.\n"
     }
   ]
 }

@@ -1,4 +1,30 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Certificate randomart titles adapted from OpenSSH 10.0p1 sshkey.c. */
+/*
+ * Copyright (c) 2000, 2001 Markus Friedl.  All rights reserved.
+ * Copyright (c) 2008 Alexander von Gernler.  All rights reserved.
+ * Copyright (c) 2010,2011 Damien Miller.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR ``AS IS'' AND ANY EXPRESS OR
+ * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+ * IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+ * NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+ * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 /* ssh-keygen.c - make keys for ssh and work with them.
  *
  * Takes the options of the ssh-keygen of OpenSSH 10.0 for new keys and host
@@ -47,7 +73,8 @@ static struct {
     int status;
     const char *file, *comment, *old, *new, *host_find, *host_remove, *resource, *operation, *principals, *id, *ca, *validity,
         *type, *cipher, *moduli, *provider;
-    int bits, rounds, hash, quiet, verbose, show, bubble, hashes, generic, make_hosts, to, from, print, passphrase, change,
+    unsigned bits;
+    int rounds, hash, quiet, verbose, show, bubble, hashes, generic, make_hosts, to, from, print, passphrase, change,
         cert, host_cert, agent, revoke, check, update, resident, format, private_form, serial_add;
     uint64_t serial;
     struct kg_words options;
@@ -242,8 +269,19 @@ kg_parse_public (const char *text, struct sp_bytes *blob, const char **rest)
     static unsigned char some[SK_BLOB];
     size_t n = sk_parse_public (text, some, sizeof some, rest);
     kg_wrong = SP_FORMAT;
-    if (!n)
+    if (!n) {
+        if (!kg.cert || !strncmp (text, "ssh-rsa ", 8) || strchr (text, '\r'))
+            return 0;
+        /* A complete algorithm field can precede a truncated key. */
+        size_t name = strcspn (text, " \t");
+        const char *code = text + name;
+        code += strspn (code, " \t");
+        size_t len = sk_decode (code, strcspn (code, " \t\r\n"), some, sizeof some);
+        if (len && name && name < 64 && len >= name + 4 && sp_number (some, 4) == name &&
+            !memcmp (some + 4, text, name) && sp_check_public (some, len) == SP_INCOMPLETE)
+            kg_wrong = SP_INCOMPLETE;
         return 0;
+    }
     kg_wrong = sp_check_public (some, n);
     if (kg_wrong != SP_OK)
         return 0;
@@ -474,7 +512,7 @@ kg_make (const char *type, int bits, struct sp_key *key)
 
 /* Settle type and bits: the short name of the type. */
 static const char *
-kg_settle_type (const char *type, int *bits)
+kg_settle_type (const char *type, unsigned *bits)
 {
     static const struct { const char *name, *is; int bits; } names[] = {
         { "ed25519", "ed25519", 256 }, { "ssh-ed25519", "ed25519", 256 }, { "rsa", "rsa", 0 }, { "ssh-rsa", "rsa", 0 },
@@ -515,7 +553,7 @@ kg_usual_comment (void)
 static void
 kg_new_key (void)
 {
-    int bits = kg.bits;
+    unsigned bits = kg.bits;
     kg.type = kg_settle_type (kg.type ? kg.type : "ed25519", &bits);
     size_t n = strlen (kg.type);
     if (!kg.quiet)
@@ -597,7 +635,7 @@ kg_new_host_keys (void)
         begun = 1;
         printf ("%s ", names[i]);
         fflush (stdout);
-        int bits = 0;
+        unsigned bits = 0;
         kg_settle_type (types[i], &bits);
         if (!kg_make (types[i], bits, &key))
             kg_fatal ("sshkey_generate failed: error in libcrypto");
@@ -686,6 +724,7 @@ kg_change_comment (void)
     char *secret = sk_fmt ("%s", "");
     int error = kg_load_private (path, "", &key);
     if (error == SP_PASSPHRASE) {
+        sk_forget (secret);
         secret = kg.old ? sk_fmt ("%s", kg.old) : kg.new ? sk_fmt ("%s", kg.new) : kg_secret ("Enter passphrase: ");
         error = kg_load_private (path, secret, &key);
     }
@@ -771,6 +810,17 @@ kg_show_print (const struct sp_bytes *blob, const char *comment)
     printf ("%d %s %s (%s)\n", sk_bits (blob->p, blob->n), print, comment ? comment : "no comment", sk_name (type));
     if (kg.verbose) {
         art = sk_picture (plain.p, plain.n, kg.bubble ? SK_SHA256 : kg.hash);
+        /* A certificate has its own label over the underlying key's walk. */
+        if (sk_is_cert (type)) {
+            char label[32];
+            int width = snprintf (label, sizeof label, "[%s %d]", sk_name (type), sk_bits (blob->p, blob->n));
+            if (width > 17)
+                width = snprintf (label, sizeof label, "[%s]", sk_name (type));
+            if (width > 0 && width <= 17) {
+                memset (art + 1, '-', 17);
+                memcpy (art + 1 + (17 - width) / 2, label, width);
+            }
+        }
         puts (art);
     }
     sp_drop (&plain);
@@ -890,12 +940,16 @@ kg_convert_to (void)
     char *type = kg_key_type (&key.public);
     if (kg.format == KG_RFC4716) {
         char *who = kg_usual_comment (), *code = sp_wrapped (key.public.p, key.public.n, 70);
-        printf ("---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"%d-bit %s, converted by %s from OpenSSH\"\n%s"
-                "---- END SSH2 PUBLIC KEY ----\n", sk_bits (key.public.p, key.public.n), sk_name (type), who, code);
+        char *label = sk_fmt ("%d-bit %s, converted by %s from OpenSSH", sk_bits (key.public.p, key.public.n), sk_name (type), who);
+        printf ("---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"%.60s\"\n%s---- END SSH2 PUBLIC KEY ----\n", label, code);
+        free (label);
         free (who);
         free (code);
     } else {
-        char *text = sp_write_public_pem (&key.public, kg.format == KG_PEM ? SP_PEM : SP_PKCS8);
+        struct sp_bytes plain = { 0 };
+        sp_plain (key.public.p, key.public.n, &plain);
+        char *text = sp_write_public_pem (&plain, kg.format == KG_PEM ? SP_PEM : SP_PKCS8);
+        sp_drop (&plain);
         if (!text)
             kg_fatal ("%s: unsupported key type %s", kg.format == KG_PEM ? "do_convert_to_pem" : "do_convert_to_pkcs8",
                       sk_name (type));
@@ -914,6 +968,10 @@ kg_read_rfc4716 (const char *text, struct sp_bytes *blob)
     int more = 0;
     while (*text) {
         size_t n = strcspn (text, "\n"), len = n;
+        if (n >= 1023)
+            kg_fatal ("input line too long.");
+        if (!text[n])
+            break;
         while (len && (text[len - 1] == '\r' || text[len - 1] == ' '))
             len--;
         int next = len && text[len - 1] == '\\';
@@ -927,7 +985,9 @@ kg_read_rfc4716 (const char *text, struct sp_bytes *blob)
         text += n;
         text += *text == '\n';
     }
-    int good = code.n && sp_unwrap ((char *) code.p, code.n, blob);
+    if (!code.n)
+        kg_fatal ("do_convert_from_ssh2: parse key: invalid format");
+    int good = sp_unwrap ((char *) code.p, code.n, blob);
     sp_drop (&code);
     return good;
 }
@@ -967,6 +1027,12 @@ kg_record (const char *path, const char *host, int only)
         if (errno == ENOENT && access (path, F_OK))
             return 0;
         kg_fatal ("Failed to read v2 public key from \"%s\": %s", path, kg_file_error ());
+    }
+    if (kg_is_cert (&blob)) {
+        kg_say ("export_dns_rr: unsupported algorithm and/or digest_type");
+        free (comment);
+        sp_drop (&blob);
+        return 1;
     }
     sp_plain (blob.p, blob.n, &plain);
     char *type = kg_key_type (&plain);
@@ -1021,6 +1087,29 @@ kg_records (void)
 
 /* ---- known hosts ---- */
 
+/* A record with an unknown marker must never be treated as an ordinary
+   host key. An edit must also stop if a hashed name cannot be looked up. */
+static int
+kg_known_line (const char *line, struct sk_line *known, int lookup)
+{
+    if (*line == '@') {
+        size_t n = strcspn (line, " \t");
+        if (!((n == 8 && !memcmp (line, "@revoked", n)) ||
+              (n == 15 && !memcmp (line, "@cert-authority", n))))
+            return 0;
+    }
+    if (!sk_known_line (line, known))
+        return 0;
+    if (lookup && *known->hosts == '|') {
+        unsigned char salt[24];
+        const char *field = known->hosts;
+        if (known->hosts_n < 32 || strncmp (field, "|1|", 3) || field[31] != '|' ||
+            sk_decode (field + 3, 28, salt, sizeof salt) != 20)
+            return 0;
+    }
+    return 1;
+}
+
 static void
 kg_known_hosts (void)
 {
@@ -1036,6 +1125,8 @@ kg_known_hosts (void)
         kg_fatal ("Cannot stat %s: %s", path, strerror (errno));
     if (sp_read_file (path, &text))
         kg_fatal ("%s: %s", path, strerror (errno));
+    if (change && memchr (text.p, 0, text.n))
+        kg_fatal ("%s: invalid known_hosts file", path);
     int found = 0, bad = 0, open = 0, number = 0;
     for (char *line = (char *) text.p, *next; line && *line; line = next) {
         size_t n = strcspn (line, "\n");
@@ -1049,7 +1140,12 @@ kg_known_hosts (void)
                 sp_put (&out, line, n), sp_put (&out, "\n", 1);
             continue;
         }
-        if (!sk_known_line (line, &known) || !kg_parse_public (known.key, &blob, &rest)) {
+        int valid = kg_known_line (p, &known, host != NULL);
+        int match = valid && host && sk_match_hosts (host, known.hosts, known.hosts_n) == 1;
+        /* Lookups need only matching keys. Edits must validate the whole file. */
+        if (!change && !match)
+            continue;
+        if (!valid || !kg_parse_public (known.key, &blob, &rest)) {
             if (change) {
                 kg_say ("%s:%d: invalid line", path, number);
                 sp_put (&out, line, n), sp_put (&out, "\n", 1);
@@ -1057,25 +1153,37 @@ kg_known_hosts (void)
             }
             continue;
         }
-        int hashed = known.hosts_n > 3 && !strncmp (known.hosts, "|1|", 3);
+        int hashed = *known.hosts == '|';
         if (change && !remove) {
             int wild = memchr (known.hosts, '*', known.hosts_n) || memchr (known.hosts, '?', known.hosts_n) ||
                        memchr (known.hosts, '!', known.hosts_n);
             if (hashed || known.marker || wild) {
-                if (!hashed && wild)
+                if (!hashed && !known.marker && wild)
                     kg_say ("%s:%d: ignoring host name with wildcard: %.*s", path, number, (int) known.hosts_n, known.hosts);
                 sp_put (&out, line, n), sp_put (&out, "\n", 1);
                 continue;
             }
             /* Each name gets a line of its own, or they would show that
                they belong together. */
+            size_t keylen = strlen (known.key);
             for (size_t at = 0; at < known.hosts_n;) {
                 size_t len = 0;
                 while (at + len < known.hosts_n && known.hosts[at + len] != ',')
                     len++;
+                if (!len) {
+                    kg_say ("%s:%d: invalid line", path, number);
+                    bad = 1;
+                    break;
+                }
                 char *name = sk_dup (known.hosts + at, len), *mark = sk_hash_host (name);
+                if (*mark != '|')
+                    kg_fatal ("Could not hash host name");
+                /* A long alias list can expand far beyond the input limit. */
+                if (out.n + strlen (mark) + keylen + 2 > 64 << 20)
+                    kg_fatal ("%s: %s", path, strerror (EFBIG));
                 sp_put (&out, mark, strlen (mark));
-                sp_put (&out, known.hosts + known.hosts_n, strlen (known.hosts + known.hosts_n));
+                sp_put (&out, " ", 1);
+                sp_put (&out, known.key, keylen);
                 sp_put (&out, "\n", 1);
                 free (name);
                 free (mark);
@@ -1084,7 +1192,7 @@ kg_known_hosts (void)
             open = 1;
             continue;
         }
-        if (sk_match_hosts (host, known.hosts, known.hosts_n) != 1 || (remove && known.marker)) {
+        if (!match || (remove && known.marker)) {
             if (remove)
                 sp_put (&out, line, n), sp_put (&out, "\n", 1);
             continue;
@@ -1108,6 +1216,8 @@ kg_known_hosts (void)
             free (print);
         } else if (kg.hashes && !hashed) {
             char *mark = sk_hash_host (host);
+            if (*mark != '|')
+                kg_fatal ("Could not hash host name");
             printf ("%s%s\n", mark, known.hosts + known.hosts_n);
             free (mark);
         } else
@@ -1128,10 +1238,12 @@ kg_known_hosts (void)
     int fd = mkstemp (new);
     if (fd < 0)
         kg_fatal ("mkstemp: %s", strerror (errno));
-    int good = !fchmod (fd, st.st_mode & 0777);
-    close (fd);
-    if (!good || sp_write_file (new, out.p ? (char *) out.p : "", 0600)) {
-        int saved = errno;
+    int saved = 0;
+    if (sp_write_at (fd, (const char *) out.p, out.n, -1) || fchmod (fd, st.st_mode & 0777))
+        saved = errno;
+    if (close (fd) && !saved)
+        saved = errno;
+    if (saved) {
         unlink (new);
         kg_fatal ("%s: %s", new, strerror (saved));
     }
@@ -1163,7 +1275,7 @@ kg_known_hosts (void)
 
 /* ---- the command line ---- */
 
-static int
+static unsigned
 kg_number (const char *text, long long low, long long high, const char *what)
 {
     char *end;
@@ -1251,7 +1363,7 @@ kg_run (int argc, char **argv)
                     kg.cipher = value;
                     break;
                 case 'a': kg.rounds = kg_number (value, 1, INT_MAX, "Invalid number: "); break;
-                case 'b': kg.bits = kg_number (value, 1, INT_MAX, "Bits has bad value "); break;
+                case 'b': kg.bits = kg_number (value, 1, UINT_MAX, "Bits has bad value "); break;
                 case 'f': kg.file = value; break;
                 case 'm':
                     if (!strcasecmp (value, "RFC4716") || !strcasecmp (value, "ssh2"))
@@ -1272,8 +1384,9 @@ kg_run (int argc, char **argv)
                     char *end;
                     errno = 0;
                     kg.serial_add = *value == '+';
-                    kg.serial = strtoull (value + kg.serial_add, &end, 0);
-                    if (end == value + kg.serial_add || *end || errno || value[kg.serial_add] == '-')
+                    value += kg.serial_add;
+                    kg.serial = strtoull (value, &end, 10);
+                    if (!isdigit ((unsigned char) *value) || *end || errno)
                         kg_fatal ("Invalid serial number \"%s\"", value);
                     break;
                 }

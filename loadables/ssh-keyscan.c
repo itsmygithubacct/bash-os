@@ -28,6 +28,7 @@
 #include "ssh-keys.h"
 #include "gai-text.h"
 #include "ssh-time.h"
+#include "ssh-options.h"
 
 #define KN_KINDS 5
 #define KN_PACKET (256 * 1024)
@@ -594,18 +595,6 @@ kn_file (const char *path)
 /* ---- options ---- */
 
 static int
-kn_port (const char *text)
-{
-    char *end;
-    errno = 0;
-    long port = strtol (text, &end, 10);
-    if (isdigit ((unsigned char) *text) && !*end)
-        return errno || port < 1 || port > 65535 ? 0 : (int) port;
-    struct servent *service = getservbyname (text, "tcp");
-    return service ? ntohs (service->s_port) : 0;
-}
-
-static int
 kn_kind_list (const char *text)
 {
     char *copy = sk_fmt ("%s", text), *save = NULL;
@@ -674,10 +663,17 @@ kn_run (WORD_LIST *list, const char **files, int files_n)
                     kn_say ("Unsupported -O option");
                     return 255;
                 }
+                int i = 0;
+                while (i < SK_HASHES && strcasecmp (arg + 8, sk_hashes[i]))
+                    i++;
+                if (i == SK_HASHES) {
+                    kn_say ("Unsupported hash algorithm");
+                    return 255;
+                }
                 kn.digest = !strcasecmp (arg + 8, "sha1") ? 1 : !strcasecmp (arg + 8, "sha256") ? 2 : -1;
                 break;
             case 'p':
-                if (!(kn.port = kn_port (arg))) {
+                if (!(kn.port = ssh_option_port (arg))) {
                     fprintf (stderr, "Bad port '%s'\n", arg);
                     return 1;
                 }

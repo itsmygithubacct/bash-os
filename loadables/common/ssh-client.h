@@ -34,8 +34,6 @@ const char *ssh_kex_get_supported_method (enum ssh_kex_types_e type);
 void ssh_set_message_callback (ssh_session session, int (*call) (ssh_session session, ssh_message message, void *data),
                                void *data);
 
-#define SC_VERSION "OpenSSH_10.0p2 bash-os"
-
 struct sc_buffer {
     char data[16384];
     size_t at, n;
@@ -655,7 +653,7 @@ sc_check_host (void)
     size_t len = sk_decode (code, strlen (code), blob, sizeof blob);
     ssh_string_free_char (code);
     ssh_key_free (key);
-    char *type = sk_algorithm (blob, len), *print = sk_fingerprint (blob, len, oc_is (O_FingerprintHash, "MD5"));
+    char *type = sk_algorithm (blob, len), *print = sk_fingerprint (blob, len, oc_fingerprint_hash ());
     const char *name = sk_name (type), *alias = oc_get (O_HostKeyAlias), *strict = oc_get (O_StrictHostKeyChecking);
     char *low = oc_lower (alias ? alias : oc.host), *known = alias ? sk_fmt ("%s", low) : sc_known_name (low, oc.port);
     oc_say (OC_DEBUG, "Server host key: %s %s", type, print);
@@ -698,7 +696,7 @@ sc_check_host (void)
         oc_say (OC_DEBUG, "Host '%s' is known and matches the %s host key.", known, name);
         oc_say (OC_DEBUG, "Found key in %s:%d", found.file, found.line);
         if (oc_is (O_VisualHostKey, "yes")) {
-            char *picture = sk_picture (blob, len, oc_is (O_FingerprintHash, "MD5"));
+            char *picture = sk_picture (blob, len, oc_fingerprint_hash ());
             oc_say (OC_INFO, "Host key fingerprint is %s\n%s", print, picture);
             free (picture);
         }
@@ -736,7 +734,7 @@ sc_check_host (void)
                 others = more;
             }
             char *address = sc.helper ? sk_fmt ("<no hostip for proxy command>") : sc_known_name (sc.address, oc.port);
-            char *picture = oc_is (O_VisualHostKey, "yes") ? sk_picture (blob, len, oc_is (O_FingerprintHash, "MD5")) : NULL;
+            char *picture = oc_is (O_VisualHostKey, "yes") ? sk_picture (blob, len, oc_fingerprint_hash ()) : NULL;
             char *question = sk_fmt ("The authenticity of host '%s (%s)' can't be established.\n"
                                      "%s key fingerprint is %s.%s%s\n%s%s\n"
                                      "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
@@ -1567,7 +1565,7 @@ sc_environment (void)
     for (int i = 0; out && i < all; i++) {
         char *name = sk_dup (environ[i], strcspn (environ[i], "="));
         for (int k = 0; k < send->n; k++)
-            if (sk_glob (name, send->v[k], strlen (send->v[k]))) {
+            if (oc_pattern (name, send->v[k], strlen (send->v[k]))) {
                 out[n++] = environ[i];
                 break;
             }
@@ -3224,11 +3222,8 @@ sc_canonicalize (void)
         char *followed = sc_follow (name, real);
         found = followed != name ? followed : NULL;
     }
-    if (found) {
-        oc_drop (O_Hostname);
-        oc_add (O_Hostname, found);
-        oc.name = found;
-    }
+    /* The second pass matches the resolved name but cannot redirect it. */
+    oc.name = found ? found : name;
     return strcmp (how, "false") != 0;
 }
 
@@ -3257,15 +3252,17 @@ sc_settle (void)
     }
     if (oc_is (O_BatchMode, "yes"))
         oc_put (O_ServerAliveInterval, "300");
+    if (oc_is (O_UpdateHostKeys, "ask") && (oc.command || oc_is (O_RequestTTY, "false"))) {
+        oc_drop (O_UpdateHostKeys);
+        oc_put (O_UpdateHostKeys, "false");
+    }
     if (oc.value[O_ProxyJump].n && !oc_text (O_ProxyJump))
         oc_drop (O_ProxyJump);
     /* A user name may hold signs too. */
     oc.port = atoi (oc_get (O_Port));
-    oc.user = sk_fmt ("%s", oc_get (O_User) && *oc_get (O_User) ? oc_get (O_User) : oc.me);
-    const char *name = oc_get (O_Hostname);
-    char *host = name ? oc_expand (name, "h", 0) : sk_fmt ("%s", oc.given), number[64];
-    oc.host = oc_lower (host);
-    free (host);
+    oc.user = sk_fmt ("%s", oc_get (O_User) ? oc_get (O_User) : oc.me);
+    char number[64];
+    oc.host = oc.name;
     if (oc.value[O_HostKeyAlias].n)
         oc.value[O_HostKeyAlias].v[0] = oc_lower (oc.value[O_HostKeyAlias].v[0]);
     /* Numbers alone are an address too. */
@@ -3276,6 +3273,11 @@ sc_settle (void)
         char *user = oc_expand (oc.user, OC_SIGNS, 0);
         oc.user = user;
     }
+}
+
+static void
+sc_expand_paths (void)
+{
     static const enum oc_key paths[] = { O_ControlPath, O_RevokedHostKeys, O_IdentityAgent, O_UserKnownHostsFile };
     for (size_t i = 0; i < sizeof paths / sizeof *paths; i++)
         for (int k = 0; k < oc.value[paths[i]].n; k++)
@@ -3285,7 +3287,7 @@ sc_settle (void)
     static const enum oc_key texts[] = { O_RemoteCommand, O_VersionAddendum };
     for (size_t i = 0; i < 2; i++)
         if (oc.value[texts[i]].n)
-            oc.value[texts[i]].v[0] = oc_expand (oc.value[texts[i]].v[0], OC_SIGNS, 0);
+            oc.value[texts[i]].v[0] = oc_expand (oc.value[texts[i]].v[0], OC_SIGNS, texts[i] == O_VersionAddendum);
     const char *agent = oc_get (O_ForwardAgent);
     if (strcmp (agent, "yes") && strcmp (agent, "no") && *agent != '$')
         oc.value[O_ForwardAgent].v[0] = oc_path (agent);
@@ -3393,7 +3395,8 @@ again:
             }
             switch (c) {
             case '1': oc_die ("SSH protocol v.1 is no longer supported");
-            case '2': case 'k': break;
+            case '2': break;
+            case 'k': oc_drop (O_GSSAPIDelegateCredentials); oc_put (O_GSSAPIDelegateCredentials, "no"); break;
             case 'y': oc.to_syslog = 1; break;
             case '4': oc_drop (O_AddressFamily); oc_put (O_AddressFamily, "inet"); break;
             case '6': oc_drop (O_AddressFamily); oc_put (O_AddressFamily, "inet6"); break;
@@ -3403,8 +3406,8 @@ again:
             case 'b': oc_put (O_BindAddress, value); break;
             case 'C': oc_put (O_Compression, "UNKNOWN"); break;
             case 'c': {
-                char *known = *value == '-' ? sk_fmt ("%s", value) : oc_filter (value + (*value == '+' || *value == '^'), oc_all_ciphers, 1);
-                if (!known || !*value) {
+                char *known = oc_filter (value + (*value == '+' || *value == '^'), oc_all_ciphers, 1);
+                if (!known || !*known) {
                     fflush (stdout);
                     dprintf (2, "Unknown cipher type '%s'\n", value);
                     oc_end (255);
@@ -3414,8 +3417,8 @@ again:
                 break;
             }
             case 'm': {
-                char *known = *value == '-' ? sk_fmt ("%s", value) : oc_filter (value + (*value == '+' || *value == '^'), oc_all_macs, 1);
-                if (!known || !*value) {
+                char *known = oc_filter (value, oc_all_macs, 1);
+                if (!known || !*known) {
                     fflush (stdout);
                     dprintf (2, "Unknown mac type '%s'\n", value);
                     oc_end (255);
@@ -3468,7 +3471,11 @@ again:
                     oc_die ("Invalid -J argument");
                 oc_put (O_ProxyJump, value);
                 break;
-            case 'K': oc_put (O_GSSAPIAuthentication, "yes"); break;
+            case 'K':
+                oc_drop (O_GSSAPIDelegateCredentials);
+                oc_put (O_GSSAPIDelegateCredentials, "yes");
+                oc_put (O_GSSAPIAuthentication, "yes");
+                break;
             case 'l': user = user ? user : (char *) value; oc_put (O_User, value); break;
             case 'M': masters++; break;
             case 'N': oc_drop (O_SessionType); oc_drop (O_RequestTTY); oc_put (O_SessionType, "none"); oc_put (O_RequestTTY, "false"); break;
@@ -3485,14 +3492,20 @@ again:
             }
             case 'o': oc_option (value); sc_set_level (); break;
             case 'P': oc_put (O_Tag, value); break;
-            case 'p':
-                if (!oc_port (value)) {
+            case 'p': {
+                if (oc.value[O_Port].n)
+                    break;
+                int port = ssh_option_port (value);
+                if (!port) {
                     fflush (stdout);
                     dprintf (2, "Bad port '%s'\n", value);
                     oc_end (255);
                 }
-                oc_put (O_Port, value);
+                char number[16];
+                snprintf (number, sizeof number, "%d", port);
+                oc_put (O_Port, number);
                 break;
+            }
             case 'Q': sc_query (value);
             case 'q': oc_drop (O_LogLevel); oc_put (O_LogLevel, "SILENT"); sc_set_level (); break;
             case 'S': oc_drop (O_ControlPath); oc_put (O_ControlPath, value); break;
@@ -3538,19 +3551,15 @@ again:
                 break;
             }
             case 'w': {
-                char *colon = strchr (value, ':'), *first = sk_dup (value, colon ? (size_t) (colon - value) : strlen (value));
-                const char *second = colon ? colon + 1 : "any";
-                if ((strcasecmp (first, "any") && (!*first || first[strspn (first, "0123456789")])) ||
-                    (strcasecmp (second, "any") && (!*second || second[strspn (second, "0123456789")]))) {
+                char *both = oc_tunnel (value);
+                if (!both) {
                     fflush (stdout);
                     dprintf (2, "Bad tun device '%s'\n", value);
                     oc_end (255);
                 }
-                char *both = sk_fmt ("%s:%s", first, second);
                 oc_put (O_Tunnel, "point-to-point");
                 oc_put (O_TunnelDevice, both);
                 free (both);
-                free (first);
                 break;
             }
             case 'X': case 'Y': oc_put (O_ForwardX11, "yes"); break;
@@ -3636,6 +3645,8 @@ again:
     oc_drop (O_Include);
     if (file)
         oc_add (O_Include, file);
+    if (oc.command && oc_text (O_RemoteCommand))
+        oc_die ("Cannot execute command-line and remote command.");
     sc_settle ();
     if (!oc_good_user (oc.user))
         oc_die ("remote username contains invalid characters");
@@ -3644,8 +3655,6 @@ again:
     if (atoi (oc_get (O_ConnectionAttempts)) < 1)
         oc_die ("Invalid number of ConnectionAttempts");
     const char *command = oc.command, *configured = oc_text (O_RemoteCommand);
-    if (configured && command && !listing)
-        oc_die ("Cannot execute command-line and remote command.");
     if (configured && oc_is (O_SessionType, "subsystem"))
         oc_die ("Cannot fork into background without a command to execute.");
     if (!command)
@@ -3669,6 +3678,9 @@ again:
         oc_say (OC_INFO, "Pseudo-terminal will not be allocated because stdin is not a terminal.");
         tty = 0;
     }
+    sc_expand_paths ();
+    if (!oc.command)
+        command = oc_text (O_RemoteCommand);
     const char *agent = oc_get (O_ForwardAgent);
     if (strcmp (agent, "yes") && strcmp (agent, "no")) {
         const char *path = *agent == '$' && getenv (agent + 1) ? getenv (agent + 1) : agent;
