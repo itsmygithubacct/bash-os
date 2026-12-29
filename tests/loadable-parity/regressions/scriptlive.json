@@ -47,6 +47,15 @@
       "timeout": 15,
       "stdout": "rc=0 after:hi\n",
       "script": "export LC_ALL=C SHELL=/bin/sh; mkfifo f; exec 9<> f\nprintf 'Script started\\nhi\\n' > in; printf '0.500000 3\\n' > t\n{ while [[ ! -s pid ]]; do read -rt .1 -u 9 || :; done; read -rt .5 -u 9 || :; kill -CONT \"$(< pid)\"; } &\nrc=0; scriptlive -E never -c 'echo $$ > pid; kill -STOP $$; read -r x; echo after:$x > got' t in <&9 > out 2>&1 || rc=$?\nwait; echo \"rc=$rc $(< got)\"; rm -f f pid out got\n"
+    },
+    {
+      "id": "version-number",
+      "kind": "contract",
+      "purpose": "Report the reference release without opening a terminal.",
+      "script": "scriptlive --version",
+      "expected_status": 0,
+      "stdout": "scriptlive from util-linux 2.41.5\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -657,6 +657,7 @@ fstab-decode
 whoami
 whois
 wipefs
+mesg
 write
 xargs
 xz

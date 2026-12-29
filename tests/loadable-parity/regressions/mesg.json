@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "loadable": "mesg",
+  "reference": "Bash OS terminal contract. No external oracle is required.",
+  "coverage": [
+    "A redirected standard error has no terminal to change."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "private-descriptors",
+      "kind": "contract",
+      "purpose": "A redirected standard error has no terminal to change.",
+      "script": "mesg 2>err",
+      "expected_status": 2,
+      "stdout": "",
+      "stderr": "empty"
+    }
+  ]
+}

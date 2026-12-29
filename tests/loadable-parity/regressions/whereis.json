@@ -46,6 +46,15 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nt whereis -b ls; t whereis -b nosuch-name; t whereis -b sh cat; t whereis -b -u ls\n"
+    },
+    {
+      "id": "manual-suffixes",
+      "kind": "contract",
+      "purpose": "Only recognized compression suffixes follow a manual section.",
+      "script": "mkdir pages; : > pages/x.1.lzma; : > pages/x.1.lz; : > pages/x.1.z; : > pages/x.1.zst; whereis -m -M pages -f x | sed \"s|$PWD/||g\"",
+      "expected_status": 0,
+      "stdout": "x: pages/x.1.zst\n",
+      "stderr": "empty"
     }
   ]
 }

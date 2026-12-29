@@ -858,6 +858,9 @@ check 'nc under back pressure in both directions' python3 tests/nc-duplex.py out
 check 'less with large files, prompts, colours, history and live pipes' python3 tests/less-index-prompts.py out/bash
 check 'sftp batch files against the read-only server' python3 tests/sftp-batch.py out/bash
 check 'colours of hexdump on a terminal' python3 tests/hexdump-colors.py out/bash
+check 'mesg and write on a private terminal' python3 tests/mesg-pty.py out/bash
+check 'logger datagrams with structured data' python3 tests/logger-socket.py out/bash
+check 'scriptreplay restores the terminal' python3 tests/scriptreplay-pty.py out/bash
 check 'xz flushes, progress, interrupts and sparse output' python3 tests/xz-stream.py out/bash
 check 'uv builtin' python3 tests/uv-builtin.py out/bash
 check 'tiv block tables' python3 tests/tiv-block-tables.py

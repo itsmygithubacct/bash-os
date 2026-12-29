@@ -637,7 +637,10 @@ bm_chown_mail (const char *path)
   uid_t uid = pw ? pw->pw_uid : (uid_t) -1;
   gid_t gid = gr ? gr->gr_gid : (gid_t) -1;
   if (uid != (uid_t) -1 || gid != (gid_t) -1)
-    (void) chown (path, uid, gid);
+    {
+      int ignored = chown (path, uid, gid);
+      (void) ignored;
+    }
 }
 
 static int
@@ -843,7 +846,7 @@ bm_list_subdir (const char *queue, const char *sub, int deferred,
       bm_meta_get (meta, "sender", snd, sizeof snd);
       bm_meta_get (meta, "arrival", arr, sizeof arr);
       free (meta);
-      if (!qid[0]) snprintf (qid, sizeof qid, "%s", e->d_name);
+      if (!qid[0]) snprintf (qid, sizeof qid, "%.*s", (int) sizeof qid - 1, e->d_name);
       long sz = atol (szs);
       *total += sz; (*count)++;
       char when[64] = "";
@@ -1774,9 +1777,9 @@ bm_dkim_header (const char *headers, const char *body, const char *selector,
   snprintf (dkim_nb, sizeof dkim_nb,
             "v=1; a=%s; c=relaxed/relaxed; d=%s; s=%s; t=%ld; h=%s; bh=%s; b=",
             a, domain, selector, ts, hlist, bh);
-  char dkim_canon[2200];
-  { char val[2200]; bm_relax_value (dkim_nb, val, sizeof val);
-    snprintf (dkim_canon, sizeof dkim_canon, "dkim-signature:%s", val); }
+  char val[2200], dkim_canon[sizeof val + sizeof "dkim-signature:" - 1];
+  bm_relax_value (dkim_nb, val, sizeof val);
+  snprintf (dkim_canon, sizeof dkim_canon, "dkim-signature:%s", val);
 
   char *hashin = malloc (hn + strlen (dkim_canon) + 1);
   if (!hashin) return NULL;
@@ -2183,7 +2186,7 @@ bm_smtpd_one (int cfd, const char *client_ip, const char *queue, const char *ehl
       if (!strncasecmp (line, "EHLO", 4) || !strncasecmp (line, "HELO", 4))
         {
           const char *h = line + 4; while (*h == ' ') h++;
-          snprintf (helo, sizeof helo, "%s", h);
+          snprintf (helo, sizeof helo, "%.*s", (int) sizeof helo - 1, h);
           char r[512]; int n = snprintf (r, sizeof r, "250-%s\r\n250 SIZE %d\r\n", ehlo, BM_MAX_MSG);
           bm_smtp_write (&c, r, n);
         }

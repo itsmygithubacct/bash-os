@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "loadable": "write",
+  "reference": "Bash OS terminal contract. No external oracle is required.",
+  "coverage": [
+    "The receiver is checked before reading, and terminal control bytes are escaped."
+  ],
+  "exclusions": [],
+  "cases": [
+    {
+      "id": "private-descriptors",
+      "kind": "contract",
+      "purpose": "The receiver is checked before reading, and terminal control bytes are escaped.",
+      "script": "export BASHWALL_DEV_DIR=. BASHWALL_NOBANNER=1 BASHWALL_FORCE_MESG=1\n: > receiver\nchmod 620 receiver\nprintf 'one\\033two\\n' | write receiver\ncat receiver",
+      "expected_status": 0,
+      "stdout": "one^[two\r\n",
+      "stderr": "empty"
+    }
+  ]
+}

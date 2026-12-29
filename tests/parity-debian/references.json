@@ -2795,6 +2795,19 @@
     },
     {
       "loadables": [
+        "mesg"
+      ],
+      "kind": "cli",
+      "packages": [
+        "util-linux"
+      ],
+      "programs": [
+        "mesg"
+      ],
+      "notes": "The Debian 13 reference guest has no mesg. A private PTY checks the permission bits, the output and the statuses."
+    },
+    {
+      "loadables": [
         "bzip2",
         "bunzip2",
         "bzcat",

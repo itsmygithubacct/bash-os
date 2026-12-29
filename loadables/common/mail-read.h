@@ -1,4 +1,33 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Empty message selection adapted from bsd-mailx list.c (OpenBSD 1.20).
+ *
+ * Copyright (c) 1980, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* mail-read.h — the reading side of Debian's mail command (bsd-mailx):
    mailboxes, message lists and the commands at the "&" prompt. A part of
    mail-send.h, whose settings, letters and settings files it uses. Written
@@ -1069,6 +1098,11 @@ mr_from (size_t at, int step, int deleted)
 static int
 mr_parse (const char *p, mr_list *l, int deleted)
 {
+    /* With no messages there is no list to parse, even for a range. */
+    if (!mr.n) {
+        puts ("No applicable messages");
+        return -1;
+    }
     char *mark = xmalloc (mr.n + 1);
     ms_names names = { NULL, 0 };
     char colons[64];
@@ -1320,6 +1354,8 @@ mr_top (const mr_list *l)
 static int
 mr_next (const char *args)
 {
+    if (!mr.n && !mr.seen)
+        return 0;
     size_t at = 0;
     if (*args) {
         mr_list l;
@@ -1410,8 +1446,8 @@ mr_save (char *args, int body, unsigned mark)
         at--;
     char *word = args + at, *list = savestring (args);
     list[at] = '\0';
-    mr_list l;
-    if (mr_parse (list, &l, 0) < 0)
+    mr_list l = { 0 };
+    if ((mr.n || !at) && mr_parse (list, &l, 0) < 0)
         return 1;
     if (strpbrk (word, "\"'`")) {
         printf ("\"%s\": Syntax error.\n", word);
@@ -1437,7 +1473,7 @@ mr_save (char *args, int body, unsigned mark)
         if (body)
             mr_put (f, m, NULL, NULL, NULL, -1, P_BODY | P_QUOTE);
         else
-            mr_put_entry (f, m);
+            mr_put (f, m, &ms.saveignore, &ms.saveretain, NULL, -1, P_QUOTE);
     }
     /* A message counts as saved only when all of it is in the file. */
     int bad = fflush (f) == EOF || ferror (f);
@@ -1771,7 +1807,7 @@ mr_command (int id, char *args)
     case R_BACK:
         return mr_back (args);
     case R_DOT:
-        printf ("%zu\n", mr.dot);
+        printf ("%zu\n", mr.n ? mr.dot : (size_t) 1);
         return 0;
     case R_SAVE:
         return mr_save (args, 0, M_SAVED);

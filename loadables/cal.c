@@ -1,4 +1,31 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-2-Clause */
+/* Month suffixes and week calculation adapted from Debian ncal 12.1.8,
+ * ncal.c (parsemonth) and calendar.c (week, firstweek).
+ *
+ * Copyright (c) 1997 Wolfgang Helbig
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* cal.c — cal and ncal calendars. Loadable for bash.
  *
  * Debian's cal and ncal are one program; here ncal.c is the entry point of
@@ -170,9 +197,10 @@ bc_parse_month (const char *s, int from, int *out, int *shift)
 
     *shift = 0;
     if (end != s && v >= 1 && v <= 12) {
-        if (!strcmp (end, "f"))
+        if (from < 0) from = (int) v;  /* positional month is its own reference */
+        if (*end == 'f' || *end == 'F')
             *shift = v <= from;
-        else if (!strcmp (end, "p"))
+        else if (*end == 'p' || *end == 'P')
             *shift = -(v >= from);
         else if (*end)
             v = 0;
@@ -292,12 +320,12 @@ struct bc_block {
 };
 
 /* Number of the week that starts on day number START, for a day of year Y.
-   The year of the change is counted as a Gregorian one. */
+   Week years use the October 1582 switch, independent of the local reform. */
 static int
 bc_week_of (long start, int y, const struct bc_look *k)
 {
     for (int yy = y + 1; ; yy--) {
-        long jan1 = bc_jdn (1, 1, yy, yy < bc_reform.y);
+        long jan1 = bc_jdn (1, 1, yy, yy <= 1582);
         int before = (bc_wday (jan1) + (k->monday ? 6 : 0)) % 7;
         long first = jan1 - before + (7 - before < k->min_days ? 7 : 0);
         if (start >= first)
@@ -352,7 +380,7 @@ bc_ncal_block (int m, int y, int include_year, const struct bc_look *k, struct b
         if (jdn == k->today) {
             b->row = row; b->col = col + 1; b->len = n;
         }
-        if (!k->weeks || (k->down && (!newweek || jdn <= bc_reform.jdn)))
+        if (!k->weeks || (k->down && (!newweek || jdn - wd <= bc_reform.jdn)))
             continue;
         n = snprintf (text, sizeof text, "%2d", bc_week_of (jdn - wd, y, k));
         memcpy (k->down ? b->line[8] + col + field - 2 : b->line[row], text, (size_t) n);
@@ -427,7 +455,7 @@ bc_print_span (int start, int count, const struct bc_look *k)
     int month_width = k->down ? (k->julian ? 24 : 18)
                       : k->weeks ? (k->julian ? 32 : 25) : (k->julian ? 27 : 20);
     int by_year = start % 12 % cols == 0 && count >= cols;
-    int shown = 0;
+    int shown = -1;
 
     for (int done = 0; done < count; done += cols) {
         struct bc_block block[4];
@@ -720,24 +748,21 @@ static const struct bos_longopt ncal_longopts[] = {
 };
 
 static void
-bc_usage (int ncal, FILE *out)
+bc_usage (FILE *out)
 {
-    if (!ncal) {
-        fputs ("Usage: cal [-13jy] [-A months] [-B months] [-d yyyy-mm] [[month] year]\n"
-               "       cal [-13j] [-A months] [-B months] [-m month] [year]\n", out);
-        return;
-    }
-    fputs ("Usage: ncal [-13bhJjMpSwy] [-A months] [-B months] [-d yyyy-mm] [-H yyyy-mm-dd]\n"
-           "            [-s country_code] [-W days] [[month] year]\n"
-           "       ncal [-m month] [options] [year]\n"
-           "       ncal -C [cal options] [[month] year]\n"
-           "       ncal [-Jeo] [year]\n", out);
+    fputs ("Usage: cal [general options] [-jy] [[month] year]\n"
+           "       cal [general options] [-j] [-m month] [year]\n"
+           "       ncal -C [general options] [-jy] [[month] year]\n"
+           "       ncal -C [general options] [-j] [-m month] [year]\n"
+           "       ncal [general options] [-bhJjpwySM] [-H yyyy-mm-dd] [-s country_code] [-W number of days] [[month] year]\n"
+           "       ncal [general options] [-Jeo] [year]\n"
+           "General options: [-31] [-A months] [-B months] [-d yyyy-mm]\n", out);
 }
 
 static void
 bc_help (int ncal)
 {
-    bc_usage (ncal, stdout);
+    bc_usage (stdout);
     puts (ncal ? "Print a calendar with the days of the week down the side."
                : "Print a calendar of a month, several months or a year.");
     puts ("  -1           one month (the default)");
@@ -774,14 +799,14 @@ static int
 bc_count (const char *s)
 {
     long v = strtol (s, NULL, 10);
-    return v < 0 ? 0 : v > 120000 ? 120000 : (int) v;
+    return v < -120000 ? -120000 : v > 120000 ? 120000 : (int) v;
 }
 
 int
 bc_dispatch (WORD_LIST *list, int ncal)
 {
     struct bc_look look = { 0, 0, ncal, 0, 4, -1, 0 };
-    int as_cal = !ncal, across = 0, mark = 1, year_view = 0, three = 0;
+    int as_cal = !ncal, across = 0, mark = 1, year_view = 0, three = 0, one = 0;
     int before = 0, after = 0, julian_only = 0, countries = 0, easter = 0;
     int month = 0, year = 0, shift = 0, rc = EXECUTION_SUCCESS;
     int own_month = 0, down_only = 0;
@@ -796,9 +821,9 @@ bc_dispatch (WORD_LIST *list, int ncal)
     g.no_hint = 1;
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
-        case '1': three = 0; break;
-        case '3': three = 1; year_view = 0; break;
-        case 'y': year_view = 1; three = 0; break;
+        case '1': one = 1; three = year_view = 0; break;
+        case '3': three = 1; one = year_view = 0; break;
+        case 'y': year_view = 1; one = three = 0; break;
         case 'A': after = bc_count (g.optarg); break;
         case 'B': before = bc_count (g.optarg); break;
         case 'd': date = g.optarg; break;
@@ -819,7 +844,8 @@ bc_dispatch (WORD_LIST *list, int ncal)
         }
         case 's':
             if (!ncal) { look.monday = 0; break; }
-            country = g.optarg; down_only = 1;
+            country = g.optarg;
+            down_only = 1;
             break;
         case BOS_OPT_HELP: bc_help (ncal); goto out;
         case BOS_OPT_VERSION: printf ("%s (bash-os) 0.1.8\n", ncal ? "ncal" : "cal"); goto out;
@@ -830,14 +856,15 @@ bc_dispatch (WORD_LIST *list, int ncal)
             case 'b': across = 1; break;
             case 'J': julian_only = 1; break;
             case 'W': look.min_days = atoi (g.optarg); break;
-            case 'p': countries = 1; break;
-            case 'e': case 'o': easter = c; break;
+            case 'p': countries = 1; goto parsed;
+            case 'e': case 'o': if (easter != 'o') easter = c; break;
             case 'H': today = g.optarg; break;
             case 'h': mark = 0; break;
             default: goto usage;
             }
         }
 
+parsed:
     if (ncal && as_cal && down_only)
         goto usage;
     if (ncal) {
@@ -848,13 +875,13 @@ bc_dispatch (WORD_LIST *list, int ncal)
             goto bad;
         }
         bc_set_reform (bc_countries[i].y, bc_countries[i].m, bc_countries[i].d);
-        if (countries) { bc_list_countries (country); goto out; }
+        if (countries) { bc_list_countries ("US"); goto out; }
     } else
         bc_set_reform (1752, 9, 2);
-    if (julian_only)
+    if (across)
+        bc_set_reform (1752, 9, 2);     /* the horizontal grid always uses Britain's reform */
+    else if (julian_only)
         bc_set_reform (99999, 1, 1);
-    else if (across)
-        bc_set_reform (1752, 9, 2);     /* as in cal, whatever -s says */
 
     /* The day the rest is counted from. */
     time_t now = time (NULL);
@@ -873,9 +900,9 @@ bc_dispatch (WORD_LIST *list, int ncal)
         else
             this_day = -1;
     }
-    if (date) {
-        char *end;
-        long y = strtol (date, &end, 10), m = *end == '-' ? strtol (end + 1, NULL, 10) : 0;
+    if (date && !g.noperands) {
+        long y = strtol (date, NULL, 10);
+        long m = strlen (date) > 5 ? strtol (date + 5, NULL, 10) : 0;
         if (y < 1 || y > 9999) {
             builtin_error ("year `%ld' not in range 1..9999", y);
             goto bad;
@@ -901,20 +928,21 @@ bc_dispatch (WORD_LIST *list, int ncal)
     if (npos && bc_parse_year (op[npos - 1], &year) < 0)
         goto bad;
     if (npos == 2) {
-        if (bc_parse_month (op[0], month, &month, &shift) < 0)
+        /* A positional month supplies its own reference month. */
+        if (bc_parse_month (op[0], -1, &month, &shift) < 0)
             goto bad;
         year += shift;
         own_month = 1;
     }
     if (month_arg && npos < 2) {
-        int from = npos == 1 ? 1 : month;
+        int from = npos == 1 ? 0 : month;
         if (bc_parse_month (month_arg, from, &month, &shift) < 0)
             goto bad;
         year += shift;
         own_month = 1;
     }
-    if (three && !own_month) {
-        builtin_error ("-3 together with a given year but no given month is not supported.");
+    if ((one || three) && !own_month) {
+        builtin_error ("-%d together with a given year but no given month is not supported.", three ? 3 : 1);
         goto bad;
     }
 
@@ -929,6 +957,8 @@ bc_dispatch (WORD_LIST *list, int ncal)
     int count = 1;
     if (year_view || !own_month) { month = 1; count = 12; }
     if (three) { before++; after++; }
+    if (count + before + after < 1)
+        before = after = 0;
     int start = bc_month_index (month, year) - before;
     count += before + after;
     if (start < 0 || start + count > 240000) {
@@ -951,12 +981,13 @@ bc_dispatch (WORD_LIST *list, int ncal)
     goto out;
 
 usage:
-    bc_usage (ncal, stderr);
+    bc_usage (stderr);
 bad:
     rc = BC_EX_USAGE;
 out:
+    memset (&bc_reform, 0, sizeof bc_reform);
     bos_getopt_free (&g);
-    return rc;
+    return sh_chkwrite (rc);
 }
 
 int

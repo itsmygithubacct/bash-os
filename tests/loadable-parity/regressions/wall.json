@@ -152,6 +152,16 @@
       "expected_status": 0,
       "stdout": "rc 0\n-- dev/pts/1\n<CR>                                                                               <CR>|\nBroadcast message from op@host (somewhere) (DATE):         <BEL><BEL><CR>|\n                                                                               <CR>|\ntwo  words and ^[[1mmore^?<CR>|\n                                                                               <CR>|\n-- dev/pts/3\n<CR>                                                                               <CR>|\nBroadcast message from op@host (somewhere) (DATE):         <BEL><BEL><CR>|\n                                                                               <CR>|\ntwo  words and ^[[1mmore^?<CR>|\n                                                                               <CR>|\nrc 0\n-- dev/pts/1\n                                                                               <CR>|\nline one                                                                       <CR>|\nline two                                                                       <CR>|\n                                                                               <CR>|\n-- dev/pts/3\n                                                                               <CR>|\nline one                                                                       <CR>|\nline two                                                                       <CR>|\n                                                                               <CR>|\nrc 0\n-- dev/pts/3\n                                                                               <CR>|\n0000000000000000000000000000000000000000000000000000000000000000000000000000000<CR>|\n000000000000000000000                                                          <CR>|\ntab\there                                                                    <CR>|\n                                                                               <CR>|\n                                                                               <CR>|\nrc 0\n",
       "stderr": "empty"
+    },
+    {
+      "id": "zero-time",
+      "kind": "contract",
+      "purpose": "Reject zero timeout before consulting terminal records.",
+      "script": "wall --timeout=0 text",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "wall: invalid timeout argument: 0\n"
     }
   ]
 }

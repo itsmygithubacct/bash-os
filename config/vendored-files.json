@@ -167,6 +167,42 @@
       "licence": "MIT AND 0BSD",
       "notice": "loadables/xzdec.c",
       "source": "XZ Utils 5.8.1 (src/xzdec/xzdec.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/cal.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/cal.c",
+      "source": "ncal 12.1.8 of Debian (ncal.c, calendar.c) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/mail-read.h",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/common/mail-read.h",
+      "source": "bsd-mailx (list.c, OpenBSD 1.20) (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/script-log.h",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/common/script-log.h",
+      "source": "FreeBSD script.c (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/logger.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/logger.c",
+      "source": "OpenBSD logger.c 1.19 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/mesg.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/mesg.c",
+      "source": "OpenBSD mesg.c 1.18 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/whereis.c",
+      "licence": "MIT AND BSD-2-Clause",
+      "notice": "loadables/whereis.c",
+      "source": "FreeBSD whereis.c (parts adapted; notice at the start of the file)"
     }
   ]
 }

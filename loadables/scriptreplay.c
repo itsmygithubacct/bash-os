@@ -44,21 +44,19 @@ sr_on_signal (int sig)
 
 /* ---- the logs ---- */
 
-/* Take SIZE bytes, or what there is, and show them with SHOW. */
+/* Show up to SIZE bytes, translating carriage returns if requested. */
 static int
-sr_take (struct sr_state *s, struct sr_log *log, const struct sr_entry *e, int show)
+sr_take (struct sr_state *s, struct sr_log *log, const struct sr_entry *e)
 {
     int lines = s->cr == SR_CR_ALWAYS || (s->cr == SR_CR_AUTO && e->kind == SR_IN);
     unsigned long long left = e->size;
     char buf[8192];
 
-    while (left) {
+    while (left && !sr_got_end) {
         size_t n = fread (buf, 1, left < sizeof buf ? (size_t) left : sizeof buf, log->fp);
         if (!n)
             break;
         left -= n;
-        if (!show)
-            continue;
         if (lines)
             for (size_t i = 0; i < n; i++)
                 if (buf[i] == '\r')
@@ -151,33 +149,46 @@ sr_wait (struct sr_state *s, double delay, const sigset_t *mask)
 }
 
 static int
-sr_play (struct sr_state *s, const sigset_t *mask)
+sr_play (struct sr_state *s, const sigset_t *mask, const sigset_t *block)
 {
     struct sr_entry e;
     double delay = 0;
     int more;
 
+    if (!s->times.advanced && !(s->streams & (SR_IN | SR_OUT)))
+        return 0;
     while (!sr_got_end && (more = sr_next_entry (&s->times, &e)) != 0) {
-        struct sr_log *log = e.kind == SR_OUT ? s->out : e.kind == SR_IN ? s->in : NULL;
         if (more < 0) {
             builtin_error ("%s: line %d: timing file error: %s", s->times.path, s->times.line, strerror (EINVAL));
             return -1;
         }
+        /* Classic timings describe just the requested data stream. */
+        if (!s->times.advanced && !(s->streams & SR_OUT))
+            e.kind = SR_IN;
+        struct sr_log *log = e.kind == SR_OUT ? s->out : e.kind == SR_IN ? s->in : NULL;
         /* The time of what is not shown counts for what comes next. */
         delay += e.delay;
         if (!(e.kind & s->streams)) {
-            if (log && sr_take (s, log, &e, 0) < 0)
+            if (log && s->in == s->out && sr_skip_log (log, e.size) < 0) {
+                builtin_error ("%s: log file error: %s", log->path, strerror (errno));
                 return -1;
+            }
             continue;
         }
         if ((e.kind & (SR_OUT | SR_IN)) && !log)
             continue;
-        sr_wait (s, delay, mask);
+        if (delay > 0 || s->paused) {
+            /* Block only across the flag check and entry into ppoll.
+               A pipe feeding either log must also be interruptible. */
+            sigprocmask (SIG_BLOCK, block, NULL);
+            sr_wait (s, delay, mask);
+            sigprocmask (SIG_SETMASK, mask, NULL);
+        }
         delay = 0;
         if (sr_got_end)
             break;
         if (log) {
-            if (sr_take (s, log, &e, 1) < 0)
+            if (sr_take (s, log, &e) < 0)
                 return -1;
         } else {
             printf (e.kind == SR_INFO ? "%10.*s: %.*s\n" : "%.*s %.*s\n",
@@ -229,17 +240,18 @@ sr_session (struct sr_state *s)
         tcsetattr (STDIN_FILENO, TCSANOW, &raw);
     }
     int changed = s->on_terminal;
-    rc = sr_play (s, &open_mask);
+    sigprocmask (SIG_SETMASK, &open_mask, NULL);
+    rc = sr_play (s, &open_mask, &block);
+    sigprocmask (SIG_BLOCK, &block, NULL);
     if (changed)
         tcsetattr (STDIN_FILENO, TCSADRAIN, &mine);
     for (int i = 0; i < 3; i++)
         sigaction (signals[i], &before[i], NULL);
-    /* The shell gets the signal that ended this, as it gets it from ^C. */
-    if (sr_got_end)
-        raise (sr_got_end);
+    int sig = sr_got_end;
+    sr_got_end = 0;
     sigprocmask (SIG_SETMASK, &mask, NULL);
-    if (sr_got_end)
-        return 128 + sr_got_end;
+    if (sig)
+        return 128 + sig;
     if (rc < 0)
         return EXECUTION_FAILURE;
     putchar ('\n');
@@ -251,9 +263,9 @@ static int
 sr_summary (struct sr_state *s)
 {
     struct sr_entry e;
-    int more;
+    int more = 0;
 
-    while ((more = sr_next_entry (&s->times, &e)) > 0)
+    while (s->times.advanced && (more = sr_next_entry (&s->times, &e)) > 0)
         if (e.kind == SR_INFO)
             printf ("%10.*s: %.*s\n", e.name_length, e.name, e.text_length, e.text);
     if (more < 0) {
@@ -368,19 +380,12 @@ scriptreplay_builtin (WORD_LIST *list)
     if (!have_divisor && used < g.noperands && sr_divisor (g.operands[used], &s.divisor) < 0)
         goto out;
 
-    if (sr_read_times (&s.times) < 0)
+    if (sr_open_times (&s.times) < 0)
         goto out;
     for (k = 0; k < 3; k++) {
         /* One file for both streams is read once, from start to end. */
         if (!s.logs[k].path)
             continue;
-        if (k && s.logs[0].path && !strcmp (s.logs[0].path, s.logs[k].path)) {
-            if (k == 1)
-                s.in = &s.logs[0];
-            else if (!s.in)
-                s.in = &s.logs[0];
-            continue;
-        }
         if (sr_open_log (&s.logs[k]) < 0)
             goto out;
         if (k != 1 && !s.out)
@@ -395,8 +400,13 @@ out:
     for (k = 0; k < 3; k++)
         if (s.logs[k].fp)
             fclose (s.logs[k].fp);
+    if (s.times.fp)
+        fclose (s.times.fp);
     free (s.times.text);
     bos_getopt_free (&g);
+    /* Give the signal back to the shell after closing the files. */
+    if (rc > 128)
+        raise (rc - 128);
     return rc;
 }
 

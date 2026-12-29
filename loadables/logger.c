@@ -1,4 +1,33 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* Priority decoding adapted from OpenBSD logger.c 1.19 (decode, pencode).
+ *
+ * Copyright (c) 1983, 1993
+ *	The Regents of the University of California.  All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ * 3. Neither the name of the University nor the names of its contributors
+ *    may be used to endorse or promote products derived from this software
+ *    without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE REGENTS AND CONTRIBUTORS ``AS IS'' AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ * ARE DISCLAIMED.  IN NO EVENT SHALL THE REGENTS OR CONTRIBUTORS BE LIABLE
+ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+ * SUCH DAMAGE.
+ */
 /* logger — write messages to the system log. Written for bash-os from the
    manual page, RFC 3164, RFC 5424, RFC 6587 and the observed behaviour of
    the logger of util-linux 2.41. */
@@ -25,6 +54,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #include "utility-signal.h"
+#include "util-size.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -59,38 +89,51 @@ lg_say (const char *format, ...)
 
 /* ---- priorities ---- */
 
-static const struct { const char *name; int value; } lg_levels[] = {
+static const struct lg_code { const char *name; int value; } lg_levels[] = {
     { "alert", 1 }, { "crit", 2 }, { "debug", 7 }, { "emerg", 0 }, { "err", 3 }, { "error", 3 }, { "info", 6 },
     { "none", 16 }, { "notice", 5 }, { "panic", 0 }, { "warn", 4 }, { "warning", 4 }, { NULL, 0 }
 }, lg_facilities[] = {
     { "auth", 4 }, { "authpriv", 10 }, { "cron", 9 }, { "daemon", 3 }, { "ftp", 11 }, { "kern", 0 }, { "lpr", 6 },
     { "mail", 2 }, { "news", 7 }, { "security", 4 }, { "syslog", 5 }, { "user", 1 }, { "uucp", 8 }, { "local0", 16 },
     { "local1", 17 }, { "local2", 18 }, { "local3", 19 }, { "local4", 20 }, { "local5", 21 }, { "local6", 22 },
-    { "local7", 23 }, { NULL, 0 }
+    { "local7", 23 }, { "mark", 24 }, { NULL, 0 }
 };
+
+/* A numeric code must occur in the same table as a symbolic one.
+   Facility numbers in a priority already include the three level bits. */
+static int
+lg_decode (const char *name, size_t n, const struct lg_code *codes, int shift)
+{
+    long number = -1;
+    if (isdigit ((unsigned char) *name)) {
+        char *end;
+        number = strtol (name, &end, 10);
+        if (end != name + n)
+            return -1;
+    }
+    for (; codes->name; codes++) {
+        int value = codes->value << shift;
+        if (value == number || (strlen (codes->name) == n && !strncasecmp (name, codes->name, n)))
+            return value;
+    }
+    return -1;
+}
 
 static int
 lg_priority (const char *text)
 {
     const char *dot = strchr (text, '.'), *level = dot ? dot + 1 : text;
-    int facility = 1, i;
-    if (dot) {
-        size_t n = dot - text;
-        for (i = 0; lg_facilities[i].name; i++)
-            if (strlen (lg_facilities[i].name) == n && !strncasecmp (lg_facilities[i].name, text, n))
-                break;
-        if (!lg_facilities[i].name) {
-            lg_say ("unknown facility name: %.*s", (int) n, text);
-            return -1;
-        }
-        /* Only the kernel writes with its facility. */
-        facility = lg_facilities[i].value ? lg_facilities[i].value : 1;
+    int facility = dot ? lg_decode (text, dot - text, lg_facilities, 3) : 0;
+    if (facility < 0) {
+        lg_say ("unknown facility name: %.*s", (int) (dot - text), text);
+        return -1;
     }
-    for (i = 0; lg_levels[i].name; i++)
-        if (!strcasecmp (lg_levels[i].name, level))
-            return facility << 3 | lg_levels[i].value;
-    lg_say ("unknown priority name: %s", level);
-    return -1;
+    int severity = lg_decode (level, strlen (level), lg_levels, 0);
+    if (severity < 0) {
+        lg_say ("unknown priority name: %s", level);
+        return -1;
+    }
+    return (facility ? facility : 8) | (severity & 7);
 }
 
 /* ---- where messages go ---- */
@@ -204,10 +247,6 @@ lg_header (void)
     for (struct lg_element *e = lg.elements; e; e = e->next) {
         if (!strcmp (e->id, "timeQuality"))
             own = 1;
-        if (e->params) {
-            fprintf (out, "[%s%s]", e->id, e->params);
-            any = 1;
-        }
     }
     if (!lg.no_quality && !lg.silent_time && !own) {
         struct timex clock = { 0 };
@@ -218,6 +257,11 @@ lg_header (void)
         fputc (']', out);
         any = 1;
     }
+    for (struct lg_element *e = lg.elements; e; e = e->next)
+        if (e->params) {
+            fprintf (out, "[%s%s]", e->id, e->params);
+            any = 1;
+        }
     fputs (any ? " " : "- ", out);
     fclose (out);
     return head;
@@ -233,6 +277,11 @@ lg_send (const char *text, size_t n)
         return 1;
     }
     FILE *out = open_memstream (&whole, &room);
+    if (!out) {
+        free (head);
+        lg_say ("%s", strerror (errno));
+        return 1;
+    }
     if (n > lg.most)
         n = lg.most;
     if (lg.octets)
@@ -250,7 +299,7 @@ lg_send (const char *text, size_t n)
             ssize_t sent = send (lg.fd, p, left, MSG_NOSIGNAL);
             if (sent < 0 && errno == EINTR && !bos_program_is_dead ())
                 continue;
-            if (sent < 0) {
+            if (sent <= 0) {
                 lg_say ("send message failed: %s", strerror (errno));
                 break;
             }
@@ -296,7 +345,7 @@ lg_fill (int fd, char *buffer, size_t size, size_t *at, size_t *n)
     ssize_t got;
     do
         got = read (fd, buffer, size);
-    while (got < 0 && errno == EINTR && !bos_program_is_dead ());
+    while (got < 0 && errno == EINTR && !bos_stopped ());
     if (got <= 0)
         return EOF;
     *n = got;
@@ -313,16 +362,16 @@ lg_send_lines (int fd)
     int usual = lg.priority, over = 0, start = 1;
 #define LG_NEXT (at < n ? (unsigned char) buffer[at++] : lg_fill (fd, buffer, sizeof buffer, &at, &n))
     int c = LG_NEXT;
-    while (c != EOF) {
+    while (c != EOF && !bos_stopped ()) {
         used = 0;
-        if (start && lg.prefix && c == '<') {
+        if (start && lg.prefix && lg.most && c == '<') {
             int number = 0;
             text[used++] = c;
             while (isdigit (c = LG_NEXT) && used < 4 && used < lg.most) {
                 text[used++] = c;
                 number = number * 10 + c - '0';
             }
-            if (c == '>' && number <= 191) {
+            if (used < lg.most && c == '>' && number <= 191) {
                 lg.priority = number < 8 ? number | (usual & ~7) : number;
                 used = 0;
                 c = LG_NEXT;
@@ -349,59 +398,112 @@ lg_send_lines (int fd)
 
 /* ---- the journal ---- */
 
+/* One native journal entry. Keep MESSAGE at its first position on stderr,
+   and use the journal's length-prefixed form for a multiline value. */
 static int
 lg_journal (int fd)
 {
-    /* Lines are FIELD=VALUE; those of MESSAGE make one value of many lines. */
-    FILE *in = fdopen (dup (fd), "r");
-    char *line = NULL, *message = NULL, *data = NULL;
-    size_t room = 0, size = 0, n_message = 0;
-    ssize_t n;
-    int fields = 0;
-    if (!in)
-        return 1;
-    FILE *out = open_memstream (&data, &size);
-    while ((n = getline (&line, &room, in)) > 0) {
-        if (line[n - 1] == '\n')
-            line[--n] = '\0';
-        if (!n)
+    enum { limit = 8 * 1024 * 1024 };
+    size_t cap = 4096, used = 0, start = 0, msgcap = 0, len = 0, insert = 0;
+    char *fields = malloc (cap), *message = NULL;
+    char buffer[8192];
+    size_t at = 0, n = 0;
+    int valid = 1, good = 0, discard = 0;
+    if (!fields)
+        goto done;
+    while (!bos_stopped ()) {
+        int c = at < n ? (unsigned char) buffer[at++] : lg_fill (fd, buffer, sizeof buffer, &at, &n);
+        if (c == 0)
+            discard = 1;
+        if (discard && c != '\n' && c != EOF)
             continue;
-        if (!strncmp (line, "MESSAGE=", 8)) {
-            message = xrealloc (message, n_message + n);
-            if (n_message)
-                message[n_message++] = '\n';
-            memcpy (message + n_message, line + 8, n - 8);
-            n_message += n - 8;
-            fields++;
+        if (c == EOF || c == '\n') {
+            if (used == start)
+                break;
+            discard = 0;
+            c = '\n';
+        }
+        if (used + len >= limit)
+            goto done;
+        if (used == cap) {
+            char *more = realloc (fields, cap *= 2);
+            if (!more)
+                goto done;
+            fields = more;
+        }
+        fields[used++] = c;
+        if (c != '\n')
             continue;
+        char *line = fields + start;
+        size_t size = used - start - 1;
+        if (!memchr (line, '=', size) || *line == '=')
+            valid = 0;
+        if (size >= 8 && !memcmp (line, "MESSAGE=", 8)) {
+            if (!message)
+                insert = start;
+            if (len + size + 1 > msgcap) {
+                msgcap = (len + size + 1) * 2;
+                char *more = realloc (message, msgcap);
+                if (!more)
+                    goto done;
+                message = more;
+            }
+            size_t skip = len ? 8 : 0;
+            if (len)
+                message[len++] = '\n';
+            memcpy (message + len, line + skip, size - skip);
+            len += size - skip;
+            used = start;
         }
-        size_t name = strspn (line, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_");
-        if (!name || line[name] != '=' || line[0] == '_' || isdigit ((unsigned char) line[0])) {
-            fields = 0;
-            break;
+        start = used;
+    }
+    if (bos_stopped ())
+        goto done;
+    if (lg.copy) {
+        fwrite (fields, 1, insert, stderr);
+        if (message) {
+            fwrite (message, 1, len, stderr);
+            fputc ('\n', stderr);
         }
-        fprintf (out, "%s\n", line);
-        fields++;
+        fwrite (fields + insert, 1, used - insert, stderr);
     }
-    if (message) {
-        fputs ("MESSAGE\n", out);
-        for (int i = 0; i < 8; i++)
-            fputc (i < (int) sizeof n_message ? n_message >> 8 * i & 0xff : 0, out);
-        fwrite (message, 1, n_message, out);
-        fputc ('\n', out);
+    if (lg.no_act) {
+        good = 1;
+        goto done;
     }
-    fclose (out);
-    fclose (in);
-    free (line);
+    if (valid && (used || len)) {
+        struct sockaddr_un to = { .sun_family = AF_UNIX, .sun_path = "/run/systemd/journal/socket" };
+        unsigned char length[8];
+        struct iovec parts[5];
+        size_t count = 0;
+        parts[count++] = (struct iovec) { fields, insert };
+        if (message) {
+            size_t skip = 0;
+            if (memchr (message, '\n', len)) {
+                uint64_t bytes = len - 8;
+                for (int i = 0; i < 8; i++)
+                    length[i] = (unsigned char) (bytes >> (8 * i));
+                parts[count++] = (struct iovec) { "MESSAGE\n", 8 };
+                parts[count++] = (struct iovec) { length, sizeof length };
+                skip = 8;
+            }
+            message[len++] = '\n';
+            parts[count++] = (struct iovec) { message + skip, len - skip };
+        }
+        parts[count++] = (struct iovec) { fields + insert, used - insert };
+        struct msghdr msg = { .msg_name = &to, .msg_namelen = sizeof to,
+                              .msg_iov = parts, .msg_iovlen = count };
+        int sock = socket (AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (sock >= 0) {
+            /* A machine without a running journal accepts and drops entries. */
+            good = sendmsg (sock, &msg, MSG_NOSIGNAL) >= 0 || errno == ENOENT;
+            close (sock);
+        }
+    }
+done:
+    free (fields);
     free (message);
-    struct sockaddr_un at = { .sun_family = AF_UNIX, .sun_path = "/run/systemd/journal/socket" };
-    int to = socket (AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    int good = fields && to >= 0 &&
-        sendto (to, data, size, MSG_NOSIGNAL, (struct sockaddr *) &at, sizeof at) == (ssize_t) size;
-    if (to >= 0)
-        close (to);
-    free (data);
-    if (!good)
+    if (!good && !bos_stopped ())
         lg_say ("journald entry could not be written");
     return !good;
 }
@@ -433,8 +535,11 @@ lg_good_param (const char *text)
     if (!eq || eq == text || eq[1] != '"' || strcspn (text, " ]\"") < (size_t) (eq - text))
         return 0;
     for (const char *p = eq + 2; *p; p++) {
-        if (*p == '\\' && p[1])
+        if (*p == '\\') {
+            if (!p[1] || !strchr ("\\\"]", p[1]))
+                return 0;
             p++;
+        }
         else if (*p == ']')
             return 0;
         else if (*p == '"')
@@ -446,25 +551,13 @@ lg_good_param (const char *text)
 static int
 lg_size (const char *text, size_t *out)
 {
-    static const char units[] = "KMGTPE";
-    char *end = (char *) text;
-    double n = 0, by = 1;
-    if (isdigit ((unsigned char) *text)) {
-        n = strncasecmp (text, "0x", 2) ? strtod (text, &end) : (double) strtoull (text, &end, 16);
-        const char *unit = *end ? strchr (units, toupper ((unsigned char) *end)) : NULL;
-        if (unit) {
-            int decimal = end[1] == 'B' && !end[2];
-            for (int i = 0; i <= unit - units; i++)
-                by *= decimal ? 1000 : 1024;
-            end += !strcmp (end + 1, "iB") ? 3 : decimal ? 2 : 1;
-        }
-    }
-    if (end == text || *end) {
-        lg_say ("failed to parse message size: '%s': %s", text, strerror (EINVAL));
+    uint64_t size;
+    int rc = bashos_parse_size (text, &size);
+    if (rc < 0) {
+        lg_say ("failed to parse message size: '%s': %s", text, strerror (-rc));
         return -1;
     }
-    /* No entry is longer than this. */
-    *out = n * by > 1 << 26 ? 1 << 26 : n * by;
+    *out = size > 1 << 26 ? 1 << 26 : (size_t) size;
     return 0;
 }
 
@@ -686,6 +779,7 @@ done:
         clearerr (stdout);
         rc = 1;
     }
+    memset (&lg, 0, sizeof lg);
     return rc;
 }
 

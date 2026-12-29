@@ -13,11 +13,11 @@ dynamic shell.
 | 2 | `core` | 214 | 5,429,928 | Everyday files, text processing and processes |
 | 3 | `device` | 309 | 7,593,144 | Core plus Linux devices, processes and basic networking |
 | 4 | `server` | 683 | 23,004,176 | Device plus services, TLS, SSH, accounts and data |
-| 4 | `desktop` | 332 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
-| 5 | `full` | 798 | 29,207,600 | Standard collection without the optional interpreters |
+| 4 | `desktop` | 333 | 15,790,656 | Core plus editors, terminal graphics and interactive tools |
+| 5 | `full` | 799 | 29,207,600 | Standard collection without the optional interpreters |
 
 The sizes are for stripped, dynamically linked executables built from
-the 0.1.12 source tree on December 26, 2026, before `whois`, `rfkill` and `xzdec` were added, on
+the 0.1.12 source tree on December 26, 2026, before `whois`, `rfkill`, `xzdec` and `mesg` were added, on
 Debian 13 with GCC 14.2.0, glibc 2.41 and GNU binutils 2.44. They exclude
 shared libraries and separate runtime data. The static `full` executable
 measured 29,997,808 bytes on the same host.

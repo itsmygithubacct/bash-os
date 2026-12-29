@@ -501,6 +501,19 @@ All notable changes to bash-os are recorded here. Versions follow
 - `bzip2` orders its options, reports trailing garbage and sets modes and times as
   Debian's does, and never writes over a file that appears while it works. Parts of
   `xz` and `xzdec` are adapted from XZ Utils 5.8.1 (0BSD).
+- Added `mesg`, which shows or sets whether others may write to the terminal.
+  `write` checks and keeps the terminal that it opened, so that another one cannot
+  take its place, and `wall` bounds a long line while it reads it.
+- `scriptreplay` and `scriptlive` read the timing file a record at a time: a file of
+  3 million records takes 13 MB of memory instead of 50. A session of old form with
+  its input shows line ends, and the terminal is restored after Ctrl-C at any point.
+- `logger` takes numbers for facilities and levels, checks and orders structured
+  data, and joins repeated `MESSAGE` fields of a journal entry. `whereis` looks up a
+  program by its name and is about 45 times as fast.
+- `cal` and `ncal` take a following or preceding month as `2f` or `2p`, and count
+  the weeks of old years and combine options as Debian's do. `mail` keeps a last
+  line without a newline. Parts of these commands are adapted from the sources of
+  FreeBSD, OpenBSD, bsd-mailx and ncal.
 
 ### Changed
 

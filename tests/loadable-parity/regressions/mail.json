@@ -169,6 +169,15 @@
       "kind": "deferred",
       "purpose": "Check queue-flush PID parsing and the documented runner wakeup request without signaling an unrelated process.",
       "reason": "Queue flush sends a process signal and has no GNU parity command. A future syscall mock or dedicated disposable VM must intercept the signal request and verify that only the fixture runner identity and documented wakeup signal are selected; do not signal any host or unrelated process."
+    },
+    {
+      "id": "empty-selection",
+      "kind": "contract",
+      "purpose": "An empty mailbox has no applicable messages even for explicit selectors.",
+      "script": ": > box; printf '=\\nt 9\\nt :n\\nx\\n' | mail -nN -f box",
+      "expected_status": 0,
+      "stdout": "Mail version 8.1.2 01/15/2001.  Type ? for help.\n\"box\": 0 messages\n1\nNo applicable messages\nNo applicable messages\n",
+      "stderr": "empty"
     }
   ]
 }
