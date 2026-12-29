@@ -137,6 +137,9 @@ All notable changes to bash-os are recorded here. Versions follow
 
 ### Fixes
 
+- Packages such as `useradd` and `mkpasswd` now link with the private
+  `libcrypt.a` built by `./build-deps.sh`. Building the archive no longer
+  adds symbol versions that belong to the shared library.
 - `df` now finds long mount paths and names containing carriage returns.
   It replaces ASCII controls with `?` in the table and aligns columns by
   display width, including wide letters and combining marks.

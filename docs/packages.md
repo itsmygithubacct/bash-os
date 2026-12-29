@@ -276,7 +276,7 @@ signature.
 
 ## Tests
 
-`tests/packages.py` builds thirteen packages twice and compares the bytes, checks
+`tests/packages.py` builds a sample of packages twice, compares the bytes, checks
 that the producer and the signer refuse bad input, serves a signed release
 over HTTP, and installs every package with an empty `PATH`. It then runs each
 builtin in `out/bash-shell` and compares the output with the same builtin

@@ -261,11 +261,19 @@ def build(parser, args, cc, target, prefix, needed):
                 shutil.copy2(source/'libbz2.a', install/'lib/libbz2.a')
                 shutil.copy2(source/'bzlib.h', install/'include/bzlib.h')
             elif name == 'libxcrypt':
+                # Libtool's --with-pic defines PIC. For libxcrypt that also
+                # enables symbol versions meant only for its own shared library.
+                # Ask the compiler for position-independent code directly.
+                crypt_env = dict(env, CFLAGS=cflags+' -fPIC')
                 run(['./configure', '--host='+target, '--prefix='+str(prefix), '--disable-shared',
-                     '--enable-static', '--with-pic', '--disable-werror',
-                     '--disable-obsolete-api', '--disable-xcrypt-compat-files'])
+                     '--enable-static', '--without-pic', '--disable-werror',
+                     '--disable-obsolete-api', '--disable-xcrypt-compat-files'], environment=crypt_env)
                 run(['make', '-j'+str(args.jobs)])
                 run(['make', 'install'], environment=install_env)
+                # Check that loadable modules can link the archive, even when
+                # cross-compiling for a target we cannot run here.
+                run([cc, '-shared', '-nostdlib', '-Wl,--whole-archive', str(install/'lib/libcrypt.a'),
+                     '-Wl,--no-whole-archive', '-o', str(work/'crypt-check.so')])
             elif name == 'libffi':
                 run(['./configure', '--host='+target, '--prefix='+str(prefix), '--disable-shared',
                      '--enable-static', '--with-pic', '--disable-docs', '--disable-multi-os-directory'])
