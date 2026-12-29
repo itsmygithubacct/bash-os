@@ -39,7 +39,7 @@ NAMES = ['seq', 'grep', 'col', 'cksum', 'crypto', 'head', 'mkdir', 'wc', 'awk', 
          'chmod', 'mktemp', 'bashclear', 'clear', 'base64', 'sha256sum', 'gzip', 'pax', 'tar',
          'asort', 'basename', 'dirname', 'fdflags', 'finfo', 'fltexpr', 'id', 'logname', 'mkfifo',
          'pathchk', 'printenv', 'realpath', 'setpgid', 'sleep', 'strftime', 'strptime', 'tee',
-         'tty', 'uname', 'unlink', 'whoami', 'dpkg-query']
+         'tty', 'uname', 'unlink', 'whoami', 'dpkg-query', 'toml']
 CASES = {
     'asort': 'v=(pear apple); asort v && printf "%s\\n" "${v[*]}"',
     'basename': 'basename /usr/bin/example.txt .txt',
@@ -58,6 +58,7 @@ CASES = {
     'strftime': 'TZ=UTC strftime "%Y-%m-%d" 0',
     'strptime': 'TZ=UTC strptime -f "%Y-%m-%d" 2001-02-03',
     'tee': 'printf hi | tee "$1/file" && [[ $(<"$1/file") == hi ]]',
+    'toml': 'printf "count = 7\\n" > "$1/table" && toml get "$1/table" count',
     'tty': 'tty -s </dev/null; [[ $? == 1 ]]',
     'uname': 'uname -s',
     'unlink': ': >"$1/file"; unlink "$1/file" && [[ ! -e $1/file ]]',
@@ -145,6 +146,8 @@ with tempfile.TemporaryDirectory(prefix='packages-') as directory:
                   [('MANIFEST', 0o644, 0, 0, 0), (f'loadable/{name}.so', 0o755, 0, 0, 0)], members)
             manifest = archive.extractfile('MANIFEST').read().decode()
             body = archive.extractfile(f'loadable/{name}.so').read()
+        # toml has helper assertions that record their source file name.
+        check(b'.packages.' not in body, name, 'temporary build path in module')
         check(f'sha256: {sha256(body)}\n' in manifest and
               f'mode: /usr/lib/bash-os/loadables/{name}.so 0755\n' in manifest, manifest)
         credits[name] = '\n'.join(line[2:] for line in manifest.splitlines() if line.startswith('# '))

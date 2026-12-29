@@ -330,6 +330,9 @@ def main():
         cflags = shlex.split(os.environ.get('CFLAGS', '-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2'))
         compile_flags = [
             '-c', '-fPIC', *cflags, f'-ffile-prefix-map={ROOT}=.', f'-ffile-prefix-map={work}=.',
+            # With CCACHE_BASEDIR, ccache can pass relative source paths to
+            # the compiler. Keep the random staging name out of __FILE__ too.
+            f'-ffile-prefix-map={os.path.relpath(work)}=.',
             '-DHAVE_CONFIG_H', '-DSHELL', *shlex.split(os.environ.get('CPPFLAGS', '')),
             f'-I{stage}/builtins', f'-I{ROOT}/loadables/common', f'-I{tree}', f'-I{tree}/include',
             f'-I{tree}/lib', f'-I{tree}/builtins',
