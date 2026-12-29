@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Shared binary-safe base64 encoder. */
 #define B64_BUFSZ 4096
+#include <stdint.h>
 #include "write-all.h"
 #include "base64.h"
 
@@ -19,7 +20,7 @@ b64_write_all (int fd, const char *buf, size_t n)
 /* Emit N base64 chars, inserting '\n' every WRAP chars (GNU `base64 -w`).
    *col tracks the column across chunks. WRAP == 0 disables wrapping. */
 static int
-b64_emit (int out_fd, const char *buf, size_t n, size_t wrap, size_t *col)
+b64_emit (int out_fd, const char *buf, size_t n, uint64_t wrap, uint64_t *col)
 {
     if (wrap == 0)
         return b64_write_all (out_fd, buf, n);
@@ -29,8 +30,8 @@ b64_emit (int out_fd, const char *buf, size_t n, size_t wrap, size_t *col)
             if (b64_write_all (out_fd, "\n", 1) < 0) return -1;
             *col = 0;
         }
-        size_t span = wrap - *col;
-        if (span > n - i) span = n - i;
+        size_t span = n - i;
+        if (wrap - *col < span) span = (size_t) (wrap - *col);
         if (b64_write_all (out_fd, buf + i, span) < 0) return -1;
         *col += span;
         i += span;
@@ -42,13 +43,13 @@ b64_emit (int out_fd, const char *buf, size_t n, size_t wrap, size_t *col)
    WRAP > 0 line-wraps every WRAP chars (GNU -w); 0 = single line (the
    bash-os shell-variable-round-trip default). */
 static int
-b64_encode (int in_fd, int out_fd, int url_safe, size_t wrap, const char *read_error)
+b64_encode (int in_fd, int out_fd, int url_safe, uint64_t wrap, const char *read_error)
 {
     const char *alpha = url_safe ? bos_base64url_letters : bos_base64_letters;
     unsigned char inbuf[B64_BUFSZ * 3 + 2];  /* + carry from prior read */
     char outbuf[B64_BUFSZ * 4 + 1];
     ssize_t n;
-    size_t col = 0;
+    uint64_t col = 0;
     size_t carry = 0;
     for (;;) {
         n = read (in_fd, inbuf + carry, sizeof inbuf - carry);

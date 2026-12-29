@@ -82,14 +82,14 @@ static int base64_decode(int fd, int ignore)
     return 0;
 }
 
-/* GNU disables wrapping for a count outside its signed index range. */
-static int base64_width(const char *s, size_t *width)
+/* Use the signed index range of 64-bit Debian on all targets. */
+static int base64_width(const char *s, uint64_t *width)
 {
     char *end;
     errno = 0;
     intmax_t n = strtoimax(s, &end, 10);
     if (end == s || *end || n < 0) return -1;
-    *width = errno == ERANGE || n > PTRDIFF_MAX ? 0 : (size_t)n;
+    *width = errno == ERANGE || n > INT64_MAX ? 0 : (uint64_t)n;
     return 0;
 }
 
@@ -105,7 +105,7 @@ static const struct bos_longopt base64_longopts[] = {
 int base64_builtin(WORD_LIST *list)
 {
     int decode = 0, ignore = 0, c, rc;
-    size_t wrap = 76;
+    uint64_t wrap = 76;
     const char *file = NULL, *prog = bos_shim_prog_name("base64");
     bos_getopt g;
 

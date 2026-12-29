@@ -81,7 +81,7 @@ bn_codec_of (enum bn_kind k)
 
 /* Output through stdio; errors are checked once at the end. */
 struct bn_out {
-  size_t wrap, col;
+  uint64_t wrap, col;
   int any;
 };
 
@@ -108,7 +108,9 @@ bn_write (struct bn_out *o, const char *text, size_t n)
           putchar ('\n');
           o->col = 0;
         }
-      size_t part = o->wrap && o->wrap - o->col < n ? o->wrap - o->col : n;
+      size_t part = n;
+      if (o->wrap && o->wrap - o->col < n)
+        part = (size_t) (o->wrap - o->col);
       fwrite (text, 1, part, stdout);
       o->col += part;
       o->any = 1;
@@ -195,7 +197,7 @@ bn_encode_bits (const struct bn_codec *c, const unsigned char *in, size_t n,
 }
 
 static int
-bn_encode (enum bn_kind kind, int fd, size_t wrap)
+bn_encode (enum bn_kind kind, int fd, uint64_t wrap)
 {
   struct bn_codec c = bn_codec_of (kind);
   struct bn_out o = { wrap, 0, 0 };
@@ -511,17 +513,17 @@ bn_decode (enum bn_kind kind, int fd, int ignore)
   return rc;
 }
 
-/* As GNU: a negative or non-numeric count is an error; one too large for
-   a signed size turns wrapping off. */
+/* Match 64-bit Debian even on 32-bit targets. A count above INT64_MAX
+   disables wrapping. Negative or malformed counts are errors. */
 static int
-bn_wrap (const char *s, size_t *wrap)
+bn_wrap (const char *s, uint64_t *wrap)
 {
   char *end;
   errno = 0;
   intmax_t n = strtoimax (s, &end, 10);
   if (end == s || *end || n < 0)
     return -1;
-  *wrap = errno == ERANGE || n > PTRDIFF_MAX ? 0 : (size_t) n;
+  *wrap = errno == ERANGE || n > INT64_MAX ? 0 : (uint64_t) n;
   return 0;
 }
 
@@ -601,7 +603,7 @@ bashos_basenc_run (WORD_LIST *list, const char *name, int fixed)
 {
   int decode = 0, ignore = 0, c, rc;
   enum bn_kind kind = fixed >= 0 ? (enum bn_kind) fixed : BN_NONE;
-  size_t wrap = 76;
+  uint64_t wrap = 76;
   const char *file = NULL, *prog = bos_shim_prog_name (name);
   bos_getopt g;
 

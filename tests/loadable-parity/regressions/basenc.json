@@ -179,6 +179,17 @@
    "stderr": "empty"
   },
   {
+   "id": "wrap-limits",
+   "kind": "parity",
+   "purpose": "Keep the final newline across 32-bit width limits and omit it for zero or widths above the signed 64-bit limit.",
+   "script": "for w in 0 2147483647 2147483648 4294967295 4294967296 4294967297 9223372036854775807 9223372036854775808 18446744073709551616; do\n  printf x | basenc --base64 -w \"$w\"\ndone",
+   "requires": [
+    "basenc"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
    "id": "basenc-operands-and-usage",
    "kind": "parity",
    "purpose": "GNU basenc 9.7 file operands and usage errors: extra operands, missing files, directories, no or several encodings, ambiguous options, --base58 (absent in 9.7) and wrap sizes.",

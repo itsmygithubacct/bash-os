@@ -176,6 +176,8 @@ All notable changes to bash-os are recorded here. Versions follow
   unit prefixes such as `Ki` work without a leading number.
   Newlines separate fields within an argument or a NUL-terminated
   record when no delimiter is specified.
+- On 32-bit systems, `base32`, `base64` and `basenc` keep the final
+  newline for wrap widths from 2³¹ through 2⁶³ − 1.
 - `opt` follows external `getopt` for long-name prefixes, ordering,
   quoting and quiet diagnostics. A prefix shared by two controls is a
   usage error.

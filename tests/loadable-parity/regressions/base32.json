@@ -80,6 +80,17 @@
    "stderr": "empty"
   },
   {
+   "id": "wrap-limits",
+   "kind": "parity",
+   "purpose": "Keep the final newline across 32-bit width limits and omit it for zero or widths above the signed 64-bit limit.",
+   "script": "for w in 0 2147483647 2147483648 4294967295 4294967296 4294967297 9223372036854775807 9223372036854775808 18446744073709551616; do\n  printf x | base32 -w \"$w\"\ndone",
+   "requires": [
+    "base32"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
    "id": "fill-bits",
    "kind": "parity",
    "purpose": "Compare fill-bits behavior.",

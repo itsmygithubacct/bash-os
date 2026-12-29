@@ -45,6 +45,17 @@
       "stderr": "exact"
     },
     {
+      "id": "wrap-limits",
+      "kind": "parity",
+      "purpose": "Keep the final newline across 32-bit width limits and omit it for zero or widths above the signed 64-bit limit.",
+      "script": "for w in 0 2147483647 2147483648 4294967295 4294967296 4294967297 9223372036854775807 9223372036854775808 18446744073709551616; do\n  printf x | base64 -w \"$w\"\ndone",
+      "requires": [
+        "base64"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "r104-tail-bits",
       "kind": "parity",
       "purpose": "Keep decoded bytes and reject nonzero unused bits both at padding and at end of input.",
