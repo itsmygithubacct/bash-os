@@ -154,6 +154,10 @@ All notable changes to bash-os are recorded here. Versions follow
 - `sort -R` now uses the active locale when preparing random keys.
   `comm` and `join` report an error when they cannot allocate enough
   memory to compare long lines in that locale.
+- `sort -o` finishes comparisons, including repeated keys, before it
+  opens the named file. A memory error leaves that file as it was,
+  whether or not it is also an input and whether or not the sort spilled
+  to temporary files.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

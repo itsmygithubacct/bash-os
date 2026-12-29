@@ -1774,6 +1774,32 @@ bs_sort_elements (bs_elem *items, size_t n, unsigned long workers)
     free (scratch);
 }
 
+/* Finish every comparison, including -u, before -o can truncate an input.
+   Compact pointers only. The original lines still own all their storage. */
+static size_t
+bs_order_elements (bs_elem *items, size_t n, const bs_opts *o, unsigned long workers)
+{
+    if (n < 2)
+        return n;
+    bs_sort_elements (items, n, workers);
+    if (!o->uflag || bs_order_lost ())
+        return n;
+    size_t kept = 1;
+    for (size_t i = 1; i < n; i++) {
+        if (items[kept - 1].pre == items[i].pre) {
+            int equal = bs_compare_keys (items[kept - 1].ln, items[i].ln, o) == 0;
+            if (bs_order_lost ())
+                return 0;
+            if (equal)
+                continue;
+        }
+        if (kept != i)
+            items[kept] = items[i];
+        kept++;
+    }
+    return kept;
+}
+
 /* --- output: one buffer rather than a stdio call per line ----------------- */
 typedef struct {
     FILE *f;
@@ -2097,19 +2123,19 @@ bs_emit_lines (bs_out *ob, const bs_elem *elems, size_t n, const bs_opts *o)
             __builtin_prefetch (elems[i + 16].ln);
             __builtin_prefetch (elems[i + 8].ln->buf);
         }
-        if (o->uflag && i > 0 && elems[i - 1].pre == elems[i].pre
-            && bs_compare_keys (elems[i - 1].ln, ln, o) == 0)
-            continue;
         bs_write_line (ob, ln, o);
     }
 }
 
-static void
-bs_emit_merged (bs_out *ob, bs_line *lines, bs_run *runs, size_t nruns, const bs_opts *o)
+/* A merge with -o has already read all inputs. Reuse the pointer array
+   to record its result before opening the output file. */
+static size_t
+bs_merge_elements (bs_elem *items, bs_line *lines, bs_run *runs, size_t nruns, const bs_opts *o)
 {
     bs_line *last = NULL;
+    size_t kept = 0;
 
-    for (;;) {
+    while (!bs_order_lost () && !bos_program_is_dead ()) {
         size_t best = (size_t) -1;
         for (size_t r = 0; r < nruns; r++) {
             if (runs[r].pos >= runs[r].end)
@@ -2123,9 +2149,10 @@ bs_emit_merged (bs_out *ob, bs_line *lines, bs_run *runs, size_t nruns, const bs
         bs_line *cur = &lines[runs[best].pos++];
         if (o->uflag && last && bs_compare_keys (last, cur, o) == 0)
             continue;
-        bs_write_line (ob, cur, o);
+        items[kept++].ln = cur;
         last = cur;
     }
+    return kept;
 }
 
 
@@ -2224,8 +2251,10 @@ bs_ext_tempfile (const bs_ext *x)
 {
     size_t n = strlen (x->tmpdir) + sizeof "/sortXXXXXX";
     char *path = malloc (n);
-    if (!path)
+    if (!path) {
+        builtin_error ("memory exhausted");
         return NULL;
+    }
     snprintf (path, n, "%s/sortXXXXXX", x->tmpdir);
     int fd = mkstemp (path);
     if (fd < 0) {
@@ -2233,7 +2262,12 @@ bs_ext_tempfile (const bs_ext *x)
         free (path);
         return NULL;
     }
-    unlink (path);
+    if (unlink (path) < 0) {
+        builtin_error ("cannot unlink temporary file: %s", strerror (errno));
+        close (fd);
+        free (path);
+        return NULL;
+    }
     fcntl (fd, F_SETFD, FD_CLOEXEC);
     free (path);
     FILE *f = fdopen (fd, "w+");
@@ -2450,8 +2484,7 @@ bs_ext_spill (bs_input *in, const bs_opts *o, unsigned long workers, const bs_ex
         builtin_error ("memory exhausted");
         goto out;
     }
-    if (in->n > 1)
-        bs_sort_elements (elems, in->n, workers);
+    size_t kept = bs_order_elements (elems, in->n, o, workers);
     if (bs_order_lost ()) {
         builtin_error ("memory exhausted");
         goto out;
@@ -2480,7 +2513,7 @@ bs_ext_spill (bs_input *in, const bs_opts *o, unsigned long workers, const bs_ex
         bs_out ob;
         ob.f = sink;
         ob.n = 0;
-        bs_emit_lines (&ob, elems, in->n, o);
+        bs_emit_lines (&ob, elems, kept, o);
         bs_out_flush (&ob);
         if (sink != f) {
             int bad = ferror (sink);
@@ -2672,12 +2705,13 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim,
     char *last = NULL;
     size_t lastcap = 0;
     bs_line lastln;
-    bs_keyval *lastkv = xmalloc ((size_t) o->nkeys * sizeof *lastkv);
+    bs_keyval *lastkv = o->uflag ? malloc ((size_t) o->nkeys * sizeof *lastkv) : NULL;
     int have_last = 0, rc = 0;
     bs_out ob;
 
-    if (!cur) {
+    if (!cur || (o->uflag && !lastkv)) {
         builtin_error ("memory exhausted");
+        free (cur);
         free (lastkv);
         return -1;
     }
@@ -2694,7 +2728,12 @@ bs_ext_merge (FILE **runs, size_t nruns, FILE *out, const bs_opts *o, int delim,
             }
             cur[r].f = in;
         }
-        cur[r].kv = xmalloc ((size_t) o->nkeys * sizeof *cur[r].kv);
+        cur[r].kv = malloc ((size_t) o->nkeys * sizeof *cur[r].kv);
+        if (!cur[r].kv) {
+            builtin_error ("memory exhausted");
+            rc = -1;
+            break;
+        }
         if (bs_ext_next (&cur[r], o, delim, r) < 0) {
             bs_ext_read_error (r);
             rc = -1;
@@ -2791,6 +2830,24 @@ bs_ext_reduce (bs_runs *r, const bs_opts *o, const bs_ext *x)
 static void bs_write_error (const char *);
 static int bs_stream_merge (const char **, size_t, const bs_opts *);
 
+/* SRC already holds a finished result. Copy it with a fixed buffer so the
+   destination can stay unopened until every comparison has succeeded. */
+static int
+bs_copy_complete (FILE *src, FILE *dst)
+{
+    char buf[8192];
+
+    if (fflush (src) == EOF || fseek (src, 0, SEEK_SET) < 0)
+        return -1;
+    for (;;) {
+        size_t n = fread (buf, 1, sizeof buf, src);
+        if (n && fwrite (buf, 1, n, dst) != n)
+            return -1;
+        if (n < sizeof buf)
+            return ferror (src) ? -1 : 0;
+    }
+}
+
 static int
 bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long workers,
              const bs_ext *x, const char *output_file)
@@ -2822,16 +2879,19 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
         if (r != 0)
             fatal = 1;          /* a read error, too, ends it before any output */
     }
-    /* Nothing spilled: the input fit after all, so sort it in memory. */
+    /* Nothing spilled: the input fit after all, so sort it in memory.
+       -u is resolved here, before -o can truncate an input. */
     int in_memory = !fatal && runs.n == 0;
     bs_keyval *blk = NULL;
     bs_elem *elems = NULL;
+    size_t kept = 0;
+    FILE *staged = NULL;
     if (in_memory) {
         if (bs_prepare_keys (in.lines, in.n, o, &blk, &elems) < 0) {
             builtin_error ("memory exhausted");
             fatal = 1;
-        } else if (in.n > 1)
-            bs_sort_elements (elems, in.n, workers);
+        } else
+            kept = bs_order_elements (elems, in.n, o, workers);
         if (!fatal && bs_order_lost ()) {
             builtin_error ("memory exhausted");
             fatal = 1;
@@ -2842,15 +2902,30 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
         bs_free_input (&in);
         if (!fatal && bs_ext_reduce (&runs, o, x) < 0)
             fatal = 1;
+        /* A named -o stays untouched until the merge, including -u, has
+           produced a complete temporary result. Standard output still
+           streams, as it does for a pipe. */
+        if (!fatal && output_file && strcmp (output_file, "-") != 0) {
+            staged = bs_ext_tempfile (x);
+            if (!staged)
+                fatal = 1;
+            else if (bs_ext_merge (runs.f, runs.n, staged, o, delim, x->compress) < 0)
+                fatal = 1;
+            else if (fflush (staged) == EOF || ferror (staged)) {
+                bs_write_error (NULL);
+                fatal = 1;
+            }
+        }
     }
 
     FILE *outf = stdout;
+    int copy_failed = 0;
     /* What was read may not be all, and the output may be the input. */
     if (bos_program_is_dead ())
         fatal = 1;
     if (!fatal) {
         /* Like GNU, the output is opened only after every input is read, so
-           -o may name an input file. */
+           -o may name an input file. Comparisons are finished by then too. */
         if (output_file && strcmp (output_file, "-") != 0) {
             outf = fopen (output_file, "w");
             if (!outf) {
@@ -2866,15 +2941,18 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
             ob.f = outf;
             ob.n = 0;
             bs_out_total = 0;
-            bs_emit_lines (&ob, elems, in.n, o);
+            bs_emit_lines (&ob, elems, kept, o);
             bs_out_flush (&ob);
             if (bs_order_lost ()) {
                 builtin_error ("memory exhausted");
                 rc = BS_TROUBLE;
             }
+        } else if (staged) {
+            if (bs_copy_complete (staged, outf) < 0)
+                copy_failed = 1;
         } else if (bs_ext_merge (runs.f, runs.n, outf, o, delim, x->compress) < 0)
             fatal = 1;
-        if (fflush (outf) == EOF || ferror (outf)) {
+        if (!fatal && (copy_failed || fflush (outf) == EOF || ferror (outf))) {
             bs_write_error (outf == stdout ? NULL : output_file);
             rc = BS_TROUBLE;
         }
@@ -2883,6 +2961,8 @@ bs_ext_sort (const char **files, size_t n_files, const bs_opts *o, unsigned long
             rc = BS_TROUBLE;
         }
     }
+    if (staged)
+        fclose (staged);
     for (size_t r = 0; r < runs.n; r++)
         fclose (runs.f[r]);
     free (runs.f);
@@ -3359,8 +3439,9 @@ bs_sort (bos_getopt *g, char **names)
         goto out;
     }
 
-    if (!o.mergeflag && n > 1)
-        bs_sort_elements (elems, n, workers);
+    size_t kept = o.mergeflag
+        ? bs_merge_elements (elems, lines, runs, nruns, &o)
+        : bs_order_elements (elems, n, &o, workers);
     if (bs_order_lost ()) {
         builtin_error ("memory exhausted");
         rc = BS_TROUBLE;
@@ -3389,10 +3470,7 @@ bs_sort (bos_getopt *g, char **names)
         ob.f = outf;
         ob.n = 0;
         bs_out_total = 0;
-        if (o.mergeflag)
-            bs_emit_merged (&ob, lines, runs, nruns, &o);
-        else
-            bs_emit_lines (&ob, elems, n, &o);
+        bs_emit_lines (&ob, elems, kept, &o);
         bs_out_flush (&ob);
         if (bs_order_lost ()) {
             builtin_error ("memory exhausted");

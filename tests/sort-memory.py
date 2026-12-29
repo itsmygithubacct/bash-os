@@ -95,12 +95,28 @@ with tempfile.TemporaryDirectory(prefix="sort-memory-") as folder:
         if "-m short" not in order:
             check(f"{locale} sort {order} has too little at first", all_ends[0] == "said", str(all_ends))
 
+    long_bytes = open("long", "rb").read()
+    unique = run("sort -u -Vf long")
+    merged = run("sort -m -Vf long in-order")
+    check("unlimited -u and -m", unique[0] == 0 and merged[0] == 0, str((unique[0], merged[0])))
+    # On any failure the named file must still hold the bytes it had before
+    # sort opened it: another file, or the input itself.
+    outputs = [
+        ("-Vf long -o kept", "kept", b"kept\n", wanted["C", "-Vf long"][1]),
+        ("-S 64K -Vf long -o kept", "kept", b"kept\n", wanted["C", "-Vf long"][1]),
+        ("-u -S 64K -Vf long -o kept", "kept", b"kept\n", unique[1]),
+        ("-m -Vf long in-order -o kept", "kept", b"kept\n", merged[1]),
+        ("-Vf long -o long", "long", long_bytes, wanted["C", "-Vf long"][1]),
+    ]
     for more in large:
-        with open("kept", "wb") as f:
-            f.write(b"kept\n")
-        got = run(f"ulimit -S -v {high + more}; sort -Vf long -o kept")
-        now = open("kept", "rb").read()
-        check(f"-o, {more} KiB more", now == (wanted["C", "-Vf long"][1] if got[0] == 0 else b"kept\n"), str((got[0], len(now), got[2][:80])))
+        for command, target, original, success in outputs:
+            with open("long", "wb") as f:
+                f.write(long_bytes)
+            with open(target, "wb") as f:
+                f.write(original)
+            got = run(f"ulimit -S -v {high + more}; sort {command}")
+            now = open(target, "rb").read()
+            check(f"{command}, {more} KiB more", now == (success if got[0] == 0 else original), str((got[0], len(now), got[2][:80])))
     check("no temporary file is left", not os.listdir("tmp"), str(os.listdir("tmp")))
     os.chdir("/")
 
