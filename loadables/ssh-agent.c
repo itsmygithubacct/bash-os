@@ -838,7 +838,16 @@ ag_main (int argc, char **argv)
         ag_loop ();
     }
     fflush (stdout);
+    /* A signal that comes before the agent is ready waits for ag_loop, so that
+       it takes its socket away then too. */
+    sigset_t early, before;
+    sigemptyset (&early);
+    sigaddset (&early, SIGHUP);
+    sigaddset (&early, SIGTERM);
+    sigprocmask (SIG_BLOCK, &early, &before);
     pid_t parent = getpid (), pid = fork ();
+    if (pid)
+        sigprocmask (SIG_SETMASK, &before, NULL);
     if (pid < 0) {
         fprintf (stderr, "fork: %s\n", strerror (errno));
         ag_clean ();

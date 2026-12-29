@@ -33,6 +33,16 @@
       "stdout": "",
       "stderr": "exact",
       "stderr_text": "websafe-allow already set\r\n"
+    },
+    {
+      "id": "early-end",
+      "kind": "contract",
+      "purpose": "An agent that is told to end as soon as it has started takes its socket away, also on a busy computer.",
+      "script": "export LC_ALL=C\nfor i in 1 2 3 4; do while :; do :; done & busy=\"$busy $!\"; done 2> /dev/null\nleft=0\nfor i in {1..40}; do\n  ssh-agent -a \"$PWD/s\" > env; . ./env > /dev/null; kill \"$SSH_AGENT_PID\"\n  while kill -0 \"$SSH_AGENT_PID\" 2> /dev/null; do sleep .01; done\n  [ ! -e s ] || { left=$((left + 1)); rm -f s; }\ndone\nkill $busy; wait $busy 2> /dev/null || :\necho \"left behind: $left\"; rm -f env\n",
+      "expected_status": 0,
+      "stdout": "left behind: 0\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }
