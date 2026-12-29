@@ -1,4 +1,23 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND ISC */
+/* Assignment parsing and bounded input adapted from OpenBSD cron V5.0
+   env.c 1.34 and misc.c 1.72. */
+/* Copyright 1988,1990,1993,1994 by Paul Vixie
+ * Copyright (c) 2004 by Internet Systems Consortium, Inc. ("ISC")
+ * Copyright (c) 1997,2000 by Internet Software Consortium, Inc.
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS.  IN NO EVENT SHALL ISC BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+ * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
 /* cron-table.h - one reader for crontab lines, shared by crontab(1), which
  * checks a table, and cron(8), which runs it, so a line means the same to
  * both. It accepts what Debian 13's cron accepts (r134-a6). */
@@ -14,12 +33,69 @@
 /* Debian refuses a command this long or longer. */
 #define CT_MAX_COMMAND 999
 
+#define CT_MAX_LINES 10000
+#define CT_LINE_SIZE 65536
+
+/* Read one physical line. Keep comments and indentation out of the buffer,
+   even when a file contains megabytes of them. Stop at the first binary
+   record rather than silently scheduling a prefix of a damaged command. */
+enum ct_result { CT_END, CT_LINE, CT_CUT, CT_LONG, CT_BINARY, CT_IO };
+
+static enum ct_result
+ct_read (FILE *in, char *line)
+{
+    int ch;
+    size_t len = 0;
+    do ch = getc_unlocked (in); while (ch == ' ' || ch == '\t');
+    if (ch == '#')
+        do ch = getc_unlocked (in); while (ch != EOF && ch != '\n');
+    while (ch != EOF && ch != '\n') {
+        if (!ch) return CT_BINARY;
+        if (len == CT_LINE_SIZE - 2) return CT_LONG;
+        line[len++] = (char) ch;
+        ch = getc_unlocked (in);
+    }
+    if (ch == EOF)
+        return ferror (in) ? CT_IO : len ? CT_CUT : CT_END;
+    line[len] = '\n';
+    line[len + 1] = '\0';
+    return CT_LINE;
+}
+
+/* Debian reports debug flags in a fixed order, even for a repeated name. */
+static int
+ct_debug (const char *arg)
+{
+    static const char *const names[] = { "ext", "sch", "proc", "pars", "load", "misc", "test", "bit" };
+    unsigned mask = 0;
+    for (const char *p = arg; *p;) {
+        size_t n = strcspn (p, ",");
+        size_t i = 0;
+        while (i < sizeof names / sizeof *names &&
+               (strlen (names[i]) != n || memcmp (names[i], p, n)))
+            i++;
+        if (i == sizeof names / sizeof *names) {
+            fprintf (stderr, "unrecognized debug flag <%s> <%s>\n", arg, p);
+            return -1;
+        }
+        mask |= 1u << i;
+        p += n;
+        if (*p) p++;
+    }
+    if (mask) {
+        fputs ("debug flags enabled:", stderr);
+        for (size_t i = 0; i < sizeof names / sizeof *names; i++)
+            if (mask & (1u << i)) fprintf (stderr, " %s", names[i]);
+        fputc ('\n', stderr);
+    }
+    return (int) mask;
+}
+
 enum { CT_REBOOT = 1, CT_MIN_STAR = 2, CT_HOUR_STAR = 4, CT_DOM_STAR = 8, CT_DOW_STAR = 16 };
 
 struct ct_times {
     uint64_t field[5];          /* minute, hour, day of month, month, weekday: bit N is value N */
     unsigned flags;
-    unsigned char nth[8];       /* per weekday, which weeks of the month: bit N is the Nth */
 };
 
 static const int ct_lo[] = { 0, 0, 1, 1, 0 }, ct_hi[] = { 59, 23, 31, 12, 7 };
@@ -40,7 +116,7 @@ ct_number (const char **pp, int lo, const char *const *names, int *out)
     if (!isalnum ((unsigned char) *p))
         return -1;
     int digits = 1;
-    long v = 0;
+    int64_t v = 0;
     for (; isalnum ((unsigned char) *p); p++) {
         if (!isdigit ((unsigned char) *p))
             digits = 0;
@@ -98,7 +174,7 @@ ct_element (const char **pp, int lo, int hi, const char *const *names, uint64_t 
     if (warn && step > 1 && step > last - first)
         fprintf (warn, "Warning: Step size %i higher than possible maximum of %i\n",
                  step, last > first ? last - first : 1);
-    for (long i = first; i <= last; i += step)
+    for (int64_t i = first; i <= last; i += step)
         *bits |= (uint64_t) 1 << i;
     ok = 1;
 out:
@@ -107,8 +183,7 @@ out:
 }
 
 /* The five time fields at *PP. Text glued on after a field's list is ignored
-   through the next blank, as Debian's cron does, except that a weekday may
-   have "#N" for the Nth of the month ("5#2"), which Debian ignores. Returns NULL, or
+   through the next blank, including "#N" and "~N" suffixes. Returns NULL, or
    the name of the bad field with *pp on the error. */
 static const char *
 ct_fields (const char **pp, struct ct_times *t, FILE *warn)
@@ -126,15 +201,6 @@ ct_fields (const char **pp, struct ct_times *t, FILE *warn)
                 break;
             }
             t->field[i] |= bits;
-            if (i == 4) {
-                unsigned char weeks = 0xff;
-                if (*p == '#' && p[1] >= '1' && p[1] <= '5' && !isalnum ((unsigned char) p[2])) {
-                    weeks = (unsigned char) (1u << (p[1] - '0'));
-                    p += 2;
-                }
-                for (int d = 0; d < 8; d++)
-                    if (bits >> d & 1) t->nth[d % 7] |= weeks;
-            }
             if (*p != ',') break;
             p++;
         }
@@ -187,7 +253,7 @@ ct_match (const struct ct_times *t, int minute, int hour, int mday, int month, i
     if (t->flags & CT_REBOOT) return 0;
 #define CT_HAS(i, v) (t->field[i] >> (v) & 1)
     if (!CT_HAS (0, minute) || !CT_HAS (1, hour) || !CT_HAS (3, month)) return 0;
-    int dom = (int) CT_HAS (2, mday), dow = CT_HAS (4, wday) && (t->nth[wday] >> ((mday - 1) / 7 + 1) & 1);
+    int dom = (int) CT_HAS (2, mday), dow = CT_HAS (4, wday);
 #undef CT_HAS
     return t->flags & (CT_DOM_STAR | CT_DOW_STAR) ? dom && dow : dom || dow;
 }
@@ -202,7 +268,7 @@ ct_assignment (const char *line, const char **name, size_t *name_len, const char
     while (*p == ' ' || *p == '\t') p++;
     if (*p == '"' || *p == '\'') {
         end = strchr (p + 1, *p);
-        if (!end) return 0;
+        if (!end || memchr (p + 1, '=', (size_t) (end - p - 1))) return 0;
         *name = p + 1;
         *name_len = (size_t) (end - p - 1);
         p = end + 1;
@@ -211,19 +277,20 @@ ct_assignment (const char *line, const char **name, size_t *name_len, const char
         while (*p && *p != '=' && !isspace ((unsigned char) *p)) p++;
         *name_len = (size_t) (p - *name);
     }
-    while (*p == ' ' || *p == '\t') p++;
+    while (isspace ((unsigned char) *p)) p++;
     if (*p != '=') return 0;
     p++;
-    while (*p == ' ' || *p == '\t') p++;
+    while (isspace ((unsigned char) *p)) p++;
     if (*p == '"' || *p == '\'') {
         end = strchr (p + 1, *p);
-        if (!end || end[1 + strspn (end + 1, " \t\r\n")]) return 0;
-        *value = p + 1;
-        *value_len = (size_t) (end - p - 1);
-        return 1;
-    }
+        if (!end) return 0;
+        const char *tail = end + 1;
+        while (isspace ((unsigned char) *tail)) tail++;
+        if (*tail) return 0;
+        p++;
+    } else
+        end = p + strlen (p);
     *value = p;
-    end = p + strlen (p);
     while (end > p && isspace ((unsigned char) end[-1])) end--;
     *value_len = (size_t) (end - p);
     return 1;

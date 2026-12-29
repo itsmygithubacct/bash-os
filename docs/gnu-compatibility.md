@@ -439,6 +439,12 @@ and `$JQ_BUILD_CONFIGURATION` report the embedded library's options. The
 embedded library also rejects NUL bytes in strings passed to `tonumber` to
 avoid silently ignoring the rest of the string.
 
+`crontab` and `cron` follow the tables, options, messages and mail of Debian's 3.0pl1.
+A NUL byte in a table is named and the table refused; Debian's reads on after it and
+refuses it with another error or, rarely, takes it. A quoted value may be longer than
+1,000 characters. `cron` runs as any user, with the folders of its `BASHCRON_`
+variables, and also reads a user's table that others may read, which Debian's skips.
+
 `more` matches util-linux's named-file headers on nonterminal output, directory
 notices, skipped missing operands and option-error statuses. `ncdu` diagnoses
 missing operands and incomplete scans instead of reporting a successful zero

@@ -124,7 +124,7 @@ class CronTests(unittest.TestCase):
         self.step(now - 60, now)
         env = (out / "env").read_text().splitlines()
         self.assertIn("A=one", env)
-        self.assertIn("BC= two ", env)
+        self.assertIn("BC= two", env)
         self.assertIn("SHELL=/bin/sh", env)
         self.assertIn("PATH=/usr/bin:/bin", env)
         self.assertNotIn("LOGNAME=other", env)
@@ -133,6 +133,82 @@ class CronTests(unittest.TestCase):
         self.assertEqual((out / "blank").read_bytes(), b"\n")
         self.assertEqual((out / "none").read_bytes(), b"")
         self.assertEqual((out / "umask").read_text(), "%04o\n" % session_umask())
+
+    def test_percent_signs_and_backslashes(self):
+        """What Debian's cron makes of them: in the command a backslash quotes
+        a % or another backslash; in the input it quotes a % only."""
+        out = self.root / "out"
+        out.mkdir()
+        lines = {"three": (r"echo abc\\\%def >OUT/three", b"abc%def\n"),
+                 "four": (r"cat >OUT/four; echo abc\\\\ >>OUT/four%def", b"def\nabc\\\n"),
+                 "input": (r"cat >OUT/input%abc\\%def", b"abc\\%def\n"),
+                 "last": ("cat >OUT/last%z%\\", b"z\n\\")}
+        self.table("".join("* * * * * %s\n" % line for line, _ in lines.values()).replace("OUT", str(out)))
+        now = at("2027-06-01T05:00")
+        self.step(now - 60, now)
+        for name, (_, want) in lines.items():
+            with self.subTest(name=name):
+                self.assertEqual((out / name).read_bytes(), want)
+
+    def test_mail(self):
+        """Headers and encoding as in the mail of Debian's cron."""
+        user = self.shell("id -un").stdout.decode().strip()
+        now = at("2027-06-01T05:00")
+
+        def mail(text):
+            box = self.root / "mail" / user
+            box.unlink(missing_ok=True)
+            self.table(text)
+            self.state.write_text("%d\n" % (now // 60 - 1))
+            result = self.shell("cron run --once", env={"BASHCRON_NOW_EPOCH": str(now), "BASHCRON_MAIL_DIR": str(box.parent),
+                                                          "BASHCRON_OUTPUT_DIR": str(self.root / "captured")})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            head, body = box.read_bytes().split(b"\n\n", 1)
+            return [line for line in head.decode().split("\n")[1:] if not line.startswith("X-Cron-Env: <HOME=")], body
+
+        command = "printf 'T =\\t=\\r\\nabc \\n\\303\\251\\000\\007\\nlast'"
+        head, body = mail("* * * * * %s%%input\n" % command)
+        self.assertRegex(head[0], r"^From: \S+ \(Cron Daemon\)$")
+        self.assertEqual(head[1], "To: " + user)
+        self.assertRegex(head[2], "^Subject: Cron <%s@[^>]*> " % user)
+        self.assertTrue(head[2].endswith("> " + command), head[2])
+        self.assertEqual(head[3:], ["MIME-Version: 1.0", "Content-Type: text/plain; charset=US-ASCII",
+                                    "Content-Transfer-Encoding: quoted-printable", "X-Cron-Env: <SHELL=/bin/sh>",
+                                    "X-Cron-Env: <PATH=/usr/bin:/bin>", "X-Cron-Env: <LOGNAME=%s>" % user])
+        self.assertEqual(body, b"T =3D\t=3D=0D\nabc =\n\n=C3=A9=00=07\nlast\n\n")
+        head, body = mail("A=one\nA=two\nCONTENT_TYPE=text/html\nCONTENT_TRANSFER_ENCODING=8bit\n* * * * * echo =hi\n")
+        self.assertEqual(head[4:9], ["Content-Type: text/html", "Content-Transfer-Encoding: 8bit", "X-Cron-Env: <A=two>",
+                                     "X-Cron-Env: <CONTENT_TYPE=text/html>", "X-Cron-Env: <CONTENT_TRANSFER_ENCODING=8bit>"])
+        self.assertEqual(body, b"=hi\n\n\n")
+        long = "x" * 200
+        self.assertEqual(mail("* * * * * printf \\%%s %s\n" % long)[1].replace(b"=\n", b""), long.encode() + b"\n\n")
+
+    def drop_ins(self, names, command):
+        user = self.shell("id -un").stdout.decode().strip()
+        for name in names:
+            path = self.etc / "cron.d" / name
+            path.write_text("* * * * * %s echo %s >>%s\n" % (user, name, self.log))
+            path.chmod(0o644)
+        self.log.write_text("")
+        self.state.unlink(missing_ok=True)
+        return lambda: sorted(self.shell(command, env={"BASHCRON_NOW_EPOCH": str(at("2027-06-01T05:00"))}) and self.log.read_text().split())
+
+    def test_files_that_are_read(self):
+        run = self.drop_ins(["ok", "execute", "read", "writable", "hard", "to"], "cron run --once")
+        drop = self.etc / "cron.d"
+        for name, mode in (("execute", 0o755), ("read", 0o400), ("writable", 0o664)):
+            (drop / name).chmod(mode)
+        os.link(drop / "hard", self.root / "other")
+        (drop / "to").rename(self.root / "to")
+        (drop / "link").symlink_to(self.root / "to")
+        os.mkfifo(drop / "pipe")
+        self.assertEqual(run(), ["execute", "ok", "read", "to"])
+
+    def test_names_in_cron_d(self):
+        names = ["ok", "a.b", "foo.dpkg-old", "some-name", "vendor.co-task", "foo+bar", "_ok", "other.conf",
+                 "a.b-c.d", "name~", "plain_1", "_", "foo.b-c"]
+        self.assertEqual(self.drop_ins(names, "cron run --once")(), ["_", "_ok", "ok", "plain_1", "some-name"])
+        self.assertEqual(self.drop_ins(names, "cron -Nl")(), ["foo.b-c", "ok", "some-name", "vendor.co-task"])
 
     def test_a_job_starts_as_the_minute_begins(self):
         """Not at the second the daemon happened to start at."""

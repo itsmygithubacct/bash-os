@@ -535,6 +535,13 @@ All notable changes to bash-os are recorded here. Versions follow
   `halt_error` with a negative number. A filter with very many results no longer
   keeps them all in memory, and files for `--slurpfile` and `--rawfile` are read
   outside the shell. Parts are adapted from the source of jq.
+- `cron` and `crontab` read tables as Debian's do: assignments with quotes, a limit of
+  10,000 lines, NUL bytes and long lines, and `%` and `\` in commands and input. The
+  table that is checked is the one that is installed. Mail has the headers, the
+  encoding and `CONTENT_TYPE` of Debian's. `cron` checks each file that it opened for
+  its owner, mode and links, and has the options `-l`, `-N` and `-x`; `crontab -x`
+  refuses unknown names. `cron next` finds a date years ahead at once. Parts are
+  adapted from OpenBSD's cron.
 
 ### Changed
 
