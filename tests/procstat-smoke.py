@@ -40,6 +40,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run('prtstat','-r','42')==raw
     assert run('pidstat','-p','42').splitlines()[1].split()[:5]==['42','4.00','2.00','6.00',str(4*pagesize//1024)]
     assert run('pidstat')==run('pidstat','-p','42')
+    # A name can hold new lines, and be longer than one read; the numbers have to be on one line.
+    numbers=' '.join(fields); listing=run('pidstat')
+    for name in ['a\nb','\n','x) S 1\n(y',') S 1 2\n','n\n'*6000]:
+        line=f'42 ({name}) S {numbers}\n'
+        for rest in ['','43 rest\n']:
+            (root/'42/stat').write_text(line+rest)
+            assert run('prtstat','-r','42')==line
+            assert run('prtstat','42').startswith(f'Process: 42 ({name})\nState: S\nParent: 1\nThreads: 3\nUser seconds: 2.00\n')
+            assert run('pidstat','-p','42')==run('pidstat')==listing.replace('fixture ) with spaces',name)
+    for bad in ['42 (a\nb S '+numbers+'\n','42 (a\nb)\nS '+numbers+'\n','42 (a\nb) S\n'+numbers+'\n','42 (a\nb) S '+numbers.replace(' ','\n')+'\n',
+                '42 (a\nb) S -'+numbers+'\n','42 (a\nb) S x'+numbers+'\n','42 (a\nb) S 18446744073709551616'+numbers[1:]+'\n','42 (a\nb) S '+' '.join(fields[:20])+'\n','\n']:
+        (root/'42/stat').write_text(bad)
+        run('prtstat','42',rc=1);run('pidstat','-p','42',rc=1)
+        assert run('pidstat')==listing.splitlines(True)[0]
+    (root/'42/stat').write_text('');run('prtstat','-r','42',rc=1);(root/'42/stat').write_text(raw)
     (root/'42/maps').write_text('1000-2000 r-xp 00000000 08:01 1 /lib/fixture.so.1\n'
                               '2000-3000 r--p 00001000 08:01 1 /lib/fixture.so.1\n'
                               '4000-6000 rw-p 00000000 00:00 0 [heap]\n')

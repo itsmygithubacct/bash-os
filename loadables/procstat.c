@@ -281,18 +281,25 @@ proc_iostat (WORD_LIST *args)
   return result;
 }
 
-/* stat's command is parenthesized and can contain spaces and ')' characters.
+/* stat's command is parenthesized and can contain spaces, new lines and ')' characters.
    Only fields needed by these reports are parsed; the final ')' delimits it. */
 static int proc_task (const char *pid, int raw, int terse, double uptime, int quiet)
 {
   FILE *fp = proc_open (pid, "stat", quiet);
   if (!fp) return quiet ? 0 : 1;
-  char *line = NULL; size_t cap = 0;
-  ssize_t length = getline (&line, &cap, fp);
+  char *line = NULL; size_t cap = 0, length = 0;
+  do {
+    line = xrealloc (line, cap += 4096);
+    length += fread (line + length, 1, cap - length - 1, fp);
+  } while (length == cap - 1);
   int failed = proc_end (fp);
-  if (length < 0 || failed) { free (line); return 1; }
-  if (raw) { fwrite (line, 1, (size_t) length, stdout); free (line); return 0; }
-  char *start = strchr (line, '('), *end = strrchr (line, ')');
+  if (!length || failed) { free (line); return 1; }
+  line[length] = 0;
+  /* The name can hold new lines: the record goes up to the one after its last ')'. */
+  char *start = strchr (line, '('), *end = strrchr (line, ')'), *from = end ? end : line;
+  char *stop = memchr (from, '\n', length - (size_t) (from - line));
+  if (stop) { length = (size_t) (stop + 1 - line); line[length] = 0; }
+  if (raw) { fwrite (line, 1, length, stdout); free (line); return 0; }
   uint64_t values[52] = {0}; char state = 0;
   int valid = start && end && end > start && end[1] == ' ' && end[2] && end[3] == ' ';
   if (valid) {

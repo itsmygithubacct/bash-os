@@ -250,7 +250,17 @@ def checks(r, root):
         (root/'1/stat').write_bytes(cpu_line)
         out=r.run('top --once -o pid')
         assert all(float(line.split()[2])==0 for line in out.decode().splitlines()[5:]); n+=1
-    (root/'1/stat').write_bytes(saved)
+    # Damaged times: the sums stay at the limits of their type and the task keeps its side of the order.
+    most=2**63-1; path=root/'1/101/stat'; task=path.read_text(); found=[int(n) for n in os.listdir(root/'1') if n.isdigit()]
+    for user,system,children in [(most,most,0),(-most-1,-1,0),(35,0,most)]:
+        ticks={101:user+system,202:60,303:60,404:110,606:0,707:90,909:0}
+        want=sorted((pid for pid in found if pid in ticks),key=lambda pid:-ticks[pid])
+        words=task.split(); words[13:17]=[str(user),str(system),str(children),str(children)]
+        path.write_text(' '.join(words)+'\n')
+        for cpu_line in [saved, f'cpu {" ".join([str(most)]*10)}\n'.encode()]:
+            (root/'1/stat').write_bytes(cpu_line)
+            assert [int(line.split()[0]) for line in r.run('top --once -o time').decode().splitlines()[5:]]==want,(user,system,children); n+=1
+    path.write_text(task); (root/'1/stat').write_bytes(saved)
     for key in [b'q',b'\x03']:
         switch(root,0)
         with Terminal(r) as t:

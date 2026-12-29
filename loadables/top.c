@@ -77,15 +77,15 @@ typedef struct {
     char  args[BTOP_ARGS_LEN];
     long  utime;        /* jiffies */
     long  stime;        /* jiffies */
-    long  ctime;        /* of finished children */
+    long long ctime;    /* of finished children */
     long  rss_pages;    /* RSS in pages */
     long  vsize_bytes;
     long  nice;
     long  prio;         /* proc(5) field 18 */
     unsigned long long starttime; /* identity across PID reuse */
     /* derived */
-    long  cpu_total;    /* utime + stime, current snapshot */
-    long  cpu_delta;    /* (utime+stime) - prev (utime+stime) */
+    long long cpu_total; /* utime + stime, current snapshot */
+    long long cpu_delta; /* (utime+stime) - prev (utime+stime) */
     double pcpu;        /* % of total cpu time in interval */
     /* The -o key of a field beyond the built-in sorts (r85-a3-015). */
     long long skey;
@@ -97,7 +97,7 @@ typedef struct {
 
 /* --- system-wide snapshot ------------------------------------------------ */
 typedef struct {
-    long  cpu_jiffies_total;  /* first eight fields of /proc/stat cpu line */
+    long long cpu_jiffies_total;  /* first eight fields of /proc/stat cpu line */
     long  mem_total_kb;
     long  mem_avail_kb;
     long  swap_total_kb;
@@ -210,13 +210,13 @@ static const char *btop_sort_label (int sort);
 /* --- prev-snapshot table (pid → prev cpu_total) ------------------------- */
 typedef struct {
     int  pid;
-    long cpu_total;
+    long long cpu_total;
     unsigned long long starttime;
 } btop_prev;
 
 static btop_prev *btop_prev_tbl = NULL;
 static int        btop_prev_n   = 0;
-static long       btop_prev_total = 0;
+static long long  btop_prev_total = 0;
 
 /* Terminal lifecycle, raw mode, winsize, alt-screen and the diff-optimized
    frame emit are owned by the shared _bl_screen module (interactive mode). */
@@ -240,10 +240,19 @@ btop_user (uid_t uid)
     return buf;
 }
 
-static long
+/* A + B, or the limit of the type where a damaged file goes beyond it. */
+static long long
+btop_add (long long a, long long b)
+{
+    long long sum;
+    if (__builtin_add_overflow (a, b, &sum)) return b < 0 ? LLONG_MIN : LLONG_MAX;
+    return sum;
+}
+
+static long long
 btop_task_ticks (const btop_proc *p)
 {
-    return p->cpu_total + (btop_set.cumulative ? p->ctime : 0);
+    return btop_set.cumulative ? btop_add (p->cpu_total, p->ctime) : p->cpu_total;
 }
 
 /* Read /proc/[pid]/stat into p. */
@@ -281,10 +290,10 @@ btop_read_stat (int pid, btop_proc *p)
         &p->prio, &p->nice, &p->starttime,
         &p->vsize_bytes, &p->rss_pages);
     if (got != 11) return -1;
-    p->ctime = cutime + cstime;
+    p->ctime = btop_add (cutime, cstime);
 
     p->pid = pid;
-    p->cpu_total = p->utime + p->stime;
+    p->cpu_total = btop_add (p->utime, p->stime);
 
     /* The exact resident size; that of stat can lag behind. */
     snprintf (path, sizeof path, "%s/statm", dir);
@@ -345,7 +354,7 @@ btop_read_stat (int pid, btop_proc *p)
 
 /* Read /proc/stat first 'cpu' line; sum the first eight fields (guest is already in user/nice). */
 static int
-btop_read_cpu_total (long *result)
+btop_read_cpu_total (long long *result)
 {
     int fd = open ("/proc/stat", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
@@ -358,14 +367,14 @@ btop_read_cpu_total (long *result)
     /* First line: "cpu  user nice system idle iowait irq softirq steal guest guest_nice" */
     if (strncmp (buf, "cpu ", 4) != 0 && strncmp (buf, "cpu\t", 4) != 0) { *result = 0; return 0; }
     char *p = buf + 3;
-    long total = 0;
+    long long total = 0;
     char *end;
     for (int field = 0; field < 8 && *p && *p != '\n'; field++) {
         while (*p == ' ' || *p == '\t') p++;
         if (*p == '\n' || *p == '\0') break;
-        long v = strtol (p, &end, 10);
+        long long v = strtoll (p, &end, 10);
         if (end == p) break;
-        total += v;
+        total = btop_add (total, v);
         p = end;
     }
     *result = total;
@@ -471,7 +480,7 @@ btop_sample (btop_proc *procs, int cap, btop_sys *sys)
 }
 
 /* --- prev-snapshot lookup ---------------------------------------------- */
-static long
+static long long
 btop_prev_lookup (int pid, unsigned long long starttime)
 {
     for (int i = 0; i < btop_prev_n; i++)
@@ -481,7 +490,7 @@ btop_prev_lookup (int pid, unsigned long long starttime)
 }
 
 static void
-btop_prev_store (btop_proc *procs, int n, long cpu_total)
+btop_prev_store (btop_proc *procs, int n, long long cpu_total)
 {
     free (btop_prev_tbl);
     btop_prev_tbl = (btop_prev *) calloc ((size_t) n, sizeof (btop_prev));
@@ -497,11 +506,11 @@ btop_prev_store (btop_proc *procs, int n, long cpu_total)
 
 /* --- compute pcpu, then sort ------------------------------------------- */
 static void
-btop_compute_pcpu (btop_proc *procs, int n, long cpu_total)
+btop_compute_pcpu (btop_proc *procs, int n, long long cpu_total)
 {
-    long delta_total = cpu_total - btop_prev_total;
+    double delta_total = (double) cpu_total - (double) btop_prev_total;
     for (int i = 0; i < n; i++) {
-        long prev = btop_prev_lookup (procs[i].pid, procs[i].starttime);
+        long long prev = btop_prev_lookup (procs[i].pid, procs[i].starttime);
         if (prev < 0 || delta_total <= 0) {
             /* A task first seen now counts its whole run time as used
                (procps does the same), so -i does not hide new busy tasks. */
@@ -509,10 +518,9 @@ btop_compute_pcpu (btop_proc *procs, int n, long cpu_total)
             procs[i].pcpu = 0.0;
             continue;
         }
-        long d = procs[i].cpu_total - prev;
-        if (d < 0) d = 0;
+        long long d = procs[i].cpu_total > prev ? procs[i].cpu_total - prev : 0;
         procs[i].cpu_delta = d;
-        procs[i].pcpu = (double) d * 100.0 / (double) delta_total;
+        procs[i].pcpu = (double) d * 100.0 / delta_total;
     }
 }
 
@@ -727,7 +735,7 @@ btop_run_once (btop_sort sort, int row_cap)
         free (procs);
         return EXECUTION_FAILURE;
     }
-    long cpu_total_1 = sys.cpu_jiffies_total;
+    long long cpu_total_1 = sys.cpu_jiffies_total;
     btop_prev_store (procs, n, cpu_total_1);
 
     struct timespec ts = { 0, 200000000L };  /* 200 ms */
@@ -927,9 +935,9 @@ btop_life_cpu (const long long *f)
     FILE *fp = fopen ("/proc/uptime", "re");
     if (fp) { if (fscanf (fp, "%lf", &up) != 1) up = 0; fclose (fp); }
     double elapsed = up - (double) f[22] / hz;
-    if (elapsed <= 0) return 0;
-    double m = (double) (f[14] + f[15] + f[16] + f[17]) * 100000.0 / hz / elapsed;
-    return m > 99999.0 ? 99999 : (long long) m;
+    if (!(elapsed > 0)) return 0;
+    double m = ((double) f[14] + (double) f[15] + (double) f[16] + (double) f[17]) * 100000.0 / hz / elapsed;
+    return m > 99999.0 ? 99999 : m < -99999.0 ? -99999 : (long long) m;
 }
 
 static void
@@ -945,7 +953,7 @@ btop_field_key (btop_proc *p, int id)
     case F_PR:    p->skey = p->prio; return;
     case F_NI:    p->skey = p->nice; return;
     case F_STARTED: p->skey = (long long) p->starttime; return;
-    case F_ELAPSED: p->skey = -(long long) p->starttime; return;
+    case F_ELAPSED: p->skey = (long long) -p->starttime; return;
     case F_VIRT:  p->skey = p->vsize_bytes / 1024; return;
     case F_S:     p->skey = (unsigned char) p->state; return;
     case F_TGID:  p->skey = p->tgid > 0 ? p->tgid : p->pid; return;
@@ -1303,8 +1311,8 @@ btop_value (btop_proc *p, int id, long mem_total_kb, int ncpu, char *out, size_t
             FILE *fp = id == F_ELAPSED ? fopen ("/proc/uptime", "re") : NULL;
             if (fp) { if (fscanf (fp, "%lf", &up) != 1) up = 0; fclose (fp); }
             double sec = (double) p->skey / hz + up;
-            long min = sec > 0 ? (long) sec / 60 : 0;
-            snprintf (out, n, "%ld,%02ld", min / 60, min % 60);
+            long long min = sec > 0 ? (long long) sec / 60 : 0;
+            snprintf (out, n, "%lld,%02lld", min / 60, min % 60);
             break;
         }
         case F_CUU: case F_CUC: snprintf (out, n, "%.3f", (double) p->skey / 1000); break;

@@ -50,6 +50,8 @@
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
 #include <time.h>
+#include <wchar.h>
+#include <wctype.h>
 
 #include "loadables.h"
 #include "free-list.h"
@@ -341,19 +343,25 @@ bl_free_row (bl_row *r)
     r->name = r->fname = NULL;
 }
 
-/* lsof's printable form: control characters as ^X. */
+/* lsof's printable form of a name: \\, \b, \f, \n, \r and \t, ^X for the other
+   control characters, and \xHH for every byte the locale cannot print. */
 static char *
 bl_safe (const char *s)
 {
-    size_t n = 0;
-    for (const unsigned char *p = (const unsigned char *) s; *p; p++)
-        n += (*p < 0x20 || *p == 0x7f) ? 2 : 1;
-    char *out = malloc (n + 1), *q = out;
+    static const char special[] = "\\\b\f\n\r\t", letter[] = "\\bfnrt";
+    char *out = malloc (4 * strlen (s) + 1), *q = out;
     if (!out) return NULL;
-    for (const unsigned char *p = (const unsigned char *) s; *p; p++) {
-        if (*p < 0x20) { *q++ = '^'; *q++ = (char) (*p + '@'); }
-        else if (*p == 0x7f) { *q++ = '^'; *q++ = '?'; }
-        else *q++ = (char) *p;
+    for (size_t left = strlen (s); left;) {
+        const char *at = strchr (special, *s);
+        mbstate_t state = { 0 };
+        wchar_t wide;
+        size_t n = mbrtowc (&wide, s, left, &state);
+        if (n > left || !n) { n = 1; wide = 0; }        /* not a character */
+        left -= n;
+        if (at) { *q++ = '\\'; *q++ = letter[at - special]; s++; }
+        else if ((unsigned char) *s < 0x20) { *q++ = '^'; *q++ = (char) (*s++ + '@'); }
+        else if (iswprint ((wint_t) wide)) while (n--) *q++ = *s++;
+        else while (n--) q += sprintf (q, "\\x%02x", (unsigned char) *s++);
     }
     *q = '\0';
     return out;
@@ -1108,7 +1116,11 @@ bl_emit_field_proc (const bl_opts *o, const bl_proc *p)
     bl_field (o, 'p', "%d", p->pid);
     if (bl_wants (o, 'g')) bl_field (o, 'g', "%d", p->pgid);
     if (bl_wants (o, 'R')) bl_field (o, 'R', "%d", p->ppid);
-    if (bl_wants (o, 'c')) bl_field (o, 'c', "%s", p->comm);
+    if (bl_wants (o, 'c')) {
+        char *comm = bl_safe (p->comm);
+        bl_field (o, 'c', "%s", comm ? comm : "");
+        free (comm);
+    }
     if (bl_wants (o, 'u') && p->uid_known) bl_field (o, 'u', "%ju", (uintmax_t) p->uid);
     if (bl_wants (o, 'L') && p->uid_known) {
         const char *login = bl_login (o, p->uid);

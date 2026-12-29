@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""/proc/PID/stat as ps, top, pidstat, prtstat, pstree, lsof and lsfd read it.
+"""/proc/PID/stat as ps, top, pidstat, prtstat, procstat, pstree, lsof and lsfd read it.
 
 A private user and mount namespace has a small synthetic tree in the place of
 /proc: processes whose names hold blanks, parentheses and new lines, lines that
@@ -25,6 +25,11 @@ FIELDS = [1, 505, 606, 0, -1, 0x400100, 1010, 11, 1212, 13, 1400, 1500, 160, 170
           0x2600, 0x2700, 0x2800, 0x2900, 0x3000, 31, 32, 33, 34, 35, 36, 37, 17, 2, 0, 0, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52]
 NAMES = {11: b"a b", 12: b"a) S 9 (b", 13: b"((", 14: b"))", 15: b"x\ny", 16: b") R 1 2 3 (", 17: b"a\\b"}
 GOOD = dict.fromkeys((20, 22, 24, 26, 28), b"good")
+# Names as Debian's lsof 4.99.4 prints them in the C locale; where a UTF-8 locale differs, its form follows.
+ESCAPED = {b"plain": (b"plain",), b"a b": (b"a b",), b"x\ny": (rb"x\ny",), b"\n": (rb"\n",), b"a\\nb": (rb"a\\nb",), b"\\": (rb"\\",), b"^J": (b"^J",),
+           bytes(range(1, 16)): (rb"^A^B^C^D^E^F^G\b\t\n^K\f\r^N^O",), bytes(range(16, 31)): (rb"^P^Q^R^S^T^U^V^W^X^Y^Z^[^\^]^^",), b"\x1fa\x7fb": (rb"^_a\x7fb",),
+           b"\xc3\xa4": (rb"\xc3\xa4", b"\xc3\xa4"), b"\xe2\x82\xac": (rb"\xe2\x82\xac", b"\xe2\x82\xac"), b"\xff\xfe": (rb"\xff\xfe",), b"\xc3": (rb"\xc3",),
+           b"\x80\x9f": (rb"\x80\x9f",)}
 
 
 def fields(last=52, **changes):
@@ -80,11 +85,11 @@ class Viewers(unittest.TestCase):
         tree.process(35, b"35 )turned( S %s\n" % fields())
         tree.process(36, b"36 (kernel) I %s\n" % fields(f9=0x208040))
 
-    def run_on_tree(self, script, tree=None):
+    def run_on_tree(self, script, tree=None, locale="C"):
         done = subprocess.run([shutil.which("unshare", path="/usr/bin:/bin"), "-m", "--propagation", "private", BINARY, "--noprofile", "--norc",
                                "-c", 'mount --bind "$1" /proc || exit 99; ' + script, "test", str((tree or self.tree).root)],
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-                              env={"PATH": "", "LC_ALL": "C", "HOME": "/", "TERM": "dumb"})
+                              env={"PATH": "", "LC_ALL": locale, "HOME": "/", "TERM": "dumb"})
         self.assertNotEqual(done.returncode, 99, done.stderr)
         return done.stdout, done.stderr
 
@@ -118,6 +123,37 @@ class Viewers(unittest.TestCase):
         for (column, order), report in zip(orders.items(), out.split(b"top - ")[1:], strict=True):
             self.assertEqual([int(pid) for pid in re.findall(rb"(?m)^ *(\d+) .* a\) b *$", report)],
                              [pid for _, pid in sorted(zip(order, range(11, 16)), reverse=True)], column)
+
+    def test_top_times(self):
+        # Damaged times: a sum beyond the type stays at its limit, so that the task counts as the busiest or the idlest one.
+        most, least = 2 ** 63 - 1, -2 ** 63
+        with tempfile.TemporaryDirectory(prefix="proc-stat-", ignore_cleanup_errors=True) as directory:
+            tree = Tree(directory)
+            for pid, damage in ((11, {}), (12, dict(f14=most, f15=most)), (13, dict(f14=least, f15=least)), (14, dict(f16=most, f17=1)),
+                                (15, dict(f22=2 ** 63)), (16, dict(f14=1600))):
+                tree.process(pid, b"%d (task) S %s\n" % (pid, fields(**damage)))
+            (tree.root / "stat").write_text(f"cpu {' '.join([str(most)] * 8)}\ncpu0 1 1 1 1\n")
+            # Tasks in one group are equal, and stay in the order in which the directory lists them.
+            for options, order in (("-o TIME+", [[12], [16], [11, 14, 15], [13]]), ("-S -o TIME+", [[12, 14], [16], [11, 15], [13]]),
+                                   ("-o %CUC", [[12, 14], [16], [11], [15], [13]]), ("-o ELAPSED", [[11, 12, 13, 14, 16], [15]])):
+                out, errors = self.run_on_tree(f"top -b -n1 -w 200 {options}", tree)
+                found = iter([int(pid) for pid in re.findall(rb"(?m)^ *(\d+) .* task *$", out)])
+                self.assertEqual((errors, [sorted(itertools.islice(found, len(group))) for group in order], list(found)), (b"", order, []), options)
+                self.assertRegex(out, rb"(?m)^ *11 .* 0:%s task *$" % (b"32.30" if "-S" in options else b"29.00"))
+
+    def test_procstat(self):
+        for pid, name in NAMES.items():
+            line = b"%d (%s) S %s\n" % (pid, name, fields())
+            self.assertEqual(self.run_on_tree(f"procstat prtstat -r {pid}"), (line, b""))
+            out, errors = self.run_on_tree(f"procstat prtstat {pid}")
+            self.assertEqual((out[:out.index(b"\nUser ")], errors), (b"Process: %d (%s)\nState: S\nParent: 1\nThreads: 3" % (pid, name), b""))
+        listed, errors = self.run_on_tree("procstat pidstat")
+        self.assertEqual(errors, b"")
+        for pid, name in {**NAMES, **GOOD, 30: b"to24", 33: b"late", 36: b"kernel"}.items():
+            self.assertRegex(listed, rb"(?m)^%d [\d.]+ [\d.]+ [\d.]+ 9696 %s$" % (pid, re.escape(name)))
+        for pid in (21, 23, 25, 31, 32, 34, 35):
+            self.assertNotRegex(listed, rb"(?m)^%d " % pid)
+            self.assertRegex(self.run_on_tree(f"procstat pidstat -p {pid}")[1], rb"%d: malformed process stat\n$" % pid)
 
     def test_pidstat(self):
         out, errors = self.run_on_tree("pidstat -v -p ALL; pidstat -r -p 12; pidstat -R -p 36")
@@ -153,8 +189,27 @@ class Viewers(unittest.TestCase):
         out, errors = self.run_on_tree("lsof -w -F pgRc")
         found = {int(m[0]): m[1:] for m in re.findall(rb"(?m)^p(\d+)\ng(\d+)\nR(\d+)\nc(.*)$", out)}
         names = {**NAMES, **GOOD, 30: b"to24", 31: b"to23", 32: b"word", 33: b"late", 36: b"kernel"}
-        del names[15], found[1], found[15]
-        self.assertEqual(found, {pid: (b"505", b"1", name) for pid, name in names.items()})
+        del found[1]
+        self.assertEqual(found, {pid: (b"505", b"1", ESCAPED.get(name, (name.replace(b"\\", rb"\\"),))[0]) for pid, name in names.items()})
+
+    def test_lsof_names(self):
+        # One record a line, or a NUL after each field: the bytes of a name never end one.
+        with tempfile.TemporaryDirectory(prefix="proc-stat-", ignore_cleanup_errors=True) as directory:
+            tree = Tree(directory)
+            for pid, name in enumerate(ESCAPED, 11):
+                tree.process(pid, b"%d (%s) S %s\n" % (pid, name, fields()))
+                target = os.fsencode(tree.root) + b"/f_" + name
+                open(target, "wb").close()
+                link = tree.root / str(pid) / "fd/0"
+                link.unlink()
+                os.symlink(target, link)
+            for index, locale in enumerate(("C", "C.UTF-8")):
+                for letters, end, last in (("pcfn", b"\n", b""), ("pcfn0", b"\0", b"\n")):
+                    out, errors = self.run_on_tree(f"lsof -w -d 0 -F {letters}", tree, locale)
+                    wanted = b"".join(b"p%d" % pid + end + b"c" + forms[min(index, len(forms) - 1)] + end + last + b"f0" + end +
+                                      b"n" + os.fsencode(tree.root) + b"/f_" + forms[min(index, len(forms) - 1)] + end + last
+                                      for pid, forms in enumerate(ESCAPED.values(), 11))
+                    self.assertEqual((out, errors), (wanted, b""), (locale, letters))
 
     def test_lsfd(self):
         out, errors = self.run_on_tree("lsfd -n -r -o PID,KTHREAD,COMMAND -Q 'FD == 0'")
