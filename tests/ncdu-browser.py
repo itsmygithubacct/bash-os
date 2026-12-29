@@ -363,10 +363,17 @@ def shells(folder):
     t.keys('echo "=$((40+2))="\r', pattern='=42=')
     t.quit('exit\r')
 
-    t = Terminal(folder, 'tree')
-    t.wait('Items')
-    os.kill(t.proc.pid, signal.SIGTERM)
-    same(t.quit(), (-signal.SIGTERM, True))
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        t = Terminal(folder, 'tree')
+        t.wait('Items')
+        master = os.dup(t.fd)
+        try:
+            os.kill(t.proc.pid, sig)
+            same(t.quit(), (-sig, True))
+            flags = termios.ECHO | termios.ICANON | termios.ISIG
+            same(termios.tcgetattr(master)[3] & flags, flags)
+        finally:
+            os.close(master)
 
 
 def run(test):

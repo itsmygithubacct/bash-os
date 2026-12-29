@@ -139,6 +139,8 @@ All notable changes to bash-os are recorded here. Versions follow
   In its browser a file with several links counts once in every directory that
   has one of them, as in ncdu. Saving a scan of 280,000 files with `-o`
   used 6 MB of memory, down from 65 MB.
+- A full-screen program interrupted by an external `SIGINT` restores the
+  cursor, screen and terminal settings before exiting.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

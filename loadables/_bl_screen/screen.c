@@ -70,7 +70,8 @@ static struct {
     size_t ob_len, ob_cap;
 
     int    output_error;
-    struct sigaction old_winch, old_term, old_hup;
+    struct sigaction old_winch, old_term, old_hup, old_int;
+    int    restore_int;
     int    timeout_ms;
 
     bls_win *stdscr;
@@ -411,6 +412,18 @@ detect_color_mode(void)
     S.color_mode = BLS_MODE_TRUECOLOR;
 }
 
+static void
+restore_signals(void)
+{
+    struct sigaction now;
+    sigaction(SIGWINCH, &S.old_winch, NULL);
+    sigaction(SIGTERM, &S.old_term, NULL);
+    sigaction(SIGHUP, &S.old_hup, NULL);
+    if (S.restore_int && sigaction(SIGINT, NULL, &now) == 0
+        && now.sa_handler == fatal_handler)
+        sigaction(SIGINT, &S.old_int, NULL);
+}
+
 int
 bls_init(void)
 {
@@ -436,23 +449,17 @@ bls_init(void)
     cur.c_cflag &= (tcflag_t) ~(CSIZE|PARENB);
     cur.c_cflag |= CS8;
     cur.c_cc[VMIN] = 1; cur.c_cc[VTIME] = 0;
-    if (tcsetattr(S.fd, TCSANOW, &cur) < 0) { if (S.own_fd) close(S.fd); return -1; }
-
     detect_color_mode();
     query_size();
-    if (alloc_screens() != 0) { tcsetattr(S.fd, TCSANOW, &S.saved); if (S.own_fd) close(S.fd); return -1; }
+    if (alloc_screens() != 0) { if (S.own_fd) close(S.fd); return -1; }
 
     S.stdscr = bls_newwin(S.rows, S.cols, 0, 0);
-    if (!S.stdscr) { free_screens(); tcsetattr(S.fd, TCSANOW, &S.saved); if (S.own_fd) close(S.fd); return -1; }
+    if (!S.stdscr) { free_screens(); if (S.own_fd) close(S.fd); return -1; }
 
     bl_key_reset();
     S.cur_attr = 0xFFFF; S.pcursor_known = 0;
     S.owner_pid = getpid();
     S.active = 1;
-
-    /* alt screen + hide cursor + home + clear */
-    ob_puts(S.alt ? "\033[?1049h\033[?25l\033[0m\033[H\033[2J" : "\033[?25l\033[0m\033[H\033[2J");
-    ob_flush();
 
     struct sigaction sa;
     /* SA_RESTART keeps signal()'s BSD semantics: a resize must not fail a
@@ -461,6 +468,22 @@ bls_init(void)
     sa.sa_handler = winch_handler; sigaction(SIGWINCH, &sa, &S.old_winch);
     sa.sa_handler = fatal_handler; sigaction(SIGTERM, &sa, &S.old_term);
     sigaction(SIGHUP, &sa, &S.old_hup);
+    /* Raw mode turns ^C into a key. An external interrupt can still
+       terminate us. Leave shell traps and inherited ignores alone. */
+    S.restore_int = sigaction(SIGINT, NULL, &S.old_int) == 0
+        && S.old_int.sa_handler == SIG_DFL && sigaction(SIGINT, &sa, NULL) == 0;
+    if (tcsetattr(S.fd, TCSANOW, &cur) < 0) {
+        S.active = 0;
+        restore_signals();
+        bls_delwin(S.stdscr); S.stdscr = NULL;
+        free_screens();
+        if (S.own_fd) close(S.fd);
+        return -1;
+    }
+
+    /* alt screen + hide cursor + home + clear */
+    ob_puts(S.alt ? "\033[?1049h\033[?25l\033[0m\033[H\033[2J" : "\033[?25l\033[0m\033[H\033[2J");
+    ob_flush();
     if (!exit_registered) { atexit(bls_end); exit_registered = 1; }
     if (S.output_error) { bls_end(); return -1; }
     return 0;
@@ -475,13 +498,11 @@ bls_end(void)
        terminal or it would drop the parent out of raw/alt-screen mid-session.
        Only the process that called bls_init() owns teardown. */
     if (S.owner_pid && getpid() != S.owner_pid) return;
-    S.active = 0; stop_key = 0;
-    sigaction(SIGWINCH, &S.old_winch, NULL);
-    sigaction(SIGTERM, &S.old_term, NULL);
-    sigaction(SIGHUP, &S.old_hup, NULL);
-    g_winch = 0; resize_event = 0;
     leave_screen();
     if (S.saved_valid) tcsetattr(S.fd, TCSANOW, &S.saved);
+    S.active = 0; stop_key = 0;
+    restore_signals();
+    g_winch = 0; resize_event = 0;
     bls_delwin(S.stdscr); S.stdscr = NULL;
     free_screens();
     free(S.ob); S.ob = NULL; S.ob_cap = S.ob_len = 0;
