@@ -116,12 +116,13 @@ def screen(data):
     return ["".join(row).rstrip() for row in grid]
 
 
-def run_less(command, keys, root, after_quit=False, env_extra=None, raw=False):
+def run_less(command, keys, root, after_quit=False, env_extra=None, raw=False,
+             winsize=(ROWS, COLS)):
     """The screen after running COMMAND and typing KEYS (before q); with
     AFTER_QUIT, the screen of what less wrote once it left the alternate
     screen."""
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *winsize, 0, 0))
     env = {"PATH": "", "TERM": "xterm", "LC_ALL": "C.UTF-8",
            "HOME": str(root), "LESSHISTFILE": "-"}
     env.update(env_extra or {})
@@ -175,6 +176,16 @@ class LessPromptWidth(unittest.TestCase):
     def test_long_prompt_keeps_first_line(self):
         rows = run_less(f"less -P'{LONG}' f", [], self.root)
         self.assertEqual(rows, [f"L{i}" for i in range(1, 8)] + [LONG[-COLS:]])
+
+    def test_missing_dimension_keeps_the_other(self):
+        # Relative overrides bring just the missing dimension's default
+        # back to the size of the screen model.
+        for size, env in [((0, COLS), {"LESS_LINES": str(ROWS - 24)}),
+                          ((ROWS, 0), {"LESS_COLUMNS": str(COLS - 80)})]:
+            with self.subTest(size=size):
+                rows = run_less(f"less -P'{LONG}' f", [], self.root,
+                                env_extra=env, winsize=size)
+                self.assertEqual(rows, [f"L{i}" for i in range(1, ROWS)] + [LONG[-COLS:]])
 
     def test_long_prompt_pages_without_skipping(self):
         rows = run_less(f"less -P'{LONG}' f", [" "], self.root)

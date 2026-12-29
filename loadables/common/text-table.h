@@ -15,11 +15,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 #include <wchar.h>
 #include <wctype.h>
 
+#include "term-size.h"
 #include "ucs-width.h"
 
 enum {
@@ -685,11 +685,11 @@ tt_print (struct tt *t)
 BOS_SHARED size_t
 tt_screen (void)
 {
-    struct winsize ws;
     if (!isatty (STDOUT_FILENO))
         return 0;
-    if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
-        return ws.ws_col;
+    int cols = bos_term_size (STDOUT_FILENO, 0, 0).ws_col;
+    if (cols)
+        return cols;
     const char *s = getenv ("COLUMNS");
     int n = s ? atoi (s) : 0;
     return n > 0 ? (size_t) n : 80;

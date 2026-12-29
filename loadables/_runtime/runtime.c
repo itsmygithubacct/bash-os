@@ -22,6 +22,7 @@
 #include "finish-output.h"
 #include "own-stdin.h"
 #include "run-apart.h"
+#include "term-size.h"
 #include "text-table.h"
 #include "utility-signal.h"
 #include "uuid-text.h"

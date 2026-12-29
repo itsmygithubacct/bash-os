@@ -51,7 +51,6 @@
 #include <sys/wait.h>
 #include <wchar.h>
 #include <wctype.h>
-#include <sys/ioctl.h>
 
 /* Debian less uses GNU regex syntax, including the treatment of escapes.
    Use the same private GNU engine as grep and sed on other libcs. */
@@ -71,6 +70,7 @@
  * share one decoder. See scripts/loadables/_bl_key/bl_key.h. */
 #include "_bl_key_bl_key.h"
 #include "lesskey.h"
+#include "term-size.h"
 #include "utility-signal.h"
 #include "command-run.h"
 
@@ -832,19 +832,22 @@ bl_env_size (const char *var, int actual)
 }
 
 static int
+bl_physical_rows (void)
+{
+    return bos_term_size (STDOUT_FILENO, 24, 0).ws_row;
+}
+
+static int
 bl_term_rows (void)
 {
-    struct winsize ws;
-    int total = ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 ? (int) ws.ws_row : 24;
-    total = bl_env_size ("LESS_LINES", total);
+    int total = bl_env_size ("LESS_LINES", bl_physical_rows ());
     return total > 1 ? total - 1 : 1;
 }
 
 static int
 bl_term_cols (void)
 {
-    struct winsize ws;
-    int cols = ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0 ? (int) ws.ws_col : 80;
+    int cols = bos_term_size (STDOUT_FILENO, 0, 80).ws_col;
     return bl_env_size ("LESS_COLUMNS", cols);
 }
 
@@ -5421,7 +5424,6 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
             found = hit.line, seek_match = 1;
         o->carry_line = 0;
     }
-    struct winsize ws;
     struct sigaction old_winch, old_cont;
     int have_winch = 0, have_cont = 0;
     int first_prompt = 1;
@@ -5518,9 +5520,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         /* --header=L,C,N: the header is lines N..N+L-1, and the page
            below it starts after them (r93-a2-001). */
         if (hdr && !top.lead && top.line < hstart + hdr) top = (bl_pos) { hstart + hdr, 0, 0 };
-        int brow = 24;
-        if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
-            brow = (int) ws.ws_row;
+        int brow = bl_physical_rows ();
         /* The first page less draws, when the whole input fits on it, is
            only the text, just above the prompt, without "~" rows; the next
            repaint fills the screen, as in less 668 (r118-a4-002). A page
@@ -5657,9 +5657,7 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
         if (at_end && input_open && ls == file && used >= rows) at_end = 0;
         /* -E leaves at the first end of the input, -e at the second. */
         if (at_end && o->eof_quit == 2) break;
-        int prompt_row = 24;
-        if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0)
-            prompt_row = (int) ws.ws_row;
+        int prompt_row = bl_physical_rows ();
         if (rows + 1 < prompt_row)
             prompt_row = rows + 1;
         char position[32];

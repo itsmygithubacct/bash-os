@@ -23,12 +23,12 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdint.h>
-#include <sys/ioctl.h>
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
 #include "read-all.h"
 #include "base64.h"
+#include "term-size.h"
 
 #define BK_MAX_DIM 10000
 #define BK_DEFAULT_MAX_PIXELS 4194304ULL
@@ -66,13 +66,6 @@ typedef struct bk_opts {
     unsigned long long max_pixels;
     const char *file;
 } bk_opts;
-
-typedef struct bk_term {
-    int cols;
-    int rows;
-    int xpixels;
-    int ypixels;
-} bk_term;
 
 static int
 bk_mul_ull (unsigned long long a, unsigned long long b, unsigned long long *out)
@@ -224,39 +217,18 @@ bk_load_image (const char *file, int is_b64, int *iw, int *ih)
     return img;
 }
 
-static void
-bk_term_size (bk_term *term)
-{
-    struct winsize ws;
-
-    term->cols = 80;
-    term->rows = 24;
-    term->xpixels = 0;
-    term->ypixels = 0;
-    if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
-        if (ws.ws_col > 0)
-            term->cols = ws.ws_col;
-        if (ws.ws_row > 0)
-            term->rows = ws.ws_row;
-        if (ws.ws_xpixel > 0)
-            term->xpixels = ws.ws_xpixel;
-        if (ws.ws_ypixel > 0)
-            term->ypixels = ws.ws_ypixel;
-    }
-}
-
 static int
-bk_aspect_rows (int cols, int iw, int ih, const bk_term *term)
+bk_aspect_rows (int cols, int iw, int ih, const struct winsize *term)
 {
     if (cols < 1)
         cols = 1;
     if (iw < 1 || ih < 1)
         return 1;
 
-    if (term->xpixels > 0 && term->ypixels > 0 &&
-        term->cols > 0 && term->rows > 0) {
-        double cell_w = (double) term->xpixels / (double) term->cols;
-        double cell_h = (double) term->ypixels / (double) term->rows;
+    if (term->ws_xpixel > 0 && term->ws_ypixel > 0 &&
+        term->ws_col > 0 && term->ws_row > 0) {
+        double cell_w = (double) term->ws_xpixel / (double) term->ws_col;
+        double cell_h = (double) term->ws_ypixel / (double) term->ws_row;
         double v = ((double) cols * (double) ih * cell_w) /
                    ((double) iw * cell_h);
         int r;
@@ -639,7 +611,7 @@ int
 kitty_builtin (WORD_LIST *list)
 {
     bk_opts opt;
-    bk_term term;
+    struct winsize term;
     int prc, iw = 0, ih = 0, ow = 0, oh = 0;
     int cols, rows;
     unsigned char *img, *pix;
@@ -678,8 +650,8 @@ kitty_builtin (WORD_LIST *list)
         pix = img;
     }
 
-    bk_term_size (&term);
-    cols = opt.want_w > 0 ? opt.want_w : (opt.full ? term.cols : (isatty (STDOUT_FILENO) ? term.cols : 80));
+    term = bos_term_size (STDOUT_FILENO, 24, 80);
+    cols = opt.want_w > 0 ? opt.want_w : (opt.full ? term.ws_col : (isatty (STDOUT_FILENO) ? term.ws_col : 80));
     if (cols < 1)
         cols = 1;
     rows = opt.want_h > 0 ? opt.want_h : bk_aspect_rows (cols, ow, oh, &term);

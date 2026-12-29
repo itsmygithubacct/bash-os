@@ -19,7 +19,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -29,6 +28,7 @@
 #include "gnu-longopt.h"
 #include "locale-list.h"
 #include "regex-text.h"
+#include "term-size.h"
 
 #define MI_DIRS 256
 #define MI_NOTHING 16                   /* the status without a hit */
@@ -943,16 +943,13 @@ static int
 mi_screen (void)
 {
     static const char *const names[] = { "MANWIDTH", "COLUMNS" };
-    struct winsize size;
     for (int i = 0; i < 2; i++) {
         const char *s = bos_exported (names[i]);
         long v = s ? strtol (s, NULL, 10) : 0;
         if (v > 0 && v < 1 << 20)
             return (int) v;
     }
-    if (!ioctl (STDOUT_FILENO, TIOCGWINSZ, &size) && size.ws_col)
-        return size.ws_col;
-    return 80;
+    return bos_term_size (STDOUT_FILENO, 0, 80).ws_col;
 }
 
 static void

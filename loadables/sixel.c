@@ -22,12 +22,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <sys/ioctl.h>
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
 #include "read-all.h"
 #include "base64.h"
+#include "term-size.h"
 
 #define BSX_MAX_INPUT_BYTES (64ULL * 1024 * 1024)
 #define BSX_MAX_DIM 4096
@@ -70,17 +70,6 @@ bsx_b64 (const unsigned char *in, size_t inlen, size_t *outlen)
     if (out)
         *outlen = bos_base64_decode_loose (in, inlen, out, 0);
     return out;
-}
-
-static void
-bsx_term_pixels (int *xpix, int *ypix)
-{
-    struct winsize ws;
-    *xpix = 0; *ypix = 0;
-    if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
-        if (ws.ws_xpixel > 0) *xpix = ws.ws_xpixel;
-        if (ws.ws_ypixel > 0) *ypix = ws.ws_ypixel;
-    }
 }
 
 /* 6x6x6 color cube: channel level l(0..5) -> 8-bit center and sixel 0..100 */
@@ -136,7 +125,7 @@ sixel_builtin (WORD_LIST *list)
     if (!img) { builtin_error ("%s: %s", file, stbi_failure_reason () ? stbi_failure_reason () : "decode failed"); return EXECUTION_FAILURE; }
 
     /* target pixel size: -w/-H, else terminal pixels, else image (capped) */
-    int txp, typ; bsx_term_pixels (&txp, &typ);
+    int txp = bos_term_size (STDOUT_FILENO, 0, 0).ws_xpixel;
     int W = want_w > 0 ? want_w : (txp > 0 ? txp : (iw < 800 ? iw : 800));
     if (W > BSX_MAX_DIM) W = BSX_MAX_DIM; if (W < 1) W = 1;
     int H = want_h > 0 ? want_h : (int) ((long) W * ih / iw);

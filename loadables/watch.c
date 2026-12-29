@@ -59,12 +59,12 @@
 #include <termios.h>
 #include <time.h>
 #include <wchar.h>
-#include <sys/ioctl.h>
 #include <sys/select.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "term-size.h"
 #include "utility-signal.h"
 #include "command-run.h"
 #include "gnu-longopt.h"
@@ -222,14 +222,9 @@ bw_open_terminal (struct bw_state *s)
 static void
 bw_measure (struct bw_state *s)
 {
-  struct winsize ws;
-  s->rows = 24;
-  s->cols = 80;
-  if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) == 0)
-    {
-      if (ws.ws_row > 0) s->rows = ws.ws_row;
-      if (ws.ws_col > 0) s->cols = ws.ws_col;
-    }
+  struct winsize ws = bos_term_size (STDOUT_FILENO, 24, 80);
+  s->rows = ws.ws_row;
+  s->cols = ws.ws_col;
   s->fresh = 1;
 }
 
