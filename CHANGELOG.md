@@ -101,9 +101,19 @@ All notable changes to bash-os are recorded here. Versions follow
   commands, resizing, and reading and writing the scripts of `sfdisk`. Nothing
   is written before `w`.
 - `man -K` searches the sources of all manual pages.
+- `diffstat` reads names with a time after blanks, as in old patches, and
+  patches without a header, such as the `.rej` files of `patch`. It writes
+  `differ` for what `diff -q` found, and control characters in a name as `\t` or
+  `^[`. Parts are adapted from the MIT source of diffstat 1.67.
 
 ### Fixes
 
+- `diffstat -S -D` counts the lines of the right file when two folders have a
+  file of the same name, lists files that did not change even if a file of that
+  name did elsewhere, and leaves out `.git`, `.svn`, `CVS` and `RCS`. With many
+  files its time no longer grows with their square. The last of `-t` and `-T`
+  counts, a quote in a name is doubled in tables, and `-r1` rounds as diffstat
+  does.
 - When several users change passwords at once, `passwd` checks the caller's
   current account and aging rules under the write lock. An unrelated change
   to the shadow file no longer forces the request to start over. If the

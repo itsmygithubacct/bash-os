@@ -1,6 +1,35 @@
 /* SPDX-License-Identifier: MIT */
 /* diffstat: how much the output of diff changes in each file. Written for
-   bash-os from diffstat(1) and the observed behaviour of diffstat 1.67. */
+   bash-os from diffstat(1) and the observed behaviour of diffstat 1.67. How
+   headers with a date, patches without a header, "Files A and B differ",
+   Perforce and the rounding of -r1 are read and done is adapted from the source
+   of diffstat 1.67 by Thomas E. Dickey, which has this notice:
+
+   Copyright 1994-2023,2024 by Thomas E. Dickey
+
+   Permission is hereby granted, free of charge, to any person obtaining a
+   copy of this software and associated documentation files (the "Software"),
+   to deal in the Software without restriction, including without limitation
+   the rights to use, copy, modify, merge, publish, distribute, sublicense,
+   and/or sell copies of the Software, and to permit persons to whom the
+   Software is furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in
+   all copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+   THE ABOVE COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+   DEALINGS IN THE SOFTWARE.
+
+   Except as contained in this notice, the name(s) of the above copyright
+   holders shall not be used in advertising or otherwise to promote the sale,
+   use or other dealings in this Software without prior written
+   authorization.
+*/
 #include <config.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -13,11 +42,12 @@
 #include "run-apart.h"
 
 enum { DF_INSERTED, DF_DELETED, DF_MODIFIED, DF_EQUAL, DF_MARKS };
-enum { DF_TEXT, DF_BINARY, DF_ONLY };
+enum { DF_TEXT, DF_BINARY, DF_ONLY, DF_DIFFER };
 
 struct df_file {
     char *name;                         /* as in the input */
     const char *shown;                  /* without the folders that are cut off */
+    char *text;                         /* the same as it is printed */
     long marks[DF_MARKS];
     long inserted, deleted;             /* of this part, not yet merged by -m */
     int kind, added, gone;
@@ -25,7 +55,8 @@ struct df_file {
 };
 
 static struct df_file **df_files;
-static size_t df_count, df_room;
+static size_t df_count, df_room, df_slots;
+static struct df_file **df_by_hash;     /* the same by their names */
 static struct { char *old, *new; } *df_roots;       /* of the diff commands */
 static size_t df_n_roots;
 static long df_left_out;                /* binary files, by -b */
@@ -83,6 +114,20 @@ df_usage (FILE *to, int status)
 
 /* ---- the files ---- */
 
+/* Where the file with NAME is in TABLE, or the free place for it. SHOWN: the
+   names without the folders that were cut off count. */
+static struct df_file **
+df_slot (struct df_file **table, size_t slots, const char *name, int shown)
+{
+    size_t sum = 5381;
+
+    for (const char *p = name; *p; p++)
+        sum = sum * 33 + (unsigned char) *p;
+    for (sum &= slots - 1; table[sum] && strcmp (shown ? table[sum]->shown : table[sum]->name, name); sum = (sum + 1) & (slots - 1))
+        ;
+    return &table[sum];
+}
+
 static struct df_file *
 df_new_file (const char *name)
 {
@@ -90,18 +135,23 @@ df_new_file (const char *name)
 
     memset (f, 0, sizeof *f);
     f->name = savestring (name);
-    if (df_count == df_room)
+    if (df_count == df_room) {
         df_files = xrealloc (df_files, (df_room = df_room * 2 + 64) * sizeof *df_files);
+        for (df_slots = 256; df_slots < 2 * df_room; df_slots *= 2)
+            ;
+        df_by_hash = xrealloc (df_by_hash, df_slots * sizeof *df_by_hash);
+        memset (df_by_hash, 0, df_slots * sizeof *df_by_hash);
+        for (size_t i = 0; i < df_count; i++)
+            *df_slot (df_by_hash, df_slots, df_files[i]->name, 0) = df_files[i];
+    }
+    *df_slot (df_by_hash, df_slots, name, 0) = f;                /* with -K the last one of a name counts */
     return df_files[df_count++] = f;
 }
 
 static struct df_file *
 df_find (const char *name)
 {
-    for (size_t i = df_count; i--;)
-        if (!strcmp (df_files[i]->name, name))
-            return df_files[i];
-    return NULL;
+    return df_count ? *df_slot (df_by_hash, df_slots, name, 0) : NULL;
 }
 
 static void
@@ -122,6 +172,7 @@ static char *df_name;                   /* of the part that is being read */
 static char *df_oldest;                 /* the first one, if it says "---" */
 static char *df_newest;                 /* the last name in a header, as it was */
 static struct df_file *df_file;         /* its file, once a change was seen */
+static int df_git;                      /* the names are from git */
 
 /* The name at P, up to a tab, without quotes. */
 static char *
@@ -158,6 +209,40 @@ df_read_name (const char *p, const char **end)
     return name;
 }
 
+/* Does P begin with the time of a file, as the versions of diff and cvs write it? */
+static int
+df_is_date (const char *p)
+{
+    char month[4], a, b;
+    int n[6];
+
+    if (sscanf (p, "%d%c%d%c%d %d:%d:%d", &n[0], &a, &n[1], &b, &n[2], &n[3], &n[4], &n[5]) == 8)
+        return a == b && (a == '-' || a == '/');
+    if (isdigit ((unsigned char) *p))               /* 8 Jan 1998 16:53:06 */
+        p += strspn (p, "0123456789");
+    else if (isalpha ((unsigned char) *p) && strcspn (p, " ") == 3 && isalpha ((unsigned char) p[3 + strspn (p + 3, " ")]))
+        p += 3;                                     /* Thu Jan  8 16:53:06 1998 */
+    if (sscanf (p, " %3[A-Za-z] %d %d:%d:%d", month, &n[0], &n[1], &n[2], &n[3]) != 5 || strlen (month) != 3)
+        return 0;
+    const char *months = "JanFebMarAprMayJunJulAugSepOctNovDec", *at = strstr (months, month);
+    return at && (at - months) % 3 == 0;
+}
+
+/* The name in a header line: up to a tab, or to blanks and a date. */
+static char *
+df_read_header (const char *p)
+{
+    char *name = df_read_name (p, NULL);
+
+    if (*p != '"' && *p != '\'')
+        for (char *q = name; (q = strchr (q, ' ')); q += strspn (q, " "))
+            if (q > name && df_is_date (q + strspn (q, " "))) {
+                *q = '\0';
+                break;
+            }
+    return name;
+}
+
 /* Is SHORT the end of LONGER, from a slash on? */
 static int
 df_is_end (const char *shorter, const char *longer)
@@ -171,6 +256,8 @@ df_is_end (const char *shorter, const char *longer)
 static void
 df_header (const char *name)
 {
+    if (df_git && df_patched && df_strip <= 0 && !strncmp (name, "b/", 2))
+        name += 2;                      /* no folder of that name is there; -p1 cuts it itself */
     if (!*name || !strcmp (name, "/dev/null"))
         return;
     char *old = df_name;
@@ -259,6 +346,13 @@ df_root (const char *old, const char *new)
             b_end = b;
         }
     }
+    if (b == new && a > old && a[-1] == '/') {          /* a/f and f */
+        a_end = a - 1;
+        b_end = b;
+    } else if (a == old && b > new && b[-1] == '/') {
+        a_end = a;
+        b_end = b - 1;
+    }
     if (a_end == old + strlen (old))
         return;
     for (size_t i = 0; i < df_n_roots; i++)
@@ -278,7 +372,8 @@ df_command (const char *p)
     char *old = NULL, *new = NULL;
     size_t size = strlen (p);
 
-    if (!strncmp (p, "--git ", 6) && p[6] != '"') {
+    df_git = !strncmp (p, "--git ", 6);
+    if (df_git && p[6] != '"') {
         /* both names are the same after a/ and b/, so blanks do no harm */
         const char *a = p + 6;
         size_t half = (size - 6) / 2;
@@ -380,7 +475,7 @@ df_read (FILE *in, const char *file)
     enum { NO_NAME, INDEX, COMMAND, OLD_NAME, NEW_NAME } seen = NO_NAME;
     char *line = NULL;
     size_t room = 0;
-    long old = 0, new = 0;
+    long old = 0, new = 0, left = 0;    /* lines of this change to come */
     int context = 0;
 
     for (ssize_t size; (size = getline (&line, &room, in)) >= 0;) {
@@ -425,13 +520,18 @@ df_read (FILE *in, const char *file)
                 continue;
         }
         if (state == OLD_LINES || state == NEW_LINES) {
+            if (!*line && left > 0) {   /* blanks were cut off */
+                left--;
+                continue;
+            }
             if (*line && strchr ("+-! ", *line) && (line[1] == ' ' || line[1] == '\t' || !line[1])) {
+                left--;
                 if (*line == '!')
-                    df_this ("unknown")->marks[DF_MODIFIED]++;
+                    df_this (file)->marks[DF_MODIFIED]++;
                 else if (*line == '+')
-                    df_this ("unknown")->inserted++;
+                    df_this (file)->inserted++;
                 else if (*line == '-')
-                    df_this ("unknown")->deleted++;
+                    df_this (file)->deleted++;
                 continue;
             }
             if (*line == '\\')
@@ -440,17 +540,16 @@ df_read (FILE *in, const char *file)
 
         /* headers */
         const char *p;
-        long lines;
-        if (!strncmp (line, "***************", 15) && context) {
+        if (!strncmp (line, "***************", 15)) {      /* also without a name, as in the .rej of patch */
             df_flush (df_file);
             state = STARS;
             continue;
         }
-        if (!strncmp (line, "*** ", 4) && (p = line + 4, df_range (&p, &lines, 1)) && !strcmp (p, " ****")) {
+        if (!strncmp (line, "*** ", 4) && (p = line + 4, df_range (&p, &left, 1)) && !strcmp (p, " ****")) {
             state = state == STARS ? OLD_LINES : NOTHING;
             continue;
         }
-        if (state == OLD_LINES && !strncmp (line, "--- ", 4) && (p = line + 4, df_range (&p, &lines, 1)) && !strcmp (p, " ----")) {
+        if (state == OLD_LINES && !strncmp (line, "--- ", 4) && (p = line + 4, df_range (&p, &left, 1)) && !strcmp (p, " ----")) {
             state = NEW_LINES;
             continue;
         }
@@ -475,6 +574,7 @@ df_read (FILE *in, const char *file)
         state = NOTHING;
         if (!strncmp (line, "Index: ", 7)) {
             df_next_part ();
+            df_git = 0;
             char *name = df_read_name (line + 7, NULL);
             df_header (name);
             free (name);
@@ -486,20 +586,19 @@ df_read (FILE *in, const char *file)
             seen = COMMAND;
             context = 0;
         } else if (!strncmp (line, "==== ", 5) && size > 5) {      /* Perforce */
-            char *hash = strrchr (line, '#'), *name;
+            char *hash = strchr (line, '#');
             if (!hash)
                 continue;
             df_next_part ();
             *hash = '\0';
-            name = strstr (line + 5, " - ");
-            df_header (name ? name + 3 : line + 5);
+            df_header (line + 5);
             seen = COMMAND;
         } else if (!strncmp (line, "*** ", 4) || !strncmp (line, "--- ", 4) || !strncmp (line, "+++ ", 4)) {
             int second = *line == '+' || (*line == '-' && context == 1);
             if (second ? seen == NEW_NAME : seen >= OLD_NAME)
                 df_next_part ();
             context = *line == '*' ? 1 : *line == '-' && second ? 2 : 0;
-            char *name = df_read_name (line + 4, NULL);
+            char *name = df_read_header (line + 4);
             df_header (name);
             if (!second && !df_oldest && strcmp (name, "/dev/null"))
                 df_oldest = name;
@@ -522,14 +621,15 @@ df_read (FILE *in, const char *file)
             char *a = line + (*line == 'B' ? 13 : 6), *b = strstr (a, " and ");
             if (!b)
                 continue;
-            if (df_no_binary) {
+            if (df_no_binary && *line == 'B') {
                 df_left_out++;
                 continue;
             }
             line[size - 7] = '\0';
             *b = '\0';
             b += 5;
-            df_special (!strcmp (df_swap ? a : b, "/dev/null") ? (df_swap ? b : a) : df_swap ? a : b, DF_BINARY);
+            df_special (!strcmp (df_swap ? a : b, "/dev/null") ? (df_swap ? b : a) : df_swap ? a : b,
+                        *line == 'B' ? DF_BINARY : DF_DIFFER);
             df_next_part ();
             seen = NO_NAME;
         } else if (!strcmp (line, "GIT binary patch") && df_name && !df_no_binary)
@@ -596,6 +696,35 @@ df_open (const char *name)
 
 /* ---- the lines that stay the same ---- */
 
+/* How much of NAME is one of the two folders that were compared, with its slash. */
+static size_t
+df_below (const char *name)
+{
+    for (size_t k = 0; k < df_n_roots + 2; k++) {
+        const char *root = !k ? df_patched : k == 1 ? df_original : df_roots[k - 2].new;
+        size_t n = root ? strlen (root) : 0;
+        while (n && root[n - 1] == '/')
+            n--;
+        if (n && !strncmp (name, root, n) && name[n] == '/')
+            return n + 1;
+    }
+    return 0;
+}
+
+/* The part of NAME that is a file below the folder of -D, else of -S; or NULL. */
+static const char *
+df_in_folder (const char *name)
+{
+    const char *folder = df_patched ? df_patched : df_original;
+    char *path = xmalloc (strlen (folder) + strlen (name) + 2);
+
+    name += df_below (name);
+    sprintf (path, "%s/%s", folder, name);
+    int there = !access (path, R_OK);
+    free (path);
+    return there ? name : NULL;
+}
+
 static long
 df_lines (const char *folder, const char *name, int try_name)
 {
@@ -611,9 +740,11 @@ df_lines (const char *folder, const char *name, int try_name)
         free (path);
         return -1;
     }
-    for (size_t n; (n = fread (block, 1, sizeof block, in));)
+    char last = '\n';
+    for (size_t n; (n = fread (block, 1, sizeof block, in)); last = block[n - 1])
         for (size_t i = 0; i < n; i++)
             lines += block[i] == '\n';
+    lines += last != '\n';
     fclose (in);
     free (path);
     return lines;
@@ -640,6 +771,69 @@ df_equal (const char *a, const char *b)
     return same;
 }
 
+static const char **df_known;           /* names of the files in the input, sorted */
+static size_t df_n_known, df_known_room;
+
+static int
+df_by_text (const void *a, const void *b)
+{
+    return strcmp (*(const char *const *) a, *(const char *const *) b);
+}
+
+static void
+df_know (const char *name)
+{
+    if (df_n_known == df_known_room)
+        df_known = xrealloc (df_known, (df_known_room = df_known_room * 2 + 64) * sizeof *df_known);
+    df_known[df_n_known++] = name;
+}
+
+/* The names that a file of the input can have below the folder of -D. */
+static void
+df_know_all (void)
+{
+    for (size_t i = 0; i < df_count; i++) {
+        const char *name = df_files[i]->name;
+        df_know (name + df_below (name));
+        df_know (df_files[i]->shown);
+    }
+    if (df_n_known)
+        qsort (df_known, df_n_known, sizeof *df_known, df_by_text);
+}
+
+static char *df_before;                 /* what -p leaves of the folders in the names of the input */
+static int df_drop;                     /* or how many more it cuts off */
+
+static void
+df_learn_shown (void)
+{
+    for (size_t i = 0; i < df_count; i++) {
+        const char *shown = df_files[i]->shown, *below = df_in_folder (df_files[i]->name);
+        if (!below)
+            continue;
+        if (strlen (shown) > strlen (below)) {
+            df_before = savestring (shown);
+            df_before[strlen (shown) - strlen (below)] = '\0';
+        } else
+            for (const char *p = below; strlen (p) > strlen (shown); p++)
+                df_drop += *p == '/';
+        return;
+    }
+}
+
+/* NAME, a file below the folders, as the names of the input are shown. */
+static const char *
+df_like_others (const char *name)
+{
+    if (df_before) {
+        char *whole = xmalloc (strlen (df_before) + strlen (name) + 1);
+        return strcat (strcpy (whole, df_before), name);
+    }
+    for (int n = 0; n < df_drop && strchr (name, '/'); n++)
+        name = strchr (name, '/') + 1;
+    return name;
+}
+
 /* Add the files that are the same in both folders and that no diff has named. */
 static void
 df_same (const char *below)
@@ -662,14 +856,13 @@ df_same (const char *below)
         sprintf (a, "%s/%s", df_original, part);
         sprintf (b, "%s/%s", df_patched, part);
         if (!lstat (b, &new) && !stat (a, &old)) {
-            int known = 0;
-            for (size_t k = 0; k < df_count && !known; k++)
-                known = !strcmp (df_files[k]->shown, part) || df_is_end (part, df_files[k]->name);
-            if (S_ISDIR (new.st_mode))
-                df_same (part);
-            else if (S_ISREG (new.st_mode) && S_ISREG (old.st_mode) && !known && df_equal (a, b)) {
+            const char *key = part;
+            if (S_ISDIR (new.st_mode)) {
+                if (strcmp (name, ".git") && strcmp (name, ".svn") && strcmp (name, "CVS") && strcmp (name, "RCS"))
+                    df_same (part);
+            } else if (S_ISREG (new.st_mode) && S_ISREG (old.st_mode) && !(df_n_known && bsearch (&key, df_known, df_n_known, sizeof key, df_by_text)) && df_equal (a, b)) {
                 struct df_file *f = df_new_file (part);
-                f->shown = f->name;
+                f->shown = df_like_others (f->name);
                 f->same = 1;
                 f->marks[DF_EQUAL] = df_lines (df_patched, part, 0);
             }
@@ -688,13 +881,17 @@ df_count_equal (void)
 {
     for (size_t i = df_count; i--;) {
         struct df_file *f = df_files[i];
-        long lines = df_patched ? df_lines (df_patched, f->shown, 1) : df_lines (df_original, f->shown, 0);
+        const char *name = df_in_folder (f->name);
+        long lines = df_lines (df_patched ? df_patched : df_original, name ? name : f->shown, df_patched != NULL);
         lines -= f->marks[DF_MODIFIED] + f->marks[df_patched ? DF_INSERTED : DF_DELETED];
         if (lines > 0)
             f->marks[DF_EQUAL] = lines;
     }
-    if (df_original && df_patched)
+    if (df_original && df_patched) {
+        df_know_all ();
+        df_learn_shown ();
         df_same ("");
+    }
 }
 
 /* ---- writing ---- */
@@ -718,6 +915,39 @@ df_columns (const char *s)
         s += n;
     }
     return columns;
+}
+
+/* NAME with \t, ^[ or \237 for what would not show or would steer the terminal. */
+static char *
+df_visible (const char *name)
+{
+    char *text = xmalloc (4 * strlen (name) + 1), *q = text;
+    mbstate_t state = { 0 };
+
+    for (size_t n; *name; name += n) {
+        const char *at;
+        wchar_t c;
+        n = mbrtowc (&c, name, strlen (name), &state);
+        int good = n != (size_t) -1 && n != (size_t) -2;
+        if (!good) {
+            memset (&state, 0, sizeof state);
+            n = 1;
+        }
+        if (*name > 0 && *name < ' ' && (at = strchr ("\bb\nn\rr\tt", *name))) {
+            *q++ = '\\';
+            *q++ = at[1];
+        } else if ((*name > 0 && *name < ' ') || *name == 127) {
+            *q++ = '^';
+            *q++ = (char) (*name ^ 64);
+        } else if (good && wcwidth (c) >= 0) {
+            memcpy (q, name, n);
+            q += n;
+        } else
+            for (size_t i = 0; i < n; i++)
+                q += sprintf (q, "\\%03o", (unsigned char) name[i]);
+    }
+    *q = '\0';
+    return text;
 }
 
 static int
@@ -745,6 +975,10 @@ df_cut (void)
         }
         while (common && df_files[0]->name[common - 1] != '/')
             common--;
+        /* files that stay the same will be listed as well, from the folders on */
+        const char *name = df_original && df_patched ? df_in_folder (df_files[0]->name) : NULL;
+        if (name && common > (size_t) (name - df_files[0]->name))
+            common = (size_t) (name - df_files[0]->name);
     }
     for (size_t i = 0; i < df_count; i++) {
         const char *name = df_files[i]->name + common;
@@ -758,14 +992,15 @@ df_cut (void)
     }
     if (df_strip <= 0 || df_no_merge)
         return;
-    size_t n = 0;                       /* files that now have the same name are one */
+    size_t n = 0, slots = 64;           /* files that now have the same name are one */
+    while (slots < 2 * df_count)
+        slots *= 2;
+    struct df_file **table = xmalloc (slots * sizeof *table);
+    memset (table, 0, slots * sizeof *table);
     for (size_t i = 0; i < df_count; i++) {
-        struct df_file *f = df_files[i], *same = NULL;
-        for (size_t k = 0; k < n && !same; k++)
-            if (!strcmp (df_files[k]->shown, f->shown))
-                same = df_files[k];
+        struct df_file *f = df_files[i], **slot = df_slot (table, slots, f->shown, 1), *same = *slot;
         if (!same) {
-            df_files[n++] = f;
+            df_files[n++] = *slot = f;
             continue;
         }
         for (int k = 0; k < DF_MARKS; k++)
@@ -773,6 +1008,7 @@ df_cut (void)
         if (same->kind == DF_ONLY)
             same->kind = f->kind;
     }
+    free (table);
     df_count = n;
 }
 
@@ -794,7 +1030,7 @@ df_scale (const struct df_file *f, long most, int width, long *drawn)
         if (!product)
             continue;
         if (df_rounding == 1)
-            drawn[i] = (long) ((2 * product + most) / (2 * most));
+            drawn[i] += over[i] > most / 2;
         else if (df_rounding != 2) {
             long long with = product + carry;
             drawn[i] = with > 0 ? (long) (with / most) : 0;
@@ -846,7 +1082,7 @@ df_show (const struct df_file *f, int longest, long most, int equal)
 {
     static const char marks[] = "+-!=", *const colours[] = { "32", "31", "36", "34" };
     int field = longest + 1, bars;
-    const char *name = f->shown;
+    const char *name = f->text;
 
     bars = df_width - field - 8;
     if (bars < 10)
@@ -864,7 +1100,7 @@ df_show (const struct df_file *f, int longest, long most, int equal)
         printf ("%*ld %*ld %*ld|", df_digits, f->marks[0], df_digits, f->marks[1], df_digits, f->marks[2]);
     }
     if (f->kind != DF_TEXT) {
-        puts (f->kind == DF_BINARY ? "binary" : f->added ? "added" : f->gone ? "deleted" : "only");
+        puts (f->kind == DF_BINARY ? "binary" : f->kind == DF_DIFFER ? "differ" : f->added ? "added" : f->gone ? "deleted" : "only");
         return;
     }
     long total = 0, drawn[DF_MARKS];
@@ -906,6 +1142,25 @@ df_write (void)
     long sums[DF_MARKS] = { 0 }, most = 0, added = 0, gone = 0, binary = 0, files = 0;
     int longest = df_min, equal = df_original || df_patched;
 
+    /* "Files A and B differ" is what diff -q says of all, and else of binary files */
+    int text = 0;
+    for (size_t i = 0; i < df_count; i++)
+        text |= df_files[i]->kind == DF_TEXT;
+    if (text) {
+        size_t n = 0;
+        for (size_t i = 0; i < df_count; i++) {
+            struct df_file *f = df_files[i];
+            if (f->kind == DF_DIFFER) {
+                f->kind = DF_BINARY;
+                if (df_no_binary) {
+                    df_left_out++;
+                    continue;
+                }
+            }
+            df_files[n++] = f;
+        }
+        df_count = n;
+    }
     df_cut ();
     if (df_resolve && !df_swap)
         for (size_t i = 0; i < df_count; i++) {
@@ -932,8 +1187,12 @@ df_write (void)
         }
         if (total > most)
             most = total;
-        if (df_columns (df_files[i]->shown) > longest)
-            longest = df_columns (df_files[i]->shown);
+        if (!df_table && !df_list) {
+            df_files[i]->text = df_visible (df_files[i]->shown);
+            int columns = df_columns (df_files[i]->text);
+            if (columns > longest)
+                longest = columns;
+        }
         added += df_files[i]->added;
         gone += df_files[i]->gone;
         binary += df_files[i]->kind == DF_BINARY;
@@ -954,7 +1213,13 @@ df_write (void)
                 if (df_resolve)
                     printf ("%d,%d,%d,", f->added, f->gone, f->kind == DF_BINARY);
             }
-            printf ("\"%s\"\n", f->shown);
+            putchar ('"');
+            for (const char *p = f->shown; *p; p++) {
+                if (*p == '"')
+                    putchar ('"');
+                putchar (*p);
+            }
+            puts ("\"");
         } else if (df_list)
             puts (f->shown);
         else
@@ -1062,8 +1327,8 @@ df_main (int argc, char **argv)
             case 'R': df_swap = 1; break;
             case 's': df_summary = 1; break;
             case 'S': df_original = df_folder (value); break;
-            case 't': df_table = 1; break;
-            case 'T': df_amounts = 1; break;
+            case 't': df_table = 1; df_amounts = 0; break;
+            case 'T': df_amounts = 1; df_table = 0; break;
             case 'u': df_unsorted = 1; break;
             case 'V':
                 puts ("diffstat version 1.67");
