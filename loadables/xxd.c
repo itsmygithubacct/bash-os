@@ -7,8 +7,10 @@
  *   xxd -r [-bp] [-c COLS] [-s [-]OFF] [INFILE [OUTFILE]]
  *
  * Written for bash-os from the option summary and the observed output of
- * Debian 13's xxd, compared case by case; no xxd source was used. The help
- * text is bash-os's own.
+ * Debian 13's xxd, compared case by case. The spellings of -s, the signs of -o
+ * and the order of the checks were taken from reading its source, (c) 1990-1998
+ * by Juergen Weigert, under the X11-MIT licence that it offers; none of its
+ * code is here. The help text is bash-os's own.
  *
  * --- LICENSE --- MIT, same boilerplate as binhex.c.
  */
@@ -34,11 +36,12 @@ enum xx_kind { XX_HEX, XX_BITS, XX_LITTLE, XX_PLAIN, XX_INCLUDE };
 struct xx {
     enum xx_kind kind;
     int bits_include;             /* -i -b: binary C literals */
+    int conflict, too_many;       /* kinds that exclude each other, a third operand */
     int upper, capitalize, decimal, ebcdic, autoskip, revert, color;
     long cols, group;             /* 0: the kind's default */
     int cols_set, group_set;
     long long len;                /* -1: all */
-    long long offset;             /* -o */
+    unsigned long long offset;    /* -o, added modulo 2^64 */
     long long seek; int seek_set, seek_rel, seek_end;
     const char *name;
     const char *in, *out;
@@ -90,13 +93,14 @@ xx_num (const char *s)
     return strtoll (s, NULL, 0);
 }
 
-/* The option's value: attached ("-c8") unless the word continues as the
-   option's long spelling ("-cols"), else the next word. */
+/* The option's value: attached ("-c8") unless the word continues as one of the
+   option's long spellings ("-cols"), else the next word. */
 static const char *
-xx_value (WORD_LIST **wl, const char *word, const char *longrest)
+xx_value (WORD_LIST **wl, const char *word, const char *longrest, const char *other)
 {
     const char *rest = word + 2;
-    if (*rest && (!longrest || strncmp (rest, longrest, strlen (longrest)) != 0))
+    if (*rest && (!longrest || strncmp (rest, longrest, strlen (longrest)) != 0)
+        && (!other || strncmp (rest, other, strlen (other)) != 0))
         return rest;
     if (!(*wl)->next)
         return NULL;
@@ -104,17 +108,16 @@ xx_value (WORD_LIST **wl, const char *word, const char *longrest)
     return (*wl)->word->word;
 }
 
-static int
+/* -b and -i combine into binary C literals; any other pair conflicts, which
+   counts only when all options are right. */
+static void
 xx_set_kind (struct xx *x, enum xx_kind k)
 {
-    /* -b and -i combine into binary C literals; any other pair conflicts. */
-    if (x->kind == XX_HEX) { x->kind = k; return 0; }
-    if (x->kind == k) return 0;
-    if ((x->kind == XX_BITS && k == XX_INCLUDE) || (x->kind == XX_INCLUDE && k == XX_BITS)) {
-        x->kind = XX_INCLUDE; x->bits_include = 1; return 0;
-    }
-    fprintf (stderr, "xxd: only one of -b, -e, -u, -p, -i can be used\n");
-    return 1;
+    if (x->kind == XX_HEX) x->kind = k;
+    else if ((x->kind == XX_BITS && k == XX_INCLUDE) || (x->kind == XX_INCLUDE && k == XX_BITS)) {
+        x->kind = XX_INCLUDE;
+        x->bits_include = 1;
+    } else if (x->kind != k) x->conflict = 1;
 }
 
 static int
@@ -125,8 +128,8 @@ xx_parse (struct xx *x, WORD_LIST *wl)
     for (; wl; wl = wl->next) {
         const char *w = wl->word->word;
         if (!opts || w[0] != '-' || !w[1]) {
-            if (nops == 2) return xx_usage ();
             opts = 0;
+            if (nops == 2) { x->too_many = 1; break; }
             operands[nops++] = w;
             continue;
         }
@@ -135,11 +138,11 @@ xx_parse (struct xx *x, WORD_LIST *wl)
         const char *v;
         switch (w[1]) {
         case 'a': x->autoskip = !x->autoskip; break;
-        case 'b': if (xx_set_kind (x, XX_BITS)) return 1; break;
-        case 'e': if (xx_set_kind (x, XX_LITTLE)) return 1; break;
+        case 'b': xx_set_kind (x, XX_BITS); break;
+        case 'e': xx_set_kind (x, XX_LITTLE); break;
         case 'u': x->upper = 1; break;
-        case 'p': if (xx_set_kind (x, XX_PLAIN)) return 1; break;
-        case 'i': if (xx_set_kind (x, XX_INCLUDE)) return 1; break;
+        case 'p': xx_set_kind (x, XX_PLAIN); break;
+        case 'i': xx_set_kind (x, XX_INCLUDE); break;
         case 'C': x->capitalize = 1; break;
         case 'd': x->decimal = 1; break;
         case 'E': x->ebcdic = 1; break;
@@ -148,29 +151,32 @@ xx_parse (struct xx *x, WORD_LIST *wl)
         case 'v': fprintf (stderr, "xxd (bash-os)\n"); return -1;
         case 'c':
             if (!strncmp (w + 2, "apitalize", 9)) { x->capitalize = 1; break; }
-            if (!(v = xx_value (&wl, w, "ols"))) return xx_usage ();
+            if (!(v = xx_value (&wl, w, "ols", NULL))) return xx_usage ();
             x->cols = (int) xx_num (v); x->cols_set = 1; break;
         case 'g':
-            if (!(v = xx_value (&wl, w, "roup"))) return xx_usage ();
+            if (!(v = xx_value (&wl, w, "roup", NULL))) return xx_usage ();
             x->group = (int) xx_num (v); x->group_set = 1; break;
         case 'l':
-            if (!(v = xx_value (&wl, w, "en"))) return xx_usage ();
+            if (!(v = xx_value (&wl, w, "en", NULL))) return xx_usage ();
             x->len = xx_num (v); if (x->len < 0) x->len = -1; break;
         case 'o':
-            if (!(v = xx_value (&wl, w, "ffset"))) return xx_usage ();
-            x->offset = xx_num (v); break;
+            if (!(v = xx_value (&wl, w, "ffset", NULL))) return xx_usage ();
+            /* two signs, as in "+-5", only in a word of its own */
+            if (v != w + 2 && *v == '+') v++;
+            x->offset = v != w + 2 && *v == '-' ? 0 - strtoull (v + 1, NULL, 0) : strtoull (v, NULL, 0);
+            break;
         case 'n':
-            if (!(v = xx_value (&wl, w, "ame"))) return xx_usage ();
+            if (!(v = xx_value (&wl, w, "ame", NULL))) return xx_usage ();
             x->name = v; break;
         case 's':
-            if (!(v = xx_value (&wl, w, "eek"))) return xx_usage ();
+            if (!(v = xx_value (&wl, w, "eek", "kip"))) return xx_usage ();
             x->seek_set = 1; x->seek_rel = x->seek_end = 0;
             if (*v == '+') { x->seek_rel = 1; v++; }
             if (*v == '-') { x->seek_end = 1; v++; }
             x->seek = xx_num (v);
             break;
         case 'R':
-            if (!(v = xx_value (&wl, w, NULL))) return xx_usage ();
+            if (!(v = xx_value (&wl, w, NULL, NULL))) return xx_usage ();
             if (!strncmp (v, "always", 6)) x->color = 1;
             else if (!strncmp (v, "never", 5)) x->color = 0;
             else if (!strncmp (v, "auto", 4)) x->color = -1;
@@ -179,6 +185,10 @@ xx_parse (struct xx *x, WORD_LIST *wl)
         default:
             return xx_usage ();
         }
+    }
+    if (x->conflict) {
+        fprintf (stderr, "xxd: only one of -b, -e, -u, -p, -i can be used\n");
+        return 1;
     }
     x->in = nops > 0 && strcmp (operands[0], "-") ? operands[0] : NULL;
     x->out = nops > 1 && strcmp (operands[1], "-") ? operands[1] : NULL;
@@ -325,7 +335,7 @@ xx_dump (struct xx *x, FILE *fi, FILE *fo, unsigned long long pos, long long lef
     long cols = x->cols;
     unsigned char *cur = xmalloc (cols), *next = xmalloc (cols), *saved = xmalloc (cols);
     long n = xx_read (fi, cur, cols, &left);
-    unsigned long long at = pos + (unsigned long long) x->offset;
+    unsigned long long at = pos + x->offset;
     long run = 0, saved_n = 0; unsigned long long saved_at = 0;
     while (n > 0) {
         long m = n == cols ? xx_read (fi, next, cols, &left) : 0;
@@ -393,21 +403,32 @@ xx_include (struct xx *x, FILE *fi, FILE *fo, long long left)
 {
     char *var = (x->in || x->name) ? xx_var_name (x) : NULL;
     unsigned char buf[4096];
+    char text[14 * sizeof buf];         /* at most ",\n  0b" and eight digits a byte */
+    const char *digits = x->upper ? "0123456789ABCDEF" : "0123456789abcdef";
     long n, col = 0; unsigned long long total = 0;
     if (var) fprintf (fo, "unsigned char %s[] = {\n", var);
     while ((n = xx_read (fi, buf, sizeof buf, &left)) > 0) {
+        char *to = text;
         for (long i = 0; i < n; i++) {
-            if (total) fputs (col == 0 ? ",\n" : ", ", fo);
-            if (col == 0) fputs ("  ", fo);
+            if (total++) *to++ = ',';
+            if (col) *to++ = ' ';
+            else {
+                if (total > 1) *to++ = '\n';
+                *to++ = ' ';
+                *to++ = ' ';
+            }
+            *to++ = '0';
             if (x->bits_include) {
-                char d[9]; struct xx b = *x; b.kind = XX_BITS;
-                xx_byte_digits (&b, buf[i], d);
-                fprintf (fo, "0b%s", d);
-            } else
-                fprintf (fo, x->upper ? "0X%02X" : "0x%02x", buf[i]);
-            total++;
+                *to++ = 'b';
+                for (int k = 7; k >= 0; k--) *to++ = (char) ('0' + (buf[i] >> k & 1));
+            } else {
+                *to++ = x->upper ? 'X' : 'x';
+                *to++ = digits[buf[i] >> 4];
+                *to++ = digits[buf[i] & 15];
+            }
             if (++col == x->cols) col = 0;
         }
+        fwrite (text, 1, (size_t) (to - text), fo);
     }
     if (ferror (fi)) { if (var) xfree (var); return; }
     if (total) fputc ('\n', fo);
@@ -422,7 +443,7 @@ xx_include (struct xx *x, FILE *fi, FILE *fo, long long left)
 static int
 xx_skip_line (FILE *fi, int c)
 {
-    while (c != '\n' && c != EOF) c = getc (fi);
+    while (c != '\n' && c != EOF) c = getc_unlocked (fi);
     return c;
 }
 
@@ -453,7 +474,7 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
     long long have = 0;
     int c, d1 = -1, d2 = 0, d3, lead = 1, nbits = 0, acc = 0;
     long p = cols;
-    while ((c = getc (fi)) != EOF) {
+    while ((c = getc_unlocked (fi)) != EOF) {
         if (c == '\r') continue;
         if (plain && (c == ' ' || c == '\n' || c == '\t')) continue;
         d3 = d2; d2 = d1;
@@ -483,12 +504,12 @@ xx_revert (struct xx *x, FILE *fi, FILE *fo, int seekable)
             if (d1 >= 0) {
                 acc = (acc << 1) | d1;
                 if (++nbits == 8) {
-                    putc (acc, fo); have++; want++; acc = nbits = 0; d1 = -1;
+                    putc_unlocked (acc, fo); have++; want++; acc = nbits = 0; d1 = -1;
                     if (++p >= cols) c = xx_skip_line (fi, c);
                 }
             }
         } else if (d2 >= 0 && d1 >= 0) {
-            putc ((d2 << 4) | d1, fo); have++; want++; d1 = -1;
+            putc_unlocked ((d2 << 4) | d1, fo); have++; want++; d1 = -1;
             if (!plain && ++p >= cols) c = xx_skip_line (fi, c);
         } else if (d1 < 0 && d2 < 0 && d3 < 0)
             c = xx_skip_line (fi, c);
@@ -524,6 +545,7 @@ xxd_builtin (WORD_LIST *list)
         return 1;
     }
     if (x.kind == XX_LITTLE && (x.group == 0 || x.group > x.cols)) x.group = x.cols;
+    if (x.too_many) return xx_usage ();
 
     int fd_in = 0;
     if (x.in) {

@@ -118,6 +118,9 @@ All notable changes to bash-os are recorded here. Versions follow
   files its time no longer grows with their square. The last of `-t` and `-T`
   counts, a quote in a name is doubled in tables, and `-r1` rounds as diffstat
   does.
+- `xxd` knows `-skip`, which it read as `-s 0` with a file name after it, and
+  takes signs and all 64 bits in the value of `-o`. `xxd -i` is ten times as
+  fast or more, and `xxd -r` takes about two thirds of the time.
 - `fdupes` deletes a file only if it and the copy that stays are still what was
   compared, and never when that copy is only a symbolic link to it. `-D`
   compares right before deleting, and the file of `-l` is no candidate. With
