@@ -96,14 +96,17 @@ bashclear_version (void)
 extern int bt_clear_compiled (const char *, int) __attribute__ ((weak));
 
 /* ENV_ONLY: read TERM only when it is exported, as a separate clear process
-   would see it (bash gives a script an unexported TERM=dumb of its own when
-   the environment has none). */
+   would see it. The unexported TERM=dumb that bash gives itself when the
+   environment has none never counts. */
 static int
 bashclear_run_env (WORD_LIST *list, int env_only)
 {
   SHELL_VAR *tv = find_variable ("TERM");
   const char *term = tv && (!env_only || exported_p (tv)) ? get_string_value ("TERM") : NULL;
   int opt, keep_scrollback = 0, i;
+
+  if (term && !exported_p (tv) && !strcmp (term, "dumb"))
+    term = NULL;
 
   if (list && !list->next && !strcmp (list->word->word, "--version"))
     return bashclear_version ();

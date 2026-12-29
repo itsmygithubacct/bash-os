@@ -20,7 +20,11 @@ extern int bt_compiled_lookup (const char *term, const char *cap, int *flag, int
                                char **str, int *npc);
 extern int bashos_term_tty (int *owned);
 extern void bashos_term_modes (struct termios *mode, const char *term, int reset);
-extern int bashos_term_init (const char *term, int reset, int columns, int *sent);
+extern void bt_compiled_hold (int on);
+extern int bashos_term_known (const char *term);
+extern int bashos_term_init (const char *name, const char *term, int reset, int columns, int *sent);
+extern int bashos_term_plain (int fd, const struct termios *before);
+extern void bashos_term_size (int fd, const char *term, int use_env, int set, int *rows, int *columns);
 
 struct ts_map { const char *port, *type; };
 
@@ -133,13 +137,6 @@ ts_ask (const char *preset)
     }
 }
 
-static int
-ts_known (const char *term)
-{
-    int generic = 0;
-    return bt_compiled_lookup (term, "gn", &generic, NULL, NULL, NULL) >= 0 && !generic;
-}
-
 /* The type of the terminal, or NULL when nobody names one. */
 static char *
 ts_type (const char *name, const struct ts_options *o, const char *operand)
@@ -160,15 +157,11 @@ ts_type (const char *name, const struct ts_options *o, const char *operand)
     }
     type = *term == '?' ? ts_ask (term[1] ? term + 1 : NULL) : savestring (term);
     while (type) {
-        int hardcopy = 0;
-        int known = ts_known (type);
-        if (known) {
-            bt_compiled_lookup (type, "hc", &hardcopy, NULL, NULL, NULL);
-            if (!hardcopy)
-                break;
-        }
+        int known = bashos_term_known (type);
+        if (known == 1)
+            break;
         fflush (stdout);
-        fprintf (stderr, known ? "%s: can't initialize terminal type %s (error 1)\n"
+        fprintf (stderr, known > 0 ? "%s: can't initialize terminal type %s (error 1)\n"
                  : "%s: unknown terminal type %s\n", name, type);
         free (type);
         type = ts_ask (NULL);
@@ -202,10 +195,8 @@ static int
 ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
 {
     struct termios before, mode;
-    struct winsize w;
-    int owned = 0, status = 0, columns = 80, sent = 0;
+    int owned = 0, status = 0, missing = 0, rows, columns, sent = 0;
     int fd = bashos_term_tty (&owned);
-    int32_t number = 0;
     char *term = NULL;
 
     if (fd < 0 || tcgetattr (fd, &before) < 0) {
@@ -231,20 +222,7 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
         puts (term);
         goto told;
     }
-    if (bt_compiled_lookup (term, "cols", NULL, &number, NULL, NULL) == 1 && number > 0 && number < 4096)
-        columns = number;
-    if (ioctl (fd, TIOCGWINSZ, &w) == 0) {
-        if (o->window && !w.ws_row && !w.ws_col) {
-            number = 0;
-            bt_compiled_lookup (term, "lines", NULL, &number, NULL, NULL);
-            if (number > 0 && number < 65536) {
-                w.ws_row = (unsigned short) number;
-                w.ws_col = (unsigned short) columns;
-                ioctl (fd, TIOCSWINSZ, &w);
-            }
-        } else if (w.ws_col)
-            columns = w.ws_col;
-    }
+    bashos_term_size (fd, term, 1, o->window, &rows, &columns);
     if (o->control) {
         bashos_term_modes (&mode, term, 0);
         if (o->erase >= 0)
@@ -254,17 +232,16 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
         if (o->kill >= 0)
             mode.c_cc[VKILL] = (cc_t) o->kill;
         if (!o->no_init) {
-            /* The strings are for the terminal, not for its driver. */
-            struct termios plain = mode;
-            plain.c_oflag = before.c_oflag & (TAB3 | ONLCR | OCRNL | ONLRET);
-            if (before.c_oflag & (TAB3 | ONLCR | OCRNL | ONLRET))
-                tcsetattr (fd, TCSADRAIN, &plain);
-            bashos_term_init (term, reset, columns, &sent);
+            bashos_term_plain (fd, &before);
+            missing = bashos_term_init (name, term, reset, columns, &sent);
             if (sent) {
+                const char *where = ttyname (fd);
                 struct timespec settle = { 1, 0 };
                 fputc ('\r', stderr);
                 fflush (stderr);
-                while (nanosleep (&settle, &settle) < 0 && errno == EINTR)
+                /* A terminal on a line, not a window, may be busy for a while. */
+                while (where && strncmp (where, "/dev/pts/", 9) && nanosleep (&settle, &settle) < 0
+                       && errno == EINTR && !bos_stopped ())
                     ;
             }
         }
@@ -280,7 +257,9 @@ ts_run (const char *name, int reset, struct ts_options *o, const char *operand)
 told:
     if (o->termcap) {
         fflush (stdout);
-        fprintf (stderr, "%s: The -S option is not supported under terminfo.\n", name);
+        fprintf (stderr, "%s: The -S option is not supported under terminfo.", name);
+        tcsetattr (fd, TCSADRAIN, &before);
+        fputc ('\n', stderr);
         status = 1;
         goto done;
     }
@@ -299,7 +278,7 @@ done:
     if (owned)
         close (fd);
     fflush (stderr);
-    return status ? status : sh_chkwrite (EXECUTION_SUCCESS);
+    return status ? status : missing ? missing : sh_chkwrite (EXECUTION_SUCCESS);
 }
 
 int
@@ -393,7 +372,9 @@ bashos_tset (WORD_LIST *list, int reset)
     if (status < 0) {
         if (!o.control && !o.window)
             o.control = o.window = 1;
+        bt_compiled_hold (1);
         status = ts_run (name, reset, &o, operand);
+        bt_compiled_hold (0);
     }
     for (size_t i = 0; i < o.nmaps; i++) {
         free ((char *) o.maps[i].port);

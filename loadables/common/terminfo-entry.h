@@ -35,7 +35,7 @@
 #define TI_RS2 (TI_STR0 + 123)
 
 enum { TI_BOOL, TI_NUM, TI_STR };
-enum { TI_ABSENT, TI_SET, TI_CANCELLED };
+enum { TI_ABSENT, TI_SET, TI_CANCELLED, TI_ELSEWHERE = 4 };
 
 /* The standard capabilities, in the order of compiled entries: terminfo-names.h. */
 struct ti_name { const char *name, *longname, *code, *subsets; };
@@ -61,10 +61,13 @@ struct ti_entry {
 struct ti_style {
   char form;                    /* 'I', 'L' or 'C' */
   char sort;                    /* 'd', 'i', 'l', 'c', or 0 for the usual one */
-  int width;                    /* 0: one line; 1: a capability per line */
-  int wrap, indent, extended, literals, unlimited, restricted, bsd, no_dots, quiet, plain;
+  int width;                    /* 0: a capability per line */
+  int one_line, wrap, indent, extended, literals, unlimited, bsd, no_dots, quiet, plain, checking, uses_as_termcap;
+  const signed char *told;      /* which values are printed, when not all: their states, with TI_ELSEWHERE when "use=" brings another */
   const char *subset;
   const char *me;               /* who speaks in messages, when not infocmp */
+  void (*warn) (void *, const char *);
+  void *warn_to;
 };
 
 int bashos_ti_load (const char *file, int extended, struct ti_entry *e);
@@ -72,14 +75,22 @@ int bashos_ti_find (const char *dir, const char *name, int extended, struct ti_e
 int bashos_ti_decode (const unsigned char *data, size_t len, int extended, struct ti_entry *e);
 int bashos_ti_encode (const struct ti_entry *e, int extended, unsigned char **data, size_t *len);
 void bashos_ti_free (struct ti_entry *e);
-void bashos_ti_print (const struct ti_entry *e, const struct ti_style *s, FILE *to);
+size_t bashos_ti_print (const struct ti_entry *e, const struct ti_style *s, FILE *to);
+size_t bashos_ti_length (const struct ti_entry *e, const struct ti_style *s);
+char *bashos_ti_to_termcap (const char *s, int params, int strict);
+char *bashos_ti_trim_sgr0 (const struct ti_entry *e);
+int bashos_ti_has_params (const char *s);
+int bashos_ti_params (int i);
+char bashos_ti_system (const char *subset);
+void bashos_ti_say_style (const struct ti_style *s, const char *me);
+void bashos_ti_fix_acsc (struct ti_entry *e);
 char *bashos_ti_escape (const char *text, int form);
 struct ti_ext *bashos_ti_ext (struct ti_entry *e, const char *name, int type, int add);
 int bashos_ti_first_name (const char *names);
 size_t bashos_ti_dirs (char ***list);
 int bashos_tic_uses (const char *file, int reverse);
 int bashos_tic (WORD_LIST *list, const char *me, int form);
-void bashos_ti_dump (const unsigned char *data, size_t len, int how, FILE *to);
+void bashos_ti_dump (const unsigned char *data, size_t len, int how, const struct ti_style *s, FILE *to);
 
 static inline int
 ti_type (int i)

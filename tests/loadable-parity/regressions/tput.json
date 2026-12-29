@@ -10,13 +10,15 @@
     "Leading -T, attached -TTERM, repeated overrides, -- and environment dimension behavior",
     "Usage/missing TERM, unknown capability/terminal and known unavailable capability statuses",
     "Custom sidecar escape decoding, parameter expansion, listing, info, -T selection and -V variable binding",
-    "G91: LINES/COLUMNS parsing and -T TYPE size values off a terminal."
+    "G91: LINES/COLUMNS parsing and -T TYPE size values off a terminal.",
+    "The parameter language of compiled entries, texts and termcap style included",
+    "Which words are parameters, -v, and unknown, cancelled, empty and generic names"
   ],
   "exclusions": [
     "Metadata is excluded from operation coverage. Version/implementation identity is a custom contract, not an ncurses byte-equality requirement.",
-    "The curated data is qualified against the installed independent reference entries, not arbitrary compiled terminfo databases or user database replacements.",
-    "Only the twelve listed common booleans are supported; the complete standard/extended capability namespace is outside this patch.",
-    "init/reset terminal driver actions, serial padding timing, live dimensions, hardware and visible screen effects remain deferred."
+    "The curated data is qualified against the installed independent reference entries; compiled entries are covered by the terminfo cases.",
+    "Without a compiled entry only the twelve listed common booleans are supported.",
+    "What init and reset send, and the modes and size they leave, is in tests/terminal-setup.py; hardware and visible screen effects remain deferred."
   ],
   "cases": [
     {
@@ -207,6 +209,30 @@
       "script": "set +e\nexport TERM=xterm\nfor a in \"cols 5\" \"bold setaf 1\" \"setaf 1 bold\" \"cup 1 2 bold\" \"cup 1 bold\" \"cup bold\" \"nosuch cols\" \"cols nosuch lines\" \"hs cols\" \"cols hs\" \"clear cup 3 4\" \"bold bold 2 rev\" \"setaf x cols\" \"setaf 0x3\" \"setaf -1\" \"sgr 0 1 0 bold\" \"longname cols\" \"colors colors\" \"-v -T ansi cols\" \"-vT ansi cols\" \"-- cols\" \"cols -T ansi\" \"cols -x\" \"ncv it\" \"kf1 kcuu1\"; do\n  echo \"-- $a\"; tput $a 2>e </dev/null | cat -v; r=${PIPESTATUS[0]}; echo; head -n 1 e; echo $r\ndone\nprintf 'cup 1 2 bold\\ncols lines\\nrev\\n' | tput -S | cat -v\n(unset TERM; tput cols) 2>&1\necho $?\n",
       "expected_status": 0,
       "stderr": "exact"
+    },
+    {
+      "id": "terminfo-parameters",
+      "kind": "parity",
+      "purpose": "The whole parameter language: conditions, arithmetic, variables, formats, texts and termcap style, with parameters in any base",
+      "requires": [
+        "tput",
+        "tic"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "set +e\nexport LC_ALL=C TERMINFO=$PWD/db\nmkdir db\ncat > src <<'S'\nop|every operator,\n\tam, colors#256, cols#80, lines#24, xenl,\n\tclear=\\E[H\\E[J, cr=\\r, cup=\\E=%p1%' '%+%c%p2%' '%+%c, hpa=\\E[%p1%{1}%+%dG,\n\tcsr=\\E[%i%p1%d;%p2%dr, cuf=%p1%{256}%/%c%p1%{256}%m%c, cub=[%p1%:-6d|%p1%06d|%p1%.4d|%p1%8.3d],\n\tcud=[%p1%x|%p1%X|%p1%#x|%p1%o|%p1%4x|%p1%:-#6o], cuu=[%p1%!%d %p1%~%d %p1%{12}%&%d %p1%{3}%|%d %p1%{5}%^%d],\n\tsetaf=\\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m,\n\tsetab=%?%p1%t%?%p1%{2}%=%tTWO%eONE%;%eNONE%;,\n\tsgr=%?%p1%p3%|%t;7%;%?%p2%t;4%;%?%p6%p1%!%A%t;1%;%?%p1%p9%O%t;o%;,\n\tdch=%p1%Pa%ga%ga%*%PZ%gZ%d.%gb%d, ech=%p1%{0}%/%d %p1%{0}%m%d, ich=%%%p1%s%%, il=\\E[%dL, dl=\\E[%d;%d;%dM,\n\tindn=%p1%{3}%>%{65}%+%c, rin=%i%i%p1%d %p2%d %p3%d, vpa=%+%d%d, rep=%p1%c\\E[%p2%{1}%-%db,\n\tpfkey=%p1%d:%p2%s:%p2%l%d, pfloc=%p1%{1}%-%d;%p2%s, pln=%p1%d-%p2%8.3s-,\n\tCs=\\E]12;%p1%s^G, Ms=\\E]52;%p1%s;%p2%s^G, Xx=%p1%d+%p2%d, Xs=%p1%s, XN#7, XB, Xc@,\nnone|for nothing in particular, gn, cols#80,\nmini|nearly nothing, cols#40,\nS\ntic -x -o db src\nt () { printf '%s ' \"-- $*\"; tput \"$@\" 2> e < /dev/null | od -An -c; echo \"${PIPESTATUS[0]}\"; sed 1q e; }\nexport TERM=op\nfor a in 'cup 5 9' 'cup 0 0' 'cup 300 224' 'hpa 0' 'hpa 0x10' 'hpa 010' 'csr 1 2' 'cuf 513' 'cuf 256' 'cub 42' 'cub 0' 'cud 200' 'cuu 9' 'cuu 0' 'setaf 3' 'setaf 12' 'setaf 200' 'setab 0' 'setab 1' 'setab 2' \\\n  'sgr 1 1 0 0 0 1 0 0 0' 'sgr 0 0 1 0 0 1' 'sgr 0 0 0 0 0 1 0 0 1' 'dch 7' 'ech 5' 'ich 5' 'il 4' 'dl 1 2 3' 'indn 3' 'indn 4' 'rin 1 2 3' 'vpa 4 5' 'rep 65 9' 'rep 0 7' 'rep 256 1' \\\n  'pfkey 1 text' 'pfkey 1' 'pfkey text 1' 'pfkey 2 0x10 bel' 'pfloc 4 ls' 'pln 2 abcdefgh' 'Cs red' 'Cs 5' 'Ms c text' 'Ms c' 'Ms 1 2 am' 'Xx 1 2' 'Xx a' 'Xs 5' 'Xs text' 'setaf 2147483647' 'cub 99999999999'; do\n  t $a\ndone\n"
+    },
+    {
+      "id": "terminfo-words",
+      "kind": "parity",
+      "purpose": "Which words are parameters, what -v says about them, names that are unknown, cancelled or empty, and entries for no terminal",
+      "requires": [
+        "tput",
+        "tic"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "script": "set +e\nexport LC_ALL=C TERMINFO=$PWD/db\nmkdir db\ncat > src <<'S'\nop|every operator,\n\tam, colors#256, cols#80, lines#24, xenl,\n\tclear=\\E[H\\E[J, cr=\\r, cup=\\E=%p1%' '%+%c%p2%' '%+%c, hpa=\\E[%p1%{1}%+%dG,\n\tcsr=\\E[%i%p1%d;%p2%dr, cuf=%p1%{256}%/%c%p1%{256}%m%c, cub=[%p1%:-6d|%p1%06d|%p1%.4d|%p1%8.3d],\n\tcud=[%p1%x|%p1%X|%p1%#x|%p1%o|%p1%4x|%p1%:-#6o], cuu=[%p1%!%d %p1%~%d %p1%{12}%&%d %p1%{3}%|%d %p1%{5}%^%d],\n\tsetaf=\\E[%?%p1%{8}%<%t3%p1%d%e%p1%{16}%<%t9%p1%{8}%-%d%e38;5;%p1%d%;m,\n\tsetab=%?%p1%t%?%p1%{2}%=%tTWO%eONE%;%eNONE%;,\n\tsgr=%?%p1%p3%|%t;7%;%?%p2%t;4%;%?%p6%p1%!%A%t;1%;%?%p1%p9%O%t;o%;,\n\tdch=%p1%Pa%ga%ga%*%PZ%gZ%d.%gb%d, ech=%p1%{0}%/%d %p1%{0}%m%d, ich=%%%p1%s%%, il=\\E[%dL, dl=\\E[%d;%d;%dM,\n\tindn=%p1%{3}%>%{65}%+%c, rin=%i%i%p1%d %p2%d %p3%d, vpa=%+%d%d, rep=%p1%c\\E[%p2%{1}%-%db,\n\tpfkey=%p1%d:%p2%s:%p2%l%d, pfloc=%p1%{1}%-%d;%p2%s, pln=%p1%d-%p2%8.3s-,\n\tCs=\\E]12;%p1%s^G, Ms=\\E]52;%p1%s;%p2%s^G, Xx=%p1%d+%p2%d, Xs=%p1%s, XN#7, XB, Xc@,\nnone|for nothing in particular, gn, cols#80,\nmini|nearly nothing, cols#40,\nS\ntic -x -o db src\nt () { printf '%s ' \"-- $*\"; tput \"$@\" 2> e < /dev/null | od -An -c; echo \"${PIPESTATUS[0]}\"; sed 1q e; }\nexport TERM=op\nfor a in 'cup' 'cup cr' 'cup 1 cr' 'cup 1 2 3' 'cup 1 2 3 cr' 'cup x' 'cup 1 -1' 'clear 5' 'cr 5' 'cols 5' 'XN' 'XB' 'XB XN' 'Xc' 'Xc XN' 'Xd' 'bold' 'bold cr' 'smso XN' 'co XN' 'XN co' 'lines cols colors'; do\n  t $a; t -v $a\ndone\nt ''; t cr '' cr; t cup 1 '' ; t -T '' cols; t -T none cols; t -T none nosuch; t -T none longname; t -T mini clear; t -T mini cr; t -T nosuch cr\nprintf 'cr bold cols\\nbold bold\\nsetaf 1 setaf 2\\n\\n  cup 1 2  \\n' | tput -S 2>&1 | od -An -c\nfor l in 'bold' 'bold smso rev' 'bold nosuch bold' 'clear 5 cr' 'cols nosuch' ''; do\n  echo \"$l\" | tput -S > o 2> e; echo \"$?\"; od -An -c o; cat e\ndone\necho cols | tput -T none -S > o 2>&1; echo $?; cat o\n"
     }
   ]
 }

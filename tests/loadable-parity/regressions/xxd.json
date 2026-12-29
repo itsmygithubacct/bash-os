@@ -393,6 +393,50 @@
    "expected_status": 0,
    "stdout": "00000000: 6364 6566                                cdef\n00000001: 6263 6465 66                             bcdef\n",
    "stderr": "empty"
+  },
+  {
+   "id": "skip-spelling",
+   "kind": "parity",
+   "purpose": "-skip and -seek are the same option, with one dash or two.",
+   "script": "for o in -skip --skip -seek --seek -s; do printf abcdefgh | xxd $o 3; printf abcdefgh > f; xxd $o -2 f; done",
+   "requires": [
+    "xxd"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "offset-signs",
+   "kind": "parity",
+   "purpose": "Signs and 64 bits in the value of -o, attached and in a word of its own.",
+   "script": "set -f; for o in +4 -4 +-4 '- 4' 0xffffffffffffffff 0x8000000000000000; do printf abcdefgh | xxd -c4 -o \"$o\"; printf abcdefgh | xxd -c4 -o\"$o\"; done",
+   "requires": [
+    "xxd"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "check-order",
+   "kind": "parity",
+   "purpose": "Which fault is named when there is more than one.",
+   "script": "set +e; exec 2>&1; printf a > f; xxd -b -e -c 999 f; echo $?; xxd -e -c 999 -g 3 f; echo $?; xxd -c 999 f g h; echo $?; xxd -e -g 3 f g h; echo $?",
+   "requires": [
+    "xxd"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
+  },
+  {
+   "id": "include-long",
+   "kind": "parity",
+   "purpose": "More input for -i than one read takes, with every width of -b and -c.",
+   "script": "i=0; while [ $i -lt 700 ]; do printf 'line %d\\377\\000' $i; i=$((i + 1)); done > f; for o in '' -b -u '-b -c1' '-c1' '-c 300' '-b -c 300' '-l 4097'; do xxd -i $o f; done",
+   "requires": [
+    "xxd"
+   ],
+   "expected_status": 0,
+   "stderr": "empty"
   }
  ]
 }

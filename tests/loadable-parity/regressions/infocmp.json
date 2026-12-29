@@ -3,10 +3,10 @@
   "loadable": "infocmp",
   "reference": "The same script runs with the infocmp of ncurses 6.5 of Debian.",
   "coverage": [
-    "Entries as source, as termcap, as C tables and in compiled form; comparing; places, damaged files and errors. The cases bring their entries along."
+    "Entries as source, as termcap, as C tables and in compiled form; comparing; sources with -F; strings explained by -i; places, damaged files and errors. The cases bring their entries along."
   ],
   "exclusions": [
-    "The usage text is worded differently. -F and -i are not supported, -v tells nothing, and -W breaks some lines at other places.",
+    "-i with sequences that switch several modes, and -F with unresolved entries, differ on purpose and are contracts.",
     "No system or hardware operations are required. Metadata is not counted as operation coverage."
   ],
   "cases": [
@@ -69,6 +69,71 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa\nunset TERMINFO TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\nmkdir -p db/p\nbase64 -d > db/p/pa <<'E'\nGgEtAA8ABwCcAJ8BcGF8cGEtODB8cGxhaW4gdGVzdCB0ZXJtaW5hbCB3aXRoIGF0dHJpYnV0ZXMA\nAAEAAAEAAAABAAAAAAEBUAAIABgA////////AwD//wAAAgAEAP//FQAhACkA/////zIARwBJAP//\nTQD/////TwD//1cA/////////////2AAYgBrAP///////////////3QAfQCGAP//jwCRAP//////\n/5oAogD//////////////////////////6oA/////////////6wA////////sAC0ALgAvADAAMQA\n/////////////////////8gA////////zAD////////QANQA3AD/////////////////////////\n///////////////////////////////kAP/////////////////////////////tAP////8FAf//\nCAELAQ0BFAFgAf//YwH/////////////////////////////ZQH/////////////////////mAEH\nAA0AG1slaSVwMSVkOyVwMiVkcgAbW0gbW0okPDUwPgAbW0skPDM+ABtbSiQ8NTA+ABtbJWklcDEl\nZDslcDIlZEgkPDU+AAoAG1tIAAgAG1tDJDwyPgAbW0EkPDIvPgAOABtbNW0kPDI+ABtbMW0kPDI+\nABtbN20kPDI+ABtbN20kPDI+ABtbNG0kPDI+AA8AG1ttDyQ8Mj4AG1ttJDwyPgAbW20kPDI+AAgA\nG09CABtPeQAbT1AAG094ABtPUQAbT1IAG09TABtPRAAbT0MAG09BABtbPzFsGz4AG1s/MWgbPQAb\nWyVwMSVkRAAbPBs+G1s/Mzs0OzVsG1s/Nzs4aBtbcgAbOAAbNwAKABtNJDw1PgAbWzAlPyVwMSVw\nNiV8JXQ7MSU7JT8lcDIldDs0JTslPyVwMSVwMyV8JXQ7NyU7JT8lcDQldDs1JTttJT8lcDkldA4l\nZQ8lOyQ8Mj4AG0gACQBgYGFhZmZnZ2pqa2tsbG1tbm5vb3BwcXFycnNzdHR1dXZ2d3d4eHl5enp7\ne3x8fX1+fgAbKEIbKTAA\nE\nbase64 -d > db/p/pb <<'E'\nGgEsAB0ABQCTAOcAcGJ8cGItMTMyfGFzIHBhIGJ1dCB3aWRlIGFuZCB3aXRob3V0IGRlbGF5cwAA\nAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQCEAAgAGAD//wEA//8AAAIA/////wQACwD//w8A\n//8dADYAOAD//zwA/////z4A//9CAP////////////9GAP///////////////////////0oA////\n////TwD///////9WAP///////1wA//9eAP////9oAP//////////////////////////////////\naQD//20AcQD/////////////////////////////////////////////////////////////////\n//////////////////////+AAP//////////gwD/////////////////////////////////////\njAD//////////////////48A////////ywD//////////////////////////9AABwANABtbSBtb\nSgAbW0sAECVwMSV7MzF9JSslYwAbPSVwMSUnICclKyVjJXAyJScgJyUrJWMACgAbW0gACAAbW0MA\nG1tBABsoMAAbWzdtABsoQhtbbQAbWzI3bQAHABs3IBt4ICAbOAAAAUANAAE6DQAbLGEcLHJtYWNz\nPRsoQgANCgAbWyVwMSVkQAAbYwAlPyVwOSV0GygwJWUbKEIlOxtbMCU/JXA2JXQ7MSU7JT8lcDIl\ndDs0JTslPyVwMSVwMyV8JXQ7NyU7bQAbXTI7AGokayJsIW0jbilxK3QndSZ2KHcleCoA\nE\nbase64 -d > db/p/pc <<'E'\nHgIvAB0ADwBpAWkBcGN8cGMtZGlyZWN0fG1hbnkgY29sb3VycyBhbmQgbmFtZXMgb2YgaXRzIG93\nbgAAAQAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAVAAAAAIAAAAGAAAAP//////////////////\n//////////////////////////////////8AAAABAAABAP//AAACAP////8EAP//////////DAAd\nAP//////////////////////////////////HwD///////////////////////////////8jACcA\n////////////////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n//////////////8uAP////////////////////////////////////9qAP//////////////////\n////////////////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n/50A//+mAP//////////////////////////////////////////////////////////////////\n////////////////////////////////////////////////////////////////////////////\n///////////////qACkBBwANABtbSBtbMkoAG1slaSVwMSVkOyVwMiVkSAAKABsoMAAbKEIAGyhC\nG1ttACU/JXA5JXQbKDAlZRsoQiU7G1swJT8lcDYldDsxJTslPyVwMiV0OzQlOyU/JXAxJXAzJXwl\ndDs3JTttAGBgYWFmZmdnampra2xsbW1ubm9vcHBxcXJyc3N0dHV1dnZ3d3h4eXl6ent7fHx9fX5+\nABtbMzk7NDltABtdNDslcDElZDtyZ2I6JXAyJXsyNTV9JSolezEwMDB9JS8lMi4yWC8lcDMlezI1\nNX0lKiV7MTAwMH0lLyUyLjJYG1wAG1slPyVwMSV7OH0lPCV0MyVwMSVkJWUlcDElezE2fSU8JXQ5\nJXAxJXs4fSUtJWQlZTM4OzU7JXAxJWQlO20AG1slPyVwMSV7OH0lPCV0NCVwMSVkJWUlcDElezE2\nfSU8JXQxMCVwMSV7OH0lLSVkJWU0ODs1OyVwMSVkJTttAAACAAIABwASAG4AAQEIAAAABwAAAAAA\nBQALABUANQA8AEMAAAADAAYACgANABAAEwAWABkAHgAjABtbM0oAG1syIHEAG1slcDElZCBxABtb\nPzEwMDY7MTAwMCU/JXAxJXsxfSU9JXRoJWVsJTsAG1sxOzVCABtbMTs1QQAbT3gAQVgAWmIAUkdC\nAFpuAEUzAFNlAFNzAFhNAGtETjUAa1VQNQBrYTIA\nE\nmkdir -p a/p b/p c/p\ncp db/p/pa a/p/pa\ncp db/p/pb b/p/pa\ncp db/p/pc c/p/pc\nhead -c 100 db/p/pa > c/p/pa\n: > c/p/pb\nprintf \"no entry at all\" > c/p/pd\nt infocmp -A a pa\nt infocmp -A a -B b pa pa\nt infocmp -A a -B b -d pa pa\nTERMINFO=./b t infocmp pa\nTERMINFO_DIRS=./b:./a t infocmp pa\nfor n in pa pb pd; do t infocmp -A c $n; done\nfor x in 1 2 3 4 5 6; do cp c/p/pc c/p/p$x; done\npoke () { printf \"$3\" | dd of=\"c/p/$1\" bs=1 seek=\"$2\" conv=notrunc status=none; }\npoke p1 1232 '\\377\\377'\npoke p2 1238 '\\377\\177'\npoke p3 1240 '\\377\\177'\nhead -c 1242 c/p/pc > c/p/p4\nhead -c 1397 c/p/pc > c/p/p5\npoke p6 2 '\\377\\177'\nfor n in 1 2 3 4 5 6; do for o in -x -1; do t infocmp -A c $o p$n; done; done\nexport TERMINFO=./a\nt infocmp\nt infocmp no-such-terminal\nt infocmp pa no-such-terminal\nt infocmp \"\"\nt infocmp ../pa\nt infocmp x/y\nt infocmp -w x pa\nt infocmp -w 0 pa\nt infocmp -w 1 pa\nt infocmp -s x pa\nt infocmp -- pa\nTERM= t infocmp\n(unset TERM; t infocmp)\n"
+    },
+    {
+      "id": "analyze",
+      "kind": "parity",
+      "purpose": "What the strings consist of that prepare a terminal and its keys.",
+      "requires": [
+        "infocmp",
+        "tic"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tclear=\\E[H\\E[J$<50>, cr=\\r, cub=\\E[%p1%dD, cub1=^H,\n\tcud1=\\n, cuf1=\\E[C$<2>, cup=\\E[%i%p1%d;%p2%dH$<5>,\n\tel=\\E[K$<3>, ed=\\E[J$<50>, ht=^I, ind=\\n, ich1=\\E[@,\n\tis1=\\E[r\\E(B\\E)0\\E[m, is2=\\Ec\\E[H\\E[J\\E[24;1Hx, is3=\\E7\\E[1;7;44mY\\E8\\E[1;24r,\n\trs1=\\Ec\\E[H\\E[J$<50>y, rs2=\\E[!p\\E>, rs3=\\E[3;9qz z,\n\tsmcup=\\E7\\E[24H, rmcup=\\E[2J\\E8, smkx=\\E=, rmkx=\\E>\\E[;m,\n\tnel=\\r\\n, op=\\E[39;49m, rev=\\E[7m, rmacs=^O, smacs=^N,\n\tsetaf=\\E[3%p1%dm, sgr0=\\E[m^O, rmso=\\E[m, smso=\\E[7m,\n\tMs=\\E]52;%p1%s;%p2%s^G, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, Ms@, XT, smir=\\E[4h, use=pa,\npd|pd-w|one of its own,\n\tbw, cols#96, el=\\E[K$<7>, cuf1=\\E[C, smul=\\E[4m, rmul=\\E[m, xmc#1,\nE\nsed 's/\\\\E\\[J$<50>,/\\\\E[J,/' a.ti > i.ti; tic -x i.ti\nt infocmp -i pa; t infocmp -ix pa; t infocmp -iC pa; t infocmp -i pd; t infocmp -i pa pc; t infocmp -i nosuch\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "files",
+      "kind": "parity",
+      "purpose": "Two source files beside each other: what only one has, what is equal, what differs.",
+      "requires": [
+        "infocmp"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tclear=\\E[H\\E[J$<50>, cr=\\r, cub=\\E[%p1%dD, cub1=^H,\n\tcud1=\\n, cuf1=\\E[C$<2>, cup=\\E[%i%p1%d;%p2%dH$<5>,\n\tel=\\E[K$<3>, ed=\\E[J$<50>, ht=^I, ind=\\n, ich1=\\E[@,\n\tis1=\\E[r\\E(B\\E)0\\E[m, is2=\\Ec\\E[H\\E[J\\E[24;1Hx, is3=\\E7\\E[1;7;44mY\\E8\\E[1;24r,\n\trs1=\\Ec\\E[H\\E[J$<50>y, rs2=\\E[!p\\E>, rs3=\\E[3;9qz z,\n\tsmcup=\\E7\\E[24H, rmcup=\\E[2J\\E8, smkx=\\E=, rmkx=\\E>\\E[;m,\n\tnel=\\r\\n, op=\\E[39;49m, rev=\\E[7m, rmacs=^O, smacs=^N,\n\tsetaf=\\E[3%p1%dm, sgr0=\\E[m^O, rmso=\\E[m, smso=\\E[7m,\n\tMs=\\E]52;%p1%s;%p2%s^G, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, Ms@, XT, smir=\\E[4h, use=pa,\npd|pd-w|one of its own,\n\tbw, cols#96, el=\\E[K$<7>, cuf1=\\E[C, smul=\\E[4m, rmul=\\E[m, xmc#1,\nE\ncat > b.ti <<'E'\npa|pa-80|other words,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#25, colors#8,\n\tbel=^G, el=\\E[K$<4>, Ms=\\E]52;%p2%s^G, use=pb+keys,\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npd-w|pc|half of two others,\n\tbw, cols#96,\nonly|only here, am,\nE\ncat > c.tc <<'E'\nc0|one|first:am:co#80:cl=\\E[H\\E[J:tc=two:\nc1|two|second:bs:ku=\\E[A:\nc2|three|third:sg#1:us=\\E[4m:ue=\\E[m:\nE\ncat > d.tc <<'E'\nc0|one|first:am:co#80:cl=50\\E[H\\E[J:tc=two:\nc1|two|second:bs:ku=\\E[A:\nc4|four|fourth:bs:\nE\nfor o in \"-d\" \"-dx\" \"-c\" \"-n\" \"-dT\" \"-dxT\" \"-cT\" \"-dxTp\" \"-dxTq\" \"-dxTU\" \"-dxTL\" \"-dxTC\"; do t infocmp $o -F a.ti b.ti; t infocmp $o -F c.tc d.tc; done\nsed 's/|pc|half/|half/' b.ti > e.ti; t infocmp -cxTF a.ti e.ti; t infocmp -nxTF a.ti e.ti\nt infocmp -F a.ti b.ti; t infocmp -dF a.ti a.ti; t infocmp -uF a.ti b.ti; t infocmp -F a.ti; t infocmp -dF a.ti b.ti c.tc; t infocmp -v1 -dF c.tc d.tc 2>&1 > /dev/null\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "several",
+      "kind": "parity",
+      "purpose": "One terminal told by others, also as termcap; names that only some have; too many names; what -v tells; the usage.",
+      "requires": [
+        "infocmp",
+        "tic"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tclear=\\E[H\\E[J$<50>, cr=\\r, cub=\\E[%p1%dD, cub1=^H,\n\tcud1=\\n, cuf1=\\E[C$<2>, cup=\\E[%i%p1%d;%p2%dH$<5>,\n\tel=\\E[K$<3>, ed=\\E[J$<50>, ht=^I, ind=\\n, ich1=\\E[@,\n\tis1=\\E[r\\E(B\\E)0\\E[m, is2=\\Ec\\E[H\\E[J\\E[24;1Hx, is3=\\E7\\E[1;7;44mY\\E8\\E[1;24r,\n\trs1=\\Ec\\E[H\\E[J$<50>y, rs2=\\E[!p\\E>, rs3=\\E[3;9qz z,\n\tsmcup=\\E7\\E[24H, rmcup=\\E[2J\\E8, smkx=\\E=, rmkx=\\E>\\E[;m,\n\tnel=\\r\\n, op=\\E[39;49m, rev=\\E[7m, rmacs=^O, smacs=^N,\n\tsetaf=\\E[3%p1%dm, sgr0=\\E[m^O, rmso=\\E[m, smso=\\E[7m,\n\tMs=\\E]52;%p1%s;%p2%s^G, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, Ms@, XT, smir=\\E[4h, use=pa,\npd|pd-w|one of its own,\n\tbw, cols#96, el=\\E[K$<7>, cuf1=\\E[C, smul=\\E[4m, rmul=\\E[m, xmc#1,\nE\ntic -x a.ti\nfor o in \"-I\" -x -C -Cx -L -Cr -xq -xp; do t infocmp $o -u pc pa; t infocmp $o -u pa pd; t infocmp $o -u pd pa pc; t infocmp $o -d pc pa; t infocmp $o pd pa; t infocmp $o -c pa pc pd; t infocmp $o -n pa pd; done\nt infocmp -u pc; t infocmp -d pc; t infocmp pa pc pd; for o in \"-v3 -u pd pc\" \"-v 1 -d pd pc\" \"-Cv1 pd\"; do infocmp $o 2> e | sed \"s#$PWD#W#\"; cat e; done; t infocmp -Z\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "modes",
+      "kind": "contract",
+      "purpose": "Sequences that switch modes are explained as a whole. ncurses 6.5 prints their last characters after the explanation again.",
+      "requires": [
+        "infocmp",
+        "tic"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > m.ti <<'E'\nma|sets modes,\n\tlines#24, is2=\\E[?1;3;4;6l\\E[4l\\E[?7;8h, rs1=\\E[?3l\\E[20;4hx, rs2=\\E[?5l$<100/>\\E[?25h, rmkx=\\E[?1l\\E>,\n\tsmir=\\E[4h, rmir=\\E[4l, rmcup=\\E[24;1H\\E[K, el=\\E[K$<5>,\nE\ntic -x m.ti; t infocmp -i ma\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "## infocmp -i ma\nis2: {DEC-CKM;COLM;SCLM;OM}{rmir}{DEC+AWM;ARM}\nrs1: {DEC-COLM}{ECMA+LNM;IRM}x\nrs2: {DEC-SCNM}$<100/>{DEC+25}\nrmcup: {LL}{el}\nrmkx: {DEC-CKM}{DECPNM}\nrc=0\n"
+    },
+    {
+      "id": "unresolved",
+      "kind": "contract",
+      "purpose": "With -F, entries whose \"use=\" leads nowhere are named, and a file that is not there.",
+      "requires": [
+        "infocmp"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tclear=\\E[H\\E[J$<50>, cr=\\r, cub=\\E[%p1%dD, cub1=^H,\n\tcud1=\\n, cuf1=\\E[C$<2>, cup=\\E[%i%p1%d;%p2%dH$<5>,\n\tel=\\E[K$<3>, ed=\\E[J$<50>, ht=^I, ind=\\n, ich1=\\E[@,\n\tis1=\\E[r\\E(B\\E)0\\E[m, is2=\\Ec\\E[H\\E[J\\E[24;1Hx, is3=\\E7\\E[1;7;44mY\\E8\\E[1;24r,\n\trs1=\\Ec\\E[H\\E[J$<50>y, rs2=\\E[!p\\E>, rs3=\\E[3;9qz z,\n\tsmcup=\\E7\\E[24H, rmcup=\\E[2J\\E8, smkx=\\E=, rmkx=\\E>\\E[;m,\n\tnel=\\r\\n, op=\\E[39;49m, rev=\\E[7m, rmacs=^O, smacs=^N,\n\tsetaf=\\E[3%p1%dm, sgr0=\\E[m^O, rmso=\\E[m, smso=\\E[7m,\n\tMs=\\E]52;%p1%s;%p2%s^G, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, Ms@, XT, smir=\\E[4h, use=pa,\npd|pd-w|one of its own,\n\tbw, cols#96, el=\\E[K$<7>, cuf1=\\E[C, smul=\\E[4m, rmul=\\E[m, xmc#1,\nE\nprintf 'x|y y,\\n\\tam, use=pa,\\nz|z z,\\n\\tbw,\\nw|w w,\\n\\tuse=z, use=nosuch,\\n' > u.ti\nt infocmp -dF u.ti a.ti; t infocmp -dF a.ti nosuch\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "stdout": "## infocmp -dF u.ti a.ti\n\"u.ti\", line 2, terminal 'x': resolution of use=pa failed\n\"u.ti\", line 6, terminal 'w': resolution of use=nosuch failed\nThere are unresolved use entries in u.ti:\nx|y y\nw|w w\nrc=1\n## infocmp -dF a.ti nosuch\n\"a.ti\", line 4, col 31, terminal 'pb+keys': unknown capability 'kDC5'\n\"a.ti\", line 6, col 31, terminal 'pa': unknown capability 'AX'\n\"a.ti\", line 7, col 23, terminal 'pa': unknown capability 'U8'\n\"a.ti\", line 16, col 31, terminal 'pa': unknown capability 'Ms'\n\"a.ti\", line 18, col 45, terminal 'pc': unknown capability 'Ms'\n\"a.ti\", line 18, col 49, terminal 'pc': unknown capability 'XT'\ninfocmp: cannot open 'nosuch': No such file or directory\nrc=1\n"
     }
   ]
 }

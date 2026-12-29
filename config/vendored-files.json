@@ -11,6 +11,54 @@
       "licence": "MIT",
       "notice": "loadables/ncdu.c",
       "source": "ncdu 1.22 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/diffstat.c",
+      "licence": "MIT",
+      "notice": "loadables/diffstat.c",
+      "source": "diffstat 1.67 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/fdupes.c",
+      "licence": "MIT",
+      "notice": "loadables/fdupes.c",
+      "source": "fdupes 2.3.2 (parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/terminfo-expand.h",
+      "licence": "MIT",
+      "notice": "loadables/common/terminfo-expand.h",
+      "source": "ncurses 6.5 (lib_tparm.c, tparm_type.c, tput.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/tabs.c",
+      "licence": "MIT",
+      "notice": "loadables/tabs.c",
+      "source": "ncurses 6.5 (tabs.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/terminfo-source.h",
+      "licence": "MIT",
+      "notice": "loadables/common/terminfo-source.h",
+      "source": "ncurses 6.5 (comp_scan.c, parse_entry.c, comp_parse.c, comp_error.c, captoinfo.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/terminfo-check.h",
+      "licence": "MIT",
+      "notice": "loadables/common/terminfo-check.h",
+      "source": "ncurses 6.5 (tic.c, tparm_type.c, comp_parse.c, lib_tgoto.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/terminfo-print.h",
+      "licence": "MIT",
+      "notice": "loadables/common/terminfo-print.h",
+      "source": "ncurses 6.5 (dump_entry.c, comp_expand.c, captoinfo.c, trim_sgr0.c, capdefaults.c; parts adapted; notice at the start of the file)"
+    },
+    {
+      "path": "loadables/common/terminfo-compare.h",
+      "licence": "MIT",
+      "notice": "loadables/common/terminfo-compare.h",
+      "source": "ncurses 6.5 (infocmp.c, dump_entry.c, alloc_ttype.c; parts adapted; notice at the start of the file)"
     }
   ]
 }

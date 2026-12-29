@@ -123,6 +123,14 @@ All notable changes to bash-os are recorded here. Versions follow
   and has its colours, configuration files, `--exclude-caches`,
   `--exclude-kernfs`, `-L`, `-r` and the display options. Parts are adapted from
   its MIT source.
+- `diffstat` reads names with a time after blanks, as in old patches, and
+  patches without a header, such as the `.rej` files of `patch`. It writes
+  `differ` for what `diff -q` found, and control characters in a name as `\t` or
+  `^[`. Parts are adapted from the MIT source of diffstat 1.67.
+- `fdupes -d` lets you choose on the whole screen which files to keep, with the
+  keys and commands of fdupes 2.3.2: marks, selections by text or by Perl
+  expressions, and `prune` to delete. `help` lists them; `-P` asks line by line
+  as before. Parts are adapted from its MIT source.
 
 ### Fixes
 
@@ -390,6 +398,44 @@ All notable changes to bash-os are recorded here. Versions follow
   `ns spawn`, `watch` or `curl` waits for a program of its own is `Done`
   afterwards. The shell lost that news, and `jobs` went on showing it as
   `Running`.
+- `diffstat -S -D` counts the lines of the right file when two folders have a
+  file of the same name, lists files that did not change even if a file of that
+  name did elsewhere, and leaves out `.git`, `.svn`, `CVS` and `RCS`. With many
+  files its time no longer grows with their square. The last of `-t` and `-T`
+  counts, a quote in a name is doubled in tables, and `-r1` rounds as diffstat
+  does.
+- `fdupes` deletes a file only if it and the copy that stays are still what was
+  compared, and never when that copy is only a symbolic link to it. `-D`
+  compares right before deleting, and the file of `-l` is no candidate. With
+  `-s` a link to a folder above it no longer lists files again and again, and a
+  file that cannot be read no longer hides the copies of others. Two large files
+  are read once instead of twice, and many small ones take less than half the
+  time.
+- `xxd` knows `-skip`, which it read as `-s 0` with a file name after it, and
+  takes signs and all 64 bits in the value of `-o`. `xxd -i` is ten times as
+  fast or more, and `xxd -r` takes about two thirds of the time.
+- `tput` handles every compiled terminal entry: all of terminfo's parameter
+  language, texts, extended names, and the messages of `-v`. Colours and moves on
+  terminals outside its own table of seven, such as `foot` or `alacritty`, no
+  longer fail with "unknown terminal". `-S` goes on after a capability that is not
+  there. `init` and `reset` work without a column count, keep half a window size,
+  and return at once instead of a second later. The interpreter is adapted from
+  the MIT source of ncurses 6.5.
+- `tset` and `reset` wait a second only on a serial line, not in a window, and
+  report a file of tab stops that cannot be read after finishing the rest.
+- `tabs` sets the margins of all kinds of terminals, sends the delays they need,
+  and shows the right ruler for lists, small windows and wide margins. Its lists
+  and output are adapted from the MIT source of ncurses 6.5.
+- `clear` says when `TERM` is not set and why it refuses an entry.
+- `infocmp` compares two files of source with `-F`, explains the strings that
+  prepare a terminal with `-i`, and tells what it does with `-v`. Termcap forms,
+  `-u` with several terminals, delays (`-p`) and long lines (`-W`) are as in
+  ncurses 6.5, from whose MIT source the parts for reading, printing and
+  comparing are adapted.
+- `tic -c -v` checks what the strings of an entry do: parameters, pairs, keys,
+  colours, attributes and names of the user. Broken lines, comments, left-out
+  items and wrong separators in a source are read as ncurses reads them.
+- `toe -s` compares the values of entries, not their files.
 
 ### Changed
 

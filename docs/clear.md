@@ -16,7 +16,8 @@ Syntax: `clear [-x] [-T TERM] | -V | --version | --help`. `bashclear` accepts
 the same options. Short options may be combined; `-Txterm` is accepted.
 `--` ends options, and operands are rejected. `-V` and `--help` exit immediately.
 
-`-T` overrides the shell variable `TERM`. An unexported `TERM` works too;
+`-T` overrides the shell variable `TERM`. An unexported `TERM` works too, except
+for the `dumb` that Bash sets by itself when the environment has no `TERM`;
 temporary assignments such as `TERM=linux clear` do not change later calls.
 An unset or empty `TERM`, or an unsupported name, produces a diagnostic and
 status 1 without writing control bytes. `TERM=dumb` returns 1 silently.
@@ -49,10 +50,12 @@ other sequences.
 
 The options and screen/scrollback distinction follow
 [ncurses clear](https://invisible-island.net/ncurses/man/clear.1.html).
-This is a fixed terminal table, not a full ncurses implementation. It ignores
-`TERMINFO`, `TERMINFO_DIRS`, `TERMCAP`, the `tput` sidecar settings, `LINES` and
-`COLUMNS`. Custom terminal definitions and compiled terminfo entries do not
-override it. For other terminals, select a listed compatible type explicitly.
+Where `tput` is built in, too, a compiled terminfo entry comes first, from
+`TERMINFO`, `~/.terminfo`, `TERMINFO_DIRS` or the system's database, with its
+`clear`, its `E3` and its delays. An entry for a terminal that prints on paper or
+for no terminal in particular is refused as by ncurses. The table is for systems
+without such entries. `TERMCAP`, the `tput` sidecar settings, `LINES` and
+`COLUMNS` are ignored.
 
 For VT100/VT102 on terminal output, the clear sequence is followed by NUL
 padding for a 50 ms delay at the output baud rate. Redirected non-terminal
