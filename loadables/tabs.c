@@ -87,7 +87,7 @@ tb_string (const char *term, const char *cap)
 static void
 tb_put (const char *term, const char *cap, int first, int second)
 {
-    const struct ti_value given[TI_PARAMS] = { { NULL, first }, { NULL, second } };
+    const struct ti_param given[TI_PARAMS] = { { NULL, first }, { NULL, second } };
     char *text = tb_string (term, cap);
     char *full = text ? ti_expand (text, given) : NULL;
 

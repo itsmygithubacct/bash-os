@@ -1008,7 +1008,7 @@ tp_init_string (struct tp_out *out, const char *s, const char *var, int npc,
   if (!s) return 0;
   if (!count)
     return tp_add_string (s, var, npc, out);
-  struct ti_value given[TI_PARAMS] = { { NULL, first }, { NULL, second } };
+  struct ti_param given[TI_PARAMS] = { { NULL, first }, { NULL, second } };
   char *text = ti_expand (s, given);
   int rc = text ? tp_add_string (text, var, npc, out) : -1;
   free (text);

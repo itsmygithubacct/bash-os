@@ -6,7 +6,7 @@
     "Compiling and printing of sources in both forms, use=, names, types, defaults of termcap, places and errors. The cases bring their sources along."
   ],
   "exclusions": [
-    "The usage text is worded differently, and -v tells less.",
+    "Compared at random elsewhere: damaged sources, and the whole source of ncurses, which is too large for a record.",
     "No system or hardware operations are required. Metadata is not counted as operation coverage."
   ],
   "cases": [
@@ -107,6 +107,30 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > f.ti <<'E'\np1|parent one,\n\tam, aflag, manum#17, astr=first, dropstr=old, zstr=last,\np2|parent two,\n\tam, bflag, bnum#3, bstr=B, xstr=X,\nn1|no cancel,\n\tam, mstr=m, use=p1,\nn2|two uses,\n\tam, mstr=m, use=p1, use=p2,\nn4|only uses,\n\tuse=p2, use=p1,\nn5|cancel of a name elsewhere,\n\tam, qqq@, mstr=m, use=p1,\nn6|cancel flag only,\n\tam, aflag@, mstr=m, use=p1, use=p2,\nn8|cancel first,\n\tam, astr@, use=p1,\nn9|cancel all,\n\tam, astr@, zstr@, dropstr@, aflag@, manum@, use=p1,\nna|cancel through two,\n\tam, mstr=m, use=n8,\nnb|cancel then two,\n\tam, zstr@, use=p1, use=p2,\nnf|other kind,\n\tam, astr, use=p1,\nng|other kind number,\n\tam, astr#4, use=p1,\nnh|other kind flag as string,\n\tam, aflag=x, use=p1,\nnj|cancel of nothing,\n\tam, zzz@, bbb=1, aaa=2,\no1|chain after absent,\n\tam, nstr=n, use=na,\no2|number cancelled,\n\tam, manum@, use=p1,\no3|number cancelled inherited,\n\tam, use=o2,\no8|cancel inherited then real,\n\tam, use=n8, use=p1,\no9|cancel of nothing inherited,\n\tam, use=nj,\nE\nmkdir d; tic -x -o d f.ti 2>&1 || exit 3; for f in d/*/*; do cksum \"$f\"; infocmp -x1 -A d \"${f##*/}\" | tail -n +2; done\nfor x in 'n4 n1' 'p2 n1' 'n1 p2' 'n8 na' 'nj n5'; do infocmp -x1 -A d -B d $x; done\n"
+    },
+    {
+      "id": "checks",
+      "kind": "parity",
+      "purpose": "What -c and -v say about parameters, pairs, keys, colours, sgr and names of the user.",
+      "requires": [
+        "tic"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > v.ti <<'E'\nva|entry with doubtful strings,\n\tam, cols#80, it#4, lines#24, colors#8, pairs#63,\n\tacsc=qq``xx, bold=\\E[1m, clear=\\E[H$<5>\\E[J, cuf=\\E[%dC, cup=\\E[%i%p1%d;%p2%d$<5>H,\n\tcub=\\E[%p2%dD, csr=\\E[%i%p1%d;%p3%dr, home=\\E[H, il=\\E[%p1%d%p2%dL,\n\tkcud1=\\EOB, kcuu1=\\EOA, kf1=\\EOP, kf2=\\EOP, kf3=\\E[12~, kf5=\\E[12~x, kf8=\\E[A,\n\trev=\\E[7m, sc=\\E7, setaf=\\E[3%p1%dm, setab=\\E[4%p2%dm, setf=\\E[3%p1%dm,\n\tsgr=\\E[0%?%p1%t;7%;%?%p6%t;2%;%?%p9%t;11m, sgr0=\\E[m, smacs=\\E[11m,\n\tsmcup=\\E7, smir=\\E[4h, smkx=\\E=, smso=\\E[7m, smul=\\E[4m, tsl=\\E[%i%dH,\n\tich=\\E[%p1%d@, dch1=\\E[P, kmous=\\E[M, rmacs=\\E[10m, meml=\\El, u6=\\E[%i%d;%dR,\nvb|one that is in order,\n\tam, cols#80, bold=\\E[1m, sgr0=\\E[m, cup=\\E[%i%p1%d;%p2%dH, clear=\\E[H\\E[J, home=\\E[H,\nvc|with names of its own,\n\tAX#1, U8, XM=\\E[?1006%p1%d, Se=\\E[%dq, kUP5=\\E[1;5A, kXX=a, use=vb, use=vb,\nE\nt tic -c v.ti; t tic -cv v.ti; t tic -cv1 v.ti; t tic -cvx v.ti; t tic -cv2 -e vb v.ti\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
+    },
+    {
+      "id": "sources",
+      "kind": "parity",
+      "purpose": "Comments, items that are left out, strings over several lines, conditions indented, and the usage.",
+      "requires": [
+        "tic"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tclear=\\E[H\\E[J$<50>, cr=\\r, cub=\\E[%p1%dD, cub1=^H,\n\tcud1=\\n, cuf1=\\E[C$<2>, cup=\\E[%i%p1%d;%p2%dH$<5>,\n\tel=\\E[K$<3>, ed=\\E[J$<50>, ht=^I, ind=\\n, ich1=\\E[@,\n\tis1=\\E[r\\E(B\\E)0\\E[m, is2=\\Ec\\E[H\\E[J\\E[24;1Hx, is3=\\E7\\E[1;7;44mY\\E8\\E[1;24r,\n\trs1=\\Ec\\E[H\\E[J$<50>y, rs2=\\E[!p\\E>, rs3=\\E[3;9qz z,\n\tsmcup=\\E7\\E[24H, rmcup=\\E[2J\\E8, smkx=\\E=, rmkx=\\E>\\E[;m,\n\tnel=\\r\\n, op=\\E[39;49m, rev=\\E[7m, rmacs=^O, smacs=^N,\n\tsetaf=\\E[3%p1%dm, sgr0=\\E[m^O, rmso=\\E[m, smso=\\E[7m,\n\tMs=\\E]52;%p1%s;%p2%s^G, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, Ms@, XT, smir=\\E[4h, use=pa,\npd|pd-w|one of its own,\n\tbw, cols#96, el=\\E[K$<7>, cuf1=\\E[C, smul=\\E[4m, rmul=\\E[m, xmc#1,\nE\ncat > w.ti <<'E'\n# before the first\n#  <cup> and <smcup> in words\nwa|first, am, .bw, cols#80,\n# within\n\t.el=\\E[K, .cup=\\E[%i%p1%d;\n\t\t%p2%dH,\n\tsgr=\\E[0%?%p1%t;7%;%?%p6%t;1%;m, cr=^M,\n\n# between the two\nwb|second,\n\t.am, use=wa,\n# after the last\nE\nfor o in -I -L -C -Ia -Ca -It -Ct -I1f -Ir -Cr -IW -Iq -Cq \"-I -e wb\"; do t tic $o w.ti; done\nt tic -Ix1 a.ti; t tic -Cxr a.ti; t tic -Z; t tic; t tic a.ti b c\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

@@ -48,6 +48,20 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, bce, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tcivis=\\E[?25l, clear=\\E[H\\E[J$<50>, cnorm=\\E[?25h,\n\tcr=\\r, cub=\\E[%p1%dD, cub1=^H, cud1=\\n, cuf1=\\E[C$<2>,\n\tcup=\\E[%i%p1%d;%p2%dH$<5>, cuu1=\\E[A$<2/>, ed=\\E[J$<50>,\n\tel=\\E[K$<3>, ht=^I, ind=\\n, op=\\E[39;49m, rev=\\E[7m,\n\trmacs=^O, smacs=^N, setaf=\\E[3%p1%dm, setab=\\E[4%p1%dm,\n\tsgr=\\E[0%?%p1%p6%|%t;1%;%?%p2%t;4%;%?%p1%p3%|%t;7%;m%?%p9%t^N%e^O%;,\n\tsgr0=\\E[m^O, acsc=``aaffggjjkkllmmnnooppqqrrssttuuvvwwxxyyzz{{||}}~~,\n\tE3=\\E[3J, Smulx=\\E[4:%p1%dm, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, use=pa,\nE\ncat > b.ti <<'E'\npa|pa-80|other words, cols#80,\n\tuse=pq,\npq|only in b, am,\npc|a terminal that lacks some of pa,\n\tam, use=pa,\nbare, bw,\ntc|with a\ttab, am,\nE\ncat > c.tc <<'E'\nc0|one|first:am:tc=c1:\nc1|two|second:tc=c2:\nc2|three|third:bs:\nc3|four|fourth:tc=nosuch:\nE\ntic -x -o a a.ti; tic -x -o b b.ti\nW=$PWD; w () { \"$@\" 2>&1 | sed \"s#$W#W#g\"; }\nfor f in a.ti b.ti c.tc; do t toe -u $f; t toe -U $f; done\nt toe -u nosuch; t toe -u /dev/null; t toe -U b.ti -u a.ti; t toe -V\nfor o in -u -q -vx --bogus; do toe $o < /dev/null 2>&1 | sed 's/^[^ ]*toe: /toe: /'; done; :\n"
+    },
+    {
+      "id": "same-values",
+      "kind": "parity",
+      "purpose": "With -s an entry is the same when its values are, however they are stored.",
+      "requires": [
+        "toe",
+        "tic",
+        "infocmp"
+      ],
+      "script": "export LC_ALL=C HOME=$PWD TERM=pa TERMINFO=$PWD/ti\nset +e +o pipefail\nunset TERMINFO_DIRS TERMCAP\nt () { echo \"## $*\"; \"$@\" < /dev/null 2>&1 && echo \"rc=0\" || echo \"rc=$?\"; }\ncat > a.ti <<'E'\n# two terminals and a part that both use\npb+keys|parts of keys,\n\tkcub1=\\E[D, kcuf1=\\E[C, kcuu1=\\E[A, kcud1=\\E[B, kf1=\\EOP,\n\tkf2=\\EOQ, kDC5=\\E[3;5~,\npa|pa-80|plain test terminal with attributes,\n\tam, km, msgr, xenl, AX, cols#80, it#8, lines#24, colors#8,\n\tpairs#64, U8#1, bel=^G, blink=\\E[5m, bold=\\E[1m,\n\tclear=\\E[H\\E[J$<50>, cr=\\r, cub=\\E[%p1%dD, cub1=^H,\n\tcud1=\\n, cuf1=\\E[C$<2>, cup=\\E[%i%p1%d;%p2%dH$<5>,\n\tel=\\E[K$<3>, ed=\\E[J$<50>, ht=^I, ind=\\n, ich1=\\E[@,\n\tis1=\\E[r\\E(B\\E)0\\E[m, is2=\\Ec\\E[H\\E[J\\E[24;1Hx, is3=\\E7\\E[1;7;44mY\\E8\\E[1;24r,\n\trs1=\\Ec\\E[H\\E[J$<50>y, rs2=\\E[!p\\E>, rs3=\\E[3;9qz z,\n\tsmcup=\\E7\\E[24H, rmcup=\\E[2J\\E8, smkx=\\E=, rmkx=\\E>\\E[;m,\n\tnel=\\r\\n, op=\\E[39;49m, rev=\\E[7m, rmacs=^O, smacs=^N,\n\tsetaf=\\E[3%p1%dm, sgr0=\\E[m^O, rmso=\\E[m, smso=\\E[7m,\n\tMs=\\E]52;%p1%s;%p2%s^G, use=pb+keys,\npc|a terminal that lacks some of pa,\n\tam@, blink@, cols#132, el=\\E[0K, Ms@, XT, smir=\\E[4h, use=pa,\npd|pd-w|one of its own,\n\tbw, cols#96, el=\\E[K$<7>, cuf1=\\E[C, smul=\\E[4m, rmul=\\E[m, xmc#1,\nE\ntic -x -o a a.ti; tic -o b a.ti; mkdir c; infocmp -x -A a pa > pa.ti; infocmp -x -A a pd >> pa.ti; tic -x -o c pa.ti\nW=$PWD; w () { \"$@\" 2>&1 | sed \"s#$W#W#g\"; }\nw t toe -s $W/a $W/b $W/c; w t toe -s $W/c $W/a; mkdir empty; w t toe -s $W/empty $W/nosuch\n",
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

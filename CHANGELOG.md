@@ -125,6 +125,15 @@ All notable changes to bash-os are recorded here. Versions follow
   and shows the right ruler for lists, small windows and wide margins. Its lists
   and output are adapted from the MIT source of ncurses 6.5.
 - `clear` says when `TERM` is not set and why it refuses an entry.
+- `infocmp` compares two files of source with `-F`, explains the strings that
+  prepare a terminal with `-i`, and tells what it does with `-v`. Termcap forms,
+  `-u` with several terminals, delays (`-p`) and long lines (`-W`) are as in
+  ncurses 6.5, from whose MIT source the parts for reading, printing and
+  comparing are adapted.
+- `tic -c -v` checks what the strings of an entry do: parameters, pairs, keys,
+  colours, attributes and names of the user. Broken lines, comments, left-out
+  items and wrong separators in a source are read as ncurses reads them.
+- `toe -s` compares the values of entries, not their files.
 - `diffstat -S -D` counts the lines of the right file when two folders have a
   file of the same name, lists files that did not change even if a file of that
   name did elsewhere, and leaves out `.git`, `.svn`, `CVS` and `RCS`. With many

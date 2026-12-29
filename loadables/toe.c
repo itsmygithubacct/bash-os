@@ -2,7 +2,7 @@
 /* toe.c - list the compiled descriptions of terminals.
  *
  * Written from toe(1), terminfo(5) and term(5) and from what the program of ncurses 6.5 does. Sources, for -u
- * and -U, are read in tic.c, compiled entries in infocmp.c.
+ * and -U, are read by common/terminfo-source.h, compiled entries in infocmp.c.
  */
 #include <config.h>
 #include <ctype.h>
@@ -22,8 +22,8 @@
 
 struct toe_entry {
   char *name, *text;            /* text: what the last of its names says */
-  unsigned char *data;
-  size_t length, place, order;
+  struct ti_entry e;
+  size_t place, order;
 };
 
 struct toe {
@@ -79,9 +79,10 @@ toe_file (struct toe *t, int fd, const char *name, size_t place)
         {
           if (t->n == t->room)
             t->all = xrealloc (t->all, (t->room = t->room * 2 + 64) * sizeof *t->all);
-          t->all[t->n] = (struct toe_entry) { savestring (name), savestring (text), xrealloc (data, n + !n), n, place, t->n };
+          t->all[t->n] = (struct toe_entry) { savestring (name), savestring (text), e, place, t->n };
           t->n++;
-          data = NULL;
+          free (data);
+          return;
         }
     }
   free (data);
@@ -125,13 +126,42 @@ toe_order (const void *a, const void *b)
   return c ? c : x->order < y->order ? -1 : x->order > y->order;
 }
 
+static int
+toe_same_value (const struct ti_value *a, const struct ti_value *b)
+{
+  return a->state == b->state && a->num == b->num && (!a->str || !b->str ? a->str == b->str : !strcmp (a->str, b->str));
+}
+
+/* Are all values of the user in A also in B? Names without a value do not count. */
+static int
+toe_within (const struct ti_entry *a, const struct ti_entry *b)
+{
+  int same = 1;
+  for (size_t i = 0, k; i < a->next && same; i++)
+    {
+      for (k = 0; k < b->next && (b->ext[k].type != a->ext[i].type || strcmp (b->ext[k].name, a->ext[i].name)); k++)
+        ;
+      same = a->ext[i].v.state == TI_ABSENT || (k < b->next && toe_same_value (&a->ext[i].v, &b->ext[k].v));
+    }
+  return same;
+}
+
+static int
+toe_same (const struct ti_entry *a, const struct ti_entry *b)
+{
+  int same = !strcmp (a->names, b->names);
+  for (int i = 0; i < TI_ALL && same; i++)
+    same = toe_same_value (&a->v[i], &b->v[i]);
+  return same && toe_within (a, b) && toe_within (b, a);
+}
+
 /* The sorted list; with several folders a column for each of them says who has an entry. */
 static void
 toe_sorted (struct toe *t, char **folders, size_t count)
 {
   if (t->n)
     qsort (t->all, t->n, sizeof *t->all, toe_order);
-  for (size_t i = 0; count > 1 && i < count; i++)
+  for (size_t i = 0; t->n && count > 1 && i < count; i++)
     {
       for (size_t k = 0; k < i + 1; k++)
         fputs ("--", stdout);
@@ -150,7 +180,7 @@ toe_sorted (struct toe *t, char **folders, size_t count)
               const struct toe_entry *x = NULL;
               for (; at < next && t->all[at].place == k; at++)
                 x = x ? x : &t->all[at];
-              int same = x && before && x->length == before->length && !memcmp (x->data, before->data, x->length);
+              int same = x && before && toe_same (&x->e, &before->e);
               putchar (!x ? '-' : same ? '+' : '*');
               putchar ('-');
               before = x ? x : before;
@@ -277,7 +307,7 @@ toe_builtin (WORD_LIST *list)
     {
       free (t.all[i].name);
       free (t.all[i].text);
-      free (t.all[i].data);
+      bashos_ti_free (&t.all[i].e);
     }
   free (t.all);
   bos_free_list (folders, n);

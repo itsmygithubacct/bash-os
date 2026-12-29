@@ -6,7 +6,7 @@
     "Termcap entries as terminfo, from a file and from TERMCAP."
   ],
   "exclusions": [
-    "The usage text is worded differently, and -v tells less.",
+    "Compared at random elsewhere: damaged sources, and the whole source of ncurses, which is too large for a record.",
     "No system or hardware operations are required. Metadata is not counted as operation coverage."
   ],
   "cases": [

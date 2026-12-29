@@ -42,7 +42,7 @@
 enum { TI_PARAMS = 9, TI_STACK = 20, TI_MOST = 512 * 1024 };
 
 /* A parameter, or an item of the stack: a text, or a number when TEXT is NULL. */
-struct ti_value { const char *text; int number; };
+struct ti_param { const char *text; int number; };
 
 /* What a string takes: how many parameters it names, how many it takes from the
    stack without naming one, and a bit for each that has to be a text. */
@@ -211,16 +211,16 @@ ti_scan (const char *string, struct ti_needs *needs)
 }
 
 static inline void
-ti_push (struct ti_value *stack, int *depth, const char *text, int number)
+ti_push (struct ti_param *stack, int *depth, const char *text, int number)
 {
     if (*depth < TI_STACK)
-        stack[(*depth)++] = (struct ti_value) { text, number };
+        stack[(*depth)++] = (struct ti_param) { text, number };
 }
 
-static inline struct ti_value
-ti_pop (struct ti_value *stack, int *depth)
+static inline struct ti_param
+ti_pop (struct ti_param *stack, int *depth)
 {
-    return *depth > 0 ? stack[--*depth] : (struct ti_value) { NULL, 0 };
+    return *depth > 0 ? stack[--*depth] : (struct ti_param) { NULL, 0 };
 }
 
 /* From the place after a %t whose condition was false or a %e: to the place
@@ -242,14 +242,16 @@ ti_skip (const char *s, int else_too)
     return s;
 }
 
-/* STRING with the parameters in new memory; NULL when there is not enough. */
+/* STRING with the parameters in new memory; NULL when there is not enough.
+   *FAULTS: how often the stack was empty or full when it should not. */
 static inline char *
-ti_expand (const char *string, const struct ti_value *given)
+ti_expand_told (const char *string, const struct ti_param *given, int *faults)
 {
     struct ti_needs needs;
-    struct ti_value param[TI_PARAMS], stack[TI_STACK], v;
+    struct ti_param param[TI_PARAMS], stack[TI_STACK], v;
     struct ti_text out = { 0 };
     int depth = 0, set[52] = { 0 }, most, raised = 0, x, y;
+    *faults = 0;
     size_t size = strlen (string);
     const char *s = string, *end = string + size;
     char *format;
@@ -261,6 +263,8 @@ ti_expand (const char *string, const struct ti_value *given)
     if (!needs.named)
         for (int i = needs.taken; i--;)
             ti_push (stack, &depth, param[i].text, param[i].number);
+#define TI_POP() (*faults += !depth, ti_pop (stack, &depth))
+#define TI_PUSH(text, number) (*faults += depth == TI_STACK, ti_push (stack, &depth, text, number))
     ti_add (&out, 0, "%s", "");
     for (; s < end; s += *s != '\0') {
         if (*s != '%') {
@@ -273,60 +277,60 @@ ti_expand (const char *string, const struct ti_value *given)
             ti_add_char (&out, '%');
             break;
         case 'd': case 'o': case 'x': case 'X':
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-nonliteral"
             ti_add (&out, (size_t) most + 30, format, v.text ? 0 : v.number);
             break;
         case 's':
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
             ti_add (&out, (size_t) most + (v.text ? strlen (v.text) : 0), format, v.text ? v.text : "");
 #pragma GCC diagnostic pop
             break;
         case 'c':
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
             ti_add_char (&out, v.text ? 0 : v.number);
             break;
         case 'l':
-            v = ti_pop (stack, &depth);
-            ti_push (stack, &depth, NULL, v.text ? (int) strlen (v.text) : 0);
+            v = TI_POP ();
+            TI_PUSH (NULL, v.text ? (int) strlen (v.text) : 0);
             break;
         case 'p':
             s += s[1] != '\0';
             if (*s >= '1' && *s <= '9')
-                ti_push (stack, &depth, param[*s - '1'].text, param[*s - '1'].number);
+                TI_PUSH (param[*s - '1'].text, param[*s - '1'].number);
             break;
         case 'P': case 'g': {
             int store = *s == 'P', at;
             s += s[1] != '\0';
             at = *s >= 'a' && *s <= 'z' ? *s - 'a' : *s >= 'A' && *s <= 'Z' ? 26 + *s - 'A' : -1;
             if (at >= 0 && store) {
-                v = ti_pop (stack, &depth);
+                v = TI_POP ();
                 set[at] = v.text ? 0 : v.number;
             } else if (at >= 0)
-                ti_push (stack, &depth, NULL, set[at]);
+                TI_PUSH (NULL, set[at]);
             break;
         }
         case '\'':
             s += s[1] != '\0';
-            ti_push (stack, &depth, NULL, (unsigned char) *s);
+            TI_PUSH (NULL, (unsigned char) *s);
             s += *s && s[1];
             break;
         case '{': {
             unsigned number = 0;
             for (s++; isdigit ((unsigned char) *s); s++)
                 number = number * 10 + (unsigned) (*s - '0');
-            ti_push (stack, &depth, NULL, (int) number);
+            TI_PUSH (NULL, (int) number);
             break;
         }
         case '+': case '-': case '*': case '/': case 'm': case 'A': case 'O':
         case '&': case '|': case '^': case '=': case '<': case '>':
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
             y = v.text ? 0 : v.number;
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
             x = v.text ? 0 : v.number;
             /* unsigned where the result may be too large; -1 for the smallest number */
-            ti_push (stack, &depth, NULL,
+            TI_PUSH (NULL,
                      *s == '+' ? (int) ((unsigned) x + (unsigned) y) : *s == '-' ? (int) ((unsigned) x - (unsigned) y)
                      : *s == '*' ? (int) ((unsigned) x * (unsigned) y)
                      : *s == '/' ? (y == -1 ? (int) (0u - (unsigned) x) : y ? x / y : 0)
@@ -335,9 +339,9 @@ ti_expand (const char *string, const struct ti_value *given)
                      : *s == '^' ? x ^ y : *s == '=' ? x == y : *s == '<' ? x < y : x > y);
             break;
         case '!': case '~':
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
             x = v.text ? 0 : v.number;
-            ti_push (stack, &depth, NULL, *s == '!' ? !x : ~x);
+            TI_PUSH (NULL, *s == '!' ? !x : ~x);
             break;
         case 'i':
             /* one more for the first two, once */
@@ -350,7 +354,7 @@ ti_expand (const char *string, const struct ti_value *given)
             raised = 1;
             break;
         case 't':
-            v = ti_pop (stack, &depth);
+            v = TI_POP ();
             if (v.text || !v.number)
                 s = ti_skip (s + 1, 1);
             break;
@@ -358,12 +362,22 @@ ti_expand (const char *string, const struct ti_value *given)
             s = ti_skip (s + 1, 0);
         }
     }
+#undef TI_POP
+#undef TI_PUSH
+    *faults += depth && !*faults;
     free (format);
     if (out.failed) {
         free (out.data);
         return NULL;
     }
     return out.data;
+}
+
+static inline char *
+ti_expand (const char *string, const struct ti_param *given)
+{
+    int faults;
+    return ti_expand_told (string, given, &faults);
 }
 
 /* Which parameters of the capability NAME are texts, by bits; 0 for the usual
@@ -389,7 +403,7 @@ static inline char *
 ti_expand_words (const char *name, const char *string, const char *const *words, int count, int *used, int *needed)
 {
     unsigned texts = ti_texts (name);
-    struct ti_value param[TI_PARAMS] = { 0 };
+    struct ti_param param[TI_PARAMS] = { 0 };
     struct ti_needs needs;
     int n = 0, must = texts == 6 ? 3 : texts == 1 ? 1 : texts ? 2 : 0;
 
