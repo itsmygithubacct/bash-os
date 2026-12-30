@@ -58,6 +58,8 @@ struct dl_disk {
     unsigned char gpt_id[16];
     uint64_t backup;                    /* GPT: sector of the second header */
     int misplaced;                      /* it is not at the end of the disk */
+    int exact;                          /* GPT: larger entries too, their list stays where it is, a flush between the copies */
+    int step;                           /* how many of its writes and flushes dl_write_gpt has done */
 };
 
 static inline uint32_t
@@ -81,11 +83,13 @@ dl_put (unsigned char *p, uint64_t v, int n)
 
 /* A remark on the table, after what was printed so far. */
 static void dl_note (const char *, ...) __attribute__ ((format (printf, 1, 2)));
-static int dl_quiet;                    /* leave out what is no warning */
+static int dl_quiet;                    /* leave out what is no warning; 2: all remarks */
 static void
 dl_note (const char *format, ...)
 {
     va_list ap;
+    if (dl_quiet > 1)
+        return;
     fflush (stdout);
     va_start (ap, format);
     vfprintf (stderr, format, ap);
@@ -370,17 +374,26 @@ dl_gpt_sectors (const struct dl_disk *d, uint32_t n)
     return ((uint64_t) n * 128 + d->sector - 1) / d->sector;
 }
 
-/* The header at sector AT, if it is one; its entries go to ENTRIES. */
+/* Sectors the list of D takes; EXACT: its entries can be larger. */
+static inline uint64_t
+dl_gpt_span (const struct dl_disk *d)
+{
+    return ((uint64_t) d->slots * dl_le32 (d->header + 84) + d->sector - 1) / d->sector;
+}
+
+/* The header at sector AT, if it is one; its entries go to ENTRIES. Without
+   ENTRIES they are not looked at. */
 static unsigned char *
 dl_read_header (struct dl_disk *d, uint64_t at, unsigned char **entries)
 {
     unsigned char *h = calloc (1, d->sector), *e = NULL, *copy;
     uint32_t size, count, each;
-    *entries = NULL;
+    if (entries)
+        *entries = NULL;
     if (!h || dl_read (d, at, h, d->sector) || memcmp (h, "EFI PART", 8))
         goto bad;
     size = dl_le32 (h + 12);
-    if (size < 92 || size > d->sector || !(copy = malloc (size)))
+    if (size < 92 || size > (d->exact ? 512 : d->sector) || !(copy = malloc (size)))
         goto bad;
     memcpy (copy, h, size);
     memset (copy + 16, 0, 4);
@@ -388,10 +401,13 @@ dl_read_header (struct dl_disk *d, uint64_t at, unsigned char **entries)
     free (copy);
     count = dl_le32 (h + 80);
     each = dl_le32 (h + 84);
-    if (!right || dl_le64 (h + 24) != at || !count || count > 1 << 16 || each != 128)
+    if (!right || dl_le64 (h + 24) != at || !count || count > 1 << 16
+        || (d->exact ? each < 128 || each > 512 || each % 8 : each != 128))
         goto bad;
     if (dl_le64 (h + 40) > dl_le64 (h + 48) || dl_le64 (h + 48) >= d->sectors)
         goto bad;
+    if (!entries)
+        return h;
     e = malloc ((size_t) count * each);
     if (!e || dl_read (d, dl_le64 (h + 72), e, (size_t) count * each)
         || bos_crc32 (0, e, (size_t) count * each) != dl_le32 (h + 88))
@@ -407,13 +423,12 @@ bad:
 static int
 dl_read_gpt (struct dl_disk *d, int writable)
 {
-    unsigned char *e, *e2, *h = dl_read_header (d, 1, &e), *h2 = NULL;
+    unsigned char *e, *e2 = NULL, *h = dl_read_header (d, 1, &e), *h2 = NULL, **list2 = h && d->exact ? NULL : &e2;
     uint64_t end = d->sectors - 1, where = h && dl_le64 (h + 32) < d->sectors ? dl_le64 (h + 32) : end;
-    e2 = NULL;
     if (d->sectors > 2) {
-        h2 = dl_read_header (d, where, &e2);
+        h2 = dl_read_header (d, where, list2);
         if (!h2 && where != end)
-            h2 = dl_read_header (d, where = end, &e2);
+            h2 = dl_read_header (d, where = end, list2);
     }
     if (!h && !h2)
         return -1;
@@ -427,7 +442,7 @@ dl_read_gpt (struct dl_disk *d, int writable)
         d->misplaced = 1;
     }
     unsigned char *use = h ? h : h2, *list = h ? e : e2;
-    uint32_t count = dl_le32 (use + 80);
+    uint32_t count = dl_le32 (use + 80), each = dl_le32 (use + 84);
     if (dl_slots (d, (int) count)) {
         free (h), free (h2), free (e), free (e2);
         return -1;
@@ -441,7 +456,7 @@ dl_read_gpt (struct dl_disk *d, int writable)
     memcpy (d->gpt_id, use + 56, 16);
     for (uint32_t i = 0; i < count; i++) {
         static const unsigned char none[16];
-        const unsigned char *x = list + 128 * i;
+        const unsigned char *x = list + (size_t) each * i;
         struct dl_part *p = &d->part[i];
         if (!memcmp (x, none, 16))
             continue;
@@ -486,9 +501,9 @@ dl_protective (const struct dl_disk *d)
    of the two; 0 for both. */
 static int dl_only;
 
-/* Open PATH and read its table; an errno. SECTOR 0: what the device says. */
+/* Open PATH and find its size; an errno. SECTOR 0: what the device says. */
 static int
-dl_open (struct dl_disk *d, const char *path, int writable, uint32_t sector)
+dl_start (struct dl_disk *d, const char *path, int writable, uint32_t sector)
 {
     struct stat st;
     memset (d, 0, sizeof *d);
@@ -526,10 +541,24 @@ dl_open (struct dl_disk *d, const char *path, int writable, uint32_t sector)
         d->physical = d->io_min = d->io_opt = sector;
     }
     d->sectors = d->bytes / d->sector;
-    d->bytes = d->sectors * d->sector;
     d->mbr = calloc (1, d->sector);
-    if (!d->mbr || dl_read (d, 0, d->mbr, d->sector)) {
-        int error = d->mbr ? errno ? errno : EINVAL : ENOMEM;
+    if (!d->mbr) {
+        dl_close (d);
+        return ENOMEM;
+    }
+    return 0;
+}
+
+/* The same, and read its table. */
+static int
+dl_open (struct dl_disk *d, const char *path, int writable, uint32_t sector)
+{
+    int error = dl_start (d, path, writable, sector);
+    if (error)
+        return error;
+    d->bytes = d->sectors * d->sector;
+    if (dl_read (d, 0, d->mbr, d->sector)) {
+        error = errno ? errno : EINVAL;
         dl_close (d);
         return error;
     }
@@ -675,15 +704,17 @@ dl_write_dos (struct dl_disk *d)
 static int
 dl_write_gpt (struct dl_disk *d)
 {
-    size_t n = (size_t) d->slots * 128;
-    uint64_t each = dl_gpt_sectors (d, (uint32_t) d->slots);
-    unsigned char *list = calloc (each, d->sector), *h = d->header, *h2 = malloc (d->sector);
+    unsigned char *h = d->header, *h2 = malloc (d->sector);
+    uint32_t each = dl_le32 (h + 84);
+    size_t n = (size_t) d->slots * each;
+    uint64_t span = dl_gpt_span (d), at = dl_le64 (h + 72);
+    unsigned char *list = calloc (span, d->sector);
     int rc = -1;
     if (!list || !h2)
         goto out;
     for (int i = 0; i < d->slots; i++) {
         const struct dl_part *p = &d->part[i];
-        unsigned char *x = list + 128 * i;
+        unsigned char *x = list + (size_t) each * i;
         if (!p->used)
             continue;
         memcpy (x, p->kind, 16);
@@ -701,21 +732,31 @@ dl_write_gpt (struct dl_disk *d)
     dl_put (h + 80, (uint64_t) d->slots, 4);
     dl_put (h + 88, crc, 4);
     memcpy (h2, h, d->sector);
+    /* In a header that was the second one, AT is the place of the second list. */
+    if (at < 2 || (d->exact ? dl_le64 (h + 24) > 1 : at >= d->first))
+        at = 2;
     dl_put (h + 24, 1, 8);
     dl_put (h + 32, d->backup, 8);
-    dl_put (h + 72, dl_le64 (h + 72) > 1 && dl_le64 (h + 72) < d->first ? dl_le64 (h + 72) : 2, 8);
+    dl_put (h + 72, at, 8);
     dl_put (h2 + 24, d->backup, 8);
     dl_put (h2 + 32, 1, 8);
-    dl_put (h2 + 72, d->backup - each, 8);
+    dl_put (h2 + 72, d->backup - span, 8);
     dl_put (h + 16, 0, 4);
     dl_put (h2 + 16, 0, 4);
     dl_put (h + 16, bos_crc32 (0, h, size), 4);
     dl_put (h2 + 16, bos_crc32 (0, h2, size), 4);
+    if (!d->exact)
+        n = span * d->sector;
     /* The second copy first: one of the two is whole at any time. */
-    if (!dl_write (d, d->backup - each, list, each * d->sector) && !dl_write (d, d->backup, h2, d->sector)
-        && !dl_write (d, dl_le64 (h + 72), list, each * d->sector) && !dl_write (d, 1, h, d->sector)
-        && !dl_write (d, 0, d->mbr, d->sector))
-        rc = 0;
+    const struct { uint64_t at; const void *from; size_t n; } todo[] = {
+        { d->backup - span, list, n }, { d->backup, h2, d->sector }, { 0, NULL, 0 },
+        { at, list, n }, { 1, h, d->sector }, { 0, d->mbr, d->sector }
+    };
+    for (d->step = 0; d->step < 6; d->step++)
+        if (todo[d->step].from ? dl_write (d, todo[d->step].at, todo[d->step].from, todo[d->step].n)
+                               : d->exact && fsync (d->fd))
+            goto out;
+    rc = 0;
 out:
     free (list);
     free (h2);
