@@ -193,7 +193,8 @@ check 'pr sol-pr-pages contracts' python3 tests/sol-pr-pages.py out/bash
 check 'pr sol-pr-stream contracts' python3 tests/sol-pr-stream.py out/bash
 check 'pgrep complete regex and selector contracts' python3 tests/sol-pgrep-check.py out/bash
 check 'process matcher version output recovery' python3 tests/review-pgrep-output.py out/bash
-check 'ts resolved highlight and nano statusbar' env TS_REQUIRE_NANO_STATUSBAR=1 python3 tests/opus-ts-highlight.py out/bash
+check 'ts resolved highlight' python3 tests/opus-ts-highlight.py out/bash
+check 'self-tests of nano and the games' bash tests/selftests.sh out/bash
 check 'required nano oracle and termios tools' python3 -c 'import shutil; assert all(shutil.which(n,path="/usr/bin:/bin") for n in ("nano","stty")), "Required GNU nano or stty missing"'
 check 'nano private PTY and resolved highlight integration' env NANO_REQUIRE_RESOLVED_TS=1 python3 tests/opus-nano-pty.py out/bash
 check 'nano session PTY contracts' env NANO_REQUIRE_RESOLVED_TS=1 python3 tests/sol-nano-pty.py out/bash
@@ -221,6 +222,7 @@ check 'cluster owned membership and recovery' python3 tests/sol-cluster-membersh
 check 'join redirected stdin recovery' python3 tests/review-join-streams.py out/bash
 check 'nl binary BRE contracts' python3 tests/sol-nl-check.py out/bash
 check 'nl empty backreference branches' python3 tests/review-nl-backrefs.py out/bash
+check 'patterns of nl and csplit' python3 tests/regex-line.py out/bash
 check 'head options and input ownership' python3 tests/sol-head-options.py out/bash
 check 'head closed output integrity' python3 tests/review-head-descriptors.py out/bash
 check 'sed regex hang' python3 tests/grok-sed-fix-regex-hang.py out/bash
@@ -767,7 +769,7 @@ check 'clip LONG_MAX index under sanitized probe' env CLIP_LOAD_ENV="$scratch/cl
   check 'join stream ownership under ASan+UBSan' bash tests/review-join-sanitize.sh out/bash
   check 'nl native and fallback modules' bash tests/sol-nl-build-modules.sh "$scratch/nl-contracts"
   for mode in native fallback; do
-    for suite in nl-parity sol-nl-check review-nl-backrefs; do
+    for suite in nl-parity sol-nl-check review-nl-backrefs regex-line; do
       check "nl $mode $suite under ASan+UBSan" env NL_MODULE="$scratch/nl-contracts/nl-$mode-sanitized.so" LD_PRELOAD="$(cat "$scratch/nl-contracts/asan-path.txt")" ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 python3 "tests/$suite.py" out/bash
     done
   done

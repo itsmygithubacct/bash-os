@@ -151,6 +151,9 @@ A fourth number is for a release with nothing but an urgent repair.
 
 - `less +F` on a pipe could keep back lines that came while it drew the first
   page, until more came. It shows them at once.
+- `nl` takes the same patterns as Debian's, such as `^\{0,2\}a`, and in a shell
+  for musl it no longer numbers other lines for some patterns.
+- `nano selftest` opens a file of that name, as in Debian.
 - A command with several variables set for it alone, such as `A=1 B=2 command`,
   could take the value of one for that of another: `HOME=... WGETRC= wget` did
   not read `.wgetrc`, and `GNUMAKEFLAGS=-n MAKEFLAGS=-k make` ran the commands
@@ -681,6 +684,11 @@ A fourth number is for a release with nothing but an urgent repair.
 - `cksum` needs a fifth of the instructions and a third of the time, `split -l`
   two fifths of the instructions, and `diff` three fifths for files with few
   changes.
+- `nl` with a pattern and `csplit` need a quarter to two fifths of the
+  instructions for most patterns, and less for most with back-references.
+- The checks that `nano` and the games have of themselves are only in builds
+  for the tests, which makes the shell 119 KB smaller. The games no longer have
+  a `--selftest` option.
 - `iconv` needs a tenth to two thirds of the instructions for UTF-8, UTF-16 and
   UTF-32. From and to KOI8-R, GBK and other character sets with tables it took
   time that grew with the square of the length: 2 MB took 16 seconds and take
