@@ -250,20 +250,24 @@ bfd_read_gpt (struct dl_disk *d)
 static int
 bfd_load (struct dl_disk *d, const char *path)
 {
+    int ee = 0;                         /* the first entry that stands for a GPT */
     if (bfd_open (d, path, 0) < 0)
         return -1;
     if (dl_read (d, 0, d->mbr, d->sector))
         return bfd_refuse (d, "read MBR: %s", strerror (errno ? errno : EIO));
     if (d->mbr[510] != 0x55 || d->mbr[511] != 0xaa)
         return DL_NONE;
-    if (d->mbr[450] == 0xee) {
-        if (bfd_read_gpt (d))
-            return bfd_refuse (d, "GPT primary header is corrupt and the backup header could not be used either");
+    while (ee < 4 && d->mbr[450 + 16 * ee] != 0xee)
+        ee++;
+    if (ee < 4 && !bfd_read_gpt (d)) {
         if (bfd.recovered)
             builtin_warning ("primary GPT header corrupt; recovered from backup "
                              "(rerun with --repair to rewrite both headers)");
         return DL_GPT;
     }
+    if (!ee)
+        return bfd_refuse (d, "GPT primary header is corrupt and the backup header could not be used either");
+    dl_clear (d);                       /* a hybrid MBR without its GPT */
     if (dl_slots (d, 4 + BFD_LOGICALS))
         return bfd_refuse (d, "malloc: %s", strerror (errno));
     d->label = DL_DOS;
