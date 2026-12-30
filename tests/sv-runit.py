@@ -18,6 +18,7 @@ import threading
 import time
 from pathlib import Path
 
+began = time.time()
 SHELL = os.path.abspath(sys.argv[1])
 MODULE = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ''
 count = 0
@@ -127,7 +128,10 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
 
     def sv(line, wanted, rc=0, more={}, name='sv'):
         """Run sv with LINE. In what it says every number of a process is P, and
-        a time of up to 9 seconds is Ts."""
+        a time of up to 9 seconds is Ts; for the folders with a stand-in also one up
+        to the age of this test, as those are made at its start and a busy computer
+        is slow. WANTED can be a list of lines, for services that are told in the
+        order in which they are ready."""
         load = f'enable -f "{MODULE}" sv && ' if MODULE else ''
         begin = time.time()
         r = subprocess.run([SHELL, '--norc', '--noprofile', '-c',
@@ -136,7 +140,10 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
         if os.environ.get('SV_TIMES'): print(f'{time.time() - begin:.2f}', line[:60], file=sys.stderr)
         text = re.sub(r'\bpid \d+', 'pid P', r.stdout.decode())
-        text = re.sub(r'\b\d+s\b', lambda m: 'Ts' if len(m[0]) == 2 else 'LONG', text)
+        young = max(9, time.time() - began) if more else 9
+        text = re.sub(r'\b\d+s\b', lambda m: 'Ts' if int(m[0][:-1]) <= young else 'LONG', text)
+        if isinstance(wanted, list):
+            text, wanted = sorted(text.splitlines(True)), sorted(wanted)
         equal(f'{name} {line} {more}', (text, r.returncode), (wanted, rc))
 
     usage = 'usage: sv [-v] [-w sec] command service ...\n\n'
@@ -175,7 +182,7 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         sv('status a c', 'down: a: Ts, normally up\ndown: c: Ts\n', 0, runit)
         sv('status b', 'down: b: Ts, normally up; down: log: Ts, normally up\n', 0, runit)
         sv('up a b', '', 0, runit)
-        sv('start a b', f'ok: {run % "a"}\nok: {run % "b"}\n', 0, runit)
+        sv('start a b', [f'ok: {run % "a"}\n', f'ok: {run % "b"}\n'], 0, runit)
         sv('status a/ ./a ' + str(top / 'service/a'),
            ''.join(run % n + '\n' for n in ('a/', './a', top / 'service/a')))
         sv('status b', f'{run % "b"}; down: log: Ts, normally up\n', 0, runit)
@@ -228,30 +235,38 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
     service('off', 'exec sleep 60\n')
     (top / 'own/off/disabled').write_text('')
 
-    def starts():
-        return len((top / 'starts').read_text().split())
+    def starts(wanted=0):
+        """How often `web` has started. A service runs before its script has written
+        the line that is counted, so wait until there are WANTED of them."""
+        def seen():
+            return len((top / 'starts').read_text().split()) if (top / 'starts').exists() else 0
+        until(lambda: seen() >= wanted)
+        return seen()
 
     try:
         sv('status web off', 'down: web: LONG, normally up\ndown: off: LONG\n')
         sv('up web', '')
         sv('start web', f'ok: {run % "web"}\n')
+        equal('starts', starts(1), 1)
         sv('status web ' + str(top / 'own/web/'), f'{run % "web"}\n{run % (top / "own/web")}\n')
         sv('status web', f'fail: web: {gone}', 1, runit)
         sv('restart web', f'ok: {run % "web"}\n')
-        equal('starts', starts(), 2)
+        equal('starts', starts(2), 2)
         sv('pause web', '')
         sv('status web', f'{run % "web"}, paused\n')
         sv('stop web', 'ok: down: web: Ts, normally up\n')
         sv('try-restart web', 'ok: down: web: Ts, normally up\n')
         sv('once web', '')
         sv('-v once web', f'ok: {run % "web"}, want down\n')
-        equal('starts', starts(), 3)
+        equal('starts', starts(3), 3)
         sv('kill web', '')
+        until(lambda: b'exited signal=9' in subprocess.run([SHELL, '-c', (f'enable -f "{MODULE}" sv; ' if MODULE else '') + 'sv status web'],
+                                                       env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=60).stdout)
         sv('-v exit web', 'ok: web: runsv not running\n')
         equal('starts', starts(), 3)
-        sv('-v term web', 'ok: down: web: Ts, normally up\n')
-        sv('-v pause web', 'ok: down: web: Ts, normally up\n')
-        sv('start setup off', f'ok: down: setup: Ts, normally up, oneshot-ok\nok: {run % "off"}, normally down\n')
+        sv('-v term web', 'ok: down: web: Ts, normally up, exited signal=9\n')
+        sv('-v pause web', 'ok: down: web: Ts, normally up, exited signal=9\n')
+        sv('start setup off', ['ok: down: setup: Ts, normally up, oneshot-ok\n', f'ok: {run % "off"}, normally down\n'])
         sv('start slow', f'ok: {run % "slow"}\n')
         out = subprocess.run([SHELL, '-c', (f'enable -f "{MODULE}" sv; ' if MODULE else '') +
                               'out=$(sv -w 1 restart slow); echo "$? ${out%%:*}"'],
@@ -263,14 +278,19 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
 
         # A restart that nobody waits for any more is over when another order comes.
         load = f'enable -f "{MODULE}" sv; ' if MODULE else ''
-        late = [subprocess.Popen([SHELL, '-c', load + '; '.join(f'sv {x} late{i} >/dev/null 2>&1' for x in lines.split(', ')) +
+        def order(x, i):
+            """`seen N`: wait until the script has written N lines, so that no order comes before it ignores TERM."""
+            if x.startswith('seen '):
+                return f'until [[ $(grep -c x "$BASHSV_DIR/late{i}/n" 2>/dev/null) -ge {x[5:]} ]]; do sleep .05; done; sleep .05'
+            return f'sv {x} late{i} >/dev/null 2>&1'
+        late = [subprocess.Popen([SHELL, '-c', load + '; '.join(order(x, i) for x in lines.split(', ')) +
                                   f'; s=$?; sleep 3; sv status late{i}; exit $s'],
                                  env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
-                for i, lines in enumerate(('start, -w 0 restart, down', 'start, -w 0 force-restart, exit',
-                                           'start, -w 0 try-restart, -w 6 stop', 'start, -w 0 restart, shutdown',
-                                           'start, -w 0 stop, -w 6 start, -w 0 stop, -w 0 start, down',
-                                           'start, -w 0 restart, down, up', 'start, -w 0 restart, -w 0 restart, once',
-                                           'start, -w 0 restart, down, -w 6 restart'), 1)]
+                for i, lines in enumerate(('start, seen 1, -w 0 restart, down', 'start, seen 1, -w 0 force-restart, exit',
+                                           'start, seen 1, -w 0 try-restart, -w 6 stop', 'start, seen 1, -w 0 restart, shutdown',
+                                           'start, seen 1, -w 0 stop, -w 6 start, seen 2, -w 0 stop, -w 0 start, down',
+                                           'start, seen 1, -w 0 restart, down, up', 'start, seen 1, -w 0 restart, -w 0 restart, once',
+                                           'start, seen 1, -w 0 restart, down, -w 6 restart'), 1)]
         ends = [(p.communicate(timeout=40)[0], p.returncode) for p in late]
         ends = [(re.sub(r'\d+s', 'Ns', re.sub(r'pid \d+', 'pid P', said)), rc) for said, rc in ends]
         up = 'run: late%d: (pid P) Ns'
@@ -286,12 +306,13 @@ with tempfile.TemporaryDirectory(prefix='sv-runit-') as made:
         full = re.sub(r'\d+s', 'Ns', re.sub(r'pid \d+', 'pid P', full)).split('\n')
         equal('no room', (len(full), 'File too large' in full[0], full[1], 'could not be noted: File too large' in full[2], full[3:]),
               (7, True, '1', True, ['ok: down: web: Ns, normally up', '0', 'down: web: Ns, normally up', '']))
+        before = starts()
         sv('start web', f'ok: {run % "web"}\n')
+        equal('starts', starts(before + 1), before + 1)
         sv('-v pause web', f'ok: {run % "web"}, paused\n')
         sv('-v cont web', f'ok: {run % "web"}\n')
-        before = starts()
         sv('-v kill web', f'ok: {run % "web"}\n')
-        equal('starts', starts(), before + 1)
+        equal('starts', starts(before + 2), before + 2)
         sv('foreground setup', 'setup: exited rc=0\n')
         sv('list nothing', 'nothing              stopped\n')
     finally:
