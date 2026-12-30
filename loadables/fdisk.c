@@ -308,28 +308,6 @@ bfd_mbr_type_is_extended (uint8_t type)
     return type == 0x05 || type == 0x0f || type == 0x85;
 }
 
-static void
-bfd_print_mbr_row (const char *name, unsigned int partno,
-                   uint8_t boot, uint8_t type,
-                   uint64_t start, uint64_t sectors)
-{
-    /* Device paths are arbitrary-length; size the label to fit so a long
-     * path overflows the column rather than being silently truncated
-     * (matches util-linux fdisk -l, which never clips the device name). */
-    size_t need = strlen (name) + 16;
-    char *dev_label = (char *) malloc (need);
-    if (!dev_label) return;
-    snprintf (dev_label, need, "%s%u", name, partno);
-    printf ("%-12s %-5s %-12llu %-12llu %-12llu %02x\n",
-            dev_label,
-            (boot == 0x80) ? "*" : "",
-            (unsigned long long) start,
-            (unsigned long long) (start + sectors - 1),
-            (unsigned long long) sectors,
-            type);
-    free (dev_label);
-}
-
 /* =====================================================================
  * v2 canonical table model (Phase 1.A spine)
  *

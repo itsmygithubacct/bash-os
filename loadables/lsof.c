@@ -1799,15 +1799,6 @@ bl_field_help (void)
            "\t 0    end fields with a zero byte\n", stderr);
 }
 
-static int
-bl_field_chars_ok (const char *s)
-{
-    if (!*s) return 0;
-    for (; *s; s++)
-        if (*s != '?' && !strchr (bl_fields, *s)) return 0;
-    return 1;
-}
-
 /* lsof -i :PORT, -i TCP:22, -i 4: the address may be the next word. */
 static int
 bl_inet_like (const char *s)

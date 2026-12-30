@@ -777,14 +777,6 @@ bgit_patch_binary (FILE *out, const char *lp, const char *from, size_t from_len,
     return 0;
 }
 
-/* A symlink, a file and a submodule are different kinds of thing, so a path
-   that changed from one to another is shown as a deletion and an addition. */
-static int
-bgit_mode_kind (uint32_t mode)
-{
-    return mode == 0120000 ? 1 : mode == 0160000 ? 2 : 0;
-}
-
 /* One run of removed and added lines, compared word by word. Each word only
    one side has is bracketed, and what lies between a side's words comes out
    with that side; where nothing was added, the removal is all there is to

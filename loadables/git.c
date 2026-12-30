@@ -29392,27 +29392,6 @@ struct git_remote_ref {
     int is_new;
 };
 
-static int
-git_remote_heads (bgit_repo *remote, const char *name,
-                  struct git_remote_ref **out, size_t *n_out)
-{
-    bgit_ref *refs = NULL;
-    size_t n = 0;
-    if (bgit_refs_list (remote, "refs/heads/", &refs, &n) < 0) return -1;
-    struct git_remote_ref *list = calloc (n ? n : 1, sizeof *list);
-    if (!list) { bgit_refs_free (refs, n); return -1; }
-    for (size_t i = 0; i < n; i++) {
-        snprintf (list[i].name, sizeof list[i].name, "%s", refs[i].name);
-        snprintf (list[i].local, sizeof list[i].local, "refs/remotes/%s/%s",
-                  name, refs[i].name + 11);
-        memcpy (list[i].id, refs[i].sha, 41);
-    }
-    bgit_refs_free (refs, n);
-    *out = list;
-    *n_out = n;
-    return 0;
-}
-
 /* One ref a fetch brings over, and where it lands. */
 struct git_fetch_want {
     char src[4096];          /* the ref over there */
@@ -29425,22 +29404,6 @@ struct git_fetch_want {
                                 came along, -1 only for the remote-tracking branch */
     int is_new, updated, unmade, forced_update, refused, tag, failed;
 };
-
-/* The summary line a fetch or a push prints for one ref. */
-static void
-git_report_ref (git_context *ctx, const char *old, const char *id,
-                const char *from, const char *to, int width)
-{
-    char old_short[41], new_short[41];
-    git_abbrev (ctx, id, GIT_ABBREV, new_short, sizeof new_short);
-    if (!old || !*old) {
-        fprintf (stderr, " * [new branch]      %-*s -> %s\n", width, from, to);
-        return;
-    }
-    git_abbrev (ctx, old, GIT_ABBREV, old_short, sizeof old_short);
-    fprintf (stderr, "   %s..%s  %-*s -> %s\n", old_short, new_short, width,
-             from, to);
-}
 
 /* The line a fetch prints for one ref: the same shapes a push prints,
    with the left column lined up, which is how git prints a fetch. */
@@ -37013,24 +36976,6 @@ git_cmd_merge_file (git_context *ctx, WORD_LIST *args)
 
 /* ---- mv and clean ------------------------------------------------------ */
 
-/* Move one tracked path in the index, keeping everything else about it. */
-static int
-git_index_rename (struct git_state *state, const char *from, const char *to)
-{
-    for (size_t i = 0; i < state->n_index; i++) {
-        if (strcmp (state->index[i].path, from)) continue;
-        char *path = strdup (to);
-        if (!path) return -1;
-        free (state->index[i].path);
-        state->index[i].path = path;
-        size_t len = strlen (to);
-        state->index[i].flags = (uint16_t) ((state->index[i].flags & ~0xFFF) |
-                                            (len > 0xFFF ? 0xFFF : len));
-        return 0;
-    }
-    return -1;
-}
-
 /* Every directory above PATH, created as needed, as git creates them. */
 static int
 git_mkdirs_for (const char *path)
@@ -37047,13 +36992,6 @@ git_mkdirs_for (const char *path)
         *p = '/';
     }
     return mkdir (buf, 0777) == 0 || errno == EEXIST ? 0 : -1;
-}
-
-static int
-git_is_dir (const char *path)
-{
-    struct stat st;
-    return stat (path, &st) == 0 && S_ISDIR (st.st_mode);
 }
 
 /* Has the index files below the folder PATH, and only such as a sparse checkout
