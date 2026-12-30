@@ -99,6 +99,12 @@ Check the [profile and dependency rules](build-profiles.md#exact-inclusion-lists
 add a [reference mapping](parity-debian.md) and [tests](../tests/loadable-parity/FORMAT.md),
 then [refresh the catalog](loadables-status.md#refreshing-the-table).
 
+A header that other commands can use goes into `loadables/common/`. A command
+that is split into several headers of its own has them in a folder there,
+`loadables/common/NAME/`, and includes them with it, also from one to another:
+`#include "NAME/part.h"`. The build copies `common/` with these folders beside
+the command sources, so the names are the same in the tree and in the build.
+
 ### As part of a userland
 
 `./build.sh --static` puts the shell and every selected builtin in one

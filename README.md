@@ -283,6 +283,7 @@ config/
   standalone-commands.list      utilities that follow external command lookup
 loadables/                      the loadable C sources this repo carries
   common/  _jsmn/               shared headers and a vendored JSON tokenizer
+  common/NAME/                  the headers of one command that has several of its own
 patches/                        Changes to the GNU Bash shell
 tests/
   run.sh                        full, pure, static, runtime and sanitizer checks

@@ -37,7 +37,8 @@ def functions():
     """(file:name, body) of each function whose braces stand in the first column."""
     vendored = {f["path"] for f in json.loads((ROOT / "config/vendored-files.json").read_text())["files"]}
     for part in sorted(OWN):
-        for path in sorted((ROOT / "loadables" / part).glob("*.[ch]")):
+        # common/ has folders for the parts of one command.
+        for path in sorted((ROOT / "loadables" / part).glob("**/*.[ch]" if part == "common" else "*.[ch]")):
             if str(path.relative_to(ROOT)) in vendored:
                 continue
             text, end = path.read_text(errors="replace"), 0

@@ -530,7 +530,8 @@ say "staging loadables"
 # sources directly from the repository or the explicit override directories.
 cp "$HERE/config/bash-loadables.h" builtins/loadables.h
 shopt -s nullglob
-for h in "$HERE"/loadables/common/*.h; do cp "$h" builtins/; done
+# With its folders: common/NAME/ has the parts of one command, "NAME/x.h" to it.
+cp -R "$HERE"/loadables/common/* builtins/
 python3 "$HERE/config/stage-helpers.py" --stage "$HERE" "$STAGE" "${NAMES[@]}" >>"$LOG" 2>&1 || die "helper staging failed (see $LOG)"
 for d in "${EXTRA_DIRS[@]}"; do
   for f in "$d"/*.h; do cp "$f" builtins/; done
@@ -573,13 +574,13 @@ p.write_text(s.replace(old, "OFILES = builtins.o " + ''.join(obj+' ' for obj in 
 if objects:
     with p.open('a') as output:
         output.write('\n# Recompile injected objects when their staged headers change.\n'
-                     + ' '.join(objects) + ': $(wildcard *.h *.data)\n')
+                     + ' '.join(objects) + ': $(wildcard *.h */*.h *.data)\n')
     with p.open('a') as output:
         output.write('\n# The code most commands share is compiled once (loadables/common/runtime.h).\n'
                      + ' '.join(objects) + ': CPPFLAGS += -DBASHOS_RUNTIME\n')
     with Path('Makefile.in').open('a') as output:
         output.write('\n# Descend into builtins for changes outside Bash\'s stock source list.\n'
-                     '$(BUILTINS_LIBRARY): $(wildcard $(DEFDIR)/*.c $(DEFDIR)/*.h $(DEFDIR)/*.data)\n')
+                     '$(BUILTINS_LIBRARY): $(wildcard $(DEFDIR)/*.c $(DEFDIR)/*.h $(DEFDIR)/*/*.h $(DEFDIR)/*.data)\n')
 if os.environ.get('PERL_CONFIG'):
     flags = json.loads(os.environ['PERL_CONFIG'])['flags']['cppflags']
     with p.open('a') as output:
