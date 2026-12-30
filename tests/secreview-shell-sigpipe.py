@@ -45,18 +45,13 @@ HUP_BIT = 1 << 0
 
 MASK = r"""
 sigmask() {
-  key=$1
-  while IFS= read -r line; do
-    case $line in
-      "$key:"*)
-        bits=${line#"$key:"}
-        bits=${bits//[[:space:]]/}
-        printf '%s' "$bits"
-        return 0
-        ;;
-    esac
-  done < /proc/$$/status
-  return 1
+  # In one read: line by line, the text moves when the state of the shell
+  # changes from "S (sleeping)" to "R (running)", and a line can be missed.
+  local text=$'\n'$(</proc/$$/status) start=$'\n'$1:
+  [[ $text == *"$start"* ]] || { printf 'no %s' "$1"; return 1; }
+  text=${text#*"$start"}
+  text=${text%%$'\n'*}
+  printf '%s' "${text//[[:space:]]/}"
 }
 """
 

@@ -71,7 +71,7 @@ for i in {1..100}; do [[ -s $name.pid ]] && break; /bin/sleep 0.05; done
 c=$(<"$name.pid"); cst=$(pst "$c")
 echo "$c $cst" > "$name.own"
 /bin/sleep 0.2
-for s in $sig; do kill -"$s" "$p"; done
+for s in $sig; do kill -"$s" "$p" || echo "$s" >> "$name.missed"; done
 for i in {1..40}; do [[ $(pst "$c") == "$cst" ]] || break; /bin/sleep 0.05; done
 [[ $(pst "$c") == "$cst" ]] && st=alive || st=ended
 [[ $st == alive ]] && kill_own KILL "$c" "$cst"
@@ -115,7 +115,12 @@ r=$("$bash" --noprofile --norc -c 'timeout --preserve-status -s INT 0.3 /bin/sle
 r=$(run i "STOP TERM HUP CONT" "( trap 'echo T-trap' TERM; trap 'echo H-trap' HUP; timeout 30 $(cmd i); echo after rc=\$? )")
 [[ $r == "ended 0|"* && $r == *T-trap* && $r == *H-trap* && $r == *"after rc=1"[24][39]* ]] && ok "TERM+HUP pending together: both relayed, both traps run" || no "TERM+HUP together: $r"
 
-r=$(run j "TERM HUP" "( trap 'echo T-trap' TERM; trap 'echo H-trap' HUP; timeout 30 $(cmd j); echo after rc=\$? )")
+# On a busy computer TERM may have ended all of it before HUP is sent: again then.
+for try in {1..10}; do
+  rm -f j.*
+  r=$(run j "TERM HUP" "( trap 'echo T-trap' TERM; trap 'echo H-trap' HUP; timeout 30 $(cmd j); echo after rc=\$? )")
+  [[ -e j.missed ]] || break
+done
 [[ $r == "ended 0|"* && $r == *T-trap* && $r == *H-trap* ]] && ok "back-to-back TERM, HUP: both traps run" || no "TERM, HUP back to back: $r"
 
 # Defect 2: the command catches INT and exits; the shell's INT trap still
