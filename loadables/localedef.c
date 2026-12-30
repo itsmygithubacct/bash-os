@@ -551,7 +551,7 @@ static void word32(Buffer *b, u32 v)
     append(b,&v,4);
 }
 static void octet(Buffer *b, byte v) { append(b,&v,1); }
-#include "localedef-data.h"
+#include "localedef/localedef-data.h"
 
 static int encoded_char(Buffer *b,u32 c);
 static int converting;
@@ -599,8 +599,8 @@ static u32 decode(const char **s)
     return c;
 }
 
-#include "localedef-ctype.h"
-#include "localedef-collate.h"
+#include "localedef/localedef-ctype.h"
+#include "localedef/localedef-collate.h"
 
 static int encoded_char(Buffer *b,u32 c)
 {
