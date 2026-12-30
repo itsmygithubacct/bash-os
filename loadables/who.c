@@ -26,6 +26,7 @@
 #include <limits.h>
 #include <sys/sysinfo.h>
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "guess-pty.h"
 #include "shim-prog-name.h"
@@ -69,25 +70,6 @@ bw_field (char *out, const char *in, size_t len)
 {
     memcpy (out, in, len);
     out[len] = 0;
-}
-
-static int
-bw_option (const char *word)
-{
-    static const struct { const char *name; int flag; } aliases[] = {
-        {"--all", 'a'}, {"--boot", 'b'}, {"--dead", 'd'},
-        /* --lookup canonicalizes host names through DNS; hosts are shown
-           as recorded here, so it is accepted and changes nothing (guest
-           pass 55, G254). It has no short form: '\001' is internal. */
-        {"--lookup", '\001'},
-        {"--heading", 'H'}, {"--login", 'l'}, {"--process", 'p'},
-        {"--count", 'q'}, {"--runlevel", 'r'}, {"--short", 's'},
-        {"--time", 't'}, {"--mesg", 'T'}, {"--message", 'T'},
-        {"--writable", 'T'}, {"--users", 'u'}, {NULL, 0}
-    };
-    for (int i = 0; aliases[i].name; i++)
-        if (!strcmp (word, aliases[i].name)) return aliases[i].flag;
-    return 0;
 }
 
 /* No FILE operand follows GNU who 9.7 read_utmp_from_systemd.  Sessions come
@@ -587,68 +569,65 @@ who_builtin (WORD_LIST *list)
     if (list && list->word && strcmp (list->word->word, "--help") == 0
         && bos_gnu_help ("who"))
         return EXECUTION_SUCCESS;
+    static const struct bos_longopt longopts[] = {
+        { "all", BOS_NO_ARG, 'a' }, { "boot", BOS_NO_ARG, 'b' },
+        { "count", BOS_NO_ARG, 'q' }, { "dead", BOS_NO_ARG, 'd' },
+        { "heading", BOS_NO_ARG, 'H' }, { "login", BOS_NO_ARG, 'l' },
+        { "lookup", BOS_NO_ARG, BOS_OPT_FIRST }, { "message", BOS_NO_ARG, 'T' },
+        { "mesg", BOS_NO_ARG, 'T' }, { "process", BOS_NO_ARG, 'p' },
+        { "runlevel", BOS_NO_ARG, 'r' }, { "short", BOS_NO_ARG, 's' },
+        { "time", BOS_NO_ARG, 't' }, { "users", BOS_NO_ARG, 'u' },
+        { "writable", BOS_NO_ARG, 'T' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
+    };
+    __attribute__ ((cleanup (bos_getopt_free))) bos_getopt g;
     int headers = 0, quiet = 0, users = 0, all = 0, short_form = 0;
-    int mesg = 0, my_line = 0, idle, pid, exits;
+    int mesg = 0, my_line = 0, idle, pid, exits, opt;
     unsigned int mask = 0;
     int file_operand = 0;
     const char *path = BW_DEFAULT_PATH;
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word, *flags = w + 1;
-        char single[2] = {0, 0};
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help")) { builtin_usage (); return EXECUTION_SUCCESS; }
-        if (!strcmp (w, "--version")) {
-            puts ("who (bash-os) 1.0"); return EXECUTION_SUCCESS;
+    bos_getopt_init (&g, bos_shim_prog_name ("who"), "abdlmpqrstuwHT", longopts, list);
+    while ((opt = bos_getopt_next (&g)) != -1)
+        switch (opt) {
+        case 'a':
+            all = 1;
+            mask |= BW_TYPE (USER_PROCESS) | BW_TYPE (BOOT_TIME)
+                  | BW_TYPE (RUN_LVL) | BW_TYPE (DEAD_PROCESS)
+                  | BW_TYPE (LOGIN_PROCESS) | BW_TYPE (INIT_PROCESS)
+                  | BW_TYPE (NEW_TIME);
+            break;
+        case 'b': mask |= BW_TYPE (BOOT_TIME); break;
+        case 'd': mask |= BW_TYPE (DEAD_PROCESS); break;
+        case 'l': mask |= BW_TYPE (LOGIN_PROCESS); break;
+        case 'p': mask |= BW_TYPE (INIT_PROCESS); break;
+        case 'r': mask |= BW_TYPE (RUN_LVL); break;
+        case 't': mask |= BW_TYPE (NEW_TIME); break;
+        case 'u': users = 1; mask |= BW_TYPE (USER_PROCESS); break;
+        case 'H': headers = 1; break;
+        case 'q': quiet = 1; break;
+        case 's': short_form = 1; break;
+        case 'T': case 'w': mesg = 1; break;
+        case 'm': my_line = 1; break;
+        /* --lookup canonicalizes host names through DNS; hosts are shown
+           as recorded here, so it is accepted and changes nothing (guest
+           pass 55, G254). */
+        case BOS_OPT_FIRST: break;
+        case BOS_OPT_HELP: builtin_usage (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("who (bash-os) 1.0"); return EXECUTION_SUCCESS;
+        default: return EXECUTION_FAILURE;
         }
-        if (w[1] == '-') {
-            single[0] = bw_option (w);
-            if (!single[0]) {
-                bos_shim_bad_option (w, 0, "who");
-                return EXECUTION_FAILURE;
-            }
-            flags = single;
-        }
-        for (const char *c = flags; *c; c++) {
-            switch (*c) {
-            case 'a':
-                all = 1;
-                mask |= BW_TYPE (USER_PROCESS) | BW_TYPE (BOOT_TIME)
-                      | BW_TYPE (RUN_LVL) | BW_TYPE (DEAD_PROCESS)
-                      | BW_TYPE (LOGIN_PROCESS) | BW_TYPE (INIT_PROCESS)
-                      | BW_TYPE (NEW_TIME);
-                break;
-            case 'b': mask |= BW_TYPE (BOOT_TIME); break;
-            case 'd': mask |= BW_TYPE (DEAD_PROCESS); break;
-            case 'l': mask |= BW_TYPE (LOGIN_PROCESS); break;
-            case 'p': mask |= BW_TYPE (INIT_PROCESS); break;
-            case 'r': mask |= BW_TYPE (RUN_LVL); break;
-            case 't': mask |= BW_TYPE (NEW_TIME); break;
-            case 'u': users = 1; mask |= BW_TYPE (USER_PROCESS); break;
-            case 'H': headers = 1; break;
-            case 'q': quiet = 1; break;
-            case 's': short_form = 1; break;
-            case 'T': case 'w': mesg = 1; break;
-            case 'm': my_line = 1; break;
-            case '\001': break;
-            default:
-                bos_shim_bad_option (w, *c, "who");
-                return EXECUTION_FAILURE;
-            }
-        }
-        list = list->next;
-    }
-    if (list && list->next && !list->next->next) {
+    if (g.noperands == 2) {
         /* GNU's two-operand form selects the current terminal and still
            reads logind, regardless of the operand spelling. */
         my_line = 1;
-    } else if (list) {
-        path = list->word->word;
+    } else if (g.noperands) {
+        path = g.operands[0];
         /* GNU who 9.7 compares the operand with its default path string:
            that exact spelling still means the logind sessions. */
         file_operand = strcmp (path, BW_DEFAULT_PATH) != 0;
-        if (list->next) {
-            builtin_error ("extra operand %s", bos_q (list->next->next->word->word));
+        if (g.noperands > 2) {
+            builtin_error ("extra operand %s", bos_q (g.operands[2]));
             bos_shim_try_help ("who");
             return EXECUTION_FAILURE;
         }
