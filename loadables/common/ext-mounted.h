@@ -18,11 +18,19 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <unistd.h>
+#include "runtime.h"
 
 enum { XM_MOUNTED = 1, XM_ROOT = 2, XM_READONLY = 4, XM_SWAP = 8, XM_BUSY = 16 };
 
+/* What the system does with PATH, a set of XM_ bits; the place where it is
+   mounted goes to WHERE. */
+BOS_SHARED int xm_use (const char *path, char *where, size_t size);
+
+/* In the shell only _runtime/ext-mounted.c compiles what follows. */
+#if defined (BOS_BODIES) || defined (BOS_EXT_MOUNTED_HERE)
+
 /* Whether the file that the system names in ENTRY, below /sys, is the one of ST. */
-static inline int
+static int
 xm_backs (const char *entry, const struct stat *st)
 {
     struct stat other;
@@ -43,7 +51,7 @@ xm_backs (const char *entry, const struct stat *st)
 /* Whether NAME is a loop device, or a partition of one, that shows the file
    of ST. The device itself knows best, but not everybody may open it; what
    /sys says anybody can read. */
-static inline int
+static int
 xm_loop (const char *name, const struct stat *st)
 {
     static const char *const places[] = { "/sys/dev/block/%u:%u/loop/backing_file", "/sys/dev/block/%u:%u/../loop/backing_file" };
@@ -90,7 +98,7 @@ xm_loop (const char *name, const struct stat *st)
 
 /* Whether NAME is the same device or file as the one PATH and ST tell of, or
    a loop device that shows it. */
-static inline int
+static int
 xm_same (const char *name, const char *path, const struct stat *st)
 {
     struct stat other;
@@ -108,9 +116,7 @@ xm_same (const char *name, const char *path, const struct stat *st)
     return !S_ISBLK (other.st_mode) && other.st_dev == st->st_dev && other.st_ino == st->st_ino;
 }
 
-/* What the system does with PATH, a set of XM_ bits; the place where it is
-   mounted goes to WHERE. */
-static inline int
+BOS_SHARED int
 xm_use (const char *path, char *where, size_t size)
 {
     struct stat st, root;
@@ -169,4 +175,5 @@ xm_use (const char *path, char *where, size_t size)
     return found;
 }
 
+#endif
 #endif

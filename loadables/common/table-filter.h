@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "runtime.h"
 
 enum { TF_END, TF_HOLDER, TF_STRING, TF_COUNT, TF_FLOAT, TF_TRUE, TF_FALSE, TF_OPEN, TF_CLOSE,
        TF_NOT, TF_AND, TF_OR, TF_EQ, TF_NE, TF_LE, TF_LT, TF_GE, TF_GT, TF_MATCH, TF_NOMATCH };
@@ -35,10 +36,20 @@ struct tf {
     const char *(*value) (void *row, int column, int *is_number);
 };
 
+BOS_SHARED void tf_free (struct tf *f);
+/* Read the expression TEXT; 0, or -1 with the reason in WRONG or, for a
+   column that does not exist, its name in WORD. */
+BOS_SHARED int tf_parse (struct tf *f, const char *text);
+/* Does ROW pass? -1 with errno when that cannot be said. */
+BOS_SHARED int tf_test (struct tf *f, void *row);
+
+/* In the shell only _runtime/table-filter.c compiles what follows. */
+#if defined (BOS_BODIES) || defined (BOS_TABLE_FILTER_HERE)
+
 struct tf_value { int kind; const char *s; double n; int column, none, whole; };
 enum { TF_VBOOL, TF_VNUMBER, TF_VTEXT };
 
-static void
+BOS_SHARED void
 tf_free (struct tf *f)
 {
     for (int i = 0; i < f->count; i++) {
@@ -234,9 +245,7 @@ tf_expression (struct tf *f, int depth)
     return left;
 }
 
-/* Read the expression TEXT; 0, or -1 with the reason in WRONG or, for a
-   column that does not exist, its name in WORD. */
-static int
+BOS_SHARED int
 tf_parse (struct tf *f, const char *text)
 {
     f->at = text;
@@ -376,8 +385,7 @@ tf_value (struct tf *f, int n, void *row, struct tf_value *out)
     return 0;
 }
 
-/* Does ROW pass? -1 with errno when that cannot be said. */
-static int
+BOS_SHARED int
 tf_test (struct tf *f, void *row)
 {
     struct tf_value v;
@@ -385,4 +393,5 @@ tf_test (struct tf *f, void *row)
     return tf_value (f, f->root, row, &v) < 0 ? -1 : tf_true (&v);
 }
 
+#endif
 #endif

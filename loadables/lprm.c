@@ -1,22 +1,12 @@
 /* SPDX-License-Identifier: MIT */
 #include <config.h>
 #include "loadables.h"
-#include "run-apart.h"
-#include "lp-queue.h"
 
-static WORD_LIST *words;
-
-static void lprm_main (int argc, char **argv)
-{
-    (void)argc;
-    (void)argv;
-    lp_queue (words, 1);
-}
+extern int bos_lp_queue (WORD_LIST *, int);
 
 int lprm_builtin (WORD_LIST *list)
 {
-    words = list;
-    return bos_run_apart (list, lprm_main);
+    return bos_lp_queue (list, 1);
 }
 
 char *lprm_doc[] = { "Remove selected print jobs.", NULL };

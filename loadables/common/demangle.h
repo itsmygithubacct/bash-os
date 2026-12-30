@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "runtime.h"
 
 /* Itanium C++ ABI, section 5.1. Each parse owns its substitutions and a
    bounded string arena. Invalid grammar, excessive expansion and allocation
@@ -38,6 +39,25 @@ typedef struct {
     cf_string sub[4096], args[512], elements[1024];
     int first[512], count[512], nelements, expanding, element, width;
 } cf_parser;
+enum cf_mode { CF_FILTER, CF_BFD, CF_ELF };
+
+/* ELF tools abbreviate standard substitutions. c++filt defaults to verbose. */
+#define CF_DEFAULT {CF_AUTO, 0, 1, 0, 0, 1}
+
+static inline int cf_digit (char c) { return c >= '0' && c <= '9'; }
+static inline int cf_lower (char c) { return c >= 'a' && c <= 'z'; }
+static inline int cf_upper (char c) { return c >= 'A' && c <= 'Z'; }
+static inline int cf_one_of (char c, cf_string set) { return c && strchr (set, c) != NULL; }
+
+BOS_SHARED int cf_style (struct cf_options *opt, cf_string name);
+BOS_SHARED void cf_clear (cf_parser *d);
+/* The result borrows raw or the arena until cf_clear. BFD-style consumers
+   decode just the core name. readelf gets versions separately from ELF,
+   and c++filt handles punctuation in its stream tokenizer. */
+BOS_SHARED cf_string cf_render (cf_parser *d, cf_string raw, struct cf_options opt, enum cf_mode mode);
+
+/* In the shell only _runtime/demangle.c compiles what follows. */
+#if defined (BOS_BODIES) || defined (BOS_DEMANGLE_HERE)
 
 static void cf_parse_fail (cf_parser *d) __attribute__((noreturn));
 static void cf_parse_fail (cf_parser *d) { longjmp (d->reject, 1); }
@@ -75,10 +95,6 @@ cf_fmt (cf_parser *d, cf_string format, ...)
     return s;
 }
 
-static int cf_digit (char c) { return c >= '0' && c <= '9'; }
-static int cf_lower (char c) { return c >= 'a' && c <= 'z'; }
-static int cf_upper (char c) { return c >= 'A' && c <= 'Z'; }
-static int cf_one_of (char c, cf_string set) { return c && strchr (set, c) != NULL; }
 static int
 cf_take (cf_parser *d, cf_string s)
 {
@@ -1336,7 +1352,7 @@ cf_decode (cf_parser *d, cf_string input, struct cf_options opt)
     return cf_itanium (d);
 }
 
-static int
+BOS_SHARED int
 cf_style (struct cf_options *opt, cf_string name)
 {
     static cf_string const styles[] = {"auto","gnu-v3","java","gnat","dlang","rust","none",NULL};
@@ -1349,7 +1365,7 @@ cf_style (struct cf_options *opt, cf_string name)
     return 0;
 }
 
-static void
+BOS_SHARED void
 cf_clear (cf_parser *d)
 {
     while (d->pool) {
@@ -1360,11 +1376,7 @@ cf_clear (cf_parser *d)
     d->allocated = 0;
 }
 
-/* The result borrows raw or the arena until cf_clear. BFD-style consumers
-   decode just the core name. readelf gets versions separately from ELF,
-   and c++filt handles punctuation in its stream tokenizer. */
-enum cf_mode { CF_FILTER, CF_BFD, CF_ELF };
-static cf_string
+BOS_SHARED cf_string
 cf_render (cf_parser *d, cf_string raw, struct cf_options opt, enum cf_mode mode)
 {
     if (!*raw && mode != CF_FILTER) return raw;
@@ -1398,7 +1410,5 @@ cf_render (cf_parser *d, cf_string raw, struct cf_options opt, enum cf_mode mode
         return cf_fmt (d, "%.*s%s%s", (int)dots, raw, result, suffix ? suffix : "");
     return result;
 }
-
-/* ELF tools abbreviate standard substitutions. c++filt defaults to verbose. */
-#define CF_DEFAULT {CF_AUTO, 0, 1, 0, 0, 1}
+#endif
 #endif

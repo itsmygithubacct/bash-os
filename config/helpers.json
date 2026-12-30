@@ -1049,6 +1049,11 @@
         "fatlabel"
       ]
     },
+    "lprm": {
+      "requires": [
+        "lpq"
+      ]
+    },
     "mkfs.ext2": {
       "requires": [
         "mke2fs"
