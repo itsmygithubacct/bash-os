@@ -637,11 +637,11 @@
       "notice_sha256": "aebea03010b2812b6354587bc3cb454368587d0043a5d9ec441923546048586a"
     },
     {
-      "path": "loadables/coreutils.c",
-      "licence": "MIT AND GPL-3.0-or-later",
-      "notice": "loadables/common/COPYING.GPL-3.0.txt",
-      "source": "GNU coreutils 9.7 (src/shred.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "8900a7014a84ebf6bc58dd2bddd80d8c208ab72222828822754852b1c1724b4d"
+      "path": "loadables/prlimit.c",
+      "licence": "MIT AND GPL-2.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-2.0.txt",
+      "source": "util-linux 2.41 (sys-utils/prlimit.c) (parts followed; notice at the start of the file)",
+      "notice_sha256": "9b6ceb87392c05a8e4efaba2bf25165fe21de29870f3d9a1b2f71ce2e82249ff"
     },
     {
       "path": "loadables/git.c",

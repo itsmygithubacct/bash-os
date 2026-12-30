@@ -164,7 +164,7 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Licences
 
-- `ls.c`, `bc.c`, `coreutils.c`, `common/gnu-quotearg.h` (which `stat` and `paste` use
+- `ls.c`, `bc.c`, `prlimit.c`, `common/gnu-quotearg.h` (which `stat` and `paste` use
   too), `pidof.c`, `git.c`, `sed.c`, `fstrim.c` and `bsdgames.c` were marked as MIT
   although parts of them follow GNU coreutils, GNU bc, sysvinit, the GNU C Library,
   util-linux or the BSD games. They now name those parts, their authors and their

@@ -1,8 +1,4 @@
-/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
-/* MIT, but for this: the removal of a file by shred follows src/shred.c of GNU coreutils 9.7.
-   Copyright (C) 1999-2025 Free Software Foundation, Inc.
-   Copyright (C) 1997, 1998, 1999 Colin Plumb
-   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
+/* SPDX-License-Identifier: MIT */
 /* coreutils.c — 13 small POSIX coreutils as a single bash loadable.
  *
  * Phase MISSING_LOADABLES T3 of bash-os. Bundles thirteen short
