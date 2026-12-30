@@ -209,7 +209,8 @@ ns_read_owners (void)
     }
     if (proc)
         closedir (proc);
-    qsort (ns_owners, ns_owner_count, sizeof *ns_owners, ns_owner_order);
+    if (ns_owner_count)
+        qsort (ns_owners, ns_owner_count, sizeof *ns_owners, ns_owner_order);
     if (!refused)
         return;
     fflush (stdout);
