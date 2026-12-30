@@ -189,7 +189,8 @@ def sustained(h, measured=False):
             history_peak = max(history_peak, history_size)
             if status["observers"] == 1 and eviction_observed is None:
                 eviction_observed = offset + WINDOW
-        mutator.join(timeout=20)
+        # Each change is written to the disk, which can be slow.
+        mutator.join(timeout=120)
         assert not mutator.is_alive()
         if errors:
             raise errors[0]

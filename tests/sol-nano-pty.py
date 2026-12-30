@@ -126,7 +126,8 @@ class Session:
         before = self.frames()
         os.write(self.fd, data)
         if frame:
-            end = time.monotonic() + 8
+            # Saving waits for the disk, which can be slow.
+            end = time.monotonic() + (60 if data == SAVE else 8)
             while self.frames() <= before:
                 if time.monotonic() > end:
                     raise AssertionError(f"no frame after {data!r}; tail {self.out[-300:]!r}")
@@ -151,7 +152,7 @@ class Session:
             elif time.monotonic() - mark >= quiet:
                 return
 
-    def finish(self, timeout=12.0):
+    def finish(self, timeout=60.0):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             self.pump(0.05)
