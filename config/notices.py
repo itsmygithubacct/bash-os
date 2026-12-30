@@ -122,7 +122,11 @@ class Notices:
             key = row['path']
             if key in self.files:
                 raise ValueError(f'duplicate vendored file: {key}')
-            self.files[key] = (row['source'], row['licence'], vendored(row))
+            text = vendored(row)
+            shared = row['notice'] if row['notice'] != key else None
+            if shared:
+                text = text.removesuffix(read(Path(shared)))
+            self.files[key] = (row['source'], row['licence'], text, shared)
         self.helpers = {}
         for name, spec in json.loads(read(Path('config/helpers.json')))['helpers'].items():
             parts = [spec['notice'], *spec.get('additional_notices', [])]
@@ -131,10 +135,16 @@ class Notices:
 
     def render(self, names, helpers):
         helpers = sorted(set(helpers))
+        texts = {}  # a licence text that several files share is given once
         chunks = [b'Bash OS source notices\n\n', self.project]
         for key in sorted(inputs(names, helpers) & self.files.keys()):
-            source, licence, text = self.files[key]
+            source, licence, text, shared = self.files[key]
             chunks.extend([f'\n\n=== {key} ({licence}) ===\n{source}\n\n'.encode(), text])
+            if shared in texts:
+                chunks.append(f'The licence text is given with {texts[shared]} above.\n'.encode())
+            elif shared:
+                texts[shared] = key
+                chunks.append(read(Path(shared)))
         for helper in helpers:
             for path, licence, text in self.helpers[helper]:
                 chunks.extend([f'\n\n=== {path} ({licence}) ===\n\n'.encode(), text])

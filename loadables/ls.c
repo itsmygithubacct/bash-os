@@ -1,3 +1,10 @@
+/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
+/* MIT, but for this: the colour rules, the sizes and the order of versions follow src/ls.c,
+   lib/human.c and lib/filevercmp.c of GNU coreutils 9.7.
+   Copyright (C) 1985-2025 Free Software Foundation, Inc.
+   Copyright (C) 1995 Ian Jackson
+   Copyright (C) 2001 Anthony Towns
+   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
 /* bashls.c — GNU coreutils 9.7-parity ls(1) as a bash builtin.
  *
  * v3 of the bash-os ls loadable.  v1/v2 were a POSIX-shape ls; this
@@ -5,8 +12,7 @@
  * `ls (GNU coreutils) 9.7` in the C locale, per spec
  * 98-deb_parity-ls-gnu-coreutils.md.  The behavioral oracle is
  * coreutils-9.7 src/ls.c plus its gnulib helpers (quotearg, human,
- * filevercmp, xstrtol, argmatch); the algorithms below are clean-room
- * re-implementations shaped to match that observable behavior.
+ * filevercmp, xstrtol, argmatch); some algorithms below follow them closely.
  *
  * Surface: the full GNU 9.7 option set —
  *   short: -a -A -b -B -c -C -d -D -f -F -g -G -h -H -i -I -k -l -L -m

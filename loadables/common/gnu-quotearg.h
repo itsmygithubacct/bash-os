@@ -1,6 +1,9 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
+/* MIT, but for this: the quoting follows lib/quotearg.c of GNU coreutils 9.7 (gnulib).
+   Copyright (C) 1998-2002, 2004-2025 Free Software Foundation, Inc.
+   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
 /* The quoting engine ls uses for --quoting-style, shared with stat's %N:
-   a clean-room port of the gnulib quotearg styles coreutils exposes
+   a port of the gnulib quotearg styles coreutils exposes
    (literal, shell, shell-always, shell-escape, shell-escape-always, c,
    c-maybe, escape, locale, clocale).  Output goes to a growable buffer. */
 #ifndef BASHOS_GNU_QUOTEARG_H
@@ -74,7 +77,7 @@ bl_buf_str (bl_buf *b, const char *s)
 }
 
 /* ================= quoting engine =================
- * Clean-room port of gnulib quotearg_buffer_restyled for the unibyte C
+ * Port of gnulib quotearg_buffer_restyled for the unibyte C
  * locale, covering the styles ls exposes.  Behavior matched against
  * coreutils 9.7 (see the differential fuzz in the parity TAP).  */
 

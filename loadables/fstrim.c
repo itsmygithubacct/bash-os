@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND LGPL-2.1-or-later */
+/* MIT, but for this: bf_match_fstype follows lib/match.c of util-linux 2.41.
+   Copyright (C) 2011 Karel Zak
+   Licence of those parts: LGPL-2.1-or-later, text in docs/sol-sed-regex-LGPL-2.1.txt. */
 /* fstrim.c — discard unused filesystem blocks via FITRIM.
  *
  * util-linux fstrim(8):

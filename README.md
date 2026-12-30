@@ -386,7 +386,7 @@ directory.
 
 Original project code is MIT (`LICENSE`). Adapted sources and helpers retain
 their own terms, including MIT, ISC, BSD, 0BSD, Zlib, curl, Apache-2.0,
-LGPL-2.1, LGPL-2.1-or-later, Unicode terms and public-domain dedications.
+LGPL-2.1, LGPL-2.1-or-later, GPL-2.0-or-later, GPL-3.0-or-later, Unicode terms and public-domain dedications.
 The inventory in
 `config/helpers.json` names each helper’s licence and notice file, and
 `config/vendored-files.json` names each other vendored file the same way; see

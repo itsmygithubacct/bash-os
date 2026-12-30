@@ -25,7 +25,8 @@ bash-os is assembled from these sources:
   `--printf`, `-L`, birth time via statx) plus a small `-A NAME` array load.
   `tests/stat-parity.sh` holds it to byte-identical output with coreutils 9.7.
   It replaces bash's own GPL stat loadable in every variant, including the
-  pure list.
+  pure list. Its quoting comes from `common/gnu-quotearg.h`, which has parts under
+  GPL-3.0-or-later, as does that of `ls` and `paste`.
 - **Written for bash-os** (MIT): `cut`, the coreutils cut(1) surface — `-b`,
   `-c` (bytes, as GNU's), `-f`, `-d`, `-s`, `-z`, `--complement`,
   `--output-delimiter` (empty means NUL), the long options and their
@@ -114,6 +115,15 @@ describes the binary and text copies.
 |---|---|
 | command sources and `loadables/common/` except the entries below and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
 | `loadables/common/sed-regex.h` | LGPL-2.1-or-later, GNU sed 4.9 gnulib regex; notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/ls.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU coreutils 9.7 (src/ls.c, lib/human.c, lib/filevercmp.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/common/gnu-quotearg.h` | MIT, project code with GPL-3.0-or-later parts that follow GNU coreutils 9.7 (lib/quotearg.c from gnulib); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/bc.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU bc 1.07.1 (bc/libmath.b); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/coreutils.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU coreutils 9.7 (src/shred.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/git.c` | MIT, project code with LGPL-2.1-or-later parts that follow GNU C Library (string/strverscmp.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/sed.c` | MIT, project code with LGPL-2.1-or-later parts that follow GNU C Library (string/strverscmp.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/fstrim.c` | MIT, project code with LGPL-2.1-or-later parts that follow util-linux 2.41 (lib/match.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/pidof.c` | MIT, project code with GPL-2.0-or-later parts that follow sysvinit 3.14 (src/killall5.c); notice `loadables/common/COPYING.GPL-2.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/bsdgames.c` | MIT, project code with BSD-3-Clause parts that follow bsd-games 2.17; notice `loadables/common/COPYING.bsd-games.txt`; registered in `config/vendored-files.json` |
 | `loadables/diffstat.c` | MIT, project code with parts adapted from diffstat 1.67 by Thomas E. Dickey; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/fdupes.c` | MIT, project code with parts adapted from fdupes 2.3.2 by Adrian Lopez; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/terminfo-expand.h`, `loadables/common/terminfo-source.h`, `loadables/common/terminfo-check.h`, `loadables/common/terminfo-print.h`, `loadables/common/terminfo-compare.h`, `loadables/tabs.c` | MIT, project code with parts adapted from ncurses 6.5 by Thomas E. Dickey and the Free Software Foundation, under the MIT licence of ncurses; notices at the start of the files; registered in `config/vendored-files.json` |

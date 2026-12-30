@@ -13,7 +13,8 @@ problems=[]
 allowed={'MIT','ISC','Public domain','Apache-2.0','LGPL-2.1','LGPL-2.1-or-later',
          'BSD-2-Clause','BSD-2-Clause OR CC0-1.0','BSD-3-Clause','Zlib','MIT AND Unicode-DFS-2016'}
 # Only the registered combinations used by adapted command sources.
-combined={'MIT AND ISC', 'MIT AND BSD-2-Clause', 'MIT AND BSD-3-Clause',
+combined={'MIT AND GPL-3.0-or-later', 'MIT AND GPL-2.0-or-later', 'MIT AND LGPL-2.1-or-later',
+          'MIT AND ISC', 'MIT AND BSD-2-Clause', 'MIT AND BSD-3-Clause',
           'MIT AND 0BSD', 'MIT AND Zlib', 'MIT AND curl', 'MIT AND ISC AND BSD-3-Clause',
           'MIT AND Info-ZIP',
           'MIT AND bzip2-1.0.6',

@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: MIT AND LGPL-2.1-or-later */
+/* MIT, but for this: bs_strverscmp follows string/strverscmp.c of the GNU C Library.
+   Copyright (C) 1997-2025 Free Software Foundation, Inc.
+   Licence of those parts: LGPL-2.1-or-later, text in docs/sol-sed-regex-LGPL-2.1.txt. */
 /* bashsed.c — POSIX-shape sed(1) as a bash builtin.
  *
  * Phase A of bash-os shell-ergonomics. v1 covers the patterns that

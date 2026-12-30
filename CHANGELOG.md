@@ -162,6 +162,16 @@ A fourth number is for a release with nothing but an urgent repair.
   expressions, and `prune` to delete. `help` lists them; `-P` asks line by line
   as before. Parts are adapted from its MIT source.
 
+### Licences
+
+- `ls.c`, `bc.c`, `coreutils.c`, `common/gnu-quotearg.h` (which `stat` and `paste` use
+  too), `pidof.c`, `git.c`, `sed.c`, `fstrim.c` and `bsdgames.c` were marked as MIT
+  although parts of them follow GNU coreutils, GNU bc, sysvinit, the GNU C Library,
+  util-linux or the BSD games. They now name those parts, their authors and their
+  licence, which is the GPL, the LGPL or the BSD licence. The program as a whole was
+  and is under GPL-3.0-or-later. If you took one of these files alone from an earlier
+  release, these terms hold for it too.
+
 ### Fixes
 
 - `openssl enc -chacha20` counts on in the next 4 bytes of the IV when the first 4
