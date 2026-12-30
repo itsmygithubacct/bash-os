@@ -52,6 +52,8 @@
 
 #include "loadables.h"
 #include "free-list.h"
+#include "make-dirs.h"
+#include "order.h"
 #include "env.h"
 #include "child-wait.h"
 #include "bashkmod-inventory.h"
@@ -116,6 +118,20 @@ bk_modules_dir (char *buf, size_t bufsz)
     return buf;
 }
 
+/* The length of the ending of a module's file, 0 when NAME has none. */
+static size_t
+bk_module_suffix (const char *name)
+{
+    static const char *const suffixes[] = {".ko.zst", ".ko.xz", ".ko.gz", ".ko"};
+    size_t n = strlen (name);
+    for (size_t i = 0; i < sizeof suffixes / sizeof *suffixes; i++) {
+        size_t sl = strlen (suffixes[i]);
+        if (n >= sl && !strcmp (name + n - sl, suffixes[i]))
+            return sl;
+    }
+    return 0;
+}
+
 /* Strip a modules.dep path "kernel/.../foo.ko[.xz|.gz|.zst]" to "foo".
    The kernel writes both forms ("foo.ko" and "foo.ko.xz") into
    modules.dep depending on CONFIG_MODULE_COMPRESS_*; we accept both.
@@ -126,14 +142,7 @@ bk_modname_from_path (const char *path, char *out, size_t outsz)
     const char *b = strrchr (path, '/');
     b = b ? b + 1 : path;
     size_t n = strlen (b);
-    static const char *suffixes[] = {".ko.zst", ".ko.xz", ".ko.gz", ".ko", NULL};
-    for (int i = 0; suffixes[i]; i++) {
-        size_t sl = strlen (suffixes[i]);
-        if (n >= sl && !strcmp (b + n - sl, suffixes[i])) {
-            n -= sl;
-            break;
-        }
-    }
+    n -= bk_module_suffix (b);
     if (n + 1 > outsz) return -1;
     memcpy (out, b, n);
     out[n] = '\0';
@@ -196,10 +205,7 @@ bk_finit_path (const char *verb, const char *path, const char *params, int loade
         builtin_error ("%s: open %s: %s", verb, path, strerror (errno));
         return EXECUTION_FAILURE;
     }
-    size_t len = strlen (path);
-    int compressed = (len >= 6 && !strcmp (path + len - 6, ".ko.xz")) ||
-                     (len >= 6 && !strcmp (path + len - 6, ".ko.gz")) ||
-                     (len >= 7 && !strcmp (path + len - 7, ".ko.zst"));
+    int compressed = bk_module_suffix (path) > strlen (".ko");
     if (syscall (SYS_finit_module, fd, params ? params : "",
                  compressed ? MODULE_INIT_COMPRESSED_FILE : 0) != 0) {
         int e = errno;
@@ -231,17 +237,10 @@ bk_load_cmd (WORD_LIST *args)
     /* Concatenate any remaining args into a single space-separated PARAMS. */
     char params[1024];
     params[0] = '\0';
-    size_t off = 0;
-    for (WORD_LIST *p = args->next; p; p = p->next) {
-        size_t need = strlen (p->word->word) + (off ? 1 : 0);
-        if (off + need + 1 >= sizeof (params)) {
+    for (WORD_LIST *p = args->next; p; p = p->next)
+        if (bk_append_words (params, sizeof params, p->word->word) < 0) {
             builtin_error ("load: params too long"); return EX_USAGE;
         }
-        if (off) params[off++] = ' ';
-        memcpy (params + off, p->word->word, strlen (p->word->word));
-        off += strlen (p->word->word);
-        params[off] = '\0';
-    }
     return bk_finit_path ("load", path, params, 1);
 }
 
@@ -276,20 +275,38 @@ bk_list_cmd (WORD_LIST *args)
     return EXECUTION_SUCCESS;
 }
 
-static int
-bk_name_cmp (const void *a, const void *b)
+struct bk_names { char **v; size_t n, room; };
+
+static void
+bk_names_free (struct bk_names *l)
 {
-    const char *const *pa = a;
-    const char *const *pb = b;
-    return strcmp (*pa, *pb);
+    bos_free_list (l->v, (ssize_t) l->n);
+    *l = (struct bk_names) { 0 };
+}
+
+/* Add a copy of NAME; -1 without memory. */
+static int
+bk_names_add (struct bk_names *l, const char *name)
+{
+    if (l->n == l->room) {
+        size_t room = l->room ? l->room * 2 : 8;
+        char **more = realloc (l->v, room * sizeof *more);
+        if (!more)
+            return -1;
+        l->v = more;
+        l->room = room;
+    }
+    if (!(l->v[l->n] = strdup (name)))
+        return -1;
+    l->n++;
+    return 0;
 }
 
 static void
-bk_free_names (char **names, size_t n)
+bk_names_sort (struct bk_names *l)
 {
-    if (!names)
-        return;
-    bos_free_list (names, n);
+    if (l->n)
+        qsort (l->v, l->n, sizeof *l->v, bos_by_string);
 }
 
 static int
@@ -309,41 +326,21 @@ bk_print_params (const char *modpath)
         return EXECUTION_FAILURE;
     }
 
-    char **names = NULL;
-    size_t count = 0, cap = 0;
+    struct bk_names names = { 0 };
     struct dirent *de;
-    while ((de = readdir (d)) != NULL) {
-        if (de->d_name[0] == '.')
-            continue;
-        if (strchr (de->d_name, '/'))
-            continue;
-        if (count == cap) {
-            size_t ncap = cap ? cap * 2 : 8;
-            char **tmp = realloc (names, ncap * sizeof *names);
-            if (!tmp) {
-                closedir (d);
-                bk_free_names (names, count);
-                builtin_error ("info: parameters: out of memory");
-                return EXECUTION_FAILURE;
-            }
-            names = tmp;
-            cap = ncap;
-        }
-        names[count] = strdup (de->d_name);
-        if (!names[count]) {
+    while ((de = readdir (d)) != NULL)
+        if (de->d_name[0] != '.' && bk_names_add (&names, de->d_name) < 0) {
             closedir (d);
-            bk_free_names (names, count);
+            bk_names_free (&names);
             builtin_error ("info: parameters: out of memory");
             return EXECUTION_FAILURE;
         }
-        count++;
-    }
     closedir (d);
 
-    qsort (names, count, sizeof *names, bk_name_cmp);
-    for (size_t i = 0; i < count; i++) {
+    bk_names_sort (&names);
+    for (size_t i = 0; i < names.n; i++) {
         char fp[PATH_MAX];
-        if (snprintf (fp, sizeof fp, "%s/%s", dir, names[i]) >= (int) sizeof fp)
+        if (snprintf (fp, sizeof fp, "%s/%s", dir, names.v[i]) >= (int) sizeof fp)
             continue;
         FILE *fh = fopen (fp, "r");
         if (!fh)
@@ -351,14 +348,14 @@ bk_print_params (const char *modpath)
         char val[256];
         if (fgets (val, sizeof val, fh)) {
             bk_trim_newline (val);
-            printf ("param.%s=%s\n", names[i], val);
+            printf ("param.%s=%s\n", names.v[i], val);
         } else {
-            printf ("param.%s=\n", names[i]);
+            printf ("param.%s=\n", names.v[i]);
         }
         fclose (fh);
     }
 
-    bk_free_names (names, count);
+    bk_names_free (&names);
     return EXECUTION_SUCCESS;
 }
 
@@ -512,14 +509,27 @@ bk_deps_cmd (WORD_LIST *args)
     return EXECUTION_SUCCESS;
 }
 
+/* The module of the next line of modules.alias, read into LINE, that fits
+   MODALIAS. A line there: alias pci:v00008086d000010D3sv*sd*bc*sc*i* e1000e.
+   The patterns are those of the shell, for fnmatch(3). */
+static char *
+bk_next_alias (FILE *f, char *line, int size, const char *modalias)
+{
+    while (fgets (line, size, f)) {
+        char *save = NULL;
+        char *kw = strtok_r (line, " \t\n\r", &save);
+        if (!kw || strcmp (kw, "alias") != 0)
+            continue;
+        char *pattern = strtok_r (NULL, " \t\n\r", &save);
+        char *module = strtok_r (NULL, " \t\n\r", &save);
+        if (pattern && module && fnmatch (pattern, modalias, 0) == 0)
+            return module;
+    }
+    return NULL;
+}
+
 /* bashkmod aliases MODALIAS — read ${MODULES_DIR}/modules.alias and emit
-   module names whose alias glob matches MODALIAS, preserving file order.
-
-   modules.alias line format:
-     alias pci:v00008086d000010D3sv*sd*bc*sc*i* e1000e
-
-   Kernel modalias patterns use shell-style wildcards; fnmatch(3) is the
-   right first-slice matcher for the generated depmod file. */
+   module names whose alias glob matches MODALIAS, preserving file order. */
 static int
 bk_aliases_cmd (WORD_LIST *args)
 {
@@ -549,57 +559,24 @@ bk_aliases_cmd (WORD_LIST *args)
     }
 
     char line[4096];
-    char **seen = NULL;
-    size_t nseen = 0, cseen = 0;
-    int matched = 0;
-    while (fgets (line, sizeof line, f)) {
-        char *save = NULL;
-        char *kw = strtok_r (line, " \t\n\r", &save);
-        if (!kw || kw[0] == '#')
+    struct bk_names seen = { 0 };
+    for (char *module; (module = bk_next_alias (f, line, sizeof line, modalias));) {
+        size_t i = 0;
+        while (i < seen.n && strcmp (seen.v[i], module))
+            i++;
+        if (i < seen.n)
             continue;
-        if (strcmp (kw, "alias") != 0)
-            continue;
-        char *pattern = strtok_r (NULL, " \t\n\r", &save);
-        char *module = strtok_r (NULL, " \t\n\r", &save);
-        if (!pattern || !module)
-            continue;
-        if (fnmatch (pattern, modalias, 0) != 0)
-            continue;
-
-        int duplicate = 0;
-        for (size_t i = 0; i < nseen; i++) {
-            if (!strcmp (seen[i], module)) {
-                duplicate = 1;
-                break;
-            }
-        }
-        if (duplicate)
-            continue;
-        if (nseen == cseen) {
-            size_t ncap = cseen ? cseen * 2 : 8;
-            char **tmp = realloc (seen, ncap * sizeof *seen);
-            if (!tmp) {
-                fclose (f);
-                bk_free_names (seen, nseen);
-                builtin_error ("aliases: out of memory");
-                return EXECUTION_FAILURE;
-            }
-            seen = tmp;
-            cseen = ncap;
-        }
-        seen[nseen] = strdup (module);
-        if (!seen[nseen]) {
+        if (bk_names_add (&seen, module) < 0) {
             fclose (f);
-            bk_free_names (seen, nseen);
+            bk_names_free (&seen);
             builtin_error ("aliases: out of memory");
             return EXECUTION_FAILURE;
         }
-        printf ("%s\n", seen[nseen]);
-        nseen++;
-        matched = 1;
+        printf ("%s\n", module);
     }
+    int matched = seen.n > 0;
     fclose (f);
-    bk_free_names (seen, nseen);
+    bk_names_free (&seen);
     if (!matched) {
         builtin_error ("aliases: no module alias matches %s", modalias);
         return EXECUTION_FAILURE;
@@ -622,24 +599,11 @@ bk_alias_lookup_modules_alias (const char *modalias, char *module, size_t module
         return errno == ENOENT ? -1 : -2;
 
     char line[4096];
-    int matched = 0;
-    while (fgets (line, sizeof line, f)) {
-        char *save = NULL;
-        char *kw = strtok_r (line, " \t\n\r", &save);
-        if (!kw || kw[0] == '#' || strcmp (kw, "alias") != 0)
-            continue;
-        char *pattern = strtok_r (NULL, " \t\n\r", &save);
-        char *target = strtok_r (NULL, " \t\n\r", &save);
-        if (!pattern || !target)
-            continue;
-        if (fnmatch (pattern, modalias, 0) != 0)
-            continue;
+    const char *target = bk_next_alias (f, line, sizeof line, modalias);
+    if (target)
         snprintf (module, modulesz, "%s", target);
-        matched = 1;
-        break;
-    }
     fclose (f);
-    return matched ? 0 : -1;
+    return target ? 0 : -1;
 }
 
 static int
@@ -684,7 +648,7 @@ struct bk_policy {
     char *alias_target;
 };
 
-static int bk_collect_policy_files (char ***files_out, size_t *nfiles_out);
+static int bk_collect_policy_files (struct bk_names *files);
 static char *bk_first_word (char **cursor);
 static char *bk_rest (char *s);
 
@@ -837,8 +801,8 @@ bk_softdep_split (const char *raw, char pre[][256], int *npre,
             continue;
         }
         if (!bk_valid_module_name (tok)) {
-            free (copy);
             builtin_error ("modprobe: invalid softdep module name: %s", tok);
+            free (copy);
             return EX_USAGE;
         }
         if (in_post) {
@@ -864,17 +828,16 @@ bk_softdep_split (const char *raw, char pre[][256], int *npre,
 static int
 bk_policy_read (const char *name, const char *request, struct bk_policy *policy)
 {
-    char **files = NULL;
-    size_t nfiles = 0;
+    struct bk_names files = { 0 };
     memset (policy, 0, sizeof *policy);
-    int rc = bk_collect_policy_files (&files, &nfiles);
+    int rc = bk_collect_policy_files (&files);
     if (rc != EXECUTION_SUCCESS)
         return rc;
 
     FILE *f = NULL;
-    for (size_t i = 0; i < nfiles; i++) {
+    for (size_t i = 0; i < files.n; i++) {
         char line[4096];
-        f = fopen (files[i], "r");
+        f = fopen (files.v[i], "r");
         if (!f)
             continue;
         while (fgets (line, sizeof line, f)) {
@@ -917,58 +880,27 @@ bk_policy_read (const char *name, const char *request, struct bk_policy *policy)
         fclose (f);
         f = NULL;
     }
-    bk_free_names (files, nfiles);
+    bk_names_free (&files);
     return EXECUTION_SUCCESS;
 
 oom:
     if (f)
         fclose (f);
-    bk_free_names (files, nfiles);
+    bk_names_free (&files);
     bk_policy_free (policy);
     builtin_error ("policy: out of memory");
     return EXECUTION_FAILURE;
 }
 
 static int
-bk_add_policy_file (char ***files, size_t *nfiles, size_t *cfiles,
-                    const char *dir, const char *name)
-{
-    char path[PATH_MAX];
-    if (snprintf (path, sizeof path, "%s/%s", dir, name) >= (int) sizeof path)
-        return 0;
-    if (*nfiles == *cfiles) {
-        size_t ncap = *cfiles ? *cfiles * 2 : 8;
-        char **tmp = realloc (*files, ncap * sizeof **files);
-        if (!tmp)
-            return -1;
-        *files = tmp;
-        *cfiles = ncap;
-    }
-    (*files)[*nfiles] = strdup (path);
-    if (!(*files)[*nfiles])
-        return -1;
-    (*nfiles)++;
-    return 0;
-}
-
-static int
-bk_collect_policy_files (char ***files_out, size_t *nfiles_out)
+bk_collect_policy_files (struct bk_names *files)
 {
     const char *dirs = getenv ("BASHKMOD_MODPROBE_DIRS");
     const char *single = getenv ("BASHKMOD_MODPROBE_DIR");
-    char fallback[PATH_MAX * 2];
     char *copy, *save = NULL, *dir;
-    char **files = NULL;
-    size_t nfiles = 0, cfiles = 0;
 
-    if (!dirs || !*dirs) {
-        if (single && *single)
-            dirs = single;
-        else {
-            snprintf (fallback, sizeof fallback, "/etc/modprobe.d:/lib/modprobe.d");
-            dirs = fallback;
-        }
-    }
+    if (!dirs || !*dirs)
+        dirs = single && *single ? single : "/etc/modprobe.d:/lib/modprobe.d";
     copy = strdup (dirs);
     if (!copy) {
         builtin_error ("policy: out of memory");
@@ -984,9 +916,9 @@ bk_collect_policy_files (char ***files_out, size_t *nfiles_out)
         if (!d) {
             if (errno == ENOENT)
                 continue;
-            free (copy);
-            bk_free_names (files, nfiles);
             builtin_error ("policy: opendir %s: %s", dir, strerror (errno));
+            free (copy);
+            bk_names_free (files);
             return EXECUTION_FAILURE;
         }
         while ((de = readdir (d)) != NULL) {
@@ -995,10 +927,12 @@ bk_collect_policy_files (char ***files_out, size_t *nfiles_out)
                 continue;
             if (l < 5 || strcmp (de->d_name + l - 5, ".conf") != 0)
                 continue;
-            if (bk_add_policy_file (&files, &nfiles, &cfiles, dir, de->d_name) < 0) {
+            char path[PATH_MAX];
+            if (snprintf (path, sizeof path, "%s/%s", dir, de->d_name) < (int) sizeof path
+                && bk_names_add (files, path) < 0) {
                 closedir (d);
                 free (copy);
-                bk_free_names (files, nfiles);
+                bk_names_free (files);
                 builtin_error ("policy: out of memory");
                 return EXECUTION_FAILURE;
             }
@@ -1006,9 +940,7 @@ bk_collect_policy_files (char ***files_out, size_t *nfiles_out)
         closedir (d);
     }
     free (copy);
-    qsort (files, nfiles, sizeof *files, bk_name_cmp);
-    *files_out = files;
-    *nfiles_out = nfiles;
+    bk_names_sort (files);
     return EXECUTION_SUCCESS;
 }
 
@@ -1450,66 +1382,14 @@ bk_weak_modules_root (void)
     return (s && *s) ? s : "/lib/modules";
 }
 
+/* Make the folder PATH, or with ABOVE only those above it. */
 static int
-bk_valid_tree_name (const char *name)
+bk_mkdir_p (const char *path, int above)
 {
-    return name && *name && !strchr (name, '/') && strcmp (name, ".") && strcmp (name, "..");
-}
-
-static int
-bk_is_module_file (const char *name)
-{
-    size_t n = strlen (name);
-    static const char *suffixes[] = {".ko.zst", ".ko.xz", ".ko.gz", ".ko", NULL};
-    for (int i = 0; suffixes[i]; i++) {
-        size_t sl = strlen (suffixes[i]);
-        if (n >= sl && !strcmp (name + n - sl, suffixes[i]))
-            return 1;
-    }
-    return 0;
-}
-
-static int
-bk_mkdir_p (const char *path)
-{
-    char tmp[PATH_MAX];
-    if (snprintf (tmp, sizeof tmp, "%s", path) >= (int) sizeof tmp) {
-        builtin_error ("weak-modules: path too long");
-        return EX_USAGE;
-    }
-    size_t len = strlen (tmp);
-    while (len > 1 && tmp[len - 1] == '/')
-        tmp[--len] = '\0';
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p != '/')
-            continue;
-        *p = '\0';
-        if (mkdir (tmp, 0777) != 0 && errno != EEXIST) {
-            builtin_error ("weak-modules: mkdir %s: %s", tmp, strerror (errno));
-            return EXECUTION_FAILURE;
-        }
-        *p = '/';
-    }
-    if (mkdir (tmp, 0777) != 0 && errno != EEXIST) {
-        builtin_error ("weak-modules: mkdir %s: %s", tmp, strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-    return EXECUTION_SUCCESS;
-}
-
-static int
-bk_mkdir_parent (const char *path)
-{
-    char tmp[PATH_MAX];
-    if (snprintf (tmp, sizeof tmp, "%s", path) >= (int) sizeof tmp) {
-        builtin_error ("weak-modules: path too long");
-        return EX_USAGE;
-    }
-    char *slash = strrchr (tmp, '/');
-    if (!slash)
+    if ((above ? bos_make_parents : bos_make_dirs) (path, 0777) == 0)
         return EXECUTION_SUCCESS;
-    *slash = '\0';
-    return bk_mkdir_p (tmp);
+    builtin_error ("weak-modules: mkdir %s: %s", path, strerror (errno));
+    return EXECUTION_FAILURE;
 }
 
 /* Build the same usable relative target as ln -sr. The source exists,
@@ -1572,7 +1452,7 @@ bk_weak_emit_one (const char *src, const char *dst, int dry)
     if (dry)
         return EXECUTION_SUCCESS;
 
-    int rc = bk_mkdir_parent (dst);
+    int rc = bk_mkdir_p (dst, 1);
     if (rc != EXECUTION_SUCCESS)
         return rc;
 
@@ -1615,42 +1495,24 @@ bk_weak_walk (const char *srcdir, const char *rel, const char *dstdir,
         return EXECUTION_FAILURE;
     }
 
-    char **names = NULL;
-    size_t nnames = 0, cnames = 0;
+    struct bk_names names = { 0 };
     struct dirent *de;
-    while ((de = readdir (d)) != NULL) {
-        if (de->d_name[0] == '.')
-            continue;
-        if (nnames == cnames) {
-            size_t ncap = cnames ? cnames * 2 : 16;
-            char **tmp = realloc (names, ncap * sizeof *names);
-            if (!tmp) {
-                closedir (d);
-                bk_free_names (names, nnames);
-                builtin_error ("weak-modules: out of memory");
-                return EXECUTION_FAILURE;
-            }
-            names = tmp;
-            cnames = ncap;
-        }
-        names[nnames] = strdup (de->d_name);
-        if (!names[nnames]) {
+    while ((de = readdir (d)) != NULL)
+        if (de->d_name[0] != '.' && bk_names_add (&names, de->d_name) < 0) {
             closedir (d);
-            bk_free_names (names, nnames);
+            bk_names_free (&names);
             builtin_error ("weak-modules: out of memory");
             return EXECUTION_FAILURE;
         }
-        nnames++;
-    }
     closedir (d);
-    qsort (names, nnames, sizeof *names, bk_name_cmp);
+    bk_names_sort (&names);
 
     int rc = EXECUTION_SUCCESS;
-    for (size_t i = 0; i < nnames; i++) {
+    for (size_t i = 0; i < names.n; i++) {
         char src[PATH_MAX], child_rel[PATH_MAX], dst[PATH_MAX];
-        if (snprintf (src, sizeof src, "%s/%s", srcdir, names[i]) >= (int) sizeof src
+        if (snprintf (src, sizeof src, "%s/%s", srcdir, names.v[i]) >= (int) sizeof src
             || snprintf (child_rel, sizeof child_rel, "%s%s%s",
-                         rel && *rel ? rel : "", rel && *rel ? "/" : "", names[i]) >= (int) sizeof child_rel) {
+                         rel && *rel ? rel : "", rel && *rel ? "/" : "", names.v[i]) >= (int) sizeof child_rel) {
             builtin_error ("weak-modules: path too long");
             rc = EX_USAGE;
             break;
@@ -1662,12 +1524,12 @@ bk_weak_walk (const char *srcdir, const char *rel, const char *dstdir,
             break;
         }
         if (S_ISDIR (st.st_mode)) {
-            if (!strcmp (names[i], "weak-updates"))
+            if (!strcmp (names.v[i], "weak-updates"))
                 continue;
             rc = bk_weak_walk (src, child_rel, dstdir, dry, count);
             if (rc != EXECUTION_SUCCESS)
                 break;
-        } else if ((S_ISREG (st.st_mode) || S_ISLNK (st.st_mode)) && bk_is_module_file (names[i])) {
+        } else if ((S_ISREG (st.st_mode) || S_ISLNK (st.st_mode)) && bk_module_suffix (names.v[i])) {
             if (snprintf (dst, sizeof dst, "%s/%s", dstdir, child_rel) >= (int) sizeof dst) {
                 builtin_error ("weak-modules: path too long");
                 rc = EX_USAGE;
@@ -1679,7 +1541,7 @@ bk_weak_walk (const char *srcdir, const char *rel, const char *dstdir,
             (*count)++;
         }
     }
-    bk_free_names (names, nnames);
+    bk_names_free (&names);
     return rc;
 }
 
@@ -1701,7 +1563,7 @@ bk_weak_modules_cmd (WORD_LIST *args)
             return EX_USAGE;
         }
     }
-    if (!bk_valid_tree_name (srcver) || !bk_valid_tree_name (dstver)) {
+    if (!bk_valid_module_name (srcver) || !bk_valid_module_name (dstver)) {
         builtin_error ("weak-modules: [-n] SRCVER DSTVER");
         return EX_USAGE;
     }
@@ -1714,7 +1576,7 @@ bk_weak_modules_cmd (WORD_LIST *args)
         return EX_USAGE;
     }
     if (!dry) {
-        int rc = bk_mkdir_p (dst);
+        int rc = bk_mkdir_p (dst, 0);
         if (rc != EXECUTION_SUCCESS)
             return rc;
     }

@@ -670,62 +670,37 @@ bp_is_xz (const unsigned char *data, size_t n)
     return n >= 6 && memcmp (data, magic, 6) == 0;
 }
 
+/* Everything of IN through the coder S, which was made with the result MADE. */
+static int
+bp_xz_run (lzma_stream *s, lzma_ret made, const unsigned char *in, size_t in_len, bp_buf *out)
+{
+    unsigned char tmp[8192];
+    lzma_ret ret = made;
+    s->next_in = in;
+    s->avail_in = in_len;
+    while (ret == LZMA_OK) {
+        s->next_out = tmp;
+        s->avail_out = sizeof tmp;
+        ret = lzma_code (s, LZMA_FINISH);
+        if (s->avail_out < sizeof tmp && bp_buf_append (out, tmp, sizeof tmp - s->avail_out) < 0)
+            ret = LZMA_MEM_ERROR;
+    }
+    lzma_end (s);
+    return ret == LZMA_STREAM_END ? 0 : -1;
+}
+
 static int
 bp_xz_decompress (const unsigned char *in, size_t in_len, bp_buf *out)
 {
     lzma_stream s = LZMA_STREAM_INIT;
-    if (lzma_stream_decoder (&s, UINT64_MAX, LZMA_CONCATENATED) !=
-        LZMA_OK) return -1;
-    s.next_in = in;
-    s.avail_in = in_len;
-    unsigned char tmp[8192];
-    for (;;) {
-        s.next_out = tmp;
-        s.avail_out = sizeof tmp;
-        lzma_ret ret = lzma_code (&s,
-            s.avail_in == 0 ? LZMA_FINISH : LZMA_RUN);
-        size_t got = sizeof tmp - s.avail_out;
-        if (got > 0 && bp_buf_append (out, tmp, got) < 0) {
-            lzma_end (&s);
-            return -1;
-        }
-        if (ret == LZMA_STREAM_END) break;
-        if (ret != LZMA_OK) {
-            lzma_end (&s);
-            return -1;
-        }
-    }
-    lzma_end (&s);
-    return 0;
+    return bp_xz_run (&s, lzma_stream_decoder (&s, UINT64_MAX, LZMA_CONCATENATED), in, in_len, out);
 }
 
 static int
 bp_xz_compress (const unsigned char *in, size_t in_len, bp_buf *out)
 {
     lzma_stream s = LZMA_STREAM_INIT;
-    if (lzma_easy_encoder (&s, 6, LZMA_CHECK_CRC64) != LZMA_OK)
-        return -1;
-    s.next_in = in;
-    s.avail_in = in_len;
-    unsigned char tmp[8192];
-    for (;;) {
-        s.next_out = tmp;
-        s.avail_out = sizeof tmp;
-        lzma_ret ret = lzma_code (&s,
-            s.avail_in == 0 ? LZMA_FINISH : LZMA_RUN);
-        size_t got = sizeof tmp - s.avail_out;
-        if (got > 0 && bp_buf_append (out, tmp, got) < 0) {
-            lzma_end (&s);
-            return -1;
-        }
-        if (ret == LZMA_STREAM_END) break;
-        if (ret != LZMA_OK) {
-            lzma_end (&s);
-            return -1;
-        }
-    }
-    lzma_end (&s);
-    return 0;
+    return bp_xz_run (&s, lzma_easy_encoder (&s, 6, LZMA_CHECK_CRC64), in, in_len, out);
 }
 
 /* ---- ustar tar reader/writer --------------------------------------- */
