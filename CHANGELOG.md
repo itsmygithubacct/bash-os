@@ -174,6 +174,27 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- The commands that only this `fdisk` has (`--part-type`, `--delete`,
+  `--apply --append` and so on) keep all entries of a GPT with more than 128.
+  Every change used to erase entry 129 and those after it.
+- These commands write the second copy of a GPT to the end of the disk, also
+  when the first header names another place or the disk was cut off or has
+  grown. It could land among the partitions or make an image longer. On a disk
+  that had grown, a change that was interrupted could leave no table that any
+  program finds.
+- `fdisk --repair` refuses when both copies of a GPT are whole but have
+  different disk GUIDs, and names both. One of them is left from an older table
+  or from a change that was interrupted. It used to write the first one over the
+  second without a word. Two tables with the same GUID are still not told apart.
+- These commands see the GPT of a hybrid MBR whose 0xEE entry is not the first
+  one, when that entry starts at sector 1. Such a disk was changed as if it had
+  no GPT.
+- They refuse a start or a size with a minus sign. `fdisk --set-part DEV 1 ,-5`
+  wrote a partition that ended before it started, and the kernel let it cover
+  all those behind it.
+- An empty place in a chain of logical partitions keeps its number when others
+  are sorted, and goes when a partition needs its sector. The link was written
+  into that partition before.
 - ^C at the question of a command, for a password of `zip` for example, that came in
   the very moment the command started ended the shell and the command, and the
   terminal stayed without echo. Now it is for the command, as later.

@@ -390,6 +390,7 @@ check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tes
 check 'tar leaves nothing behind in the shell after ^C, wherever it waited' python3 tests/tar-interrupt.py out/bash
 check 'gzip, bzip2, xz, zstd and patch ended by a signal leave no unfinished file' python3 tests/compress-interrupt.py out/bash
 check 'zip, unzip, funzip and zipcloak ask for a password on a terminal, Ctrl-C and Ctrl-Z' python3 tests/zip-terminal.py out/bash
+check 'partition tables that fdisk writes' python3 tests/fdisk-tables.py out/bash
 check 'a key at the first question of a command is for the command' python3 tests/early-interrupt.py out/bash
 check 'gzip, pigz, zcat and zlib stop on Ctrl-C while they wait for input' python3 tests/gzip-interrupt.py out/bash
 check 'the bzip2 commands on a terminal, and the keys of bzmore and bzless' python3 tests/bzip2-terminal.py out/bash
