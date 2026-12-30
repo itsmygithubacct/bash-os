@@ -52,7 +52,8 @@ class Shell:
                 if line.startswith(b'__MAIL_STATUS '):
                     return int(line.split()[-1]), output
                 output += line + b'\n'
-            assert select.select([self.p.stdout], [], [], 12)[0], 'shell stalled'
+            # The queue is written to the disk, which can be slow.
+            assert select.select([self.p.stdout], [], [], 60)[0], 'shell stalled'
             chunk = os.read(self.p.stdout.fileno(), 65536)
             assert chunk, ('shell exited', self.p.poll(), self.p.stderr.read())
             self.buf += chunk

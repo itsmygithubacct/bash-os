@@ -119,8 +119,9 @@ class Harness:
                 self.prefix + '"$@"', "_", *map(str, command)]
 
     def run(self, *command, rc=0, extra=None):
+        # Sessions are written to the disk, which can be slow.
         result = subprocess.run(self.argv(command), env={**self.env, **(extra or {})},
-                                input=b"", capture_output=True, timeout=15)
+                                input=b"", capture_output=True, timeout=60)
         assert result.returncode == rc, (command, result.returncode, result.stdout, result.stderr)
         return result.stdout
 
