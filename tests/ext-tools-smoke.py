@@ -283,6 +283,8 @@ def run(folder, binary, side, name):
         text = f"## {' '.join(step)}\nstatus {result.returncode}\n" + result.stdout.decode("latin-1") + re.sub("(?m)^", "2: ", result.stderr.decode("latin-1"))
         # How often the progress is shown depends on the time that the test takes.
         text = re.sub(r"(?: *\d+\.\d\d% done, \d+:\d\d elapsed\. \([\d/]+ errors\)\x08*)+", " PROGRESS ", text)
+        # mke2fs shows a number between the first and "done" only when a second has passed.
+        text = re.sub(r"( *\d+/\d+\x08+)(?: *\d+/\d+\x08+)+", r"\1", text)
         # The time of the last write is that of the test.
         report.append(re.sub(r"(?m)^(Last write time: |Checksum:  ).*", r"\1", text))
     return "\n".join(report)

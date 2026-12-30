@@ -154,6 +154,11 @@ def portable_unsupported(case, utf8):
     return bool(case['needs_gnu'])
 
 
+# What a timeout looks like: timeout ends with 124, or, where it had to send KILL,
+# by the same signal, which is -9 here and 137 behind a shell.
+STOPPED = (124, 137, -9)
+
+
 def run_shell(binary, script, environment, stdin, timeout):
     return subprocess.run(
         ['/usr/bin/timeout', '-k', '1', str(timeout), binary, '--noprofile', '--norc',
@@ -242,14 +247,14 @@ tac "${args[@]}"
 
                 original = gnu(case['pattern'])
                 checks += 1
-                hung = original.returncode in (124, 137)
+                hung = original.returncode in STOPPED
                 if hung and case['oracle'] != case['pattern']:
                     ref = gnu(case['oracle'])
                     how = 'hang-guard'
                 else:
                     ref = original
                     how = 'original'
-                if got.returncode in (124, 137) or ref.returncode in (124, 137):
+                if got.returncode in STOPPED or ref.returncode in STOPPED:
                     timeouts += 1
                     print(f'TIMEOUT {label} builtin={got.returncode} gnu={ref.returncode}')
                 elif (got.returncode, got.stdout) != (ref.returncode, ref.stdout):
