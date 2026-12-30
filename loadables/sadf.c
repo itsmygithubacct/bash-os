@@ -254,7 +254,7 @@ field (const char *name, const char *value, int quoted)
 {
     if (json) {
         printf ("\"%s\": ",name);
-        if (quoted) ss_json_string (value);
+        if (quoted) bos_json_text (value, 0);
         else fputs (value,stdout);
     } else {
         printf (" %s=\"",name);

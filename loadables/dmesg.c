@@ -72,6 +72,7 @@
 #endif
 
 #include "loadables.h"
+#include "json-text.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "timestamp.h"
@@ -278,23 +279,6 @@ bd_put_text (const char *text, size_t len, int indent, int noescape)
     }
 }
 
-static void
-bd_put_json (const char *text, size_t len)
-{
-    putchar ('"');
-    for (size_t i = 0; i < len; i++) {
-        unsigned char c = (unsigned char) text[i];
-        const char *at = c ? strchr ("\"\"\\\\\nn\tt\rr\bb\ff", c) : NULL;
-        if (at && c != 'n' && c != 't' && c != 'r' && c != 'b' && c != 'f')
-            printf ("\\%c", at[1]);
-        else if (c < 0x20 || c == 0x7f)
-            printf ("\\u%04x", c);
-        else
-            putchar (c);
-    }
-    putchar ('"');
-}
-
 /* The times before a message, each as its format has it. The width of the
    last one is what later lines of the message are moved in by. */
 static int
@@ -426,11 +410,11 @@ bd_emit (bd_view *v, const bd_record *r)
         printf ("         \"time\": %5lld.%06lld,\n", r->us / 1000000, r->us % 1000000);
         if (r->caller_len) {
             fputs ("         \"caller\": ", stdout);
-            bd_put_json (r->caller, (size_t) r->caller_len);
+            bos_json_bytes (r->caller, (size_t) r->caller_len, BOS_JSON_SHORT | BOS_JSON_DEL);
             fputs (",\n", stdout);
         }
         fputs ("         \"msg\": ", stdout);
-        bd_put_json (r->text, r->len);
+        bos_json_bytes (r->text, r->len, BOS_JSON_SHORT | BOS_JSON_DEL);
         fputs ("\n      }", stdout);
     } else if (!r->len)
         putchar ('\n');

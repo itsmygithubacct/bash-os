@@ -21,6 +21,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "json-text.h"
+
 typedef unsigned long long ss_count;
 
 /* The columns of /proc/stat, in the order of that file. */
@@ -316,21 +318,6 @@ ss_tail (void)
 {
     if (ss.json)
         printf ("\n\t\t\t]\n\t\t}\n\t]\n}}\n");
-}
-
-/* A name from the system, as a JSON string. */
-static void
-ss_json_string (const char *text)
-{
-    putchar ('"');
-    for (; *text; text++)
-        if (*text == '"' || *text == '\\')
-            printf ("\\%c", *text);
-        else if ((unsigned char) *text < ' ')
-            printf ("\\u%04x", *text);
-        else
-            putchar (*text);
-    putchar ('"');
 }
 
 /* Take WORD as the interval or the count; an empty word is a zero. 0: it is none; -1: it is wrong. */

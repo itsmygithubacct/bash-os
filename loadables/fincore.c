@@ -28,6 +28,7 @@
 #include <stdint.h>
 
 #include "loadables.h"
+#include "json-text.h"
 #include "output-columns.h"
 #include "gnu-longopt.h"
 
@@ -172,14 +173,7 @@ fincore_show (const struct fincore_view *v, char *const *files, size_t nfiles)
                 fputs ("\": ", stdout);
                 const char *value = fincore_value (&rows[i], c);
                 if (fincore_is_count (c) || (c != FC_FILE && v->bytes)) fputs (value, stdout);
-                else {
-                    putchar ('"');
-                    for (const unsigned char *s = (const unsigned char *) value; *s; s++)
-                        if (*s == '"' || *s == '\\') printf ("\\%c", *s);
-                        else if (*s < 0x20) printf ("\\u%04x", *s);
-                        else putchar (*s);
-                    putchar ('"');
-                }
+                else bos_json_text (value, 0);
                 puts (j + 1 < v->cols.count ? "," : "");
             }
             fputs ("      }", stdout);

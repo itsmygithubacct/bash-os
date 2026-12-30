@@ -31,6 +31,7 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "json-text.h"
 #include "blkid-tags.h"
 #include "gnu-longopt.h"
 #include <sys/file.h>
@@ -155,22 +156,6 @@ cell (const struct wrow *r, int col)
 }
 
 static void
-json_string (const char *s)
-{
-    if (!*s) { fputs ("null", stdout); return; }
-    putchar ('"');
-    for (; *s; s++) {
-        unsigned char ch = *s;
-        if (ch < 32) printf ("\\u%04x", ch);
-        else {
-            if (ch == '"' || ch == '\\') putchar ('\\');
-            putchar (ch);
-        }
-    }
-    putchar ('"');
-}
-
-static void
 print_table (const struct wrow *rows, size_t count, const struct wformat *f)
 {
     int width[NCOL] = {0};
@@ -199,7 +184,8 @@ print_table (const struct wrow *rows, size_t count, const struct wformat *f)
                 for (const char *p = titles[col]; *p; p++) putchar (tolower (*p));
                 fputs ("\": ", stdout);
                 if (col == LENGTH) fputs (v, stdout);
-                else json_string (v);
+                else if (*v) bos_json_text (v, 0);
+                else fputs ("null", stdout);
                 puts (j+1 < f->n ? "," : "");
             } else if (f->raw) {
                 char encoded[1100];

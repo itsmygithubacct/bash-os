@@ -20,6 +20,7 @@
 #include <wchar.h>
 #include <wctype.h>
 #include "loadables.h"
+#include "json-text.h"
 #include "file-mode-string.h"
 #include "text-collate.h"
 #include "tree-rules.h"
@@ -139,18 +140,6 @@ tr_entities (const char *s, size_t len)
             case '"': fputs ("&quot;", tr.out); break;
             default: putc (s[i], tr.out);
         }
-}
-
-static void
-tr_json (const char *s)
-{
-    for (; *s; s++) {
-        static const char from[] = "\b\f\n\r\t\"\\", to[] = "bfnrt\"\\";
-        const char *at = strchr (from, *s);
-        if (at) { putc ('\\', tr.out); putc (to[at - from], tr.out); }
-        else if ((unsigned char) *s < 32) fprintf (tr.out, "\\u%04x", *s);
-        else putc (*s, tr.out);
-    }
 }
 
 static void
@@ -679,7 +668,7 @@ tr_meta_fields (const struct tr_node *n)
     if (tr.date) {
         fputs (json ? ",\"time\":\"" : " time=\"", tr.out);
         tr_time (text, sizeof text, n);
-        if (json) tr_json (text);
+        if (json) bos_json_put (tr.out, text, strlen (text), BOS_JSON_SHORT);
         else tr_entities (text, strlen (text));
         putc ('"', tr.out);
     }
@@ -841,12 +830,12 @@ tr_data_open (const struct tr_node *n, int depth)
     int json = tr.form == TR_JSON;
     tr_indent (depth + 1);
     fprintf (tr.out, json ? "{\"type\":\"%s\",\"name\":\"" : "<%s name=\"", type);
-    if (json) tr_json (shown);
+    if (json) bos_json_put (tr.out, shown, strlen (shown), BOS_JSON_SHORT);
     else tr_entities (shown, strlen (shown));
     putc ('"', tr.out);
     if (n->target && depth) {
         fputs (json ? ",\"target\":\"" : " target=\"", tr.out);
-        if (json) tr_json (n->target);
+        if (json) bos_json_put (tr.out, n->target, strlen (n->target), BOS_JSON_SHORT);
         else tr_entities (n->target, strlen (n->target));
         putc ('"', tr.out);
     }
@@ -854,7 +843,7 @@ tr_data_open (const struct tr_node *n, int depth)
         fputs (json ? ",\"info\":\"" : " info=\"", tr.out);
         for (size_t i = 0; i < n->info->count; i++) {
             if (i) fputs (json ? "\\n" : "\n", tr.out);
-            if (json) tr_json (n->info->line[i]);
+            if (json) bos_json_put (tr.out, n->info->line[i], strlen (n->info->line[i]), BOS_JSON_SHORT);
             else tr_entities (n->info->line[i], strlen (n->info->line[i]));
         }
         putc ('"', tr.out);

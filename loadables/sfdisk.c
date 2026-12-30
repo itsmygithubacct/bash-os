@@ -69,7 +69,7 @@ static void
 sf_json_pair (const char *name, const char *value)
 {
     printf (",\n            \"%s\": ", name);
-    tt_json_text (value, strlen (value));
+    bos_json_text (value, BOS_JSON_SHORT);
 }
 
 static void
@@ -79,7 +79,7 @@ sf_json (const struct dl_disk *d)
     int some = 0;
     printf ("{\n   \"partitiontable\": {\n      \"label\": \"%s\",\n      \"id\": \"%s\",\n      \"device\": ",
             ds_label_name (d), ds_id (d, text));
-    tt_json_text (d->path, strlen (d->path));
+    bos_json_text (d->path, BOS_JSON_SHORT);
     printf (",\n      \"unit\": \"sectors\"");
     if (d->label == DL_GPT) {
         printf (",\n      \"firstlba\": %" PRIu64 ",\n      \"lastlba\": %" PRIu64, d->first, d->last);
@@ -93,7 +93,7 @@ sf_json (const struct dl_disk *d)
             continue;
         printf ("%s\n            \"node\": ", some++ ? ",{" : ",\n      \"partitions\": [\n         {");
         ds_node (d, i + 1, text, sizeof text);
-        tt_json_text (text, strlen (text));
+        bos_json_text (text, BOS_JSON_SHORT);
         printf (",\n            \"start\": %" PRIu64 ",\n            \"size\": %" PRIu64, p->start, p->size);
         if (d->label == DL_DOS) {
             snprintf (text, sizeof text, "%x", p->type);

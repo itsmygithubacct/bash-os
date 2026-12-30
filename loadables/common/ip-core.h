@@ -32,6 +32,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "json-text.h"
+
 #ifndef ALTIFNAMSIZ
 #define ALTIFNAMSIZ 128
 #endif
@@ -291,32 +293,6 @@ ip_off_on (const char *option, int status)
 /* ---- the writer ---- */
 
 static void
-ip_json_text (const char *text)
-{
-    putchar ('"');
-    for (; *text; text++) {
-        unsigned char c = (unsigned char) *text;
-        if (c == '"' || c == '\\')
-            printf ("\\%c", c);
-        else if (c == '\n')
-            fputs ("\\n", stdout);
-        else if (c == '\t')
-            fputs ("\\t", stdout);
-        else if (c == '\r')
-            fputs ("\\r", stdout);
-        else if (c == '\b')
-            fputs ("\\b", stdout);
-        else if (c == '\f')
-            fputs ("\\f", stdout);
-        else if (c < 0x20)
-            printf ("\\u%04x", c);
-        else
-            putchar (c);
-    }
-    putchar ('"');
-}
-
-static void
 ip_json_line (void)
 {
     if (ip.pretty)
@@ -335,7 +311,7 @@ ip_json_next (const char *key)
             ip_json_line ();
     }
     if (key && *key) {
-        ip_json_text (key);
+        bos_json_text (key, BOS_JSON_SHORT);
         fputs (ip.pretty ? ": " : ":", stdout);
     }
 }
@@ -427,7 +403,7 @@ ip_put_in (enum ip_color color, const char *key, const char *format, const char 
     if (ip.json) {
         if (key) {
             ip_json_next (key);
-            ip_json_text (value);
+            bos_json_text (value, BOS_JSON_SHORT);
         }
     } else if (format) {
         int paint = ip.color && color;
@@ -466,7 +442,7 @@ ip_put_x (const char *key, const char *format, unsigned long long value)
             char text[32];
             snprintf (text, sizeof text, value ? "%#llx" : "0", value);
             ip_json_next (key);
-            ip_json_text (text);
+            bos_json_text (text, BOS_JSON_SHORT);
         }
     } else if (format)
         printf (format, value);

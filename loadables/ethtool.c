@@ -4,6 +4,7 @@
    setting. Driver-specific operations also use the SIOCETHTOOL ABI. */
 #include <config.h>
 #include "loadables.h"
+#include "json-text.h"
 #include "run-apart.h"
 #include <stdint.h>
 #include <stdarg.h>
@@ -168,17 +169,6 @@ static const char *on(int b) { return b ? "on" : "off"; }
 static const char *yes(int b) { return b ? "yes" : "no"; }
 static const char *boolean(int b) { return b ? "true" : "false"; }
 
-static void quoted(const char *s)
-{
-    putchar('"');
-    for (; *s; s++) {
-        if (*s == '"' || *s == '\\') putchar('\\');
-        if ((unsigned char)*s < 32) printf("\\u%04x", (unsigned char)*s);
-        else putchar(*s);
-    }
-    putchar('"');
-}
-
 static void field(const char *key);
 
 static void begin_json(void)
@@ -186,20 +176,20 @@ static void begin_json(void)
     if (wildcard) {
         if (section && objects) {
             field("ifname");
-            quoted(dev);
+            bos_json_text (dev, 0);
             return;
         }
         if (multiline) putchar('\n');
         if (objects++) putchar(',');
     } else printf("[ ");
     printf("{\n        \"ifname\": ");
-    quoted(dev);
+    bos_json_text (dev, 0);
 }
 
 static void field(const char *key)
 {
     printf(",\n        ");
-    quoted(key);
+    bos_json_text (key, 0);
     printf(": ");
 }
 
@@ -417,7 +407,7 @@ static void item(const char *title, const char *key, const char *value, int stri
     if (!json) printf("\t%s: %s\n", title, value);
     else {
         field(key);
-        if (string) quoted(value);
+        if (string) bos_json_text (value, 0);
         else fputs(value, stdout);
     }
 }
@@ -435,7 +425,7 @@ static void modes(uint32_t *mask, unsigned words, label *names, unsigned count, 
         int n=0;
         for (unsigned i=0; i<COUNT(bits); i++)
             if (*mask & (1U<<bits[i])) {
-                if (json) { if (n) putchar(','); quoted(ports[i]); }
+                if (json) { if (n) putchar(','); bos_json_text (ports[i], 0); }
                 else printf("%s%s", n ? " " : "", ports[i]);
                 n++;
             }
@@ -451,7 +441,7 @@ static void modes(uint32_t *mask, unsigned words, label *names, unsigned count, 
         if (!(mask[i/32] & (1U<<(i%32))) || !strchr(names[i],'/')) continue;
         if (json) {
             if (printed) putchar(',');
-            quoted(names[i]);
+            bos_json_text (names[i], 0);
         } else {
             if (printed) {
                 size_t n = strcspn(prev,"/");
@@ -1212,7 +1202,7 @@ static void stat_group(struct nlattr *group)
         memcpy(&v,payload(counter),8);
         if (json) {
             printf("%s\n            ",printed++ ? "," : "");
-            quoted(key);
+            bos_json_text (key, 0);
             printf(": %llu",v);
         } else printf("     %s-%s: %llu\n",names[id],key,v);
     }
@@ -1745,7 +1735,7 @@ static int rss(char **args)
     if (!json) puts("RSS hash function:");
     for (unsigned i=0; i<COUNT(fn); i++) {
         if (!json) printf("    %s: %s\n",fn[i],on(func&(1U<<i)));
-        else if (func&(1U<<i)) { field("rss-hash-function"); quoted(fn[i]); }
+        else if (func&(1U<<i)) { field("rss-hash-function"); bos_json_text (fn[i], 0); }
     }
     if (json) {
         field("rss-input-transformation");

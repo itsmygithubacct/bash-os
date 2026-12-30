@@ -27,6 +27,7 @@
 # include <cpuid.h>
 #endif
 #include "loadables.h"
+#include "json-text.h"
 #include "order.h"
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
@@ -1364,28 +1365,6 @@ lc_pad (size_t n)
         putchar (' ');
 }
 
-static void
-lc_json_text (const char *text, int lower)
-{
-    putchar ('"');
-    for (const unsigned char *p = (const unsigned char *) text; *p; p++)
-        switch (*p) {
-        case '"': fputs ("\\\"", stdout); break;
-        case '\\': fputs ("\\\\", stdout); break;
-        case '\b': fputs ("\\b", stdout); break;
-        case '\f': fputs ("\\f", stdout); break;
-        case '\n': fputs ("\\n", stdout); break;
-        case '\r': fputs ("\\r", stdout); break;
-        case '\t': fputs ("\\t", stdout); break;
-        default:
-            if (*p < 32)
-                printf ("\\u%04x", *p);
-            else
-                putchar (lower ? tolower (*p) : *p);
-        }
-    putchar ('"');
-}
-
 /* A table: NAMES and KINDS of N columns, CELLS row by row (NULL: empty). */
 static void
 lc_table (const char *title, char *const *names, const char *kinds, size_t n, char **cells, size_t rows)
@@ -1405,7 +1384,7 @@ lc_table (const char *title, char *const *names, const char *kinds, size_t n, ch
             for (size_t c = 0; c < n; c++) {
                 const char *cell = cells[r * n + c];
                 fputs ("         ", stdout);
-                lc_json_text (names[c], 1);
+                bos_json_text (names[c], BOS_JSON_SHORT | BOS_JSON_LOWER);
                 fputs (": ", stdout);
                 if (!cell || !*cell)
                     fputs (strchr ("bB", plain[c]) ? "false" : "null", stdout);
@@ -1414,7 +1393,7 @@ lc_table (const char *title, char *const *names, const char *kinds, size_t n, ch
                 else if (plain[c] == 'n' || (plain[c] == 'p' && strcmp (cell, "-")))
                     fputs (cell, stdout);
                 else
-                    lc_json_text (cell, 0);
+                    bos_json_text (cell, BOS_JSON_SHORT);
                 fputs (c + 1 < n ? ",\n" : "\n      }", stdout);
             }
         }
@@ -1571,10 +1550,10 @@ lc_json_row (size_t i, int depth)
 {
     int level = lc.rows[i].level;
     printf ("{\n%*s\"field\": ", depth + 3, "");
-    lc_json_text (lc.rows[i].name, 0);
+    bos_json_text (lc.rows[i].name, BOS_JSON_SHORT);
     printf (",\n%*s\"data\": ", depth + 3, "");
     if (lc.rows[i].data && *lc.rows[i].data)
-        lc_json_text (lc.rows[i].data, 0);
+        bos_json_text (lc.rows[i].data, BOS_JSON_SHORT);
     else
         fputs ("null", stdout);
     size_t next = i + 1;

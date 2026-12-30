@@ -9,6 +9,7 @@
 #include <limits.h>
 #include <sys/sysmacros.h>
 #include "loadables.h"
+#include "json-text.h"
 #include "run-apart.h"
 #include "gnu-longopt.h"
 #include "disk-label.h"
@@ -339,9 +340,9 @@ static void human_rows(struct row *r,int n)
 
 static void escaped(const char *s)
 {
-    for (;*s;s++) {
-        if (mode==JSON && (unsigned char)*s<32) { printf("\\u%04x",(unsigned char)*s); continue; }
-        if (*s=='\\' || *s==(mode==JSON?'"':':')) putchar('\\');
+    if (mode==JSON) bos_json_put(stdout,s,strlen(s),0);
+    else for (;*s;s++) {
+        if (*s=='\\' || *s==':') putchar('\\');
         putchar(*s);
     }
 }

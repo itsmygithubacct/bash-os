@@ -15,6 +15,7 @@
 #include <config.h>
 
 #include "loadables.h"
+#include "json-text.h"
 
 #include <fnmatch.h>
 
@@ -166,23 +167,6 @@ ns_read_kernel (struct ns_table *t)
 
 /* ---- writing ---- */
 
-static void
-ns_json_text (const char *text)
-{
-    putchar ('"');
-    for (; *text; text++) {
-        unsigned char c = (unsigned char) *text;
-        if (c < 0x20)
-            printf ("\\u%04x", c);
-        else {
-            if (c == '"' || c == '\\')
-                putchar ('\\');
-            putchar (c);
-        }
-    }
-    putchar ('"');
-}
-
 static int
 ns_wanted (const char *name, char **patterns, int n)
 {
@@ -198,7 +182,7 @@ ns_write (FILE *f, const struct ns_table *t, char **patterns, int n)
     int json = ns_json && f == stdout, some = 0;
     if (json) {
         printf (ns_pretty ? "{\n    " : "{");
-        ns_json_text (t->source);
+        bos_json_text (t->source, 0);
         printf (ns_pretty ? ": {" : ":{");
     } else
         fprintf (f, "#%s\n", t->source);
@@ -211,7 +195,7 @@ ns_write (FILE *f, const struct ns_table *t, char **patterns, int n)
                 putchar (',');
             if (ns_pretty)
                 fputs ("\n        ", stdout);
-            ns_json_text (c->name);
+            bos_json_text (c->name, 0);
             printf (ns_pretty ? ": %llu" : ":%llu", c->value);
         } else
             fprintf (f, "%-32s%-16llu%6.1f%s\n", c->name, c->value, c->rate, c->overflow ? " (overflow)" : "");

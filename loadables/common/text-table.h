@@ -10,6 +10,7 @@
 
 #include "runtime.h"
 #include "free-list.h"
+#include "json-text.h"
 #include <ctype.h>
 #include <langinfo.h>
 #include <stdio.h>
@@ -112,7 +113,6 @@ BOS_SHARED void tt_raw (const char *s);
 
 BOS_SHARED void tt_quoted (const char *s);
 
-BOS_SHARED void tt_json_text (const char *s, size_t n);
 
 BOS_SHARED int tt_json_row (struct tt *t, int r, int in, int joined);
 
@@ -558,24 +558,6 @@ tt_quoted (const char *s)
     putchar ('"');
 }
 
-BOS_SHARED void
-tt_json_text (const char *s, size_t n)
-{
-    putchar ('"');
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char) s[i];
-        static const char from[] = "\"\\\b\f\n\r\t", to[] = "\"\\bfnrt";
-        const char *p = c ? strchr (from, c) : NULL;
-        if (p)
-            printf ("\\%c", to[p - from]);
-        else if (c < ' ')
-            printf ("\\u%04x", c);
-        else
-            putchar (c);
-    }
-    putchar ('"');
-}
-
 /* The object of row R, IN columns from the left; JOINED: it follows another
    one, on the line where that ends. The row after it and its children. */
 BOS_SHARED int
@@ -597,7 +579,7 @@ tt_json_row (struct tt *t, int r, int in, int joined)
                 if (t->col[c].flags & TT_NUMBER)
                     printf ("%.*s", (int) n, v);
                 else
-                    tt_json_text (v, n);
+                    bos_json_bytes (v, n, BOS_JSON_SHORT);
                 if (!v[n])
                     break;
                 fputs (", ", stdout);
@@ -607,7 +589,7 @@ tt_json_row (struct tt *t, int r, int in, int joined)
         } else if (t->col[c].flags & TT_NUMBER)
             fputs (v, stdout);
         else
-            tt_json_text (v, strlen (v));
+            bos_json_text (v, BOS_JSON_SHORT);
         if (c + 1 < t->ncols)
             fputs (",\n", stdout);
     }

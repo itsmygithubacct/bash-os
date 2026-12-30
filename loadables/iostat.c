@@ -444,7 +444,7 @@ io_json_row (const struct io_row *r, double divisor)
     struct io_sums s = io_sum (r);
     double t = r->seconds;
     printf ("\t\t\t\t\t\t{\"disk_device\": ");
-    ss_json_string (r->name);
+    bos_json_text (r->name, 0);
     if (io.extended && !io.narrow) {
         static const int first[] = { IO_READS, IO_WRITES, IO_DISCARDS };
         static const char letter[] = "rwd";
@@ -640,7 +640,7 @@ io_print_time (void)
         strftime (text, sizeof text, "%x %X", &tm);
     if (ss.json) {
         ss_json_section ("timestamp");
-        ss_json_string (text);
+        bos_json_text (text, 0);
     } else
         puts (text);
 }

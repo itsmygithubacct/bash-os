@@ -6,6 +6,7 @@
 
 #include <blkid/blkid.h>
 #include <sys/sysmacros.h>
+#include "json-text.h"
 #include "util-size.h"
 
 typedef struct {
@@ -26,26 +27,6 @@ bblk_low_escaped(const char *text, const char *special, int raw)
         }
         putchar(c);
     }
-}
-
-static void
-bblk_json_string(const char *text, int lower)
-{
-    putchar('"');
-    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-        switch (*p) {
-        case '"': case '\\': putchar('\\'); putchar(*p); break;
-        case '\b': fputs("\\b", stdout); break;
-        case '\f': fputs("\\f", stdout); break;
-        case '\n': fputs("\\n", stdout); break;
-        case '\r': fputs("\\r", stdout); break;
-        case '\t': fputs("\\t", stdout); break;
-        default:
-            if (*p < 32) printf("\\u%04x", *p);
-            else putchar(lower && *p < 128 ? tolower(*p) : *p);
-        }
-    }
-    putchar('"');
 }
 
 static int
@@ -102,9 +83,9 @@ bblk_field(bblk_output *out, const char *key, const char *value)
         putchar('\n');
     } else if (!strcmp(fmt, "json")) {
         fputs(out->emitted ? ",\n   " : "   ", stdout);
-        bblk_json_string(key, 1);
+        bos_json_text (key, BOS_JSON_SHORT | BOS_JSON_LOWER);
         fputs(": ", stdout);
-        if (*value) bblk_json_string(value, 0);
+        if (*value) bos_json_text (value, BOS_JSON_SHORT);
         else fputs("null", stdout);
     } else {
         if (!out->emitted) printf("%s:", out->path);

@@ -351,7 +351,7 @@ mp_print_table (const struct mp_sample *now, const struct mp_sample *before, con
             double rate = mp_rate (t, old, i, c, seconds);
             if (ss.json) {
                 printf ("%s\n\t\t\t\t\t\t\t{\"name\": ", i ? "," : "");
-                ss_json_string (t->name[i]);
+                bos_json_text (t->name[i], 0);
                 printf (", \"value\": %.*f}", ss.decimals, rate);
             } else
                 ss_number (11, rate);
@@ -373,7 +373,7 @@ mp_report (const struct mp_sample *now, const struct mp_sample *before, const ch
     if (ss.json) {
         ss_json_report ();
         ss_json_section ("timestamp");
-        ss_json_string (stamp);
+        bos_json_text (stamp, 0);
     }
     if (mp.use)
         mp_print_shares (now, before, head, stamp, heading, 0);

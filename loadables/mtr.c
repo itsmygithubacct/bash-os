@@ -3,6 +3,7 @@
    socket, so Linux's extended error queue also identifies the hop. */
 #include <config.h>
 #include "loadables.h"
+#include "json-text.h"
 #include <limits.h>
 #include <ctype.h>
 #include <math.h>
@@ -379,19 +380,14 @@ fields (const struct hop *h, int mode)
 }
 
 static void
-quoted (const char *s, int xml)
+xml_text (const char *s)
 {
     putchar ('"');
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
-        if (xml && *p == '&') fputs ("&amp;", stdout);
-        else if (xml && *p == '<') fputs ("&lt;", stdout);
-        else if (xml && *p == '"') fputs ("&quot;", stdout);
-        else if (*p < 32) {
-            if (!xml) printf ("\\u%04x", *p);
-        } else {
-            if (!xml && (*p == '"' || *p == '\\')) putchar ('\\');
-            putchar (*p);
-        }
+        if (*p == '&') fputs ("&amp;", stdout);
+        else if (*p == '<') fputs ("&lt;", stdout);
+        else if (*p == '"') fputs ("&quot;", stdout);
+        else if (*p >= 32) putchar (*p);
     }
     putchar ('"');
 }
@@ -431,18 +427,18 @@ report (void)
         break;
     case 'j':
         printf ("{\n    \"report\": {\n        \"mtr\": {\n            \"src\": ");
-        quoted (cfg.src, 0);
+        bos_json_text (cfg.src, 0);
         printf (",\n            \"dst\": ");
-        quoted (cfg.dst, 0);
+        bos_json_text (cfg.dst, 0);
         printf (",\n            \"tos\": %d,\n            \"tests\": %d,\n"
                 "            \"psize\": \"%d\",\n            \"bitpattern\": \"%s\"\n"
                 "        },\n        \"hubs\": [", cfg.tos, cfg.count, cfg.size, pattern);
         break;
     case 'x':
         printf ("<?xml version=\"1.0\"?>\n<MTR SRC=");
-        quoted (cfg.src, 1);
+        xml_text (cfg.src);
         printf (" DST=");
-        quoted (cfg.dst, 1);
+        xml_text (cfg.dst);
         printf (" TOS=\"0x%X\" PSIZE=\"%d\" BITPATTERN=\"%s\" TESTS=\"%d\">\n",
                 cfg.tos, cfg.size, pattern, cfg.count);
         break;
@@ -466,15 +462,15 @@ report (void)
             if (extra) printf (",%s", h->detail);
         } else if (mode == 'x') {
             printf ("    <HUB COUNT=\"%d\" HOST=", i);
-            quoted (h->label, 1);
+            xml_text (h->label);
             puts (">");
         } else {
             if (i > cfg.first) putchar (',');
             printf ("\n            {\n                \"count\": %d,\n                \"host\": ", i);
-            quoted (h->label, 0);
+            bos_json_text (h->label, 0);
             if (cfg.info == 0) {
                 printf (",\n                \"ASN\": ");
-                quoted (h->detail, 0);
+                bos_json_text (h->detail, 0);
             }
         }
         fields (h, mode);

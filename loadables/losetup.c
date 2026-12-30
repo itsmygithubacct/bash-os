@@ -48,6 +48,7 @@
 #include <linux/loop.h>
 
 #include "loadables.h"
+#include "json-text.h"
 #include "free-list.h"
 #include "order.h"
 
@@ -669,22 +670,6 @@ put_raw (const char *s)
 }
 
 static void
-put_json_string (const char *s)
-{
-    putchar ('"');
-    for (; *s; s++) {
-        unsigned char c = (unsigned char) *s;
-        if (c == '"' || c == '\\')
-            printf ("\\%c", c);
-        else if (c < 0x20 || c == 0x7f)
-            printf ("\\u%04x", c);
-        else
-            putchar (c);
-    }
-    putchar ('"');
-}
-
-static void
 table_print (bl_table *t)
 {
     if (t->json) {
@@ -706,7 +691,7 @@ table_print (bl_table *t)
                     break;
                 default:
                     if (v && *v)
-                        put_json_string (v);
+                        bos_json_text (v, BOS_JSON_DEL);
                     else
                         fputs ("null", stdout);
                 }

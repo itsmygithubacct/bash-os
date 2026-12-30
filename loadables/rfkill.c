@@ -18,6 +18,7 @@
 #include <linux/rfkill.h>
 
 #include "loadables.h"
+#include "json-text.h"
 #include "gnu-longopt.h"
 #include "output-columns.h"
 
@@ -149,17 +150,6 @@ rk_field (const struct rk_row *r, int column)
 }
 
 static void
-rk_json_text (const char *s)
-{
-    putchar ('"');
-    for (; *s; s++)
-        if (*s == '"' || *s == '\\') printf ("\\%c", *s);
-        else if ((unsigned char) *s < 0x20) printf ("\\u%04x", *s);
-        else putchar (*s);
-    putchar ('"');
-}
-
-static void
 rk_show_json (const struct rk_view *v, const struct rk_table *t)
 {
     fputs ("{\n   \"rfkilldevices\": [\n", stdout);
@@ -172,7 +162,7 @@ rk_show_json (const struct rk_view *v, const struct rk_table *t)
             for (const char *n = rk_columns[c]; *n; n++) putchar (tolower ((unsigned char) *n));
             fputs ("\": ", stdout);
             if (c == RK_COL_ID) fputs (s, stdout);
-            else if (*s) rk_json_text (s);
+            else if (*s) bos_json_text (s, 0);
             else fputs ("null", stdout);
             puts (j + 1 < v->cols.count ? "," : "");
         }
