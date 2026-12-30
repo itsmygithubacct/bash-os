@@ -209,6 +209,7 @@ check 'rsync damaged streams' python3 tests/rsync-damage.py out/bash --seconds 2
 check 'rsync merged source deletion' python3 tests/astra-rsync-delete.py out/bash
 check 'sv owned readiness and backpressure' python3 tests/astra-sv-readiness.py out/bash
 check 'sv as in runit' python3 tests/sv-runit.py out/bash
+check 'of two orders to sv the later one counts' bash tests/sv-late-order.sh out/bash
 check 'RTSP private loopback protocol' python3 tests/sol-rtspcat-loopback.py --binary out/bash --report "$scratch/rtspcat-native.json"
 check 'RTSP root-relative control URI' python3 tests/astra-rtspcat-control.py out/bash
 check 'mail private queue and SMTP' python3 tests/sol-mail-check.py out/bash
@@ -389,6 +390,7 @@ check 'prlimit COMMAND exits 1 when it cannot set a limit (r97-a1-001)' bash tes
 check 'tar leaves nothing behind in the shell after ^C, wherever it waited' python3 tests/tar-interrupt.py out/bash
 check 'gzip, bzip2, xz, zstd and patch ended by a signal leave no unfinished file' python3 tests/compress-interrupt.py out/bash
 check 'zip, unzip, funzip and zipcloak ask for a password on a terminal, Ctrl-C and Ctrl-Z' python3 tests/zip-terminal.py out/bash
+check 'a key at the first question of a command is for the command' python3 tests/early-interrupt.py out/bash
 check 'gzip, pigz, zcat and zlib stop on Ctrl-C while they wait for input' python3 tests/gzip-interrupt.py out/bash
 check 'the bzip2 commands on a terminal, and the keys of bzmore and bzless' python3 tests/bzip2-terminal.py out/bash
 check 'visudo and doas stop on Ctrl-C while they read a policy' python3 tests/visudo-interrupt.py out/bash

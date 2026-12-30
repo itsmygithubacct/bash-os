@@ -174,6 +174,21 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- ^C at the question of a command, for a password of `zip` for example, that came in
+  the very moment the command started ended the shell and the command, and the
+  terminal stayed without echo. Now it is for the command, as later.
+- Of two orders to `sv` the later one counts also when nobody waited for the first:
+  after `sv -w 0 restart X`, or any other with `-w 0`, a stop that came next could be
+  undone by the first one a moment later, on a busy computer.
+- For a user without an entry in `/etc/passwd`, `scp`, `sftp`, `sftp-server` and
+  `ssh-add` do what OpenSSH's do. `scp` says `scp: unknown user UID` and ends with
+  255; before, it copied. `lcd` without a folder ends the session of `sftp` and no
+  longer goes to `/`. `sftp-server` ends with 1. `ssh-add -h` ends with a message
+  where it needs a file of host keys in `~/.ssh`; before, it left that file out.
+- `sftp-server` names the real user in its log, `%u` and `%d`, as OpenSSH does.
+- `crypto x509-info` and `x509-parse-mbedtls` refuse a certificate without times of
+  validity, behind which they read one byte, and one with control characters in them,
+  which were printed.
 - `openssl enc -chacha20` counts on in the next 4 bytes of the IV when the first 4
   are used up, as OpenSSL does.
 - `sudo` and `sudoedit` say, as Debian's do, that the "no new privileges" flag
@@ -707,6 +722,15 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Changed
 
+- AES and GCM use the instructions for them that x86-64, i386 and ARMv8 processors
+  have. A large download over HTTPS with `curl` needs a quarter of the processor time,
+  and `openssl enc` with AES a third to a half.
+- `curl`, `wget` and `crypto tls connect` read a whole TLS record at a time; a large
+  download over HTTPS takes a sixth less time.
+- `zlib -l` lists `.xz` files through the `xz` of the shell and shows the same as
+  Debian's `xz -l`, also when that command is disabled; a shell built with `--include
+  zlib` brings `xz` along. `-v` and `-q` count in their order, and `XZ_DEFAULTS` and
+  `XZ_OPT` count.
 - The shell is about 3.5 MB smaller: tables and helpers that several commands
   use are in it once, the addresses that the loader has to set are packed, and
   blocks of zeros are no longer stored.
