@@ -487,7 +487,8 @@ bf_table_parse (struct mt_table *t, const char *file)
             continue;
         if (mountinfo < 0)
             mountinfo = sscanf (s, "%u %u", &a, &b) == 2;
-        if (mountinfo ? mt_kernel_line (line, &r, '3') : mt_fstab_line (line, &r) <= 0)
+        /* As in libmount, a line of the kernel without its last field is skipped. */
+        if (mountinfo ? mt_kernel_line (line, &r, '3') || !*r.super : mt_fstab_line (line, &r) <= 0)
             continue;
         r.line = line;
         /* As in libmount, the first /dev/root is resolved to its device, and
