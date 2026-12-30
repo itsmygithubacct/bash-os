@@ -393,7 +393,7 @@ dl_read_header (struct dl_disk *d, uint64_t at, unsigned char **entries)
     if (!h || dl_read (d, at, h, d->sector) || memcmp (h, "EFI PART", 8))
         goto bad;
     size = dl_le32 (h + 12);
-    if (size < 92 || size > (d->exact ? 512 : d->sector) || !(copy = malloc (size)))
+    if (size < 92 || size > d->sector || !(copy = malloc (size)))
         goto bad;
     memcpy (copy, h, size);
     memset (copy + 16, 0, 4);

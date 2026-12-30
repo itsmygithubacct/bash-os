@@ -113,7 +113,6 @@
 
 #include "loadables.h"
 #include "bos-gnu-help.h"
-#include "crc32.h"
 #include "disk-label.h"
 #include "disk-show.h"
 #include "finish-output.h"
@@ -126,11 +125,7 @@
 #define BFD_MBR_PARTS          4
 #define BFD_GPT_PARTS          128
 #define BFD_GPT_ENTRY_SZ       128
-#define BFD_GPT_PRIMARY_LBA    1
-#define BFD_GPT_HDR_SIZE       92u
 #define BFD_GPT_REVISION       0x00010000u
-/* "EFI PART" little-endian -> 0x5452415020494645 */
-#define BFD_GPT_SIG            0x5452415020494645ULL
 #define BFD_MBR_BOOT_SIG       0xAA55u
 
 /* ---- the commands that util-linux has not ----------------------------- */
@@ -169,10 +164,6 @@ static void bfd_put_le16 (void *p, uint16_t v)
 
 static void bfd_put_le32 (void *p, uint32_t v)
 { uint8_t *b = p; b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
-
-static void bfd_put_le64 (void *p, uint64_t v)
-{ uint8_t *b = p;
-  for (int i = 0; i < 8; i++) b[i] = (v >> (i * 8)) & 0xFF; }
 
 /* ---- Geometry helpers ------------------------------------------------- */
 
@@ -384,7 +375,7 @@ bfd_read_gpt (struct dl_disk *d)
     dl_quiet = 2;
     int bad = dl_read_gpt (d, 0);
     dl_quiet = 0;
-    if (bad || d->slots > 4096)         /* the writer cannot do more */
+    if (bad)
         return -1;
     /* The second copy stays where it is, or goes to the end of the disk when
        the header names a sector that partitions may use. If the disk was cut
@@ -400,11 +391,6 @@ bfd_read_gpt (struct dl_disk *d)
         d->last = d->backup - span - 1;
     if (d->last < d->first)
         return -1;
-    if (d->slots > BFD_SPECS)            /* and it clears the entries behind them */
-        d->slots = BFD_SPECS;
-    for (struct dl_part *p = d->part; p < d->part + d->slots; p++)
-        if (p->start + p->size - 1 < p->start)
-            p->size = 0;                /* it ends before it starts */
     bfd.recovered = second;
     return 0;
 }
@@ -469,31 +455,6 @@ bfd_old_table (struct bfd_table *tbl, const struct dl_disk *d)
     tbl->ext_index = d->ext;
     tbl->n_loaded_ebr = (size_t) bfd.links;
     memcpy (tbl->loaded_ebr_lba, bfd.link, sizeof bfd.link);
-    if (d->label != DL_GPT)
-        return 0;
-    uint64_t array = dl_le64 (d->header + 72);
-    memcpy (tbl->gpt_pmbr, d->mbr, 512);
-    memcpy (tbl->disk_guid, d->gpt_id, 16);
-    tbl->gpt_revision = dl_le32 (d->header + 8);
-    tbl->gpt_n_parts = d->slots < BFD_GPT_PARTS ? (uint32_t) d->slots : dl_le32 (d->header + 80) ? dl_le32 (d->header + 80) : BFD_GPT_PARTS;
-    tbl->gpt_entry_size = dl_le32 (d->header + 84);
-    tbl->gpt_first_usable = d->first;
-    tbl->gpt_last_usable = d->last;
-    tbl->gpt_primary_array_lba = array < 2 || dl_le64 (d->header + 24) > 1 ? 2 : array;
-    tbl->gpt_backup_header_lba = d->backup;
-    tbl->gpt_backup_array_lba = d->backup - ((uint64_t) tbl->gpt_n_parts * tbl->gpt_entry_size + d->sector - 1) / d->sector;
-    tbl->gpt_recovered = bfd.recovered;
-    for (int i = 0; i < d->slots; i++) {
-        const struct dl_part *p = &d->part[i];
-        struct bfd_part *q = &tbl->gpt[i];
-        q->used = p->used;
-        q->start_lba = p->start;
-        q->sectors = p->size;
-        q->attrs = p->attrs;
-        memcpy (q->type_guid, p->kind, 16);
-        memcpy (q->part_guid, p->uuid, 16);
-        memcpy (q->name, p->name, sizeof q->name);
-    }
     return 0;
 }
 
@@ -741,126 +702,6 @@ bfd_table_serialize_mbr (int fd, struct bfd_table *tbl)
     return 0;
 }
 
-static int
-bfd_table_serialize_gpt (int fd, struct bfd_table *tbl)
-{
-    uint64_t pa_bytes = (uint64_t) tbl->gpt_n_parts * tbl->gpt_entry_size;
-    size_t pa_len = (size_t) pa_bytes;
-
-    uint8_t *pa = (uint8_t *) calloc (1, pa_len);
-    if (!pa) {
-        builtin_error ("malloc: %s", strerror (errno));
-        return -1;
-    }
-    uint32_t cap_parts = tbl->gpt_n_parts > BFD_GPT_PARTS
-                       ? BFD_GPT_PARTS : tbl->gpt_n_parts;
-    for (uint32_t i = 0; i < cap_parts; i++) {
-        const struct bfd_part *p = &tbl->gpt[i];
-        uint8_t *e = pa + (size_t) i * tbl->gpt_entry_size;
-        if (!p->used) continue;
-        memcpy (e, p->type_guid, 16);
-        memcpy (e + 16, p->part_guid, 16);
-        bfd_put_le64 (e + 32, p->start_lba);
-        bfd_put_le64 (e + 40, p->start_lba + p->sectors - 1);
-        bfd_put_le64 (e + 48, p->attrs);
-        for (int k = 0; k < 36; k++)
-            bfd_put_le16 (e + 56 + k * 2, p->name[k]);
-    }
-    uint32_t pa_crc = bos_crc32 (0, pa, pa_len);
-
-    /* Build primary header. */
-    uint8_t hdr[512];
-    memset (hdr, 0, sizeof hdr);
-    bfd_put_le64 (hdr + 0, BFD_GPT_SIG);
-    bfd_put_le32 (hdr + 8, tbl->gpt_revision);
-    bfd_put_le32 (hdr + 12, BFD_GPT_HDR_SIZE);
-    bfd_put_le32 (hdr + 20, 0);                          /* reserved */
-    bfd_put_le64 (hdr + 24, BFD_GPT_PRIMARY_LBA);
-    bfd_put_le64 (hdr + 32, tbl->gpt_backup_header_lba);
-    bfd_put_le64 (hdr + 40, tbl->gpt_first_usable);
-    bfd_put_le64 (hdr + 48, tbl->gpt_last_usable);
-    memcpy        (hdr + 56, tbl->disk_guid, 16);
-    bfd_put_le64 (hdr + 72, tbl->gpt_primary_array_lba);
-    bfd_put_le32 (hdr + 80, tbl->gpt_n_parts);
-    bfd_put_le32 (hdr + 84, tbl->gpt_entry_size);
-    bfd_put_le32 (hdr + 88, pa_crc);
-    uint32_t hdr_crc = bos_crc32 (0, hdr, BFD_GPT_HDR_SIZE);
-    bfd_put_le32 (hdr + 16, hdr_crc);
-
-    /* Build backup header. */
-    uint8_t bhdr[512];
-    memcpy (bhdr, hdr, sizeof bhdr);
-    bfd_put_le32 (bhdr + 16, 0);
-    bfd_put_le64 (bhdr + 24, tbl->gpt_backup_header_lba);
-    bfd_put_le64 (bhdr + 32, BFD_GPT_PRIMARY_LBA);
-    bfd_put_le64 (bhdr + 72, tbl->gpt_backup_array_lba);
-    uint32_t bhdr_crc = bos_crc32 (0, bhdr, BFD_GPT_HDR_SIZE);
-    bfd_put_le32 (bhdr + 16, bhdr_crc);
-
-    /* Write order: backup-array -> backup-hdr -> primary-array ->
-     * primary-hdr -> protective-MBR. Each half ends with fsync. */
-    if (bfd_pwrite_full (fd, pa, pa_len,
-                         tbl->gpt_backup_array_lba
-                         * tbl->geom.sector_size) < 0) {
-        builtin_error ("write backup array: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    if (bfd_pwrite_full (fd, bhdr, sizeof bhdr,
-                         tbl->gpt_backup_header_lba
-                         * tbl->geom.sector_size) < 0) {
-        builtin_error ("write backup GPT header: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    if (fsync (fd) < 0) {
-        builtin_error ("fsync after backup: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    if (bfd_pwrite_full (fd, pa, pa_len,
-                         tbl->gpt_primary_array_lba
-                         * tbl->geom.sector_size) < 0) {
-        builtin_error ("write primary array: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    if (bfd_pwrite_full (fd, hdr, sizeof hdr,
-                         (uint64_t) BFD_GPT_PRIMARY_LBA
-                         * tbl->geom.sector_size) < 0) {
-        builtin_error ("write primary GPT header: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    /* protective MBR — preserved verbatim from load if available, else
-     * build fresh (covers the case where the table was constructed in
-     * memory rather than loaded). */
-    uint8_t pmbr[512];
-    int has_pmbr = 0;
-    for (size_t i = 0; i < sizeof tbl->gpt_pmbr; i++)
-        if (tbl->gpt_pmbr[i]) { has_pmbr = 1; break; }
-    if (has_pmbr) {
-        memcpy (pmbr, tbl->gpt_pmbr, 512);
-    } else {
-        memset (pmbr, 0, sizeof pmbr);
-        uint8_t *pe = pmbr + 446;
-        pe[0] = 0;
-        pe[1] = 0; pe[2] = 0x02; pe[3] = 0;
-        pe[4] = 0xEE;
-        pe[5] = 0xFF; pe[6] = 0xFF; pe[7] = 0xFF;
-        bfd_put_le32 (pe + 8, 1);
-        uint64_t pmbr_size = (tbl->geom.total_sectors > UINT32_MAX)
-                           ? UINT32_MAX : (tbl->geom.total_sectors - 1);
-        bfd_put_le32 (pe + 12, (uint32_t) pmbr_size);
-        bfd_put_le16 (pmbr + 510, BFD_MBR_BOOT_SIG);
-    }
-    if (bfd_pwrite_full (fd, pmbr, sizeof pmbr, 0) < 0) {
-        builtin_error ("write protective MBR: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    if (fsync (fd) < 0) {
-        builtin_error ("fsync after primary: %s", strerror (errno));
-        free (pa); return -1;
-    }
-    free (pa);
-    return 0;
-}
-
 /* Write D with the older code. */
 static int
 bfd_write_old (struct dl_disk *d)
@@ -869,7 +710,7 @@ bfd_write_old (struct dl_disk *d)
     bfd_table_init (&tbl);
     int bad = bfd_old_table (&tbl, d);
     if (!bad)
-        bad = tbl.label == BFD_LABEL_MBR ? bfd_table_serialize_mbr (d->fd, &tbl) : bfd_table_serialize_gpt (d->fd, &tbl);
+        bad = bfd_table_serialize_mbr (d->fd, &tbl);
     bfd_table_release (&tbl);
     return bad;
 }
@@ -880,6 +721,19 @@ bfd_drop_place (struct dl_disk *d, int i)
 {
     memmove (&d->part[4 + i], &d->part[5 + i], (size_t) (d->logicals - i - 1) * sizeof *d->part);
     d->logicals--;
+}
+
+static int
+bfd_write_gpt (struct dl_disk *d)
+{
+    static const char *const step[] = {
+        "write backup array", "write backup GPT header", "fsync after backup", "write primary array",
+        "write primary GPT header", "write protective MBR", "fsync after primary"
+    };
+    if (!dl_commit (d))
+        return 0;
+    builtin_error ("%s: %s", step[d->step], strerror (errno));
+    return -1;
 }
 
 /* Check the table, write it and have the kernel read it. This ends the work
@@ -906,7 +760,7 @@ bfd_save (struct dl_disk *d)
         return bfd_refuse (d, "%s: %s", d->path, strerror (errno));
     close (d->fd);
     d->fd = fd;
-    int bad = bfd_write_old (d);
+    int bad = dos ? bfd_write_old (d) : bfd_write_gpt (d);
     if (!bad && !d->regular && ioctl (fd, BLKRRPART) < 0 && errno != EINVAL && errno != ENOTTY)
         fprintf (stderr, "fdisk: BLKRRPART warning: %s\n", strerror (errno));
     dl_close (d);
