@@ -1,15 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 #include <dirent.h>
+#include "small-file.h"
 
 static int
 attribute (const char *path, char *value, size_t size)
 {
-    FILE *fp = fopen (path, "r");
-    if (!fp) return -1;
-    int ok = fgets (value, size, fp) != NULL;
-    fclose (fp);
-    if (ok) value[strcspn (value,"\n")] = 0;
-    return ok ? 0 : -1;
+    return bos_read_line (AT_FDCWD, path, value, size) > 0 ? 0 : -1;
 }
 
 static int

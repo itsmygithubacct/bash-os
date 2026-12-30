@@ -24,6 +24,7 @@
 #include <linux/rtc.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 #include "timestamp.h"
@@ -42,19 +43,6 @@ struct rw {
     time_t sys, rtc, delta;
 };
 
-/* The states that the kernel knows, in one line. */
-static void
-rw_states (char *out, size_t room)
-{
-    int fd = open (RW_STATES, O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? 0 : read (fd, out, room - 1);
-
-    if (fd >= 0)
-        close (fd);
-    out[n > 0 ? n : 0] = '\0';
-    out[strcspn (out, "\n")] = '\0';
-}
-
 static int
 rw_mode (struct rw *rw, const char *name)
 {
@@ -67,7 +55,7 @@ rw_mode (struct rw *rw, const char *name)
             rw->mode = name;
             return 0;
         }
-    rw_states (states, sizeof states);
+    bos_read_line (AT_FDCWD, RW_STATES, states, sizeof states);
     for (char *s = states; n && *s;) {
         size_t len = strcspn (s, " ");
         if (len == n && !strncmp (s, name, n)) {
@@ -86,7 +74,7 @@ rw_list (void)
 {
     char states[256];
 
-    rw_states (states, sizeof states);
+    bos_read_line (AT_FDCWD, RW_STATES, states, sizeof states);
     for (char *s = states; *s;) {
         size_t len = strcspn (s, " ");
         if (len)

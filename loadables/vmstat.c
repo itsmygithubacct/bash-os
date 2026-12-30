@@ -46,6 +46,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "proc-path.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
@@ -69,18 +70,6 @@ bv_unit_convert (unsigned long kib)
 }
 
 /* --- /proc plumbing ---------------------------------------------------- */
-
-static int
-bv_read_file (const char *path, char *out, size_t cap)
-{
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t n = read (fd, out, cap - 1);
-    close (fd);
-    if (n < 0) return -1;
-    out[n] = '\0';
-    return (int) n;
-}
 
 typedef struct {
     /* /proc/stat cpu line */
@@ -113,7 +102,7 @@ bv_read_sample (bv_sample *s)
     char buf[16384], path[512], *p;
     memset (s, 0, sizeof *s);
 
-    if (bv_read_file (bos_proc_path ("stat", path, sizeof path), buf, sizeof buf) < 0)
+    if (bos_read_small (AT_FDCWD, bos_proc_path ("stat", path, sizeof path), buf, sizeof buf) < 0)
         return -1;
     if ((p = strstr (buf, "cpu ")) != NULL)
         sscanf (p, "cpu %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
@@ -127,7 +116,7 @@ bv_read_sample (bv_sample *s)
     if ((p = strstr (buf, "\nprocs_blocked ")) != NULL) sscanf (p + 1, "procs_blocked %d", &s->blocked);
 
     char vm[32768];
-    if (bv_read_file (bos_proc_path ("vmstat", path, sizeof path), vm, sizeof vm) >= 0) {
+    if (bos_read_small (AT_FDCWD, bos_proc_path ("vmstat", path, sizeof path), vm, sizeof vm) >= 0) {
         s->pgpgin  = bv_vmstat_field (vm, "pgpgin ");
         s->pgpgout = bv_vmstat_field (vm, "pgpgout ");
         s->pswpin  = bv_vmstat_field (vm, "pswpin ");
@@ -219,7 +208,7 @@ bv_compute (const bv_sample *prev, const bv_sample *cur, long delay,
             int a_option, unsigned long v[BV_NFIELDS])
 {
     char buf[16384], path[512];
-    bv_read_file (bos_proc_path ("meminfo", path, sizeof path), buf, sizeof buf);
+    bos_read_small (AT_FDCWD, bos_proc_path ("meminfo", path, sizeof path), buf, sizeof buf);
     long memfree = bv_meminfo (buf, "MemFree:");
     long buffers = bv_meminfo (buf, "Buffers:");
     long cached  = bv_meminfo (buf, "Cached:");
@@ -235,7 +224,7 @@ bv_compute (const bv_sample *prev, const bv_sample *cur, long delay,
     if (first) {
         char ub[128], upath[512];
         double up = 0;
-        if (bv_read_file (bos_proc_path ("uptime", upath, sizeof upath), ub, sizeof ub) > 0)
+        if (bos_read_small (AT_FDCWD, bos_proc_path ("uptime", upath, sizeof upath), ub, sizeof ub) > 0)
             up = strtod (ub, NULL);
         div = (up >= 1.0) ? (long) up : 1;
     } else {
@@ -296,7 +285,7 @@ bv_print_summary (void)
     char buf[16384], path[512];
     bv_sample s;
     bv_read_sample (&s);
-    if (bv_read_file (bos_proc_path ("meminfo", path, sizeof path), buf, sizeof buf) < 0) {
+    if (bos_read_small (AT_FDCWD, bos_proc_path ("meminfo", path, sizeof path), buf, sizeof buf) < 0) {
         builtin_error ("read /proc/meminfo: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }

@@ -27,6 +27,7 @@
 #include <linux/watchdog.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "bos-gnu-help.h"
 #include "finish-output.h"
 #include "gnu-longopt.h"
@@ -82,26 +83,10 @@ wd_sysfs (const char *path)
 }
 
 static int
-wd_read (int dir, const char *name, char *text, size_t room)
-{
-    int fd = openat (dir, name, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    ssize_t n = read (fd, text, room - 1);
-    close (fd);
-    if (n < 0)
-        return -1;
-    while (n && text[n - 1] == '\n')
-        n--;
-    text[n] = '\0';
-    return 0;
-}
-
-static int
 wd_number (int dir, const char *name, int *out)
 {
     char text[64], *end;
-    if (wd_read (dir, name, text, sizeof text))
+    if (bos_read_value (dir, name, text, sizeof text) < 0)
         return 0;
     long v = strtol (text, &end, 10);
     if (end == text)
@@ -114,7 +99,7 @@ static unsigned long
 wd_bits (int dir, const char *name, int base)
 {
     char text[64];
-    return wd_read (dir, name, text, sizeof text) ? 0 : strtoul (text, NULL, base);
+    return bos_read_value (dir, name, text, sizeof text) < 0 ? 0 : strtoul (text, NULL, base);
 }
 
 /* Tell a watchdog to stop when it is closed. The original writes into any file
@@ -184,7 +169,7 @@ wd_get (const char *path, struct wd_info *w)
 {
     int dir = wd_sysfs (path);
     memset (w, 0, sizeof *w);
-    if (dir < 0 || wd_read (dir, "identity", w->identity, sizeof w->identity)) {
+    if (dir < 0 || bos_read_value (dir, "identity", w->identity, sizeof w->identity) < 0) {
         if (dir >= 0)
             close (dir);
         return wd_ask (path, w);
@@ -196,8 +181,8 @@ wd_get (const char *path, struct wd_info *w)
     w->has_timeout = wd_number (dir, "timeout", &w->timeout);
     w->has_pretimeout = wd_number (dir, "pretimeout", &w->pretimeout);
     w->has_timeleft = wd_number (dir, "timeleft", &w->timeleft);
-    w->has_governor = !wd_read (dir, "pretimeout_governor", w->governor, sizeof w->governor);
-    w->has_governors = !wd_read (dir, "pretimeout_available_governors", w->governors, sizeof w->governors);
+    w->has_governor = bos_read_value (dir, "pretimeout_governor", w->governor, sizeof w->governor) >= 0;
+    w->has_governors = bos_read_value (dir, "pretimeout_available_governors", w->governors, sizeof w->governors) >= 0;
     close (dir);
     return 0;
 }

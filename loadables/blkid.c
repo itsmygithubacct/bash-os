@@ -18,6 +18,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "env.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
@@ -131,12 +132,7 @@ bblk_read_sys_int (const char *base, const char *leaf, int *out)
     char buf[64];
     int n = snprintf (path, sizeof path, "%s/%s", base, leaf);
     if (n < 0 || (size_t) n >= sizeof path) return -1;
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t r = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (r <= 0) return -1;
-    buf[r] = '\0';
+    if (bos_read_small (AT_FDCWD, path, buf, sizeof buf) <= 0) return -1;
     char *end = NULL;
     long v = strtol (buf, &end, 10);
     if (end == buf || v < 0 || v > 65535) return -1;

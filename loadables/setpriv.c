@@ -20,6 +20,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "say.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -92,15 +93,8 @@ static void
 sp_label (const char *title, const char *file)
 {
     char text[512];
-    int fd = open (file, O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read (fd, text, sizeof text - 1);
-    if (fd >= 0)
-        close (fd);
-    if (n <= 0)
-        return;
-    text[n] = '\0';
-    text[strcspn (text, "\n")] = '\0';
-    printf ("%s: %s\n", title, text);
+    if (bos_read_line (AT_FDCWD, file, text, sizeof text) > 0)
+        printf ("%s: %s\n", title, text);
 }
 
 static void

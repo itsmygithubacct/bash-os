@@ -20,6 +20,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -92,27 +93,18 @@ typedef struct {
 static char *
 ln_command (int dir)
 {
-    char text[4096], comm[64] = "";
-    int fd = openat (dir, "cmdline", O_RDONLY | O_CLOEXEC);
-    ssize_t n = fd < 0 ? -1 : read (fd, text, sizeof text - 1);
-    if (fd >= 0)
-        close (fd);
+    char text[4096], comm[64];
+    ssize_t n = bos_read_small (dir, "cmdline", text, sizeof text);
     while (n > 0 && !text[n - 1])
         n--;
     if (n > 0) {
-        text[n] = '\0';
         for (ssize_t i = 0; i < n; i++)
             if (!text[i])
                 text[i] = ' ';
         return strdup (text);
     }
     /* A process without a command line, such as one of the kernel. */
-    fd = openat (dir, "comm", O_RDONLY | O_CLOEXEC);
-    n = fd < 0 ? -1 : read (fd, comm, sizeof comm - 1);
-    if (fd >= 0)
-        close (fd);
-    comm[n > 0 ? n : 0] = '\0';
-    comm[strcspn (comm, "\n")] = '\0';
+    bos_read_line (dir, "comm", comm, sizeof comm);
     snprintf (text, sizeof text, "[%s]", comm);
     return strdup (text);
 }
@@ -195,15 +187,9 @@ ln_scan (void)
             continue;
         if (!fstat (dir, &st))
             p.uid = st.st_uid;
-        int fd = openat (dir, "stat", O_RDONLY | O_CLOEXEC);
-        ssize_t n = fd < 0 ? -1 : read (fd, text, sizeof text - 1);
-        if (fd >= 0)
-            close (fd);
-        if (n > 0) {
-            text[n] = '\0';
-            if ((end = strrchr (text, ')')))
-                sscanf (end + 1, " %*c %d", &p.ppid);
-        }
+        bos_read_small (dir, "stat", text, sizeof text);
+        if ((end = strrchr (text, ')')))
+            sscanf (end + 1, " %*c %d", &p.ppid);
         for (int i = 0; i < LN_TYPES; i++) {
             snprintf (text, sizeof text, "ns/%s", ln_types[i]);
             if (fstatat (dir, text, &st, 0))

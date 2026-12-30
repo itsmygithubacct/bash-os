@@ -24,6 +24,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -167,13 +168,9 @@ li_command (long long pid)
 {
     char path[64], text[4096];
     snprintf (path, sizeof path, "/proc/%lld/cmdline", pid);
-    int fd = pid > 0 ? open (path, O_RDONLY | O_CLOEXEC) : -1;
-    ssize_t n = fd < 0 ? -1 : read (fd, text, sizeof text - 1);
-    if (fd >= 0)
-        close (fd);
+    ssize_t n = pid > 0 ? bos_read_small (AT_FDCWD, path, text, sizeof text) : -1;
     if (n < 1)
         return NULL;
-    text[n] = '\0';
     for (ssize_t i = 0; i < n - 1; i++)
         if (!text[i])
             text[i] = ' ';

@@ -34,6 +34,7 @@
 #include <linux/sock_diag.h>
 #include <linux/unix_diag.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "order.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -954,16 +955,11 @@ lf_fdinfo (lf_file *f, const char *dir, lf_targets *targets)
         else if (!strcmp (line, "it_interval") && sscanf (value, "(%lld, %lu)", &s, &ns) == 2)
             lf_fact_add (&f->facts, LF_INTERVAL, "%lld.%09lu", s, ns);
         else if (!strcmp (line, "Pid")) {
-            char comm[64] = "";
+            char comm[64];
             lf_fact_add (&f->facts, LF_PIDFD_PID, "%s", value);
             snprintf (path, sizeof path, "/proc/%ld/comm", strtol (value, NULL, 10));
-            FILE *c = strtol (value, NULL, 10) > 0 ? fopen (path, "re") : NULL;
-            if (c && fgets (comm, sizeof comm, c)) {
-                comm[strcspn (comm, "\n")] = '\0';
+            if (strtol (value, NULL, 10) > 0 && bos_read_line (AT_FDCWD, path, comm, sizeof comm) > 0)
                 lf_fact_add (&f->facts, LF_PIDFD_COMM, "%s", comm);
-            }
-            if (c)
-                fclose (c);
         } else if (!strcmp (line, "NSpid")) {
             for (char *p = value; *p; p++)
                 if (*p == '\t' || *p == ' ')

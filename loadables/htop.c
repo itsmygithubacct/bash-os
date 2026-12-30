@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "clock.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
@@ -419,12 +420,8 @@ sanitize (char *s)
 static int
 task_file (int dir, const char *name, char *buf, int size)
 {
-    int fd = openat (dir, name, O_RDONLY | O_CLOEXEC);
-    int n = fd < 0 ? 0 : read (fd, buf, size-1);
-    if (fd >= 0) close (fd);
-    if (n < 0) n = 0;
-    buf[n] = 0;
-    return n;
+    ssize_t n = bos_read_small (dir, name, buf, (size_t) size);
+    return n < 0 ? 0 : (int) n;
 }
 
 static int

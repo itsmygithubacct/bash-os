@@ -14,6 +14,7 @@
 #include <sys/syscall.h>
 static int iu_save_rules (void), iu_restore_rules (void);     /* ip-dump.h */
 #include <sys/time.h>
+#include "small-file.h"
 
 static const char *
 im_protocol_name (unsigned number)
@@ -1109,14 +1110,9 @@ im_tun_processes (const char *name)
             if (!match)
                 continue;
             snprintf (path, sizeof path, "/proc/%s/comm", p->d_name);
-            f = fopen (path, "re");
-            if (f) {
-                if (fgets (line, sizeof line, f)) {
-                    line[strcspn (line, "\n")] = 0;
-                    ip_put ("name", "%s", line);
-                    ip_put_u ("pid", "(%llu)", strtoul (p->d_name, NULL, 10));
-                }
-                fclose (f);
+            if (bos_read_line (AT_FDCWD, path, line, sizeof line) > 0) {
+                ip_put ("name", "%s", line);
+                ip_put_u ("pid", "(%llu)", strtoul (p->d_name, NULL, 10));
             }
         }
         if (info)
@@ -1509,13 +1505,8 @@ im_vrf (void)
             const char *in = isdigit ((unsigned char) *e->d_name) ? im_vrf_of (e->d_name) : NULL;
             if (!in || strcmp (in, name))
                 continue;
-            char comm[64] = "";
-            FILE *c = fopen (ip_text ("/proc/%s/comm", e->d_name), "re");
-            if (c) {
-                if (fgets (comm, sizeof comm, c))
-                    comm[strcspn (comm, "\n")] = '\0';
-                fclose (c);
-            }
+            char comm[64];
+            bos_read_line (AT_FDCWD, ip_text ("/proc/%s/comm", e->d_name), comm, sizeof comm);
             printf ("%5s  %s\n", e->d_name, comm);
         }
         if (d)

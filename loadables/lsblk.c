@@ -42,6 +42,7 @@
 #include "partition-bytes.h"
 #include "run-apart.h"
 #include "shim-prog-name.h"
+#include "small-file.h"
 #include "table-filter.h"
 #include "text-table.h"
 #include "uuid-text.h"
@@ -101,17 +102,9 @@ blb_read_str (const char *base, const char *leaf, char *out, size_t outsz)
     char path[BLB_PATH_MAX];
     int n = snprintf (path, sizeof path, "%s/%s", base, leaf);
     if (n < 0 || (size_t) n >= sizeof path) return -1;
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t r = read (fd, out, outsz - 1);
-    close (fd);
+    ssize_t r = bos_read_small (AT_FDCWD, path, out, outsz);
     if (r < 0) return -1;
-    out[r] = '\0';
-    /* trim trailing newline + whitespace */
-    while (r > 0 && (out[r - 1] == '\n' || out[r - 1] == ' '
-                  || out[r - 1] == '\t' || out[r - 1] == '\r')) {
-        out[--r] = '\0';
-    }
+    while (r > 0 && strchr (" \t\r\n", out[r - 1])) out[--r] = '\0';
     return 0;
 }
 
@@ -486,16 +479,7 @@ static char *
 lb_file (const node *v, const char *leaf)
 {
     char path[BLB_PATH_MAX], text[4096];
-    int fd = open (lb_dir_of (v, leaf, path), O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return NULL;
-    ssize_t n = read (fd, text, sizeof text - 1);
-    close (fd);
-    if (n < 0)
-        return NULL;
-    text[n] = 0;
-    text[strcspn (text, "\n")] = 0;
-    return savestring (text);
+    return bos_read_line (AT_FDCWD, lb_dir_of (v, leaf, path), text, sizeof text) < 0 ? NULL : savestring (text);
 }
 
 /* The same from the disk when a partition does not have it. */

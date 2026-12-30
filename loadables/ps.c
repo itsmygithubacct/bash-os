@@ -33,6 +33,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "env.h"
 #include "pid-width.h"
 #include "proc-stat.h"
@@ -1360,12 +1361,7 @@ bps_read_small (const bps_proc *p, const char *name, int link, char *buf, size_t
         buf[n > 0 ? n : 0] = '\0';
         return;
     }
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return;
-    ssize_t n = read (fd, buf, bufsz - 1);
-    close (fd);
-    buf[n > 0 ? n : 0] = '\0';
-    buf[strcspn (buf, "\n")] = '\0';
+    bos_read_line (AT_FDCWD, path, buf, bufsz);
 }
 
 /* procps's lxc column: the container name from the first cgroup path

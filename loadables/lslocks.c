@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -103,16 +104,9 @@ ll_put (ll_list *all, const ll_lock *l)
 static char *
 ll_command (int pid)
 {
-    char path[48], name[64] = "";
+    char path[48], name[64];
     snprintf (path, sizeof path, "/proc/%d/comm", pid);
-    FILE *f = fopen (path, "re");
-    if (!f)
-        return NULL;
-    if (!fgets (name, sizeof name, f))
-        *name = '\0';
-    fclose (f);
-    name[strcspn (name, "\n")] = '\0';
-    return strdup (name);
+    return bos_read_line (AT_FDCWD, path, name, sizeof name) < 0 ? NULL : strdup (name);
 }
 
 static int

@@ -29,6 +29,7 @@
 #include "mount-table.h"
 #include "octal-escape.h"
 #include "shim-prog-name.h"
+#include "small-file.h"
 #include "util-size.h"
 
 enum { ZC_NAME, ZC_DISKSIZE, ZC_DATA, ZC_COMPR, ZC_ALGORITHM, ZC_STREAMS, ZC_ZERO, ZC_TOTAL, ZC_LIMIT,
@@ -66,17 +67,7 @@ zc_read (int number, const char *leaf, char *text, size_t room)
 {
     char path[128];
     snprintf (path, sizeof path, "/sys/block/zram%d/%s", number, leaf);
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    ssize_t n = read (fd, text, room - 1);
-    close (fd);
-    if (n < 0)
-        return -1;
-    while (n && text[n - 1] == '\n')
-        n--;
-    text[n] = '\0';
-    return 0;
+    return bos_read_value (AT_FDCWD, path, text, room) < 0 ? -1 : 0;
 }
 
 static int

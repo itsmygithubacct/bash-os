@@ -48,6 +48,7 @@
 #include <linux/loop.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "json-text.h"
 #include "free-list.h"
 #include "order.h"
@@ -188,26 +189,6 @@ lc_fd (bl_lc *lc)
 }
 
 static int
-read_line (const char *path, char *buf, size_t n)
-{
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    ssize_t r = read (fd, buf, n - 1);
-    int saved = errno;
-    close (fd);
-    if (r < 0) {
-        errno = saved;
-        return -1;
-    }
-    buf[r] = '\0';
-    size_t l = strlen (buf);
-    while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r'))
-        buf[--l] = '\0';
-    return 0;
-}
-
-static int
 lc_devno (bl_lc *lc, dev_t *out)
 {
     if (!lc->devno_state) {
@@ -224,7 +205,7 @@ lc_devno (bl_lc *lc, dev_t *out)
             base = base ? base + 1 : lc->device;
             if (!strncmp (base, "loop", 4)
                 && snprintf (path, sizeof path, "/sys/block/%s/dev", base) < (int) sizeof path
-                && read_line (path, buf, sizeof buf) == 0
+                && bos_read_value (AT_FDCWD, path, buf, sizeof buf) >= 0
                 && sscanf (buf, "%u:%u", &ma, &mi) == 2) {
                 lc->devno = makedev (ma, mi);
                 lc->devno_state = 1;
@@ -245,7 +226,7 @@ lc_sysfs (bl_lc *lc, const char *attr, char *buf, size_t n)
     if (lc_devno (lc, &d) < 0)
         return -1;
     snprintf (path, sizeof path, "/sys/dev/block/%u:%u/%s", major (d), minor (d), attr);
-    return read_line (path, buf, n);
+    return bos_read_value (AT_FDCWD, path, buf, n) < 0 ? -1 : 0;
 }
 
 static int

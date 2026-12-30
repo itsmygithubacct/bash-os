@@ -11,6 +11,7 @@
 #include <sys/utsname.h>
 #include <fnmatch.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "run-apart.h"
 
 typedef unsigned char byte;
@@ -208,13 +209,7 @@ static int
 read_number (int dir, const char *name, int fallback)
 {
     char buf[64];
-    int fd = openat (dir, name, O_RDONLY);
-    if (fd < 0) return fallback;
-    ssize_t n = read (fd, buf, sizeof buf-1);
-    close (fd);
-    if (n <= 0) return fallback;
-    buf[n] = 0;
-    return strtol (buf, NULL, 0);
+    return bos_read_small (dir, name, buf, sizeof buf) > 0 ? strtol (buf, NULL, 0) : fallback;
 }
 
 static void

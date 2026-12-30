@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "label-parts.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
@@ -79,25 +80,14 @@ rc_selinux_kernel (void)
 static int
 rc_show (void)
 {
-    int fd = open ("/proc/thread-self/attr/current", O_RDONLY | O_CLOEXEC);
     char buf[4096];
-    ssize_t n;
 
-    if (fd < 0)
-        fd = open ("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
+    if (bos_read_small (AT_FDCWD, "/proc/thread-self/attr/current", buf, sizeof buf) < 0
+        && bos_read_small (AT_FDCWD, "/proc/self/attr/current", buf, sizeof buf) < 0)
     {
         builtin_error ("failed to get current context: %s", strerror (errno));
         return RC_FAIL;
     }
-    n = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (n < 0)
-    {
-        builtin_error ("failed to get current context: %s", strerror (errno));
-        return RC_FAIL;
-    }
-    buf[n] = '\0';
     printf ("%s\n", buf);
     return sh_chkwrite (EXECUTION_SUCCESS);
 }
@@ -105,15 +95,9 @@ rc_show (void)
 static int
 rc_read_current (char *buf, size_t cap)
 {
-    int fd = open ("/proc/thread-self/attr/current", O_RDONLY | O_CLOEXEC);
-    ssize_t n;
-
-    if (fd < 0)
-        fd = open ("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    n = read (fd, buf, cap - 1);
-    close (fd);
+    ssize_t n = bos_read_small (AT_FDCWD, "/proc/thread-self/attr/current", buf, cap);
+    if (n < 0)
+        n = bos_read_small (AT_FDCWD, "/proc/self/attr/current", buf, cap);
     if (n < 0)
         return -1;
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\0'))

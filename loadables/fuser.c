@@ -22,6 +22,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "order.h"
 #include "mount-table.h"
 #include "shim-prog-name.h"
@@ -456,15 +457,9 @@ static char *
 fu_command (pid_t pid)
 {
     char path[64], text[512], *from, *to;
-    size_t n;
-    FILE *f;
 
     snprintf (path, sizeof path, "/proc/%d/stat", (int) pid);
-    if (!(f = fopen (path, "re")))
-        return savestring ("???");
-    n = fread (text, 1, sizeof text - 1, f);
-    fclose (f);
-    text[n] = '\0';
+    bos_read_small (AT_FDCWD, path, text, sizeof text);
     from = strchr (text, '(');
     to = strrchr (text, ')');
     if (!from || !to || to < from)

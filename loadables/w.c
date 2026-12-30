@@ -38,6 +38,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 #include "env.h"
 #include "shim-prog-name.h"
@@ -110,20 +111,12 @@ bw_read_stat (int pid, bw_proc *p)
 {
   char path[1024];
   char buf[1024];
-  int fd;
-  ssize_t n;
 
   if (snprintf (path, sizeof path, "%s/%d/stat",
                 bos_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
     return -1;
-  fd = open (path, O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
+  if (bos_read_small (AT_FDCWD, path, buf, sizeof buf) <= 0)
     return -1;
-  n = read (fd, buf, sizeof buf - 1);
-  close (fd);
-  if (n <= 0)
-    return -1;
-  buf[n] = '\0';
 
   memset (p, 0, sizeof *p);
   p->pid = pid;
@@ -166,20 +159,8 @@ bw_read_cmdline (int pid, char *out, size_t cap)
   if (snprintf (path, sizeof path, "%s/%d/comm",
                 bos_env ("BASHW_PROC_DIR", "/proc"), pid) >= sizeof path)
     { snprintf (out, cap, "-"); return; }
-  fd = open (path, O_RDONLY | O_CLOEXEC);
-  if (fd >= 0)
-    {
-      n = read (fd, out, cap - 1);
-      close (fd);
-      if (n > 0)
-        {
-          if (out[n - 1] == '\n')
-            n--;
-          out[n] = '\0';
-          if (out[0])
-            return;
-        }
-    }
+  if (bos_read_value (AT_FDCWD, path, out, cap) > 0 && out[0])
+    return;
 
   snprintf (out, cap, "-");
 }

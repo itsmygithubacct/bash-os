@@ -18,6 +18,7 @@
 #include <linux/rfkill.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "json-text.h"
 #include "gnu-longopt.h"
 #include "output-columns.h"
@@ -44,16 +45,8 @@ static int
 rk_attribute (uint32_t index, const char *name, char *to, size_t size)
 {
     char path[64];
-    FILE *f;
-    int ok;
-
-    *to = 0;
     snprintf (path, sizeof path, "/sys/class/rfkill/rfkill%u/%s", index, name);
-    if (!(f = fopen (path, "re"))) return 0;
-    ok = fgets (to, size, f) != NULL;
-    fclose (f);
-    to[strcspn (to, "\n")] = 0;
-    return ok;
+    return bos_read_line (AT_FDCWD, path, to, size) > 0;
 }
 
 static int

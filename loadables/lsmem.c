@@ -12,6 +12,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -45,15 +46,9 @@ lm_read (const char *name, const char *file, char *text, size_t size)
     char *path = NULL;
     if (asprintf (&path, "%s/%s%s%s", lm_dir, name, *name ? "/" : "", file) < 0)
         return -1;
-    FILE *f = fopen (path, "re");
+    ssize_t n = bos_read_line (AT_FDCWD, path, text, size);
     free (path);
-    if (!f)
-        return -1;
-    int bad = !fgets (text, (int) size, f);
-    fclose (f);
-    if (!bad)
-        text[strcspn (text, "\n")] = '\0';
-    return bad ? -1 : 0;
+    return n > 0 ? 0 : -1;
 }
 
 static int

@@ -45,6 +45,7 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "env.h"
 #include "command-run.h"
 
@@ -194,19 +195,11 @@ buclamp_proc_root (void)
 static int
 buclamp_read_first_line (const char *path, char *buf, size_t bufsz)
 {
-  FILE *fp = fopen (path, "r");
-  if (!fp)
-    return -1;
-  if (!fgets (buf, (int) bufsz, fp))
-    {
-      int saved = ferror (fp) ? errno : EINVAL;
-      fclose (fp);
-      errno = saved;
-      return -1;
-    }
-  fclose (fp);
-  buf[strcspn (buf, "\r\n")] = '\0';
-  return 0;
+  ssize_t n = bos_read_line (AT_FDCWD, path, buf, bufsz);
+  buf[strcspn (buf, "\r")] = '\0';
+  if (n == 0)
+    errno = EINVAL;
+  return n > 0 ? 0 : -1;
 }
 
 static void

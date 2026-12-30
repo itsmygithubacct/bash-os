@@ -35,6 +35,7 @@
 #include "read-all.h"
 #include "say.h"
 #include "sized-number.h"
+#include "small-file.h"
 #include "write-all.h"
 /* Last: it gives regcomp and others new names. */
 #include "sed-regex.h"

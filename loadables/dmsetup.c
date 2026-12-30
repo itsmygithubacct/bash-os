@@ -47,6 +47,7 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "small-file.h"
 #include "free-list.h"
 
 #ifndef O_CLOEXEC
@@ -143,20 +144,6 @@ dms_usage (void)
 }
 
 /* ---- small sysfs reader ---- */
-
-static int
-dms_read_first_line (const char *path, char *buf, size_t n)
-{
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t r = read (fd, buf, n - 1);
-    close (fd);
-    if (r < 0) return -1;
-    buf[r > 0 ? r : 0] = '\0';
-    size_t l = strlen (buf);
-    while (l && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) buf[--l] = '\0';
-    return 0;
-}
 
 /* ---- ioctl plumbing ---- */
 
@@ -1159,7 +1146,7 @@ dms_read_ahead (dev_t dev, const char *name, unsigned long *sectors)
     unsigned long kb;
     snprintf (path, sizeof path, "/sys/dev/block/%u:%u/bdi/read_ahead_kb",
               major (dev), minor (dev));
-    if (dms_read_first_line (path, buf, sizeof buf) == 0) {
+    if (bos_read_value (AT_FDCWD, path, buf, sizeof buf) >= 0) {
         errno = 0;
         kb = strtoul (buf, &end, 10);
         if (!errno && end != buf && *end == '\0' && kb <= ULONG_MAX / 2) {

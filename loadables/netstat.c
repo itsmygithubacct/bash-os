@@ -12,6 +12,7 @@
 #include <config.h>
 
 #include "loadables.h"
+#include "small-file.h"
 
 #include <dirent.h>
 #include <pwd.h>
@@ -161,11 +162,7 @@ ns_owner_name (char out[20], const char *pid)
 {
     char path[64], words[512], *name = words;
     snprintf (path, sizeof path, "/proc/%.20s/cmdline", pid);
-    FILE *f = fopen (path, "re");
-    size_t n = f ? fread (words, 1, sizeof words - 1, f) : 0;
-    if (f)
-        fclose (f);
-    words[n] = '\0';
+    bos_read_small (AT_FDCWD, path, words, sizeof words);
     if (*words == '/')
         name = strrchr (words, '/') + 1;
     int used = snprintf (out, 12, "%.10s/", pid);

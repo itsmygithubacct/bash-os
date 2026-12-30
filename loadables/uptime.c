@@ -29,21 +29,16 @@
 #include "bos-utmp.h"
 
 #include "loadables.h"
+#include "small-file.h"
 #include "proc-path.h"
 #include "bos-gnu-help.h"
 
 static int
 bu_read_uptime (double *up_secs, double *idle)
 {
-    char path[512];
-    int fd = open (bos_proc_path ("uptime", path, sizeof path), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char buf[256];
-    ssize_t n = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-    return sscanf (buf, "%lf %lf", up_secs, idle) == 2 ? 0 : -1;
+    char path[512], buf[256];
+    return bos_read_small (AT_FDCWD, bos_proc_path ("uptime", path, sizeof path), buf, sizeof buf) > 0
+           && sscanf (buf, "%lf %lf", up_secs, idle) == 2 ? 0 : -1;
 }
 
 /* Boot time (epoch seconds) from /proc/stat's "btime" line, used only when
@@ -74,15 +69,9 @@ bu_read_btime (time_t *out)
 static int
 bu_read_loadavg (double l[3])
 {
-    char path[512];
-    int fd = open (bos_proc_path ("loadavg", path, sizeof path), O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    char buf[256];
-    ssize_t n = read (fd, buf, sizeof buf - 1);
-    close (fd);
-    if (n <= 0) return -1;
-    buf[n] = '\0';
-    return sscanf (buf, "%lf %lf %lf", &l[0], &l[1], &l[2]) == 3 ? 0 : -1;
+    char path[512], buf[256];
+    return bos_read_small (AT_FDCWD, bos_proc_path ("loadavg", path, sizeof path), buf, sizeof buf) > 0
+           && sscanf (buf, "%lf %lf %lf", &l[0], &l[1], &l[2]) == 3 ? 0 : -1;
 }
 
 static int

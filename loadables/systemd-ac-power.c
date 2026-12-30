@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 
 static int
@@ -16,12 +17,7 @@ ap_read (const char *supply, const char *what, char *text, size_t room)
 {
     char path[512];
     snprintf (path, sizeof path, "/sys/class/power_supply/%s/%s", supply, what);
-    FILE *f = fopen (path, "re");
-    int good = f && fgets (text, room, f);
-    if (f) fclose (f);
-    if (!good) *text = 0;
-    text[strcspn (text, "\n")] = 0;
-    return good;
+    return bos_read_line (AT_FDCWD, path, text, room) > 0;
 }
 
 /* 1 for external power; with LOW 1 for a battery that is used and nearly empty. */

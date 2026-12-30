@@ -4,6 +4,7 @@
    and the observed behaviour of version 12.7.5. */
 #include <config.h>
 #include "loadables.h"
+#include "small-file.h"
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include "bos-gnu-help.h"
@@ -151,14 +152,7 @@ static int
 io_read_file (struct io_disk *d, const char *path)
 {
     char line[1024];
-    FILE *f = fopen (path, "re");
-    int result = -1;
-    if (f) {
-        if (fgets (line, sizeof line, f))
-            result = io_store (d, line);
-        fclose (f);
-    }
-    return result;
+    return bos_read_line (AT_FDCWD, path, line, sizeof line) > 0 ? io_store (d, line) : -1;
 }
 
 /* The partitions of the disk NAME are folders with a file `stat' in its own. */

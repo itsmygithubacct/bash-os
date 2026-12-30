@@ -6,6 +6,7 @@
 
 #include <stdarg.h>
 #include "ss-filter.h"
+#include "small-file.h"
 
 struct ss_owner {
     unsigned ino;
@@ -45,13 +46,8 @@ ss_process_name (int pid, int tid)
     }
     if (!name && !tid) {
         snprintf (path, sizeof path, "/proc/%d/comm", pid);
-        if ((fp = fopen (path, "r"))) {
-            if (fgets (line, sizeof line, fp)) {
-                line[strcspn (line, "\n")] = 0;
-                name = savestring (line);
-            }
-            fclose (fp);
-        }
+        if (bos_read_line (AT_FDCWD, path, line, sizeof line) > 0)
+            name = savestring (line);
     }
     return name;
 }

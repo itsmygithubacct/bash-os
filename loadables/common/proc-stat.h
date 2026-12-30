@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "small-file.h"
 
 /* End NAME in TEXT. The result is what follows its ')', which can be nothing
    at all, or NULL if there is no name. */
@@ -29,15 +30,7 @@ proc_stat_split (char *text, char **name)
 static char * __attribute__ ((unused))
 proc_stat_read (const char *path, char *text, size_t room, char **name)
 {
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return NULL;
-    ssize_t n = read (fd, text, room - 1);
-    close (fd);
-    if (n <= 0)
-        return NULL;
-    text[n] = '\0';
-    return proc_stat_split (text, name);
+    return bos_read_small (AT_FDCWD, path, text, room) > 0 ? proc_stat_split (text, name) : NULL;
 }
 
 /* Read the numbers at *AT, which is behind the state, into FIELD[4] up to

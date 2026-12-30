@@ -12,6 +12,7 @@
 #include <linux/usbdevice_fs.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "small-file.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "finish-output.h"
@@ -57,13 +58,8 @@ attribute (const char *key, const char *name, char *buf, size_t size)
 {
     char path[256];
     snprintf (path, sizeof path, USB_SYS "/%s/%s", key, name);
-    FILE *f = fopen (path, "r");
-    *buf = 0;
-    if (f) {
-        if (fgets (buf, size, f))
-            buf[strcspn (buf, "\r\n")] = 0;
-        fclose (f);
-    }
+    bos_read_line (AT_FDCWD, path, buf, size);
+    buf[strcspn (buf, "\r")] = 0;
 }
 
 static int
