@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include <config.h>
-#include "fat-label.h"
+#include "loadables.h"
+
+extern int bos_fatlabel (const char *, WORD_LIST *);
 
 int
 dosfslabel_builtin (WORD_LIST *list)
 {
-    fat_prog = bos_shim_prog_name ("dosfslabel");
-    fat_words = list;
-    return bos_run_apart_output (list, fatlabel_main);
+    return bos_fatlabel ("dosfslabel", list);
 }
 
 char *dosfslabel_doc[] = {

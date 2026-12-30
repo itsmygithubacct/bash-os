@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include <config.h>
-#include "fat-format.h"
+#include "loadables.h"
+
+extern int bos_mkfs_fat (const char *, WORD_LIST *);
 
 int
 mkfs_vfat_builtin (WORD_LIST *list)
 {
-    fat_prog = bos_shim_prog_name ("mkfs.vfat");
-    fat_words = list;
-    return bos_run_apart_output (list, fat_format);
+    return bos_mkfs_fat ("mkfs.vfat", list);
 }
 
 char *mkfs_vfat_doc[] = {

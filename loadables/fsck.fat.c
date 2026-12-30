@@ -2,12 +2,19 @@
 #include <config.h>
 #include "fat-check.h"
 
+/* The same program under NAME: dosfsck, fsck.msdos and fsck.vfat call it, too. */
+int
+bos_fsck_fat (const char *name, WORD_LIST *list)
+{
+    fat_prog = bos_shim_prog_name (name);
+    fat_words = list;
+    return bos_run_apart_output (list, fsck_fat_main);
+}
+
 int
 fsck_fat_builtin (WORD_LIST *list)
 {
-    fat_prog = bos_shim_prog_name ("fsck.fat");
-    fat_words = list;
-    return bos_run_apart_output (list, fsck_fat_main);
+    return bos_fsck_fat ("fsck.fat", list);
 }
 
 char *fsck_fat_doc[] = {

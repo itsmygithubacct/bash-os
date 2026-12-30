@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: MIT */
 #include <config.h>
-#include "fat-check.h"
+#include "loadables.h"
+
+extern int bos_fsck_fat (const char *, WORD_LIST *);
 
 int
 dosfsck_builtin (WORD_LIST *list)
 {
-    fat_prog = bos_shim_prog_name ("dosfsck");
-    fat_words = list;
-    return bos_run_apart_output (list, fsck_fat_main);
+    return bos_fsck_fat ("dosfsck", list);
 }
 
 char *dosfsck_doc[] = {

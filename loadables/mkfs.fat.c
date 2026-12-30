@@ -2,12 +2,19 @@
 #include <config.h>
 #include "fat-format.h"
 
+/* The same program under NAME: mkdosfs, mkfs.msdos and mkfs.vfat call it, too. */
+int
+bos_mkfs_fat (const char *name, WORD_LIST *list)
+{
+    fat_prog = bos_shim_prog_name (name);
+    fat_words = list;
+    return bos_run_apart_output (list, fat_format);
+}
+
 int
 mkfs_fat_builtin (WORD_LIST *list)
 {
-    fat_prog = bos_shim_prog_name ("mkfs.fat");
-    fat_words = list;
-    return bos_run_apart_output (list, fat_format);
+    return bos_mkfs_fat ("mkfs.fat", list);
 }
 
 char *mkfs_fat_doc[] = {

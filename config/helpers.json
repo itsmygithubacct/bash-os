@@ -1014,6 +1014,41 @@
         "-lblkid"
       ]
     },
+    "dosfsck": {
+      "requires": [
+        "fsck.fat"
+      ]
+    },
+    "fsck.msdos": {
+      "requires": [
+        "fsck.fat"
+      ]
+    },
+    "fsck.vfat": {
+      "requires": [
+        "fsck.fat"
+      ]
+    },
+    "mkdosfs": {
+      "requires": [
+        "mkfs.fat"
+      ]
+    },
+    "mkfs.msdos": {
+      "requires": [
+        "mkfs.fat"
+      ]
+    },
+    "mkfs.vfat": {
+      "requires": [
+        "mkfs.fat"
+      ]
+    },
+    "dosfslabel": {
+      "requires": [
+        "fatlabel"
+      ]
+    },
     "mkfs.ext2": {
       "requires": [
         "mke2fs"
