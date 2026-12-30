@@ -145,7 +145,6 @@
 #include "_mbedtls_rsa_min.h"
 #include "_mbedtls_asn1.h"
 #include "_mbedtls_x509_crt_min.h"
-#include "_mbedtls_x509_chain.h"
 /* Stage 19.B primitive #5: ECDSA-P256 via mbedTLS p256-m. */
 #include "_mbedtls_ecdsa_p256.h"
 /* Stage 19.F: generic ECDSA verify path for DNSSEC P-384/SHA-384. */
@@ -4391,7 +4390,9 @@ bc_x509_parse_mbedtls_cmd (WORD_LIST *args)
                 case MBEDTLS_SIG_RSA_SHA1:   md_id = MBEDTLS_RSA_MD_SHA1;   dlen = 20; mbedtls_sha1 (crt.tbs.p, crt.tbs.len, digest); break;
                 default: break;
             }
-            int vrc = mbedtls_rsa_min_pkcs1_verify (crt.rsa_n.p, crt.rsa_n.len,
+            /* A signature is as long as the modulus; the function reads that much. */
+            int vrc = crt.sig_value.len != crt.rsa_n.len ? -1
+                      : mbedtls_rsa_min_pkcs1_verify (crt.rsa_n.p, crt.rsa_n.len,
                                                 crt.rsa_e.p, crt.rsa_e.len,
                                                 md_id, digest, dlen, crt.sig_value.p);
             printf ("self_sig_verify: %s\n", vrc == 0 ? "VALID" : "INVALID");
@@ -4407,86 +4408,89 @@ bc_x509_parse_mbedtls_cmd (WORD_LIST *args)
 
 /* ---- X.509 chain validate (mbedTLS) -------------------------------- */
 /*
- * `crypto x509-chain-verify-mbedtls -c CHAIN_DER -t TRUST_DER [--time TS]`
+ * `crypto x509-chain-verify-mbedtls -c CERT_DER -t TRUST_DER [--time TS]`
  *
- * Read leaf cert from -c, trust anchor from -t, validate the
- * 1-element chain. Pass --time to override the validity-window check
- * (default: time(NULL); pass 0 to skip the check entirely).
+ * Is CERT the trusted certificate, or signed by it? The library's verifier
+ * decides, as for TLS, so TRUST has to be a CA then. TS takes the place of the
+ * time of day; 0 leaves the times of validity out.
  *
- * Output: prints `valid` or `invalid flags=0xNN` to stdout.
- * Returns 0 on valid, 1 on invalid.
- *
- * Multi-cert chains can be added by switching `-c` to a directory or a
- * concatenated DER blob; current shape covers the self-signed and
- * "leaf signed directly by root" cases.
+ * Prints `valid' or `invalid flags=0xNN' and the reasons. Returns 0 if valid.
  */
+static int
+bc_x509_at (void *when, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+  const mbedtls_x509_time *at = when;   /* the year 0: leave the times out */
+  (void) depth;
+  *flags &= ~(uint32_t) (MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE);
+  if (at->year && mbedtls_x509_time_cmp (&crt->valid_from, at) > 0) *flags |= MBEDTLS_X509_BADCERT_FUTURE;
+  if (at->year && mbedtls_x509_time_cmp (&crt->valid_to, at) < 0) *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+  return 0;
+}
+
 static int
 bc_x509_chain_verify_mbedtls_cmd (WORD_LIST *args)
 {
-    const char *chain_path = NULL, *trust_path = NULL;
-    int64_t override_time = -1;  /* -1 = use time(NULL) */
+  static const mbedtls_x509_crt_profile any = { 0xFFFFFFF, 0xFFFFFFF, 0xFFFFFFF, 0 };
+  const char *path[2] = { NULL, NULL };
+  mbedtls_x509_time at = { 0 };
+  intmax_t now = -1;
 
-    for (WORD_LIST *p = args; p; p = p->next) {
-        const char *w = p->word->word;
-        if      (!strcmp (w, "-c") && p->next) { p = p->next; chain_path = p->word->word; }
-        else if (!strcmp (w, "-t") && p->next) { p = p->next; trust_path = p->word->word; }
-        else if (!strcmp (w, "--time") && p->next) {
-            p = p->next; override_time = (int64_t) strtoll (p->word->word, NULL, 10);
+  for (WORD_LIST *p = args; p; p = p->next)
+    {
+      const char *w = p->word->word;
+      if      (!strcmp (w, "-c") && p->next) { p = p->next; path[0] = p->word->word; }
+      else if (!strcmp (w, "-t") && p->next) { p = p->next; path[1] = p->word->word; }
+      else if (!strcmp (w, "--time") && p->next)
+        {
+          /* Not 0 for a word that is no number: that would leave the times out. */
+          p = p->next;
+          if (!legal_number (p->word->word, &now))
+            { builtin_error ("x509-chain-verify-mbedtls: --time: not a number of seconds: %s", p->word->word); return EX_USAGE; }
         }
-        else { builtin_error ("x509-chain-verify-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
+      else { builtin_error ("x509-chain-verify-mbedtls: unexpected arg: %s", w); return EX_USAGE; }
     }
-    if (!chain_path || !trust_path) {
-        builtin_error ("x509-chain-verify-mbedtls: -c CHAIN_DER -t TRUST_DER required");
-        return EX_USAGE;
-    }
+  if (!path[0] || !path[1])
+    { builtin_error ("x509-chain-verify-mbedtls: -c CHAIN_DER -t TRUST_DER required"); return EX_USAGE; }
+  if (now < 0) now = time (NULL);
+  if (now && ((time_t) now != now || mbedtls_x509_time_gmtime ((time_t) now, &at) || at.year > 9999))
+    { builtin_error ("x509-chain-verify-mbedtls: --time: too late: %jd", now); return EX_USAGE; }
+  if (psa_crypto_init () != PSA_SUCCESS)
+    { builtin_error ("x509-chain-verify-mbedtls: psa_crypto_init failed"); return EXECUTION_FAILURE; }
 
-    /* Read both files. */
-    unsigned char *chain_buf, *trust_buf;
-    size_t chain_len, trust_len;
-    int fd = open (chain_path, O_RDONLY);
-    if (fd < 0) { builtin_error ("open %s: %s", chain_path, strerror (errno)); return EXECUTION_FAILURE; }
-    if (bc_slurp_fd (fd, &chain_buf, &chain_len) < 0) { close (fd); return EXECUTION_FAILURE; }
-    close (fd);
-
-    fd = open (trust_path, O_RDONLY);
-    if (fd < 0) { free (chain_buf); builtin_error ("open %s: %s", trust_path, strerror (errno)); return EXECUTION_FAILURE; }
-    if (bc_slurp_fd (fd, &trust_buf, &trust_len) < 0) { close (fd); free (chain_buf); return EXECUTION_FAILURE; }
-    close (fd);
-
-    mbedtls_x509_crt_min chain_crt, trust_crt;
-    int rc = mbedtls_x509_crt_min_parse (chain_buf, chain_len, &chain_crt);
-    if (rc != 0) {
-        free (chain_buf); free (trust_buf);
-        builtin_error ("x509-chain-verify-mbedtls: parse chain (rc=%d)", rc);
-        return EXECUTION_FAILURE;
-    }
-    rc = mbedtls_x509_crt_min_parse (trust_buf, trust_len, &trust_crt);
-    if (rc != 0) {
-        free (chain_buf); free (trust_buf);
-        builtin_error ("x509-chain-verify-mbedtls: parse trust (rc=%d)", rc);
-        return EXECUTION_FAILURE;
+  mbedtls_x509_crt crt[2];
+  uint32_t flags = 0, said = 0;
+  int ret = EXECUTION_FAILURE;
+  mbedtls_x509_crt_init (&crt[0]);
+  mbedtls_x509_crt_init (&crt[1]);
+  for (int i = 0; i < 2; i++)
+    {
+      unsigned char *der;
+      size_t len;
+      int fd = open (path[i], O_RDONLY);
+      if (fd < 0) { builtin_error ("open %s: %s", path[i], strerror (errno)); goto done; }
+      int rc = bc_slurp_fd (fd, &der, &len);
+      close (fd);
+      if (rc < 0) goto done;
+      rc = mbedtls_x509_crt_parse_der (&crt[i], der, len);
+      free (der);
+      if (rc)
+        { builtin_error ("x509-chain-verify-mbedtls: parse %s (rc=%d)", i ? "trust" : "chain", rc); goto done; }
     }
 
-    int64_t now = (override_time >= 0) ? override_time : (int64_t) time (NULL);
-    uint32_t flags = 0;
-    rc = mbedtls_x509_chain_verify (&chain_crt, 1, &trust_crt, 1, now, &flags);
-
-    if (rc == 0 && flags == 0) {
-        printf ("valid\n");
-    } else {
-        printf ("invalid flags=0x%02x", (unsigned) flags);
-        if (flags & MBEDTLS_X509_BADCRT_NOT_TRUSTED)       printf (" NOT_TRUSTED");
-        if (flags & MBEDTLS_X509_BADCRT_EXPIRED)           printf (" EXPIRED");
-        if (flags & MBEDTLS_X509_BADCRT_NOT_YET_VALID)     printf (" NOT_YET_VALID");
-        if (flags & MBEDTLS_X509_BADCRT_NAME_CHAIN_BROKEN) printf (" NAME_CHAIN_BROKEN");
-        if (flags & MBEDTLS_X509_BADCRT_BAD_SIG)           printf (" BAD_SIG");
-        if (flags & MBEDTLS_X509_BADCRT_BAD_PK)            printf (" BAD_PK");
-        if (flags & MBEDTLS_X509_BADCRT_INTERNAL_ERROR)    printf (" INTERNAL_ERROR");
-        printf ("\n");
-    }
-
-    free (chain_buf); free (trust_buf);
-    return (rc == 0 && flags == 0) ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  int rc = mbedtls_x509_crt_verify_with_profile (&crt[0], &crt[1], NULL, &any, NULL, &flags, bc_x509_at, &at);
+  if (rc == 0 && flags == 0)
+    { puts ("valid"); ret = EXECUTION_SUCCESS; goto done; }
+  if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) said |= 1;
+  if (flags & MBEDTLS_X509_BADCERT_EXPIRED) said |= 2;
+  if (flags & MBEDTLS_X509_BADCERT_FUTURE) said |= 4;
+  if (flags & ~(uint32_t) (MBEDTLS_X509_BADCERT_NOT_TRUSTED | MBEDTLS_X509_BADCERT_EXPIRED | MBEDTLS_X509_BADCERT_FUTURE)) said |= 32;
+  if (!said) said = 64;
+  printf ("invalid flags=0x%02x%s%s%s%s%s\n", (unsigned) said, said & 1 ? " NOT_TRUSTED" : "", said & 2 ? " EXPIRED" : "",
+          said & 4 ? " NOT_YET_VALID" : "", said & 32 ? " BAD_PK" : "", said & 64 ? " INTERNAL_ERROR" : "");
+done:
+  mbedtls_x509_crt_free (&crt[0]);
+  mbedtls_x509_crt_free (&crt[1]);
+  return ret;
 }
 
 /* ---- RSA-PKCS1.5 verify (mbedTLS) ---------------------------------- */

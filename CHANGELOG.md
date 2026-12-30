@@ -23,6 +23,14 @@ A fourth number is for a release with nothing but an urgent repair.
   written as a DNS name in a certificate, and a certificate with only a path length
   in its basic constraints, no longer count for more than in OpenSSL. A TLS 1.3
   client refuses extensions that it did not ask for.
+- `crypto x509-chain-verify-mbedtls` called a certificate valid that signs itself
+  and has the name of the trusted one, whatever its key, and took any trusted
+  certificate for a CA. All releases from 0.1.0 to 0.1.12.2 are affected. The
+  verifier of TLS connections decides now. `--time` takes nothing but a number of
+  seconds: another word left the times of validity out. TLS connections were not
+  affected.
+- `crypto x509-parse-mbedtls -v` no longer takes an RSA signature of the wrong
+  length for valid.
 
 ### New
 
