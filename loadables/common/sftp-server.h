@@ -1336,9 +1336,6 @@ sv_main (int argc, char **argv)
     int opt, i, to_stderr = 0, facility = LOG_AUTH;
     if (!pw)
         _exit (1);
-    /* The log, %u and %d name the effective user, where that is another one. */
-    if (geteuid () != getuid () && getpwuid (geteuid ()))
-        pw = getpwuid (geteuid ());
     sv.user = savestring (pw->pw_name);
     sv.home = savestring (pw->pw_dir);
     sv.name = argv[0];
