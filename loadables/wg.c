@@ -26,7 +26,7 @@
 #include <linux/genetlink.h>
 
 #include "loadables.h"
-#include "netlink-open.h"
+#include "netlink-ask.h"
 #include "_mbedtls_base64.h"
 #include "_mbedtls_x25519.h"
 
@@ -82,18 +82,7 @@ enum bw_allowedip_attr {
 #define BW_PEER_F_REPLACE_ALLOWEDIPS     (1U << 1)
 #define BW_PEER_F_UPDATE_ONLY            (1U << 2)
 
-#define BW_BUFSZ 65536
-#define BW_SEQ_BASE 0xb947e500U
-
-#ifndef NLA_ALIGNTO
-#define NLA_ALIGNTO     4
-#endif
-#define BW_NLA_ALIGN(x) (((x) + NLA_ALIGNTO - 1) & ~(NLA_ALIGNTO - 1))
-#define BW_NLA_HDRLEN   BW_NLA_ALIGN(sizeof(struct nlattr))
-
-
 #include "run-apart.h"
-#define BW_NETLINK_RECV_TIMEOUT_SEC 2
 #define EQ(a,b) (!strcmp ((a), (b)))
 #define IS(a,b) (!strcasecmp ((a), (b)))
 
@@ -211,80 +200,9 @@ keys (const char *cmd)
     return bw_key_to_base64 (key, out) || puts (out) < 0;
 }
 
-static int
-bw_nla_put (unsigned char *buf, size_t *off, size_t cap,
-            int type, const void *data, int alen)
-{
-    size_t need = BW_NLA_HDRLEN + BW_NLA_ALIGN ((size_t) alen);
-    if (*off + need > cap) return -1;
-    struct nlattr *nla = (struct nlattr *) (buf + *off);
-    nla->nla_len = (unsigned short) (BW_NLA_HDRLEN + (size_t) alen);
-    nla->nla_type = (unsigned short) type;
-    if (alen > 0 && data) memcpy (buf + *off + BW_NLA_HDRLEN, data, (size_t) alen);
-    /* zero-pad tail to NLA alignment */
-    size_t pad = BW_NLA_ALIGN ((size_t) alen) - (size_t) alen;
-    if (pad)
-        memset (buf + *off + BW_NLA_HDRLEN + alen, 0, pad);
-    *off += need;
-    return 0;
-}
-
-static int
-bw_nla_put_u16 (unsigned char *buf, size_t *off, size_t cap, int type, uint16_t v)
-{
-    return bw_nla_put (buf, off, cap, type, &v, sizeof v);
-}
-
-static int
-bw_nla_put_u32 (unsigned char *buf, size_t *off, size_t cap, int type, uint32_t v)
-{
-    return bw_nla_put (buf, off, cap, type, &v, sizeof v);
-}
-
-static int
-bw_nla_put_u8 (unsigned char *buf, size_t *off, size_t cap, int type, uint8_t v)
-{
-    return bw_nla_put (buf, off, cap, type, &v, sizeof v);
-}
-
-static int
-bw_nla_put_str (unsigned char *buf, size_t *off, size_t cap, int type, const char *s)
-{
-    return bw_nla_put (buf, off, cap, type, s, (int) strlen (s) + 1);
-}
-
-/* Start a nested attribute.  Returns the offset of the outer nlattr
-   header; caller must fill nla_len later via bw_nla_nest_end.  */
-static ssize_t
-bw_nla_nest_start (unsigned char *buf, size_t *off, size_t cap, int type)
-{
-    if (*off + BW_NLA_HDRLEN > cap) return -1;
-    size_t at = *off;
-    struct nlattr *nla = (struct nlattr *) (buf + at);
-    nla->nla_len = 0;
-    nla->nla_type = (unsigned short) (type | NLA_F_NESTED);
-    *off += BW_NLA_HDRLEN;
-    return (ssize_t) at;
-}
-
-static void
-bw_nla_nest_end (unsigned char *buf, size_t at, size_t end_off)
-{
-    struct nlattr *nla = (struct nlattr *) (buf + at);
-    nla->nla_len = (unsigned short) (end_off - at);
-}
-
 /* ------------------------------------------------------------------- *
  * netlink transport                                                     *
  * ------------------------------------------------------------------- */
-
-static unsigned
-bw_seq (void)
-{
-    static unsigned s = 0;
-    if (s == 0) s = BW_SEQ_BASE ^ (unsigned) time (NULL) ^ ((unsigned) getpid () << 8);
-    return ++s;
-}
 
 /* Hex-dump raw bytes to stdout for BASHWG_DRY=1 mode. */
 static void
@@ -307,87 +225,13 @@ bw_dry_run_enabled (void)
     return e && *e && strcmp (e, "0") != 0;
 }
 
-/* Send a request and consume its replies.  Dumps end at NLMSG_DONE,
-   ACK requests at NLMSG_ERROR, and ordinary non-multipart requests
-   without an ACK end at their single payload reply.  */
-typedef int (*bw_cb_t) (struct nlmsghdr *, void *);
-
 static int
-bw_talk (int fd, unsigned char *buf, size_t buf_len, bw_cb_t cb, void *ctx)
+bw_talk (int fd, const void *request, size_t n, int (*see) (struct nlmsghdr *, void *), void *context)
 {
-    struct sockaddr_nl kaddr;
-    memset (&kaddr, 0, sizeof kaddr);
-    kaddr.nl_family = AF_NETLINK;
-    struct iovec iov = { buf, buf_len };
-    struct msghdr msg;
-    memset (&msg, 0, sizeof msg);
-    msg.msg_name = &kaddr;
-    msg.msg_namelen = sizeof kaddr;
-    msg.msg_iov = &iov; msg.msg_iovlen = 1;
-    if (sendmsg (fd, &msg, 0) < 0) {
-        builtin_error ("netlink send: %s", strerror (errno));
-        return -1;
-    }
-
-    struct nlmsghdr *request = (struct nlmsghdr *) buf;
-    unsigned wanted_seq = request->nlmsg_seq;
-    int wait_for_ack = (request->nlmsg_flags & NLM_F_ACK) != 0;
-    int is_dump = (request->nlmsg_flags & NLM_F_DUMP) == NLM_F_DUMP;
-    unsigned char *rbuf = malloc (BW_BUFSZ);
-    if (!rbuf) { builtin_error ("malloc"); return -1; }
-
-    int rc = 0, done = 0;
-    while (!done) {
-        struct pollfd watch = { fd, POLLIN, 0 };
-        int ready = poll (&watch, 1, BW_NETLINK_RECV_TIMEOUT_SEC * 1000);
-        if (ready < 0) {
-            if (errno == EINTR) continue;
-            builtin_error ("netlink recv wait: %s", strerror (errno));
-            rc = -1; break;
-        }
-        if (ready == 0) {
-            builtin_error ("netlink recv timeout waiting for WireGuard generic netlink family (kernel WireGuard module unavailable?)");
-            rc = -1; break;
-        }
-        iov.iov_base = rbuf; iov.iov_len = BW_BUFSZ;
-        ssize_t s = recvmsg (fd, &msg, 0);
-        if (s < 0) {
-            if (errno == EINTR) continue;
-            builtin_error ("netlink recv: %s", strerror (errno));
-            rc = -1; break;
-        }
-        if (kaddr.nl_pid) continue;
-        if (msg.msg_flags & MSG_TRUNC) { errno = EMSGSIZE; rc = -1; break; }
-        if (s == 0) { builtin_error ("netlink: EOF on socket"); rc = -1; break; }
-        struct nlmsghdr *h = (struct nlmsghdr *) rbuf;
-        while (NLMSG_OK (h, (size_t) s)) {
-            if (h->nlmsg_seq != wanted_seq) { h = NLMSG_NEXT (h, s); continue; }
-            if (h->nlmsg_type == NLMSG_DONE) {
-                int error = 0;
-                if (h->nlmsg_len >= NLMSG_LENGTH (sizeof error))
-                    memcpy (&error, NLMSG_DATA (h), sizeof error);
-                if (error < 0 || (h->nlmsg_flags & NLM_F_DUMP_INTR)) {
-                    errno = error < 0 ? -error : EINTR;
-                    rc = -1;
-                }
-                done = 1;
-                break;
-            }
-            if (h->nlmsg_type == NLMSG_ERROR) {
-                struct nlmsgerr *err = (struct nlmsgerr *) NLMSG_DATA (h);
-                if (err->error == 0) { done = 1; break; } /* ACK */
-                errno = -err->error;
-                rc = -1; done = 1; break;
-            }
-            if (cb && cb (h, ctx) != 0) { done = 1; break; }
-            if (!wait_for_ack && !is_dump && !(h->nlmsg_flags & NLM_F_MULTI)) {
-                done = 1; break;
-            }
-            h = NLMSG_NEXT (h, s);
-        }
-    }
-    free (rbuf);
-    return rc;
+    int rc = bos_nl_ask (fd, request, n, "WireGuard generic netlink family (kernel WireGuard module unavailable?)",
+                         see, context);
+    if (rc == BOS_NL_CHANGED) errno = EINTR;
+    return rc ? -1 : 0;
 }
 
 /* ------------------------------------------------------------------- *
@@ -401,19 +245,12 @@ bw_family_cb (struct nlmsghdr *h, void *ctx)
 {
     struct bw_family_lookup *r = (struct bw_family_lookup *) ctx;
     struct genlmsghdr *gh = (struct genlmsghdr *) NLMSG_DATA (h);
-    size_t rem = h->nlmsg_len - NLMSG_LENGTH (sizeof *gh);
-    struct nlattr *a = (struct nlattr *) ((unsigned char *) gh + sizeof *gh);
-    while (rem >= BW_NLA_HDRLEN) {
-        if (a->nla_len < BW_NLA_HDRLEN || a->nla_len > rem) break;
-        if ((a->nla_type & ~NLA_F_NESTED) == CTRL_ATTR_FAMILY_ID
-            && a->nla_len >= BW_NLA_HDRLEN + 2) {
-            memcpy (&r->fid, (unsigned char *) a + BW_NLA_HDRLEN, 2);
-            r->found = 1;
-        }
-        size_t step = BW_NLA_ALIGN ((size_t) a->nla_len);
-        if (step == 0 || step > rem) break;
-        rem -= step;
-        a = (struct nlattr *) ((unsigned char *) a + step);
+    struct nlattr *v[CTRL_ATTR_FAMILY_ID + 1];
+    if (h->nlmsg_len < NLMSG_LENGTH (sizeof *gh)) return 0;
+    bos_nl_index (v, CTRL_ATTR_FAMILY_ID, gh + 1, h->nlmsg_len - NLMSG_LENGTH (sizeof *gh));
+    if (v[CTRL_ATTR_FAMILY_ID] && bos_nl_size (v[CTRL_ATTR_FAMILY_ID]) >= sizeof r->fid) {
+        memcpy (&r->fid, bos_nl_data (v[CTRL_ATTR_FAMILY_ID]), sizeof r->fid);
+        r->found = 1;
     }
     return 0;
 }
@@ -426,13 +263,13 @@ bw_resolve_family (int fd, uint16_t *out_fid)
     struct nlmsghdr *nh = (struct nlmsghdr *) buf;
     nh->nlmsg_type  = GENL_ID_CTRL;
     nh->nlmsg_flags = NLM_F_REQUEST;
-    nh->nlmsg_seq   = bw_seq ();
+    nh->nlmsg_seq   = bos_nl_number ();
     nh->nlmsg_pid   = 0;
     struct genlmsghdr *gh = (struct genlmsghdr *) NLMSG_DATA (nh);
     gh->cmd = CTRL_CMD_GETFAMILY;
     gh->version = 1;
     size_t off = NLMSG_LENGTH (sizeof *gh);
-    if (bw_nla_put_str (buf, &off, sizeof buf, CTRL_ATTR_FAMILY_NAME, BW_GENL_NAME) < 0) {
+    if (bos_nl_put_text (buf, &off, sizeof buf, CTRL_ATTR_FAMILY_NAME, BW_GENL_NAME) < 0) {
         builtin_error ("genetlink: build CTRL_CMD_GETFAMILY failed"); return -1;
     }
     nh->nlmsg_len = off;
@@ -445,24 +282,6 @@ bw_resolve_family (int fd, uint16_t *out_fid)
     }
     *out_fid = r.fid;
     return 0;
-}
-
-static void
-bw_index_attrs (const unsigned char *buf, size_t len,
-                struct nlattr **slots, int max)
-{
-    memset (slots, 0, sizeof (struct nlattr *) * (size_t) (max + 1));
-    const unsigned char *p = buf;
-    size_t rem = len;
-    while (rem >= BW_NLA_HDRLEN) {
-        struct nlattr *a = (struct nlattr *) p;
-        if (a->nla_len < BW_NLA_HDRLEN || a->nla_len > rem) break;
-        int t = a->nla_type & ~NLA_F_NESTED;
-        if (t >= 0 && t <= max) slots[t] = a;
-        size_t step = BW_NLA_ALIGN ((size_t) a->nla_len);
-        if (step == 0 || step > rem) break;
-        rem -= step; p += step;
-    }
 }
 
 struct bw_aip {
@@ -542,61 +361,62 @@ bw_build_set (unsigned char *buf, size_t cap, uint16_t fid, const struct bw_dev_
     struct nlmsghdr *nh = (struct nlmsghdr *) buf;
     nh->nlmsg_type = fid;
     nh->nlmsg_flags = NLM_F_REQUEST | NLM_F_ACK;
-    nh->nlmsg_seq = bw_seq ();
+    nh->nlmsg_seq = bos_nl_number ();
     nh->nlmsg_pid = 0;
     struct genlmsghdr *gh = (struct genlmsghdr *) NLMSG_DATA (nh);
     gh->cmd = BW_CMD_SET_DEVICE;
     gh->version = BW_GENL_VERSION;
     size_t off = NLMSG_LENGTH (sizeof *gh);
 
-    if (bw_nla_put_str (buf, &off, cap, BW_DEV_A_IFNAME, d->iface) < 0) return -1;
+    if (bos_nl_put_text (buf, &off, cap, BW_DEV_A_IFNAME, d->iface) < 0) return -1;
+    uint32_t replace = BW_DEVICE_F_REPLACE_PEERS;
     if (d->replace_peers)
-        if (bw_nla_put_u32 (buf, &off, cap, BW_DEV_A_FLAGS, BW_DEVICE_F_REPLACE_PEERS) < 0) return -1;
+        if (bos_nl_put (buf, &off, cap, BW_DEV_A_FLAGS, &replace, sizeof replace) < 0) return -1;
     if (d->has_priv)
-        if (bw_nla_put (buf, &off, cap, BW_DEV_A_PRIVATE_KEY, d->priv, BW_KEY_LEN) < 0) return -1;
+        if (bos_nl_put (buf, &off, cap, BW_DEV_A_PRIVATE_KEY, d->priv, BW_KEY_LEN) < 0) return -1;
     if (d->has_port)
-        if (bw_nla_put_u16 (buf, &off, cap, BW_DEV_A_LISTEN_PORT, d->port) < 0) return -1;
+        if (bos_nl_put (buf, &off, cap, BW_DEV_A_LISTEN_PORT, &d->port, sizeof d->port) < 0) return -1;
     if (d->has_fwmark)
-        if (bw_nla_put_u32 (buf, &off, cap, BW_DEV_A_FWMARK, d->fwmark) < 0) return -1;
+        if (bos_nl_put (buf, &off, cap, BW_DEV_A_FWMARK, &d->fwmark, sizeof d->fwmark) < 0) return -1;
 
     if (d->n_peers > 0) {
-        ssize_t peers_at = bw_nla_nest_start (buf, &off, cap, BW_DEV_A_PEERS);
+        ssize_t peers_at = bos_nl_nest (buf, &off, cap, BW_DEV_A_PEERS);
         if (peers_at < 0) return -1;
         for (int i = 0; i < d->n_peers; i++) {
             const struct bw_peer_spec *p = &d->peers[i];
-            ssize_t peer_at = bw_nla_nest_start (buf, &off, cap, 0);
+            ssize_t peer_at = bos_nl_nest (buf, &off, cap, 0);
             if (peer_at < 0) return -1;
             if (p->has_pubkey) {
-                if (bw_nla_put (buf, &off, cap, BW_PEER_A_PUBLIC_KEY, p->pubkey, BW_KEY_LEN) < 0) return -1;
+                if (bos_nl_put (buf, &off, cap, BW_PEER_A_PUBLIC_KEY, p->pubkey, BW_KEY_LEN) < 0) return -1;
             }
             uint32_t pf = 0;
             if (p->remove_me)     pf |= BW_PEER_F_REMOVE_ME;
             if (p->replace_aips)  pf |= BW_PEER_F_REPLACE_ALLOWEDIPS;
-            if (pf) if (bw_nla_put_u32 (buf, &off, cap, BW_PEER_A_FLAGS, pf) < 0) return -1;
+            if (pf) if (bos_nl_put (buf, &off, cap, BW_PEER_A_FLAGS, &pf, sizeof pf) < 0) return -1;
             if (p->has_psk)
-                if (bw_nla_put (buf, &off, cap, BW_PEER_A_PRESHARED_KEY, p->psk, BW_KEY_LEN) < 0) return -1;
+                if (bos_nl_put (buf, &off, cap, BW_PEER_A_PRESHARED_KEY, p->psk, BW_KEY_LEN) < 0) return -1;
             if (p->has_endpoint)
-                if (bw_nla_put (buf, &off, cap, BW_PEER_A_ENDPOINT, &p->ep, (int) p->ep_len) < 0) return -1;
+                if (bos_nl_put (buf, &off, cap, BW_PEER_A_ENDPOINT, &p->ep, p->ep_len) < 0) return -1;
             if (p->has_keepalive)
-                if (bw_nla_put_u16 (buf, &off, cap, BW_PEER_A_PERSISTENT_KEEPALIVE_INTERVAL, p->keepalive) < 0) return -1;
+                if (bos_nl_put (buf, &off, cap, BW_PEER_A_PERSISTENT_KEEPALIVE_INTERVAL, &p->keepalive, sizeof p->keepalive) < 0) return -1;
             if (p->n_aips > 0) {
-                ssize_t aips_at = bw_nla_nest_start (buf, &off, cap, BW_PEER_A_ALLOWEDIPS);
+                ssize_t aips_at = bos_nl_nest (buf, &off, cap, BW_PEER_A_ALLOWEDIPS);
                 if (aips_at < 0) return -1;
                 for (int j = 0; j < p->n_aips; j++) {
-                    ssize_t aip_at = bw_nla_nest_start (buf, &off, cap, 0);
+                    ssize_t aip_at = bos_nl_nest (buf, &off, cap, 0);
                     if (aip_at < 0) return -1;
                     uint16_t fam = (uint16_t) p->aips[j].family;
-                    if (bw_nla_put_u16 (buf, &off, cap, BW_AIP_A_FAMILY, fam) < 0) return -1;
+                    if (bos_nl_put (buf, &off, cap, BW_AIP_A_FAMILY, &fam, sizeof fam) < 0) return -1;
                     int iplen = (p->aips[j].family == AF_INET) ? 4 : 16;
-                    if (bw_nla_put (buf, &off, cap, BW_AIP_A_IPADDR, p->aips[j].ip, iplen) < 0) return -1;
-                    if (bw_nla_put_u8 (buf, &off, cap, BW_AIP_A_CIDR_MASK, p->aips[j].mask) < 0) return -1;
-                    bw_nla_nest_end (buf, (size_t) aip_at, off);
+                    if (bos_nl_put (buf, &off, cap, BW_AIP_A_IPADDR, p->aips[j].ip, iplen) < 0) return -1;
+                    if (bos_nl_put (buf, &off, cap, BW_AIP_A_CIDR_MASK, &p->aips[j].mask, sizeof p->aips[j].mask) < 0) return -1;
+                    bos_nl_nest_end (buf, aip_at, off);
                 }
-                bw_nla_nest_end (buf, (size_t) aips_at, off);
+                bos_nl_nest_end (buf, aips_at, off);
             }
-            bw_nla_nest_end (buf, (size_t) peer_at, off);
+            bos_nl_nest_end (buf, peer_at, off);
         }
-        bw_nla_nest_end (buf, (size_t) peers_at, off);
+        bos_nl_nest_end (buf, peers_at, off);
     }
     nh->nlmsg_len = off;
     return (ssize_t) off;
@@ -616,8 +436,8 @@ append_item (void **array, int *n, size_t width)
     return memset ((char *) *array + width * (*n)++, 0, width);
 }
 #define APPEND(d,field) append_item ((void **) &(d)->field, &(d)->n_##field, sizeof *(d)->field)
-#define DATA(a) ((unsigned char *)(a) + BW_NLA_HDRLEN)
-#define LEN(a) ((a)->nla_len - BW_NLA_HDRLEN)
+#define DATA bos_nl_data
+#define LEN bos_nl_size
 
 static int
 extract (struct nlattr *a, void *dest, size_t size)
@@ -634,8 +454,7 @@ snapshot (struct nlmsghdr *h, void *arg)
     struct bw_dev_spec *d = arg;
     struct nlattr *dev[BW_DEV_A_PEERS+1];
     if (h->nlmsg_len < NLMSG_LENGTH (GENL_HDRLEN)) return 0;
-    bw_index_attrs ((unsigned char *) NLMSG_DATA (h) + GENL_HDRLEN,
-                    NLMSG_PAYLOAD (h, GENL_HDRLEN), dev, BW_DEV_A_PEERS);
+    bos_nl_index (dev, BW_DEV_A_PEERS, (unsigned char *) NLMSG_DATA (h) + GENL_HDRLEN, NLMSG_PAYLOAD (h, GENL_HDRLEN));
     GET (dev[BW_DEV_A_PRIVATE_KEY], d->priv);
     GET (dev[BW_DEV_A_PUBLIC_KEY], d->public_key);
     GET (dev[BW_DEV_A_LISTEN_PORT], d->port);
@@ -645,7 +464,7 @@ snapshot (struct nlmsghdr *h, void *arg)
     int rem = LEN (outer);
     for (struct rtattr *r = (void *) DATA (outer); RTA_OK (r, rem); r = RTA_NEXT (r, rem)) {
         struct nlattr *a[BW_PEER_A_PROTOCOL_VERSION+1];
-        bw_index_attrs (RTA_DATA (r), RTA_PAYLOAD (r), a, BW_PEER_A_PROTOCOL_VERSION);
+        bos_nl_index (a, BW_PEER_A_PROTOCOL_VERSION, RTA_DATA (r), RTA_PAYLOAD (r));
         unsigned char key[32];
         if (!GET (a[BW_PEER_A_PUBLIC_KEY], key)) continue;
         /* A large AllowedIPs list continues under the same key. */
@@ -671,7 +490,7 @@ snapshot (struct nlmsghdr *h, void *arg)
         int left = LEN (ips);
         for (struct rtattr *ip = (void *) DATA (ips); RTA_OK (ip, left); ip = RTA_NEXT (ip, left)) {
             struct nlattr *v[BW_AIP_A_CIDR_MASK+1];
-            bw_index_attrs (RTA_DATA (ip), RTA_PAYLOAD (ip), v, BW_AIP_A_CIDR_MASK);
+            bos_nl_index (v, BW_AIP_A_CIDR_MASK, RTA_DATA (ip), RTA_PAYLOAD (ip));
             unsigned short family;
             if (!GET (v[BW_AIP_A_FAMILY], family)) continue;
             struct bw_aip *item = APPEND (p, aips);
@@ -700,12 +519,12 @@ fetch_device (struct bw_dev_spec *d)
     struct nlmsghdr *h = (void *) buf;
     h->nlmsg_type = fid;
     h->nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
-    h->nlmsg_seq = bw_seq ();
+    h->nlmsg_seq = bos_nl_number ();
     struct genlmsghdr *g = NLMSG_DATA (h);
     g->cmd = BW_CMD_GET_DEVICE;
     g->version = BW_GENL_VERSION;
     size_t off = NLMSG_LENGTH (sizeof *g);
-    if (bw_nla_put_str (buf, &off, sizeof buf, BW_DEV_A_IFNAME, d->iface)) {
+    if (bos_nl_put_text (buf, &off, sizeof buf, BW_DEV_A_IFNAME, d->iface)) {
         errno = ENODEV;
         return -1;
     }
@@ -729,10 +548,10 @@ collect_link (struct nlmsghdr *h, void *arg)
     struct ifinfomsg *m = NLMSG_DATA (h);
     struct nlattr *v[IFLA_MAX+1], *info[IFLA_INFO_MAX+1];
     if (h->nlmsg_type != RTM_NEWLINK || h->nlmsg_len < NLMSG_LENGTH (sizeof *m)) return 0;
-    bw_index_attrs ((void *) IFLA_RTA (m), IFLA_PAYLOAD (h), v, IFLA_MAX);
+    bos_nl_index (v, IFLA_MAX, (void *) IFLA_RTA (m), IFLA_PAYLOAD (h));
     struct nlattr *link = v[IFLA_LINKINFO], *name = v[IFLA_IFNAME];
     if (!link || !name || LEN (name) > IF_NAMESIZE || !memchr (DATA (name), 0, LEN (name))) return 0;
-    bw_index_attrs (DATA (link), LEN (link), info, IFLA_INFO_MAX);
+    bos_nl_index (info, IFLA_INFO_MAX, DATA (link), LEN (link));
     struct nlattr *kind = info[IFLA_INFO_KIND];
     if (kind && LEN (kind) == sizeof BW_GENL_NAME &&
         !memcmp (DATA (kind), BW_GENL_NAME, sizeof BW_GENL_NAME))
@@ -747,7 +566,7 @@ list_links (struct links *links)
     request.h.nlmsg_len = sizeof request;
     request.h.nlmsg_type = RTM_GETLINK;
     request.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
-    request.h.nlmsg_seq = bw_seq ();
+    request.h.nlmsg_seq = bos_nl_number ();
     int fd = bos_netlink_open (NETLINK_ROUTE, 1);
     if (fd < 0) return -1;
     int rc = bw_talk (fd, (void *) &request, sizeof request, collect_link, links);
