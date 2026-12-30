@@ -130,6 +130,10 @@ int mbedtls_md5_update(mbedtls_md5_context *ctx,
     ctx->total[0] &= 0xFFFFFFFF;
     if (ctx->total[0] < (uint32_t) ilen) ctx->total[1]++;
 
+#if SIZE_MAX > 0xFFFFFFFF
+    ctx->total[1] += (uint32_t) (ilen >> 32);
+#endif
+
     if (left && ilen >= fill) {
         memcpy(ctx->buffer + left, input, fill);
         if ((ret = md5_process_block(ctx, ctx->buffer)) != 0) return ret;

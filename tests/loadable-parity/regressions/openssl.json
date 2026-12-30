@@ -604,6 +604,18 @@
       "expected_status": 0,
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "chacha20_counter_end",
+      "purpose": "The first 8 bytes of -iv are one counter for -chacha20: data that goes past the end of the first 4, or of all 8.",
+      "kind": "parity",
+      "requires": [
+        "openssl",
+        "head"
+      ],
+      "script": "export LC_ALL=C; unset OPENSSL_CONF\nk=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\nfor iv in ffffffff000000090000004a00000000 feffffffffffffff0000004a00000000 f0ffffffff00ffff0000000000000001 ffffffffffffffffffffffffffffffff; do\n  for n in 0 64 65 129 5000 70000; do\n    echo $iv $n $(head -c $n /dev/zero | openssl enc -chacha20 -K $k -iv $iv | openssl dgst -sha256 -r)\n  done\n  printf '%200s' text | openssl enc -chacha20 -K $k -iv $iv | openssl enc -d -chacha20 -K $k -iv $iv; echo\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
     }
   ]
 }
