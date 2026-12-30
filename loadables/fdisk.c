@@ -1071,6 +1071,14 @@ bfd_write_old (struct dl_disk *d)
     return bad;
 }
 
+/* Take place I from 0 out of the chain; the later ones get other numbers. */
+static void
+bfd_drop_place (struct dl_disk *d, int i)
+{
+    memmove (&d->part[4 + i], &d->part[5 + i], (size_t) (d->logicals - i - 1) * sizeof *d->part);
+    d->logicals--;
+}
+
 /* Check the table, write it and have the kernel read it. This ends the work
    on D. A GPT whose first copy was corrupt is only written by --repair: the
    disk below may be failing. */
@@ -1102,22 +1110,15 @@ bfd_save (struct dl_disk *d)
     return bad;
 }
 
-/* --- hidden --debug-roundtrip verb (Phase 1.A regression tool) ---
- * Loads DEV into a table, then serializes back. Used by the round-
- * trip test to prove byte-identity. Not advertised in --help. */
+/* --debug-roundtrip DEV, for tests: write the table that was read. */
 static int
 bfd_debug_roundtrip (const char *path)
 {
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0) return -1;
-    if (tbl.label == BFD_LABEL_NONE) {
-        builtin_error ("--debug-roundtrip: no partition table on %s", path);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    return rc;
+    struct dl_disk d;
+    int label = bfd_load (&d, path);
+    if (!label)
+        return bfd_refuse (&d, "--debug-roundtrip: no partition table on %s", path);
+    return label < 0 ? -1 : bfd_save (&d);
 }
 
 /* ---- reading the words ---- */
@@ -1263,6 +1264,14 @@ bfd_parse_gpt_type (const char *s, unsigned char *out)
     return bfd_parse_guid (s, out);
 }
 
+/* 0x80 or 0 for a boot flag, -1 for another word. */
+static int
+bfd_parse_boot (const char *s)
+{
+    if (!strcmp (s, "boot") || !strcmp (s, "*")) return 0x80;
+    return !*s || !strcmp (s, "noboot") || !strcmp (s, "-") ? 0 : -1;
+}
+
 /* Bits as a number, by name or as GUID:N, with '+', '|' or blanks between. */
 static int
 bfd_parse_gpt_attrs (const char *s, uint64_t *out)
@@ -1333,6 +1342,28 @@ bfd_parse_gpt_spec (const char *spec, struct bfd_gpt_spec *out)
     }
     if (bfd_parse_gpt_attrs (f[4], &out->attrs) < 0) { free (buf); return -1; }
     free (buf);
+    return 0;
+}
+
+/* Each byte of S is a character of the name. */
+static void
+bfd_set_name (struct dl_part *p, const char *s)
+{
+    memset (p->name, 0, sizeof p->name);
+    for (int k = 0; k < 36 && s[k]; k++)
+        p->name[k] = (unsigned char) s[k];
+}
+
+/* The partition number S for the option OPTION; 0 after a message. */
+static unsigned long
+bfd_number (const char *option, const char *s)
+{
+    char *end = NULL;
+    errno = 0;
+    unsigned long v = strtoul (s, &end, 10);
+    if (!errno && end != s && !*end && v && v <= UINT32_MAX)
+        return v;
+    builtin_error ("%s: invalid partition number: %s", option, s);
     return 0;
 }
 
@@ -2480,231 +2511,125 @@ bfd_partx_kernel (const char *op_s, const char *path,
     return 0;
 }
 
+/* ---- changing one partition ---- */
+
+/* Partition N, or NULL when the table has none there. */
+static struct dl_part *
+bfd_part (struct dl_disk *d, unsigned long n)
+{
+    unsigned long most = d->label == DL_DOS && n > 4 ? 4 + (unsigned long) d->logicals : (unsigned long) d->slots;
+    return n <= most && d->part[n - 1].used ? &d->part[n - 1] : NULL;
+}
+
+/* Partition N of the GPT on D for OPTION; NULL after a message, which ends the
+   work on D. */
+static struct dl_part *
+bfd_gpt_part (struct dl_disk *d, const char *option, unsigned long n)
+{
+    struct dl_part *p = bfd_part (d, n);
+    if (!p && n > (unsigned long) d->slots)
+        (void) bfd_refuse (d, "%s: GPT partition number must be 1..%d", option, d->slots);
+    else if (!p)
+        (void) bfd_refuse (d, "%s: GPT partition %lu is empty", option, n);
+    return p;
+}
+
 static int
 bfd_delete_partition (const char *path, const char *partno_s)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0 || v > UINT32_MAX) {
-        builtin_error ("--delete: invalid partition number: %s", partno_s);
+    struct dl_disk d;
+    unsigned long v = bfd_number ("--delete", partno_s);
+    int label = v ? bfd_load (&d, path) : -1;
+    if (label < 0)
         return -1;
-    }
-
-    /* All --delete paths route through the table-model spine: MBR-primary
-     * and GPT deletes clear a single entry; MBR-logical delete (partno >=
-     * 5) marks the chain node a tombstone (gap-preserving — later logicals
-     * keep their numbers, unlike --delete-compact which renumbers).
-     * serialize rewrites the label/chain accordingly. */
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    if (!label)
+        return bfd_refuse (&d, "--delete: no MBR/GPT partition table signature");
+    const char *what = label == DL_GPT ? "GPT" : v > 4 ? "MBR logical" : "MBR";
+    struct dl_part *p = label == DL_GPT ? bfd_gpt_part (&d, "--delete", v) : bfd_part (&d, v);
+    if (!p && label == DL_GPT)
         return -1;
-    if (tbl.label == BFD_LABEL_NONE) {
-        builtin_error ("--delete: no MBR/GPT partition table signature");
-        bfd_table_release (&tbl);
+    if (!p)
+        return bfd_refuse (&d, "--delete: %s partition %lu %s", what, v,
+                           v > 4 + (unsigned long) d.logicals ? "not found" : "is empty");
+    /* Without the extended partition nothing leads to its chain, which
+       stays on the disk. */
+    if (label == DL_DOS && v < 5 && dl_is_extended (p->type)) {
+        bfd.extended--;
+        d.ext = -1;
+        d.logicals = 0;
+    }
+    /* The link of a logical one stays, so the later ones keep their numbers. */
+    p->used = 0;
+    if (bfd_save (&d) < 0)
         return -1;
-    }
-
-    if (tbl.label == BFD_LABEL_GPT) {
-        if (v > BFD_GPT_PARTS || v > tbl.gpt_n_parts) {
-            builtin_error ("--delete: GPT partition number must be 1..%u",
-                           (unsigned int) (tbl.gpt_n_parts < BFD_GPT_PARTS
-                                           ? tbl.gpt_n_parts : BFD_GPT_PARTS));
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        if (!tbl.gpt[v - 1].used) {
-            builtin_error ("--delete: GPT partition %lu is empty", v);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        memset (&tbl.gpt[v - 1], 0, sizeof tbl.gpt[v - 1]);
-        int rc = bfd_table_serialize (path, &tbl);
-        bfd_table_release (&tbl);
-        if (rc < 0)
-            return -1;
-        bfd_report ("fdisk: deleted GPT partition %lu from %s\n",
-                 v, path);
-        return 0;
-    }
-
-    /* MBR */
-    if (v <= BFD_MBR_PARTS) {
-        if (!tbl.primary[v - 1].used) {
-            builtin_error ("--delete: MBR partition %lu is empty", v);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        /* If clearing the extended container, drop the in-memory chain
-         * so serialize won't try to rewrite EBRs whose ext_index slot
-         * is now empty. v1's bfd_delete_mbr_slot leaves orphaned EBR
-         * sectors untouched on disk; we just don't reference them
-         * (= byte-identical for the LBA-0 write, and orphaned EBR
-         * sectors are reachable only via a chain whose root is gone). */
-        if (tbl.primary[v - 1].is_extended) {
-            tbl.ext_index = -1;
-            tbl.nlogicals = 0;
-        }
-        memset (&tbl.primary[v - 1], 0, sizeof tbl.primary[v - 1]);
-        int rc = bfd_table_serialize (path, &tbl);
-        bfd_table_release (&tbl);
-        if (rc < 0)
-            return -1;
-        bfd_report ("fdisk: deleted MBR partition %lu from %s\n",
-                 v, path);
-        return 0;
-    }
-
-    /* MBR logical (N>=5): mark the chain node at position N a TOMBSTONE
-     * (data slot cleared, EBR + chain link preserved) so later logicals
-     * keep their numbers — the gap-preserving contract of v1 --delete —
-     * then write via the spine. Tombstones round-trip through
-     * bfd_table_load / bfd_table_serialize, so chain position (incl.
-     * already-emptied slots) maps directly to logicals[]. */
-    size_t lidx = (size_t) (v - 5);
-    if (lidx >= tbl.nlogicals) {
-        builtin_error ("--delete: MBR logical partition %lu not found", v);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    if (!tbl.logicals[lidx].used) {
-        builtin_error ("--delete: MBR logical partition %lu is empty", v);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    tbl.logicals[lidx].used = 0;   /* tombstone (keeps ebr_lba + position) */
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: deleted MBR logical partition %lu from %s\n",
-                v, path);
+    bfd_report ("fdisk: deleted %s partition %lu from %s\n", what, v, path);
     return 0;
 }
 
 static int
 bfd_delete_partition_compact (const char *path, const char *partno_s)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0 || v > UINT32_MAX) {
-        builtin_error ("--delete-compact: invalid partition number: %s", partno_s);
+    struct dl_disk d;
+    unsigned long v = bfd_number ("--delete-compact", partno_s);
+    if (!v)
         return -1;
-    }
     if (v < 5) {
         builtin_error ("--delete-compact: only MBR logical partitions (N >= 5) are supported");
         return -1;
     }
-
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    int label = bfd_load (&d, path);
+    if (label < 0)
         return -1;
-    if (tbl.label == BFD_LABEL_GPT) {
-        builtin_error ("--delete-compact: GPT partitions are not supported");
-        bfd_table_release (&tbl);
+    if (label == DL_GPT)
+        return bfd_refuse (&d, "--delete-compact: GPT partitions are not supported");
+    if (d.ext < 0)
+        return bfd_refuse (&d, "--delete-compact: no MBR extended container on %s", path);
+    struct dl_part *p = bfd_part (&d, v);
+    if (!p)
+        return bfd_refuse (&d, "--delete-compact: MBR logical partition %lu is empty", v);
+    bfd_drop_place (&d, (int) v - 5);
+    if (bfd_save (&d) < 0)
         return -1;
-    }
-    if (tbl.label != BFD_LABEL_MBR || tbl.ext_index < 0) {
-        builtin_error ("--delete-compact: no MBR extended container on %s",
-                       path);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    /* Chain position N (incl. tombstones, since load preserves them) maps
-     * to logicals[N-5]. A live logical there is removed and the remaining
-     * nodes renumber (compact); the dropped node's old EBR is swept by the
-     * serializer's orphan-zeroing pass. */
-    size_t idx = (size_t) (v - 5);
-    if (idx >= tbl.nlogicals || !tbl.logicals[idx].used) {
-        builtin_error ("--delete-compact: MBR logical partition %lu is empty",
-                       v);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    for (size_t k = idx; k + 1 < tbl.nlogicals; k++)
-        tbl.logicals[k] = tbl.logicals[k + 1];
-    tbl.nlogicals--;
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: compact-deleted MBR logical partition %lu "
-                "from %s\n", v, path);
+    bfd_report ("fdisk: compact-deleted MBR logical partition %lu from %s\n", v, path);
     return 0;
+}
+
+/* Read the table of PATH for OPTION, which is for a GPT only, and find its
+   partition N; NULL after a message. */
+static struct dl_part *
+bfd_load_gpt_part (struct dl_disk *d, const char *path, const char *option, unsigned long n, const char *other)
+{
+    int label = bfd_load (d, path);
+    if (label == DL_GPT)
+        return bfd_gpt_part (d, option, n);
+    if (label >= 0)
+        (void) bfd_refuse (d, "%s: %s", option, other);
+    return NULL;
 }
 
 static int
 bfd_set_gpt_attrs (const char *path, const char *partno_s, const char *attrs_s)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0 || v > UINT32_MAX) {
-        builtin_error ("--set-attrs: invalid partition number: %s", partno_s);
-        return -1;
-    }
-
+    struct dl_disk d;
     uint64_t attrs;
+    char attrbuf[160];
+    unsigned long v = bfd_number ("--set-attrs", partno_s);
+    if (!v)
+        return -1;
     if (bfd_parse_gpt_attrs (attrs_s, &attrs) < 0) {
         builtin_error ("--set-attrs: invalid GPT attrs: %s", attrs_s);
         return -1;
     }
-
-    /* Phase 1.B: route through the canonical table spine. Load the
-     * GPT, mutate gpt[N-1].attrs in memory, then serialize. The
-     * serialize path rewrites primary+backup pa+hdr (and re-emits the
-     * loaded protective MBR), matching v1's bfd_set_gpt_attrs_slot
-     * byte-for-byte because:
-     *   - disk_guid / per-part type+part GUIDs / start_lba / sectors
-     *     / name / non-changed attrs are all loaded verbatim;
-     *   - the GPT header is rebuilt with the same constants
-     *     (signature, revision, hdr_size, primary_array_lba,
-     *     n_parts, entry_size, first_usable, last_usable,
-     *     backup_lba) all loaded from the on-disk header;
-     *   - serialize's pa_crc / hdr_crc are freshly computed —
-     *     and so are v1's. */
-
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    struct dl_part *p = bfd_load_gpt_part (&d, path, "--set-attrs", v, "no GPT partition table signature");
+    if (!p)
         return -1;
-    if (tbl.label != BFD_LABEL_GPT) {
-        builtin_error ("--set-attrs: no GPT partition table signature");
-        bfd_table_release (&tbl);
+    p->attrs = attrs;
+    if (bfd_save (&d) < 0)
         return -1;
-    }
-    if (v > BFD_GPT_PARTS || v > tbl.gpt_n_parts) {
-        builtin_error ("--set-attrs: GPT partition number must be 1..%u",
-                       (unsigned int) (tbl.gpt_n_parts < BFD_GPT_PARTS
-                                       ? tbl.gpt_n_parts : BFD_GPT_PARTS));
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    if (!tbl.gpt[v - 1].used) {
-        builtin_error ("--set-attrs: GPT partition %lu is empty", v);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    tbl.gpt[v - 1].attrs = attrs;
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-
-    char attrbuf[160];
     bfd_format_gpt_attrs (attrs, attrbuf, sizeof attrbuf);
-    bfd_report ("fdisk: set GPT partition %lu attrs to %s on %s\n",
-             v, attrbuf, path);
+    bfd_report ("fdisk: set GPT partition %lu attrs to %s on %s\n", v, attrbuf, path);
     return 0;
 }
-
-/* ====================================================================
- * Phase 2 mutation verbs — each loads the table, mutates a single
- * field, validates, and serializes. Byte-identity with v1 is moot
- * here (these are new verbs), but the serialize path produces a
- * disk image v1's --debug-roundtrip will accept verbatim.
- * ==================================================================== */
 
 /* --activate DEV N {on|off|boot|noboot|1|0} — MBR boot flag toggle.
  * Matches util-linux `sfdisk -A` semantics: setting on clears the
@@ -2715,10 +2640,8 @@ bfd_activate (const char *path, const char *partno_s, const char *onoff_s)
     char *end = NULL;
     errno = 0;
     unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0
-        || v > BFD_MBR_PARTS) {
-        builtin_error ("--activate: invalid partition number: %s (1..%d)",
-                       partno_s, BFD_MBR_PARTS);
+    if (errno || end == partno_s || *end != '\0' || v == 0 || v > 4) {
+        builtin_error ("--activate: invalid partition number: %s (1..4)", partno_s);
         return -1;
     }
     int on;
@@ -2733,30 +2656,20 @@ bfd_activate (const char *path, const char *partno_s, const char *onoff_s)
         return -1;
     }
 
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    struct dl_disk d;
+    int label = bfd_load (&d, path);
+    if (label < 0)
         return -1;
-    if (tbl.label != BFD_LABEL_MBR) {
-        builtin_error ("--activate: only MBR labels support the boot flag");
-        bfd_table_release (&tbl);
+    if (label != DL_DOS)
+        return bfd_refuse (&d, "--activate: only MBR labels support the boot flag");
+    if (!bfd_part (&d, v))
+        return bfd_refuse (&d, "--activate: MBR partition %lu is empty", v);
+    for (int i = 0; on && i < 4; i++)
+        d.part[i].boot = 0;
+    d.part[v - 1].boot = on ? 0x80 : 0;
+    if (bfd_save (&d) < 0)
         return -1;
-    }
-    if (!tbl.primary[v - 1].used) {
-        builtin_error ("--activate: MBR partition %lu is empty", v);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    if (on) {
-        for (int i = 0; i < BFD_MBR_PARTS; i++)
-            tbl.primary[i].boot = 0;
-    }
-    tbl.primary[v - 1].boot = on;
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: %s MBR partition %lu boot flag on %s\n",
-             on ? "set" : "cleared", v, path);
+    bfd_report ("fdisk: %s MBR partition %lu boot flag on %s\n", on ? "set" : "cleared", v, path);
     return 0;
 }
 
@@ -2768,200 +2681,131 @@ bfd_activate (const char *path, const char *partno_s, const char *onoff_s)
 static int
 bfd_part_type (const char *path, const char *partno_s, const char *type_s)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0
-        || v > UINT32_MAX) {
-        builtin_error ("--part-type: invalid partition number: %s", partno_s);
+    struct dl_disk d;
+    unsigned long v = bfd_number ("--part-type", partno_s);
+    int label = v ? bfd_load (&d, path) : -1;
+    if (label < 0)
         return -1;
-    }
-
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
-        return -1;
-
-    if (tbl.label == BFD_LABEL_MBR) {
-        uint8_t new_type;
-        if (bfd_parse_mbr_type (type_s, &new_type) < 0) {
-            builtin_error ("--part-type: invalid MBR type: %s", type_s);
-            bfd_table_release (&tbl);
+    if (!label)
+        return bfd_refuse (&d, "--part-type: no MBR/GPT partition table signature");
+    if (label == DL_GPT) {
+        struct dl_part *p = bfd_gpt_part (&d, "--part-type", v);
+        if (!p)
             return -1;
-        }
-        if (v <= BFD_MBR_PARTS) {
-            if (!tbl.primary[v - 1].used) {
-                builtin_error ("--part-type: MBR partition %lu is empty", v);
-                bfd_table_release (&tbl);
-                return -1;
-            }
-            int was_ext = tbl.primary[v - 1].is_extended;
-            int now_ext = bfd_mbr_type_is_extended (new_type);
-            if (was_ext != now_ext) {
-                builtin_error ("--part-type: cannot toggle MBR primary "
-                               "between extended and data via this verb "
-                               "(use --delete + --create-mbr-extended)");
-                bfd_table_release (&tbl);
-                return -1;
-            }
-            tbl.primary[v - 1].mbr_type = new_type;
-        } else {
-            size_t idx = (size_t) (v - 5);
-            if (idx >= tbl.nlogicals || !tbl.logicals[idx].used) {
-                builtin_error ("--part-type: MBR logical %lu not found", v);
-                bfd_table_release (&tbl);
-                return -1;
-            }
-            if (bfd_mbr_type_is_extended (new_type)) {
-                builtin_error ("--part-type: logical partition cannot be "
-                               "an extended container type");
-                bfd_table_release (&tbl);
-                return -1;
-            }
-            tbl.logicals[idx].mbr_type = new_type;
-        }
-    } else if (tbl.label == BFD_LABEL_GPT) {
-        if (v > BFD_GPT_PARTS || v > tbl.gpt_n_parts) {
-            builtin_error ("--part-type: GPT partition number must be 1..%u",
-                           (unsigned int) (tbl.gpt_n_parts < BFD_GPT_PARTS
-                                           ? tbl.gpt_n_parts : BFD_GPT_PARTS));
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        if (!tbl.gpt[v - 1].used) {
-            builtin_error ("--part-type: GPT partition %lu is empty", v);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        uint8_t guid[16];
-        if (bfd_parse_gpt_type (type_s, guid) < 0) {
-            builtin_error ("--part-type: invalid GPT type: %s", type_s);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        memcpy (tbl.gpt[v - 1].type_guid, guid, 16);
+        if (bfd_parse_gpt_type (type_s, p->kind) < 0)
+            return bfd_refuse (&d, "--part-type: invalid GPT type: %s", type_s);
     } else {
-        builtin_error ("--part-type: no MBR/GPT partition table signature");
-        bfd_table_release (&tbl);
-        return -1;
+        uint8_t type;
+        struct dl_part *p = bfd_part (&d, v);
+        if (bfd_parse_mbr_type (type_s, &type) < 0)
+            return bfd_refuse (&d, "--part-type: invalid MBR type: %s", type_s);
+        if (!p)
+            return v < 5 ? bfd_refuse (&d, "--part-type: MBR partition %lu is empty", v)
+                         : bfd_refuse (&d, "--part-type: MBR logical %lu not found", v);
+        if (v < 5 && dl_is_extended (p->type) != dl_is_extended (type))
+            return bfd_refuse (&d, "--part-type: cannot toggle MBR primary between extended and data via this verb "
+                                   "(use --delete + --create-mbr-extended)");
+        if (v > 4 && dl_is_extended (type))
+            return bfd_refuse (&d, "--part-type: logical partition cannot be an extended container type");
+        p->type = type;
     }
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
+    if (bfd_save (&d) < 0)
         return -1;
-    bfd_report ("fdisk: set partition %lu type to %s on %s\n",
-             v, type_s, path);
+    bfd_report ("fdisk: set partition %lu type to %s on %s\n", v, type_s, path);
     return 0;
 }
 
 /* --part-label DEV N NAME — mutate the GPT partition name (UTF-16LE,
- * up to 36 chars). Matches bfd_parse_gpt_spec's encoding: each input
- * byte is cast to uint16_t (US-ASCII passes through; Latin-1 bytes
- * map verbatim). MBR labels are rejected (no name field in MBR
+ * up to 36 chars). MBR labels are rejected (no name field in MBR
  * entries). Pass an empty string to clear the name. */
 static int
 bfd_part_label (const char *path, const char *partno_s, const char *name_s)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0
-        || v > UINT32_MAX) {
-        builtin_error ("--part-label: invalid partition number: %s", partno_s);
+    struct dl_disk d;
+    unsigned long v = bfd_number ("--part-label", partno_s);
+    if (!v)
+        return -1;
+    if (strlen (name_s) > 36) {
+        builtin_error ("--part-label: name too long (max 36 chars): '%s'", name_s);
         return -1;
     }
-    size_t nlen = strlen (name_s);
-    if (nlen > 36) {
-        builtin_error ("--part-label: name too long (max 36 chars): '%s'",
-                       name_s);
+    struct dl_part *p = bfd_load_gpt_part (&d, path, "--part-label", v, "only GPT supports partition labels");
+    if (!p)
         return -1;
-    }
-
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    bfd_set_name (p, name_s);
+    if (bfd_save (&d) < 0)
         return -1;
-    if (tbl.label != BFD_LABEL_GPT) {
-        builtin_error ("--part-label: only GPT supports partition labels");
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    if (v > BFD_GPT_PARTS || v > tbl.gpt_n_parts) {
-        builtin_error ("--part-label: GPT partition number must be 1..%u",
-                       (unsigned int) (tbl.gpt_n_parts < BFD_GPT_PARTS
-                                       ? tbl.gpt_n_parts : BFD_GPT_PARTS));
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    if (!tbl.gpt[v - 1].used) {
-        builtin_error ("--part-label: GPT partition %lu is empty", v);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    uint16_t *out = tbl.gpt[v - 1].name;
-    memset (out, 0, 36 * sizeof (uint16_t));
-    for (size_t i = 0; i < nlen; i++)
-        out[i] = (uint16_t) (unsigned char) name_s[i];
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: set GPT partition %lu label to '%s' on %s\n",
-             v, name_s, path);
+    bfd_report ("fdisk: set GPT partition %lu label to '%s' on %s\n", v, name_s, path);
     return 0;
 }
 
-/* --part-uuid DEV N UUID — mutate the GPT partition's unique GUID
- * (gpt[N-1].part_guid). GPT-only; MBR has no per-partition GUID field.
- * UUID is a 36-char canonical GUID string (optionally brace-wrapped),
- * parsed with the same mixed-endian on-disk layout as --create-gpt's
- * TYPE-GUID and --disk-id. */
+/* --part-uuid DEV N UUID — mutate the GPT partition's unique GUID.
+ * GPT-only; MBR has no per-partition GUID field. */
 static int
 bfd_part_uuid (const char *path, const char *partno_s, const char *uuid_s)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0
-        || v > UINT32_MAX) {
-        builtin_error ("--part-uuid: invalid partition number: %s", partno_s);
+    struct dl_disk d;
+    unsigned char guid[16];
+    unsigned long v = bfd_number ("--part-uuid", partno_s);
+    if (!v)
         return -1;
-    }
-
-    uint8_t guid[16];
     if (bfd_parse_guid (uuid_s, guid) < 0) {
         builtin_error ("--part-uuid: invalid partition GUID: %s", uuid_s);
         return -1;
     }
+    struct dl_part *p = bfd_load_gpt_part (&d, path, "--part-uuid", v, "only GPT supports per-partition GUIDs");
+    if (!p)
+        return -1;
+    memcpy (p->uuid, guid, 16);
+    if (bfd_save (&d) < 0)
+        return -1;
+    bfd_report ("fdisk: set GPT partition %lu UUID to %s on %s\n", v, uuid_s, path);
+    return 0;
+}
 
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
-        return -1;
-    if (tbl.label != BFD_LABEL_GPT) {
-        builtin_error ("--part-uuid: only GPT supports per-partition GUIDs");
-        bfd_table_release (&tbl);
+/* The fields of a --set-part SPEC into P; those that are empty change nothing. */
+static int
+bfd_set_fields (struct dl_disk *d, struct dl_part *p, char **f)
+{
+    int gpt = d->label == DL_GPT, rest;
+    uint64_t v;
+    if (f[0][0]) {                    /* START — absolute LBA */
+        if (bfd_parse_u64 (f[0], &v)) {
+            builtin_error ("--set-part: bad START: %s", f[0]);
+            return -1;
+        }
+        p->size = bfd_end (p) - p->start;       /* 0 when the entry ends before it starts */
+        p->start = v;
+    }
+    if (f[1][0]) {                    /* SIZE — sectors or +<n>{K,M,G,T,P} */
+        if (bfd_apply_size_tok (f[1], d->sector, &v, &rest) < 0 || rest || !v) {
+            builtin_error ("--set-part: bad SIZE: %s", f[1]);
+            return -1;
+        }
+        p->size = v;
+    }
+    if (f[2][0] && gpt && bfd_parse_gpt_type (f[2], p->kind) < 0) {
+        builtin_error ("--set-part: bad GPT type: %s", f[2]);
         return -1;
     }
-    if (v > BFD_GPT_PARTS || v > tbl.gpt_n_parts) {
-        builtin_error ("--part-uuid: GPT partition number must be 1..%u",
-                       (unsigned int) (tbl.gpt_n_parts < BFD_GPT_PARTS
-                                       ? tbl.gpt_n_parts : BFD_GPT_PARTS));
-        bfd_table_release (&tbl);
-        return -1;
+    if (f[2][0] && !gpt) {
+        uint8_t type;
+        if (bfd_parse_mbr_type (f[2], &type) < 0 || dl_is_extended (type)) {
+            builtin_error ("--set-part: bad or extended MBR type: %s", f[2]);
+            return -1;
+        }
+        p->type = type;
     }
-    if (!tbl.gpt[v - 1].used) {
-        builtin_error ("--part-uuid: GPT partition %lu is empty", v);
-        bfd_table_release (&tbl);
-        return -1;
+    if (f[3][0] && gpt)
+        bfd_set_name (p, f[3]);
+    else if (f[3][0]) {
+        int boot = bfd_parse_boot (f[3]);
+        if (boot < 0) {
+            builtin_error ("--set-part: bad BOOT flag: %s", f[3]);
+            return -1;
+        }
+        p->boot = (uint8_t) boot;
     }
-    memcpy (tbl.gpt[v - 1].part_guid, guid, 16);
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: set GPT partition %lu UUID to %s on %s\n",
-             v, uuid_s, path);
     return 0;
 }
 
@@ -2975,150 +2819,50 @@ bfd_part_uuid (const char *path, const char *partno_s, const char *uuid_s)
 static int
 bfd_set_part (const char *path, const char *partno_s, const char *spec)
 {
-    char *end = NULL;
-    errno = 0;
-    unsigned long v = strtoul (partno_s, &end, 10);
-    if (errno || end == partno_s || *end != '\0' || v == 0 || v > UINT32_MAX) {
-        builtin_error ("--set-part: invalid partition number: %s", partno_s);
-        return -1;
-    }
-
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
-        return -1;
-
+    struct dl_disk d;
     char *buf = NULL, *f[4];
-    if (bfd_split_spec (spec, &buf, f, 4) < 0) {
-        builtin_error ("--set-part: out of memory");
-        bfd_table_release (&tbl);
+    unsigned long v = bfd_number ("--set-part", partno_s);
+    int label = v ? bfd_load (&d, path) : -1;
+    if (label < 0)
+        return -1;
+    struct dl_part *p = bfd_part (&d, v);
+    if (!label)
+        return bfd_refuse (&d, "--set-part: no MBR/GPT partition table on %s", path);
+    if (!p)
+        return label == DL_GPT ? bfd_refuse (&d, "--set-part: GPT partition %lu is empty or out of range", v)
+               : v < 5 ? bfd_refuse (&d, "--set-part: MBR partition %lu is empty", v)
+               : bfd_refuse (&d, "--set-part: MBR logical %lu not found", v);
+    if (bfd_split_spec (spec, &buf, f, 4) < 0)
+        return bfd_refuse (&d, "--set-part: out of memory");
+    int bad = bfd_set_fields (&d, p, f);
+    free (buf);
+    if (bad) {
+        dl_close (&d);
         return -1;
     }
-
-    int is_gpt = (tbl.label == BFD_LABEL_GPT);
-    struct bfd_part *p = NULL;
-    if (is_gpt) {
-        if (v > BFD_GPT_PARTS || v > tbl.gpt_n_parts || !tbl.gpt[v - 1].used) {
-            builtin_error ("--set-part: GPT partition %lu is empty or out of "
-                           "range", v);
-            goto bad;
-        }
-        p = &tbl.gpt[v - 1];
-    } else if (tbl.label == BFD_LABEL_MBR) {
-        if (v <= BFD_MBR_PARTS) {
-            if (!tbl.primary[v - 1].used) {
-                builtin_error ("--set-part: MBR partition %lu is empty", v);
-                goto bad;
-            }
-            p = &tbl.primary[v - 1];
-        } else {
-            size_t idx = (size_t) (v - 5);
-            if (idx >= tbl.nlogicals || !tbl.logicals[idx].used) {
-                builtin_error ("--set-part: MBR logical %lu not found", v);
-                goto bad;
-            }
-            p = &tbl.logicals[idx];
-        }
-    } else {
-        builtin_error ("--set-part: no MBR/GPT partition table on %s", path);
-        goto bad;
-    }
-
-    if (f[0][0]) {                    /* START — absolute LBA */
-        char *e2 = NULL;
-        errno = 0;
-        unsigned long long s = strtoull (f[0], &e2, 0);
-        if (errno || e2 == f[0] || *e2) {
-            builtin_error ("--set-part: bad START: %s", f[0]);
-            goto bad;
-        }
-        p->start_lba = (uint64_t) s;
-    }
-    if (f[1][0]) {                    /* SIZE — sectors or +<n>{K,M,G,T,P} */
-        uint64_t sz;
-        int rem;
-        if (bfd_apply_size_tok (f[1], tbl.geom.sector_size, &sz, &rem) < 0
-            || rem || sz == 0) {
-            builtin_error ("--set-part: bad SIZE: %s", f[1]);
-            goto bad;
-        }
-        p->sectors = sz;
-    }
-    if (f[2][0]) {                    /* TYPE */
-        if (is_gpt) {
-            uint8_t g[16];
-            if (bfd_parse_gpt_type (f[2], g) < 0) {
-                builtin_error ("--set-part: bad GPT type: %s", f[2]);
-                goto bad;
-            }
-            memcpy (p->type_guid, g, 16);
-        } else {
-            uint8_t t;
-            if (bfd_parse_mbr_type (f[2], &t) < 0
-                || bfd_mbr_type_is_extended (t)) {
-                builtin_error ("--set-part: bad or extended MBR type: %s",
-                               f[2]);
-                goto bad;
-            }
-            p->mbr_type = t;
-        }
-    }
-    if (f[3][0]) {                    /* GPT NAME, or MBR BOOT flag */
-        if (is_gpt) {
-            memset (p->name, 0, sizeof p->name);
-            for (int k = 0; k < 36 && f[3][k]; k++)
-                p->name[k] = (uint16_t) (unsigned char) f[3][k];
-        } else if (!strcmp (f[3], "boot") || !strcmp (f[3], "*")) {
-            p->boot = 1;
-        } else if (!strcmp (f[3], "noboot") || !strcmp (f[3], "-")) {
-            p->boot = 0;
-        } else {
-            builtin_error ("--set-part: bad BOOT flag: %s", f[3]);
-            goto bad;
-        }
-    }
-    free (buf);
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
+    if (bfd_save (&d) < 0)
         return -1;
     bfd_report ("fdisk: updated partition %lu on %s\n", v, path);
     return 0;
-
-bad:
-    free (buf);
-    bfd_table_release (&tbl);
-    return -1;
 }
 
-/* --repair DEV — rewrite both GPT headers + arrays fresh from the
- * in-memory table (Q6). Purpose: recover a disk whose primary GPT header
- * is corrupt but whose backup is intact — bfd_table_load recovers from
- * the backup, and serialize (with bfd.repair set) writes a clean primary
- * + backup pair. Idempotent on an already-valid GPT. */
+/* --repair DEV — write both copies of a GPT new. Purpose: recover a disk
+ * whose primary GPT header is corrupt but whose backup is intact.
+ * Idempotent on an already-valid GPT. */
 static int
 bfd_repair_gpt (const char *path)
 {
+    struct dl_disk d;
+    int label = bfd_load (&d, path);
+    if (label < 0)
+        return -1;
+    if (label != DL_GPT)
+        return bfd_refuse (&d, "--repair: %s has no GPT table to repair", path);
     bfd.repair = 1;
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    if (bfd_save (&d) < 0)
         return -1;
-    if (tbl.label != BFD_LABEL_GPT) {
-        builtin_error ("--repair: %s has no GPT table to repair", path);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    int was_recovered = tbl.gpt_recovered;
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    if (was_recovered)
-        bfd_report ("fdisk: repaired GPT on %s (rewrote primary from "
-                    "backup)\n", path);
-    else
-        bfd_report ("fdisk: rewrote GPT headers on %s (primary was "
-                    "already valid)\n", path);
+    bfd_report (bfd.recovered ? "fdisk: repaired GPT on %s (rewrote primary from backup)\n"
+                              : "fdisk: rewrote GPT headers on %s (primary was already valid)\n", path);
     return 0;
 }
 
