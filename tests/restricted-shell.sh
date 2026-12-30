@@ -15,7 +15,9 @@ mkdir "$d/bin" "$d/home"
 ln -s "$BX" "$d/bash"; ln -s "$BX" "$d/rbash"
 echo secret > "$d/f"
 # One allowed program with the name of a builtin, and one script without "#!".
-printf '#!%s\necho "allowed: $*"\n' "$BX" > "$d/bin/head"
+# The first reads its input to the end, so what the other side of a pipe says
+# comes before its own line.
+printf '#!%s\nwhile read -r; do :; done; echo "allowed: $*"\n' "$BX" > "$d/bin/head"
 printf 'echo "script ${-//[!r]}"; cd / && pwd\n' > "$d/bin/plain"
 printf 'cat f\necho sourced\n' > "$d/bin/lines"
 printf 'echo "profile ${-//[!r]}"; PATH=%s/bin\n' "$d" > "$d/home/.bash_profile"
