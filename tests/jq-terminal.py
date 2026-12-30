@@ -35,13 +35,21 @@ with tempfile.TemporaryDirectory() as root:
                                   input=b'true\n', stdout=slave, stderr=subprocess.PIPE,
                                   cwd=root, timeout=5,
                                   env=dict(PATH='', LC_ALL='C', HOME=root, **env))
-            os.set_blocking(master, False)
-            output = os.read(master, 4096)
+            # With no other end left, the terminal gives all it has and then an error.
+            os.close(slave)
+            slave = -1
+            output = b''
+            while select.select([master], [], [], 10)[0]:
+                try:
+                    output += os.read(master, 4096)
+                except OSError:
+                    break
             assert (proc.returncode, output, proc.stderr) == (0, expected, b''), (
                 args, env, proc.returncode, output, proc.stderr)
         finally:
             os.close(master)
-            os.close(slave)
+            if slave >= 0:
+                os.close(slave)
 
 
 def attach_terminal():

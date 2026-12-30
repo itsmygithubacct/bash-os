@@ -5,6 +5,7 @@ import fcntl
 import os
 from pathlib import Path
 import pty
+import select
 import signal
 import subprocess
 import sys
@@ -37,8 +38,15 @@ def interrupt(binary, command, directory):
             raise AssertionError(f"{command} failed to block")
         os.write(master, b"\x03")
         proc.wait(timeout=10)
-        os.set_blocking(master, False)
-        data = os.read(master, 8192)
+        # With no other end left, the terminal gives all it has and then an error.
+        os.close(slave)
+        slave = -1
+        data = b""
+        while select.select([master], [], [], 10)[0]:
+            try:
+                data += os.read(master, 8192)
+            except OSError:
+                break
         if proc.returncode or b"survived" not in data or b"caught" not in data:
             raise AssertionError((command, proc.returncode, data))
         print(command, "Ctrl-C passed")
@@ -47,7 +55,8 @@ def interrupt(binary, command, directory):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
         os.close(master)
-        os.close(slave)
+        if slave >= 0:
+            os.close(slave)
 
 
 if __name__ == "__main__":
