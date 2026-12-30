@@ -228,12 +228,18 @@ bfd_read_gpt (struct dl_disk *d)
     dl_quiet = 0;
     if (bad)
         return -1;
-    /* The second copy stays where it is, or goes to the end of the disk when
-       the header names a sector that partitions may use. If the disk was cut
-       off there can be data now: the usable sectors then end before the copy.
-       Where it stays they are what the header says, even if that is wrong. */
+    /* The second copy stays at the end of the disk, or goes there when the
+       header names another sector. If the disk was cut off there can be data
+       now: the usable sectors then end before the copy. Where it stays they
+       are what the header says, even if that is wrong. When a disk has grown
+       it has to go to its end: where only the header in sector 1 leads to it
+       nobody finds it while that one is changed. */
     int second = dl_le64 (d->header + 24) != 1;
     uint64_t span = dl_gpt_span (d), was = dl_le64 (d->header + (second ? 24 : 32));
+    if (d->misplaced) {
+        d->backup = d->sectors - 1;
+        d->last = d->backup - span - 1;
+    }
     if (d->backup <= d->last)
         d->backup = d->sectors - 1;
     if (d->backup < 2 * span + 2)
