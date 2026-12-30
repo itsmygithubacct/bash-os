@@ -352,11 +352,27 @@ bfd_drop_place (struct dl_disk *d, int i)
     d->logicals--;
 }
 
+/* Whether a logical partition needs the sector AT, for its data or its link. */
+static int
+bfd_needed (const struct dl_disk *d, uint64_t at)
+{
+    for (int i = 4; i < 4 + d->logicals; i++)
+        if (d->part[i].used && at + 1 >= d->part[i].start && at < d->part[i].start + d->part[i].size)
+            return 1;
+    return 0;
+}
+
 /* Make the chain new. Its first sector is that of the extended partition, the
-   others lie before their partitions; an empty place stays where it is. */
+   others lie before their partitions; an empty place stays where it is, unless
+   a partition needs its sector for data or for a link. */
 static int
 bfd_write_chain (struct dl_disk *d)
 {
+    for (int i = 0; i < d->logicals; )
+        if (!d->part[4 + i].used && bfd_needed (d, i ? d->part[4 + i].ebr : d->part[d->ext].start))
+            bfd_drop_place (d, i);
+        else
+            i++;
     const struct dl_part *ext = &d->part[d->ext];
     struct dl_part none = { .ebr = ext->start }, *place = d->logicals ? &d->part[4] : &none;
     uint64_t base = ext->start, end = base + ext->size;
@@ -1128,6 +1144,13 @@ bfd_apply (const char *path, const char *label_s, char **specs, int nspecs,
 
 /* ---- logical-chain rewrites (Phase 3) -------------------------------- */
 
+/* Where a place of the chain is: its partition, or what is behind its link. */
+static uint64_t
+bfd_place (const struct dl_part *p)
+{
+    return p->used ? p->start : p->ebr + 1;
+}
+
 /* Sort the logical partitions by their starts: the links that are written
    follow this order, and bfd_check wants it. */
 static void
@@ -1136,7 +1159,7 @@ bfd_sort_logicals (struct dl_disk *d)
     for (int i = 5; i < 4 + d->logicals; i++) {
         struct dl_part key = d->part[i];
         int j = i;
-        for (; j > 4 && d->part[j - 1].start > key.start; j--)
+        for (; j > 4 && bfd_place (&d->part[j - 1]) > bfd_place (&key); j--)
             d->part[j] = d->part[j - 1];
         d->part[j] = key;
     }
