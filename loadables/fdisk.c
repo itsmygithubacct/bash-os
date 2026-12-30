@@ -144,7 +144,7 @@ enum {
 static struct {
     int no_act;                         /* --no-act: check, and say what would be written */
     int repair;                         /* a GPT read from its second copy may be written */
-    int recovered;                      /* and this one was */
+    int recovered;                      /* and this one was; 2: the first copy is another table */
     int extended;                       /* how many of the four entries were extended partitions */
     int links;                          /* the sectors of the chain as it was read: */
     uint64_t link[BFD_LOGICALS];        /* those that a new one leaves are cleared */
@@ -252,11 +252,56 @@ bfd_read_gpt (struct dl_disk *d)
     return 0;
 }
 
+/* These commands print a GUID in small letters. */
+static const char *
+bfd_guid_text (const unsigned char *g, char text[37])
+{
+    for (char *s = dl_guid_text (g, text); *s; s++)
+        *s = (char) tolower ((unsigned char) *s);
+    return text;
+}
+
+/* Is the other copy of the GPT on D whole too, but with another disk GUID? One
+   of the two was there before then, or was put over the right one. The checksums
+   decide, not whether that copy fits the disk. TEXT names both; -1: too little
+   memory. */
+static int
+bfd_two_gpts (struct dl_disk *d, char text[180])
+{
+    int first = dl_le64 (d->header + 24) == 1;          /* the one in use */
+    uint64_t end = d->sectors - 1, at = first ? dl_le64 (d->header + 32) : 1;
+    char used[37], other[37];
+    if (first && at == 1)                               /* it leads to itself */
+        at = end;
+    errno = 0;
+    d->exact = 2;
+    unsigned char *list = NULL, *h = dl_read_header (d, at, NULL);
+    if (!h && first && errno != ENOMEM)
+        h = dl_read_header (d, at = end, NULL);
+    int two = h && memcmp (h + 56, d->gpt_id, 16);
+    if (two) {
+        free (h);
+        h = dl_read_header (d, at, &list);
+    }
+    d->exact = 1;
+    if (!h)
+        return errno == ENOMEM ? -1 : 0;
+    if (two) {
+        bfd_guid_text (d->gpt_id, used);
+        bfd_guid_text (h + 56, other);
+        snprintf (text, 180, "two different GPTs: disk GUID %s in sector 1%s and %s in sector %llu", first ? used : other,
+                  first ? "" : " (does not fit the disk)", first ? other : used, (unsigned long long) (first ? at : end));
+    }
+    free (h), free (list);
+    return two;
+}
+
 /* Read the table of PATH: its kind, or -1. */
 static int
 bfd_load (struct dl_disk *d, const char *path)
 {
     int ee = 0;                         /* the first entry that stands for a GPT */
+    char text[180];
     if (bfd_open (d, path, 0) < 0)
         return -1;
     if (dl_read (d, 0, d->mbr, d->sector))
@@ -269,7 +314,17 @@ bfd_load (struct dl_disk *d, const char *path)
         ee++;
     errno = 0;
     if (ee < 4 && !bfd_read_gpt (d)) {
-        if (bfd.recovered)
+        /* Which of two tables is meant only a person can say. The other commands
+           go on with the first one as long as it fits the disk. */
+        int two = bfd.recovered || bfd.repair ? bfd_two_gpts (d, text) : 0;
+        if (two < 0)
+            return bfd_refuse (d, "malloc: %s", strerror (ENOMEM));
+        if (two && bfd.repair)
+            return bfd_refuse (d, "--repair: %s has %s; clear the sector of the one that is not meant", path, text);
+        if (two) {
+            bfd.recovered = 2;
+            builtin_warning ("%s; using the second", text);
+        } else if (bfd.recovered)
             builtin_warning ("primary GPT header corrupt; recovered from backup "
                              "(rerun with --repair to rewrite both headers)");
         return DL_GPT;
@@ -489,7 +544,8 @@ bfd_write_gpt (struct dl_disk *d)
 
 /* Check the table, write it and have the kernel read it. This ends the work
    on D. A GPT whose first copy was corrupt is only written by --repair: the
-   disk below may be failing. */
+   disk below may be failing. Where the first copy is another table not even that
+   writes, see bfd_load. */
 static int
 bfd_save (struct dl_disk *d)
 {
@@ -499,8 +555,9 @@ bfd_save (struct dl_disk *d)
         return -1;
     }
     if (bfd.recovered && !bfd.repair)
-        return bfd_refuse (d, "%s: GPT primary was recovered from backup; rerun "
-                              "with --repair to rewrite both headers", d->path);
+        return bfd_refuse (d, bfd.recovered > 1 ? "%s: not written; if the second GPT is meant, clear sector 1 and run --repair"
+                                                : "%s: GPT primary was recovered from backup; rerun "
+                                                  "with --repair to rewrite both headers", d->path);
     if (bfd.no_act) {
         fprintf (stderr, "fdisk: --no-act: would write %s table to %s (not written)\n", dos ? "MBR" : "GPT", d->path);
         dl_close (d);
@@ -1683,12 +1740,12 @@ static int
 bfd_repair_gpt (const char *path)
 {
     struct dl_disk d;
+    bfd.repair = 1;
     int label = bfd_load (&d, path);
     if (label < 0)
         return -1;
     if (label != DL_GPT)
         return bfd_refuse (&d, "--repair: %s has no GPT table to repair", path);
-    bfd.repair = 1;
     if (bfd_save (&d) < 0)
         return -1;
     bfd_report (bfd.recovered ? "fdisk: repaired GPT on %s (rewrote primary from backup)\n"
@@ -1761,15 +1818,6 @@ bfd_list_free (const char *path)
     free (used);
     dl_close (&d);
     return 0;
-}
-
-/* These commands print a GUID in small letters. */
-static const char *
-bfd_guid_text (const unsigned char *g, char text[37])
-{
-    for (char *s = dl_guid_text (g, text); *s; s++)
-        *s = (char) tolower ((unsigned char) *s);
-    return text;
 }
 
 /* --disk-id DEV [STR] — print (no STR) or set (STR) the on-disk
@@ -3659,6 +3707,9 @@ static char *fdisk_doc[] = {
     "      the device tail) is intact: the table is read from the backup",
     "      and a clean primary + backup pair is written. Other mutating",
     "      verbs refuse a backup-recovered table until --repair runs.",
+    "      Two intact copies with different disk GUIDs are two tables:",
+    "      --repair names both and writes neither. Clear the sector of",
+    "      the header that is not meant, then run it again.",
     "",
     "  --verify DEV",
     "      Read-only validation: load the partition table and run the",

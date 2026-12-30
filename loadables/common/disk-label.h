@@ -58,7 +58,8 @@ struct dl_disk {
     unsigned char gpt_id[16];
     uint64_t backup;                    /* GPT: sector of the second header */
     int misplaced;                      /* it is not at the end of the disk */
-    int exact;                          /* GPT: larger entries too, their list stays where it is, a flush between the copies */
+    int exact;                          /* GPT: larger entries too, their list stays where it is, a flush between the copies;
+                                           2: a copy with the right checksums is one, also when it does not fit */
     int step;                           /* how many of its writes and flushes dl_write_gpt has done */
 };
 
@@ -401,11 +402,11 @@ dl_read_header (struct dl_disk *d, uint64_t at, unsigned char **entries)
     free (copy);
     count = dl_le32 (h + 80);
     each = dl_le32 (h + 84);
-    if (!right || dl_le64 (h + 24) != at || !count || count > 1 << 16
-        || (d->exact ? each < 128 || each > 512 || each % 8 : each != 128))
-        goto bad;
-    if (dl_le64 (h + 40) > dl_le64 (h + 48) || dl_le64 (h + 48) >= d->sectors)
-        goto bad;
+    int fits = dl_le64 (h + 24) == at && count <= 1 << 16
+               && (d->exact ? each >= 128 && each <= 512 && each % 8 == 0 : each == 128)
+               && dl_le64 (h + 40) <= dl_le64 (h + 48) && dl_le64 (h + 48) < d->sectors;
+    if (!right || !count || !each || (uint64_t) count * each > 1 << 25 || (!fits && d->exact < 2))
+        goto bad;                       /* 1 << 25: no list of a copy that fits is longer */
     if (!entries)
         return h;
     e = malloc ((size_t) count * each);

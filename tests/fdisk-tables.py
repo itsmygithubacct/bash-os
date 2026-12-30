@@ -104,9 +104,9 @@ def gpt(parts=None, count=128, each=128, end=END, first=2048, array=2, one=None,
         name = f'part {n}'.encode('utf-16-le')
         table[n * each:n * each + 56 + len(name)] = (SWAP if n % 2 else LINUX) + struct.pack('<I12sQQQ', n, b'\x11' * 12, a, b, n % 2 * 4) + name
     for at, other, where, more in ((1, second, array, one), (second, 1, second - span, two)):
-        x = {'rev': 0x10000, 'size': 92, 'zero': 0, 'my': at, 'other': other, 'first': first, 'last': second - span - 1, 'array': where,
+        x = {'rev': 0x10000, 'size': 92, 'zero': 0, 'my': at, 'other': other, 'first': first, 'last': second - span - 1, 'id': DISK, 'array': where,
              'count': count, 'each': each, 'crc': zlib.crc32(table), 'bad': 0, 'tail': b'', **(more or {})}
-        head = struct.pack('<8sIIIIQQQQ16sQIII', b'EFI PART', x['rev'], x['size'], 0, x['zero'], x['my'], x['other'], x['first'], x['last'], DISK,
+        head = struct.pack('<8sIIIIQQQQ16sQIII', b'EFI PART', x['rev'], x['size'], 0, x['zero'], x['my'], x['other'], x['first'], x['last'], x['id'],
                            x['array'], x['count'], x['each'], x['crc']) + x['tail']
         crc = zlib.crc32(head.ljust(x['size'], b'\0')[:x['size']]) ^ x['bad']
         disk.write(where, bytes(table)).write(at, head[:16] + struct.pack('<I', crc) + head[20:])
@@ -117,6 +117,14 @@ def cut(disk, end):
     new = Disk(end)
     new.update((at, data) for at, data in disk.items() if at <= end)
     return new
+
+
+def over(new, old):
+    """NEW written over OLD, but not to its end: the second copy there stays."""
+    disk = Disk(old.end)
+    disk.update((at, data) for at, data in old.items() if at >= 10000)
+    disk.update((at, data) for at, data in new.items() if at < 10000)
+    return disk
 
 
 def images():
@@ -160,17 +168,23 @@ def images():
             yield f'gpt {field} {one}{two}', gpt(one={field: value} if one else None, two={field: value} if two else None)
     for value in (1, 40, END - 40, END + 1):
         yield f'gpt other {value}', gpt(one={'other': value})
+    another = {'id': b'\x22' * 16}
+    old = gpt({0: (2048, 3071), 2: (9000, 9999)}, one=another, two=another)
+    for end in (9999, 20000, END, 40000):       # only the first of these brings its second copy with it
+        yield f'gpt of {end + 1} sectors over another', over(gpt(end=end), old)
+    yield 'gpt over another whose list is damaged', over(gpt(), old).write(END - 32, b'x', 60)
+    yield 'gpt id damaged', gpt(one={**another, 'bad': 1})
 
 
 # ---- reading a table, and what a command may do to it ----
 
-def read_gpt(disk, at):
-    """The header at AT with its list, or None: by the rules of the standard."""
+def read_gpt(disk, at, fits=True):
+    """The header at AT with its list, or None: by the rules of the standard. FITS False: by the checksums alone."""
     head = disk.read(at)
     size, crc, _, my, other, first, last, ident, array, count, each, crc2 = struct.unpack_from('<IIIQQQQ16sQIII', head, 12)
     if head[:8] != b'EFI PART' or not 92 <= size <= 512 or zlib.crc32(head[:16] + bytes(4) + head[20:size]) != crc:
         return None
-    if my != at or first > last or last > disk.end or not 0 < count <= 65536 or not 128 <= each <= 512 or array > disk.end:
+    if fits and (my != at or first > last or last > disk.end) or not 0 < count <= 65536 or not 128 <= each <= 512 or array > disk.end:
         return None
     table = disk.read(array, count * each)
     if zlib.crc32(table) != crc2:
@@ -200,6 +214,13 @@ def is_gpt(disk):
     return starts[0][0] == 0xee or (0xee, 1) in starts and bool(read_gpt(disk, 1) or read_gpt(disk, disk.end))
 
 
+def two_tables(disk):
+    """Are both copies whole, but with different disk GUIDs? Which table is meant only a person can say."""
+    one = read_gpt(disk, 1, False)
+    two = one and (one['other'] > 1 and read_gpt(disk, one['other'], False) or read_gpt(disk, disk.end, False))
+    return bool(two) and one['id'] != two['id']
+
+
 def faults(old, new, words):
     """What is wrong with NEW, which the command WORDS has made of OLD with status 0."""
     option = next(w for w in words if w.startswith('--') and w not in ('--append', '--no-act'))
@@ -207,6 +228,8 @@ def faults(old, new, words):
     fresh = option.startswith('--create') or option == '--apply' and not append or old.read(0, 2, 510) != b'\x55\xaa'
     if new.size != old.size:
         yield 'the size of the image has changed'
+    if option == '--repair' and two_tables(old):
+        yield 'one of two different tables is gone'
     if is_gpt(new):
         one = read_gpt(new, 1)
         two = read_gpt(new, one['other']) if one else None
@@ -272,47 +295,47 @@ def faults(old, new, words):
 
 NUMBERED = ('--delete', '--delete-compact', '--part-label', '--part-uuid', '--part-type', '--set-attrs', '--set-part', '--activate')
 RESULTS = {
-    '-l i': 'd3d63b8612ef',
-    '--verify i': '4e4f79706977',
-    '--list-free i': '41bf42624829',
-    '--disk-id i': '7333c11df52a',
-    '--list-types': 'e128c734db35',
-    '--no-act --delete i 1': 'a5a9bbea4094',
-    '--repair i': 'e7e436630acf',
-    '--debug-roundtrip i': '877a51f8589b',
-    '--reorder i': '86cc1f092314',
-    '--delete i 1': '8161a1e611f8',
-    '--delete i 2': 'cc4158ea1d6e',
-    '--delete i 5': 'e6375e44cafe',
-    '--delete i 6': '34f975edcf15',
-    '--delete i 256': '0628be3cb5e7',
-    '--delete-compact i 5': '07646d95fff8',
-    '--delete-compact i 6': 'e22e531bf22b',
-    '--activate i 1 on': '393fab12e193',
-    '--part-type i 1 swap': 'b1bffdeb5cb4',
-    '--part-type i 6 7': '7832112f58ee',
-    '--part-label i 1 0123456789_bcdefghijklmnopqrstuvwxyz': '836f0207db6f',
-    '--part-uuid i 2 deadbeef-0123-4567-89ab-cdef01234567': 'd3abc6da24f8',
-    '--set-attrs i 1 RequiredPartition|GUID:60': 'abf481b9769c',
-    '--set-part i 1 ,1000': 'de623b064981',
-    '--set-part i 1 2047,+1M': 'b266663a4e63',
-    '--set-part i 2 20000': 'fd9075f542de',
-    '--set-part i 2 18446744073709551611,2048': '6f645fc9a12b',
-    '--set-part i 5 ,99,82,boot': '32e7b17535fd',
-    '--set-part i 256 ,8': '759640ba8b33',
-    '--disk-id i 0xdeadbeef': '41eebc885c86',
-    '--disk-id i deadbeef-0123-4567-89ab-cdef01234567': '7126ce60e787',
-    '--insert-logical i 20000,100,82': 'dbf73e912e4b',
-    '--insert-logical i 4099,1': 'dd342f8d7ed2',
-    '--append --apply i mbr p:+,64': '45075644046f',
-    '--append --apply i mbr l:+,64 l:+,1M,82': '9e3734fe63a0',
-    '--append --apply i gpt g:+,64 g:+,+,swap,last,4': '611ea0177653',
-    '--apply i mbr p:2048,2048,83,boot e:8192,16384 l:+,1M l:+,+ p:+,+': '0d5aa5cf692b',
-    '--apply i gpt g:+,1M,linux,a g:5:+,2M,swap,b,4 g:+,+': '3a0a9c265bc9',
-    '--create-mbr i 2048,2048 ,,swap': 'a3bd19104338',
-    '--create-mbr-extended i 4096,20000 4097,100 4200,100,82,boot': '17a1b63b7f82',
-    '--create-gpt i 2048,2048 ,,,rest': 'a55294d32699',
-    '--set-part i 1 ,-5': '2ac66e3af88a',
+    '-l i': 'e3243b5cc35f',
+    '--verify i': '098bdb9263e6',
+    '--list-free i': '0e5badaf9c3a',
+    '--disk-id i': 'dcf4c7113b3f',
+    '--list-types': 'c9ae60a4146c',
+    '--no-act --delete i 1': '4a2a8c03d253',
+    '--repair i': '5f1f1a7bbdf6',
+    '--debug-roundtrip i': '7a86db1bce17',
+    '--reorder i': 'b11b6f44ec2d',
+    '--delete i 1': '9542ffe64d7b',
+    '--delete i 2': '861dd05a5cc1',
+    '--delete i 5': 'aac6e50d1166',
+    '--delete i 6': 'b21f37846240',
+    '--delete i 256': 'd03163e84e57',
+    '--delete-compact i 5': 'a0c27639c293',
+    '--delete-compact i 6': '85da6e43ab95',
+    '--activate i 1 on': '3a756ba263ad',
+    '--part-type i 1 swap': 'adcbb82c9d4f',
+    '--part-type i 6 7': '831d88d8f584',
+    '--part-label i 1 0123456789_bcdefghijklmnopqrstuvwxyz': 'c869f5a38921',
+    '--part-uuid i 2 deadbeef-0123-4567-89ab-cdef01234567': 'b2987deb0b13',
+    '--set-attrs i 1 RequiredPartition|GUID:60': '47ffc2924090',
+    '--set-part i 1 ,1000': '6cf9a3a24716',
+    '--set-part i 1 2047,+1M': '28f3c7b03132',
+    '--set-part i 2 20000': '32d1dd6a4e1e',
+    '--set-part i 2 18446744073709551611,2048': 'fa1607f46ac9',
+    '--set-part i 5 ,99,82,boot': 'f3ab57acab3e',
+    '--set-part i 256 ,8': 'b4f24b88c600',
+    '--disk-id i 0xdeadbeef': '48342e0b0109',
+    '--disk-id i deadbeef-0123-4567-89ab-cdef01234567': '3ec6426318a8',
+    '--insert-logical i 20000,100,82': 'd34f499c0afd',
+    '--insert-logical i 4099,1': 'f9c7c39ce743',
+    '--append --apply i mbr p:+,64': '183c8af3427a',
+    '--append --apply i mbr l:+,64 l:+,1M,82': 'c18add00d900',
+    '--append --apply i gpt g:+,64 g:+,+,swap,last,4': '858d04295514',
+    '--apply i mbr p:2048,2048,83,boot e:8192,16384 l:+,1M l:+,+ p:+,+': '8d5d0417a404',
+    '--apply i gpt g:+,1M,linux,a g:5:+,2M,swap,b,4 g:+,+': 'ae8c0099b841',
+    '--create-mbr i 2048,2048 ,,swap': 'c8bd1de17708',
+    '--create-mbr-extended i 4096,20000 4097,100 4200,100,82,boot': 'd228f057be85',
+    '--create-gpt i 2048,2048 ,,,rest': '3db17ac6479d',
+    '--set-part i 1 ,-5': 'b6d1b7f17cc5',
 }
 
 
