@@ -14,6 +14,8 @@
 static int fake = -1;
 static int go (const char *p, int f, mode_t m) {
   static int (*real) (const char *, int, ...); if (!real) real = dlsym (RTLD_NEXT, "open");
+  const char *d = getenv ("RFKILL_NAMES"); char b[300];
+  if (d && !strncmp (p, "/sys/class/rfkill/", 18)) { snprintf (b, sizeof b, "%s/%s", d, p + 18); p = b; }
   if (strcmp (p, "/dev/rfkill")) return real (p, f, m);
   if (getenv ("RFKILL_NONE")) { errno = atoi (getenv ("RFKILL_NONE")); return -1; }
   return fake = real (getenv ("RFKILL_IN"), O_RDONLY); }

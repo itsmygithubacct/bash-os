@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,6 +65,26 @@ FILE *fopen(const char *path, const char *how) {
     }
   }
   return real_fn(mapped(path, buf, sizeof buf), how);
+}
+/* The same for files that are read without a stream. */
+static int open_mapped(const char *path, int flags, mode_t mode) {
+  int (*real_fn)(const char *, int, ...) = dlsym(RTLD_NEXT, "open");
+  char buf[4096];
+  return real_fn(mapped(path, buf, sizeof buf), flags, mode);
+}
+int open(const char *path, int flags, ...) {
+  va_list more;
+  va_start(more, flags);
+  mode_t mode = flags & O_CREAT ? va_arg(more, mode_t) : 0;
+  va_end(more);
+  return open_mapped(path, flags, mode);
+}
+int open64(const char *path, int flags, ...) {
+  va_list more;
+  va_start(more, flags);
+  mode_t mode = flags & O_CREAT ? va_arg(more, mode_t) : 0;
+  va_end(more);
+  return open_mapped(path, flags, mode);
 }
 DIR *opendir(const char *path) {
   DIR *(*real_fn)(const char *) = dlsym(RTLD_NEXT, "opendir");
