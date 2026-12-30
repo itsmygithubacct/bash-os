@@ -5,7 +5,7 @@
    The words, the output in text and JSON, the messages and the statuses are
    those of the ip of Debian (iproute2); the code was written from the manual
    pages, the headers of the kernel and what that program does. The parts are
-   in common/ip-*.h. */
+   in common/ip/, those that bridge.c uses too in common/ip-*.h. */
 
 #include <config.h>
 #include "loadables.h"
@@ -16,20 +16,20 @@
 #include "ip-netns.h"
 #include "ip-kinds.h"
 #include "ip-link.h"
-#include "ip-encap.h"
-#include "ip-route.h"
-#include "ip-nexthop.h"
-#include "ip-token.h"
-#include "ip-tunnel.h"
-#include "ip-more.h"
-#include "ip-dump.h"
-#include "ip-tables.h"
-#include "ip-stats.h"
-#include "ip-xfrm.h"
-#include "ip-macsec.h"
-#include "ip-l2tp.h"
-#include "ip-genl.h"
-#include "ip-events.h"
+#include "ip/ip-encap.h"
+#include "ip/ip-route.h"
+#include "ip/ip-nexthop.h"
+#include "ip/ip-token.h"
+#include "ip/ip-tunnel.h"
+#include "ip/ip-more.h"
+#include "ip/ip-dump.h"
+#include "ip/ip-tables.h"
+#include "ip/ip-stats.h"
+#include "ip/ip-xfrm.h"
+#include "ip/ip-macsec.h"
+#include "ip/ip-l2tp.h"
+#include "ip/ip-genl.h"
+#include "ip/ip-events.h"
 
 static const char ip_usage[] =
     "Usage: ip [ OPTIONS ] OBJECT { COMMAND | help }\n"
