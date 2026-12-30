@@ -100,6 +100,52 @@ bck_crc (uint32_t crc, const unsigned char *p, size_t n)
     return crc;
 }
 
+#if defined (__x86_64__) || defined (__i386__)
+#include <immintrin.h>
+/* The same with the carry-less multiplication of the processor. Data is a
+   polynomial whose first bit has the highest power. Its first 128 bits,
+   H * x^64 + L, can be replaced by H * (x^(D+64) mod P) + L * (x^D mod P)
+   added to the 128 bits that come D bits later. What is left in the end is as
+   long as one block and goes through the table. N is at least 64. */
+#define BCK_FOLDS 1
+
+/* x^N modulo the polynomial of the table. */
+static uint32_t
+bck_power (int n)
+{
+    uint32_t v = 1;
+    while (n--) v = v & 0x80000000U ? v << 1 ^ 0x04C11DB7U : v << 1;
+    return v;
+}
+
+__attribute__ ((target ("pclmul,ssse3"))) static uint32_t
+bck_crc_fold (uint32_t crc, const unsigned char *p, size_t n)
+{
+    static uint32_t power[4];
+    if (!power[0]) {
+        power[1] = bck_power (512), power[2] = bck_power (128 + 64), power[3] = bck_power (128);
+        power[0] = bck_power (512 + 64);
+    }
+    const __m128i order = _mm_set_epi8 (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    const __m128i far = _mm_set_epi64x (power[0], power[1]), near = _mm_set_epi64x (power[2], power[3]);
+    __m128i lane[4], one;
+#define BLOCK(at) _mm_shuffle_epi8 (_mm_loadu_si128 ((const __m128i *) (const void *) (at)), order)
+#define FOLD(v, by) _mm_xor_si128 (_mm_clmulepi64_si128 (v, by, 0x11), _mm_clmulepi64_si128 (v, by, 0x00))
+    for (int i = 0; i < 4; i++) lane[i] = BLOCK (p + 16 * i);
+    lane[0] = _mm_xor_si128 (lane[0], _mm_set_epi32 ((int) crc, 0, 0, 0));
+    for (p += 64, n -= 64; n >= 64; p += 64, n -= 64)
+        for (int i = 0; i < 4; i++) lane[i] = _mm_xor_si128 (FOLD (lane[i], far), BLOCK (p + 16 * i));
+    one = lane[0];
+    for (int i = 1; i < 4; i++) one = _mm_xor_si128 (FOLD (one, near), lane[i]);
+    for (; n >= 16; p += 16, n -= 16) one = _mm_xor_si128 (FOLD (one, near), BLOCK (p));
+#undef FOLD
+#undef BLOCK
+    unsigned char rest[16];
+    _mm_storeu_si128 ((__m128i *) (void *) rest, _mm_shuffle_epi8 (one, order));
+    return bck_crc (bck_crc (0, rest, sizeof rest), p, n);
+}
+#endif
+
 /* Stream FD into the running CRC + byte count. POSIX algorithm. */
 static int
 bck_compute_fd (int fd, uint32_t *crc_out, uint64_t *bytes_out)
@@ -109,7 +155,14 @@ bck_compute_fd (int fd, uint32_t *crc_out, uint64_t *bytes_out)
     uint64_t bytes = 0;
     unsigned char buf[65536];
     ssize_t n = 0;
+#ifdef BCK_FOLDS
+    int folds = __builtin_cpu_supports ("pclmul") && __builtin_cpu_supports ("ssse3");
+#endif
     while ((n = bos_read (fd, buf, sizeof buf)) > 0) {
+#ifdef BCK_FOLDS
+        if (n >= 64 && folds) crc = bck_crc_fold (crc, buf, (size_t) n);
+        else
+#endif
         crc = bck_crc (crc, buf, (size_t) n);
         bytes += (uint64_t) n;
     }
