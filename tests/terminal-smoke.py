@@ -133,9 +133,10 @@ undo free "$u"
 buf free "$b"
 ''')
     # script and scriptreplay with somebody at the terminal.
+    # The end of a line comes by itself: what is typed before it is shown in between.
     command = "echo ready; read a; echo \"[$a]\"; read b; echo \"($b)\"; exit 6"
     shown, status = on_terminal(["script", "-e", "-I", "in", "-O", "out", "-T", "times", "-c", command],
-                                [(b"ready", b"one\r"), (b"[one]", (30, 100)), (b"", b"two\r")], d)
+                                [(b"ready\r\n", b"one\r"), (b"[one]\r\n", (30, 100)), (b"", b"two\r")], d)
     assert status == 6 and b"one\r\n[one]\r\n" in shown and shown.endswith(b"(two)\r\nScript done.\r\n"), shown
     assert b'LINES="24"]\none\rtwo\r\n' in (d / "in").read_bytes()
     times = (d / "times").read_text()
