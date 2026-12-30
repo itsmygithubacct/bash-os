@@ -2811,7 +2811,7 @@ bc_tls_connect_mbedtls_cmd (WORD_LIST *args)
   } else {
       /* Generic TLS clients still read through close_notify or peer EOF. */
       for (;;) {
-          unsigned char buf[8192];
+          unsigned char buf[MBEDTLS_SSL_IN_CONTENT_LEN];  /* a whole record */
           int n = mbedtls_ssl_read (&ssl, buf, sizeof buf);
           if (n == MBEDTLS_ERR_SSL_WANT_READ || n == MBEDTLS_ERR_SSL_WANT_WRITE) continue;
           if (n == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE && curl_status) { rc = 56; break; }
