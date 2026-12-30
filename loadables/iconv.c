@@ -63,6 +63,7 @@
 #include "iconv-cjk.h"
 #include "iconv-translit.h"
 #include "base64-codec.h"
+#include "byte-order.h"
 
 enum { CS_UTF7, CS_UTF8, CS_ASCII, CS_LATIN1, CS_LATIN9, CS_CP1252, CS_UTF16, CS_UTF16LE,
        CS_UTF16BE, CS_UCS2, CS_UCS2LE, CS_UCS2BE, CS_UTF32, CS_UTF32LE, CS_UTF32BE,
@@ -270,7 +271,20 @@ typedef struct {
     iconv_t dcd, ecd, probe, rcd; /* CS_LIBC: decoder, encoder, encoder probe,
                                     TO decoder checking inverted codes */
     const uint32_t *rev;         /* CS_LIBC TO without a libc encoder */
+    int from_plain, to_plain;    /* bic_plain of a CS_LIBC charset: 1, no: -1, not asked: 0 */
+    int learnt;                  /* bic_known.from is filled */
+    int puts, last_n;            /* calls of bic_put, and what the last one wrote */
+    unsigned char last[4];
 } bic_state;
+
+/* Most charsets need nothing but the character itself to convert it. For the
+   ones without a formula in bic_quick, what bic_decode and bic_encode said
+   before is kept here. */
+static struct {
+    uint16_t from[256];          /* the character of a byte, 0xFFFF: see pair */
+    struct { uint16_t bytes, cp; } pair[8192];     /* of two bytes, the first from 0x80 */
+    struct { uint16_t cp; unsigned char n, b[4]; } to[2048];   /* n bytes, 0: ask */
+} bic_known;
 
 /* glibc names the C library (musl) does not know, for charsets it does. */
 static const struct { const char *alias, *name; } bic_libc_aliases[] = {
@@ -521,8 +535,14 @@ bic_lookup (const char *spec, int *cs, int *translit, int *ignore, char *libc_na
 static int
 bic_put (bic_state *st, const void *p, size_t n)
 {
+    const unsigned char *b = p;
     if (st->dry) return 0;
-    return fwrite (p, 1, n, st->out) == n ? 0 : -1;
+    st->puts++;
+    st->last_n = n > sizeof st->last ? 0 : (int) n;
+    if (!st->last_n) return fwrite_unlocked (p, 1, n, st->out) == n ? 0 : -1;
+    for (int i = 0; i < st->last_n; i++)
+        if (putc_unlocked (st->last[i] = b[i], st->out) == EOF) return -1;
+    return 0;
 }
 
 /* UTF-7 packs big-endian UTF-16 units into a continuous base64 run.
@@ -1044,14 +1064,16 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
             }
         }
         /* One character per call: a four-byte output buffer makes iconv
-           stop after a single code point. */
+           stop after a single code point. glibc converts all that it is
+           given each time and then goes back, so it gets little: more than
+           any character or shift sequence needs. */
         unsigned char o[4];
         char *ip = (char *) p, *op = (char *) o;
-        size_t il = n, ol = sizeof o;
+        size_t il = n < 16 ? n : 16, ol = sizeof o;
         errno = 0;
         size_t r = iconv (st->dcd, &ip, &il, &op, &ol);
         int e = errno;
-        *used = n - il;
+        *used = (size_t) (ip - (const char *) p);
         if (ol == 0) {
             *cp = (uint32_t) o[0] | (uint32_t) o[1] << 8 | (uint32_t) o[2] << 16 | (uint32_t) o[3] << 24;
             /* JIS X 0208 21 40 is U+FF3C in glibc, a backslash in musl.
@@ -1126,12 +1148,80 @@ bic_decode (bic_state *st, const unsigned char *p, size_t n, uint32_t *cp, size_
 }
 
 
-/* Is ASCII the same bytes in charset CS? */
+/* The charsets that bic_quick knows. UTF-16 and UTF-32 have the bytes of a
+   unit, negative when the most significant one comes first. */
+enum { BIC_ASCII = 1, BIC_LATIN1 = 3, BIC_UTF8 = 8, BIC_OTHER = 16 };
+
+/* The kind of charset CS, or 0 when a character depends on those before it.
+   BIC_ASCII: known only as far as it is ASCII; BIC_OTHER: not even that.
+   UTF-16 and UTF-32 without an order in their name have ORDER: 0 not known
+   yet, 1 big, 2 little. */
 static int
-bic_has_ascii (int cs)
+bic_kind (int cs, int order)
 {
-    return cs == CS_UTF8 || cs == CS_ASCII || cs == CS_LATIN1 || cs == CS_LATIN2 || cs == CS_LATIN9
-        || cs == CS_CP1251 || cs == CS_CP1252;
+    switch (cs) {
+    case CS_UTF8: return BIC_UTF8;
+    case CS_LATIN1: return BIC_LATIN1;
+    case CS_ASCII: case CS_LATIN2: case CS_LATIN9: case CS_CP1251: case CS_CP1252: return BIC_ASCII;
+    case CS_UTF16LE: case CS_UCS2LE: return 2;
+    case CS_UTF16BE: case CS_UCS2BE: return -2;
+    case CS_UTF16: case CS_UCS2: return order ? order == 1 ? -2 : 2 : 0;
+    case CS_UTF32LE: return 4;
+    case CS_UTF32BE: return -4;
+    case CS_UTF32: return order ? order == 1 ? -4 : 4 : 0;
+    case CS_UTF7: case CS_ISO2022KR: return 0;
+    default: return BIC_OTHER;
+    }
+}
+
+/* Whether each character of the C library's charset NAME stands for itself:
+   no byte changes what the next ones mean or waits for one to join it, and
+   none below 0x80 begins a longer sequence. */
+static int
+bic_plain (const char *name)
+{
+    /* In these it is a pair that can join with the next one. */
+    if (strcasestr (name, "HKSCS") || strstr (name, "0213")) return -1;
+    iconv_t cd = iconv_open ("UTF-32LE", name);
+    int plain = cd == (iconv_t) -1 ? -1 : 1;
+    for (int i = 0; i < 256 && plain > 0; i++) {
+        char byte = (char) i, out[16], *ip = &byte, *op = out;
+        size_t il = 1, ol = sizeof out;
+        errno = 0;
+        iconv (cd, &ip, &il, &op, &ol);
+        if (op == out ? !il || (errno != EILSEQ && i < 0x80) : op - out != 4) plain = -1;
+        iconv (cd, NULL, NULL, NULL, NULL);
+    }
+    if (cd != (iconv_t) -1) iconv_close (cd);
+    return plain;
+}
+
+/* The kind of the input or the output for bic_quick, with N bytes to go. For
+   a little of a charset of the C library it is not worth the questions. */
+static int
+bic_kind_of (bic_state *st, int input, size_t n)
+{
+    int cs = input ? st->from : st->to;
+    int kind = bic_kind (cs, input ? st->in_order : st->bom_done ? 2 : 0);
+    int *plain = input ? &st->from_plain : &st->to_plain;
+    if (cs == CS_LIBC) {
+        if (n < 1024) return 0;
+        if (!*plain) *plain = bic_plain (input ? st->from_name : st->to_name);
+        if (*plain < 0) return 0;
+    }
+    if (input && !st->learnt && (kind == BIC_ASCII || kind == BIC_OTHER)) {
+        st->learnt = 1;
+        memset (bic_known.pair, 0, sizeof bic_known.pair);
+        for (int i = 0; i < 256; i++) {
+            unsigned char byte = (unsigned char) i;
+            uint32_t cp = 0;
+            size_t used = 0;
+            int rc = bic_decode (st, &byte, 1, &cp, &used);
+            bic_known.from[i] = !rc && used == 1 && cp < 0xFFFF ? (uint16_t) cp : 0xFFFF;
+        }
+        if (st->dcd != (iconv_t) -1) iconv (st->dcd, NULL, NULL, NULL, NULL);
+    }
+    return kind;
 }
 
 /* How many bytes of ASCII are at P? */
@@ -1148,6 +1238,94 @@ bic_ascii_run (const unsigned char *p, size_t n)
     return i;
 }
 
+/* Convert characters at P that are the same for every option, up to one that
+   is not, or as many as fit. FROM and TO are kinds. Returns how many bytes of
+   P are done, or -1 when the result cannot be written. */
+static ssize_t
+bic_quick (bic_state *st, const unsigned char *p, size_t n, int from, int to)
+{
+    enum { AT_ONCE = 8 };                   /* characters; the longest has 4 bytes */
+    unsigned char out[4096], *o = out;
+    const unsigned char *start = p, *end = p + n;
+    int from_ascii = from & 1 || from == BIC_UTF8, to_ascii = to & 1 || to == BIC_UTF8;
+    if (from_ascii && to_ascii && (n = bic_ascii_run (p, n)) >= sizeof out / 8)
+        return bic_put (st, p, n) < 0 ? -1 : (ssize_t) n;
+    while (end - p >= AT_ONCE && o <= out + sizeof out - 4 * AT_ONCE) {
+        const unsigned char *q = p;
+        uint32_t c;
+        uint64_t eight;
+        memcpy (&eight, p, sizeof eight);
+        if (from_ascii && to != BIC_OTHER && !(eight & UINT64_C (0x8080808080808080))) {
+            switch (to) {
+            case 2: for (int i = 0; i < AT_ONCE; i++) bos_put_le16 (o + 2 * i, p[i]); o += 2 * AT_ONCE; break;
+            case -2: for (int i = 0; i < AT_ONCE; i++) bos_put_be16 (o + 2 * i, p[i]); o += 2 * AT_ONCE; break;
+            case 4: for (int i = 0; i < AT_ONCE; i++) bos_put_le32 (o + 4 * i, p[i]); o += 4 * AT_ONCE; break;
+            case -4: for (int i = 0; i < AT_ONCE; i++) bos_put_be32 (o + 4 * i, p[i]); o += 4 * AT_ONCE; break;
+            default: memcpy (o, p, AT_ONCE); o += AT_ONCE;     /* ASCII is the same in all of these */
+            }
+            p += AT_ONCE;
+            continue;
+        }
+        switch (from) {
+        case 2: c = bos_le16 (q); q += 2; break;
+        case -2: c = bos_be16 (q); q += 2; break;
+        case 4: c = bos_le32 (q); q += 4; break;
+        case -4: c = bos_be32 (q); q += 4; break;
+        case BIC_ASCII: case BIC_OTHER:
+            if ((c = bic_known.from[*q++]) == 0xFFFF) {
+                uint16_t bytes = (uint16_t) (q[-1] << 8 | q[0]);
+                size_t at = bytes % (sizeof bic_known.pair / sizeof *bic_known.pair);
+                if (bytes < 0x8000 || bic_known.pair[at].bytes != bytes) goto done;
+                c = bic_known.pair[at].cp;
+                q++;
+            }
+            break;
+        case BIC_UTF8:
+            c = *q++;
+            if (c >= 0xC2 && c < 0xE0 && (q[0] & 0xC0) == 0x80)
+                c = (c & 0x1F) << 6 | (*q++ & 0x3F);
+            else if ((c & 0xF0) == 0xE0 && (q[0] & 0xC0) == 0x80 && (q[1] & 0xC0) == 0x80) {
+                c = (c & 0x0F) << 12 | (uint32_t) (q[0] & 0x3F) << 6 | (q[1] & 0x3F);
+                if (c < 0x800) goto done;
+                q += 2;
+            } else if (c >= 0x80) goto done;
+            break;
+        default: c = *q++;
+        }
+        if (c > 0xFFFF || (c & 0xF800) == 0xD800) goto done;
+        switch (to) {
+        case 2: bos_put_le16 (o, (uint16_t) c); o += 2; break;
+        case -2: bos_put_be16 (o, (uint16_t) c); o += 2; break;
+        case 4: bos_put_le32 (o, c); o += 4; break;
+        case -4: bos_put_be32 (o, c); o += 4; break;
+        case BIC_UTF8:
+            if (c < 0x80) *o++ = (unsigned char) c;
+            else {
+                if (c < 0x800) *o++ = 0xC0 | c >> 6;
+                else {
+                    *o++ = 0xE0 | c >> 12;
+                    *o++ = 0x80 | (c >> 6 & 0x3F);
+                }
+                *o++ = 0x80 | (c & 0x3F);
+            }
+            break;
+        case BIC_LATIN1:
+            if (c >= 0x100) goto done;
+            *o++ = (unsigned char) c;
+            break;
+        default: {
+            size_t at = c % (sizeof bic_known.to / sizeof *bic_known.to);
+            if (bic_known.to[at].cp != c || !bic_known.to[at].n) goto done;
+            memcpy (o, bic_known.to[at].b, 4);
+            o += bic_known.to[at].n;
+        }
+        }
+        p = q;
+    }
+done:
+    return o > out && bic_put (st, out, (size_t) (o - out)) < 0 ? -1 : p - start;
+}
+
 /* Convert one input. Returns 0, 1 (stopped on bad input), 2 (write error),
    3 (truncated at the end: glibc reports it, with -c too, drops the partial
    character and goes on with the next input). Positions count from the
@@ -1156,15 +1334,18 @@ static int
 bic_convert (bic_state *st, const unsigned char *p, size_t n)
 {
     size_t i = 0;
-    int as_it_is = bic_has_ascii (st->from) && bic_has_ascii (st->to);
+    int from = 0, to = 0;
     st->in_order = 0;
     while (i < n) {
         uint32_t cp;
-        size_t used = as_it_is ? bic_ascii_run (p + i, n - i) : 0;
-        if (used) {
-            if (bic_put (st, p + i, used) < 0) return 2;
-            i += used;
-            continue;
+        size_t used = 0;
+        /* The first character finds the order and writes the mark for it. */
+        if (!from) from = bic_kind_of (st, 1, n - i);
+        if (!to) to = bic_kind_of (st, 0, n - i);
+        if (from && to) {
+            ssize_t done = bic_quick (st, p + i, n - i, from, to);
+            if (done < 0) return 2;
+            if (done) { i += (size_t) done; continue; }
         }
         int d = bic_decode (st, p + i, n - i, &cp, &used);
         if (d == 3) { i += used; continue; }   /* shift bytes or byte order mark */
@@ -1189,8 +1370,21 @@ bic_convert (bic_state *st, const unsigned char *p, size_t n)
             builtin_error ("illegal input sequence at position %llu", (unsigned long long) i);
             return 1;
         }
+        if ((from == BIC_ASCII || from == BIC_OTHER) && used == 2 && p[i] >= 0x80 && cp < 0xFFFF) {
+            uint16_t bytes = (uint16_t) (p[i] << 8 | p[i + 1]);
+            size_t at = bytes % (sizeof bic_known.pair / sizeof *bic_known.pair);
+            bic_known.pair[at].bytes = bytes;
+            bic_known.pair[at].cp = (uint16_t) cp;
+        }
+        st->puts = 0;
         int e = bic_encode (st, cp);
         if (e < 0) return 2;
+        if (!e && (to == BIC_ASCII || to == BIC_OTHER) && st->puts == 1 && st->last_n && cp <= 0xFFFF) {
+            size_t at = cp % (sizeof bic_known.to / sizeof *bic_known.to);
+            bic_known.to[at].cp = (uint16_t) cp;
+            bic_known.to[at].n = (unsigned char) st->last_n;
+            memcpy (bic_known.to[at].b, st->last, sizeof st->last);
+        }
         if (e == 1) {
             if (st->omit || st->ignore) { st->failed = st->enc_dropped = 1; i += used; continue; }
             fflush (st->out);
@@ -1339,6 +1533,7 @@ iconv_main (bos_getopt *g)
 
     bic_state st;
     memset (&st, 0, sizeof st);
+    memset (bic_known.to, 0, sizeof bic_known.to);
     st.dcd = st.ecd = st.probe = st.rcd = (iconv_t) -1;
     int bad_from = bic_lookup (from, &st.from, NULL, NULL, st.from_name, &st.from_kind) < 0;
     int bad_to = bic_lookup (to, &st.to, &st.translit, &st.ignore, st.to_name, &st.to_kind) < 0;
