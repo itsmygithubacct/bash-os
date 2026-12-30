@@ -13,7 +13,7 @@
 #include <string.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
-#include "octal-escape.h"
+#include "mount-table.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -45,30 +45,6 @@ mp_real (const char *path, int keep)
     free (dir);
     free (real);
     return out;
-}
-
-/* Is REAL in the table of mounts? -1 when there is none to read. */
-static int
-mp_mounted (const char *real)
-{
-    FILE *f = fopen ("/proc/self/mountinfo", "re");
-    char *line = NULL;
-    size_t room = 0;
-    int found = 0;
-    if (!f)
-        return -1;
-    while (!found && getline (&line, &room, f) > 0) {
-        char *p = line, *word = NULL;
-        for (int i = 0; i < 5 && p; i++)
-            word = strsep (&p, " ");
-        if (!word || !p)
-            continue;
-        octal_unescape (word, word, SIZE_MAX, '3');
-        found = !strcmp (word, real);
-    }
-    free (line);
-    fclose (f);
-    return found;
 }
 
 int
@@ -124,7 +100,7 @@ mountpoint_builtin (WORD_LIST *list)
         goto done;
     }
     char *real = mp_real (path, nofollow);
-    int mounted = real ? mp_mounted (real) : 0;
+    int mounted = real ? mt_is_mounted (real) : 0;
     if (mounted < 0) {
         /* no table: another device than the folder above, or the root */
         struct stat up;

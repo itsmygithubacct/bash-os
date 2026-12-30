@@ -30,6 +30,7 @@
 #include "uuid-text.h"
 #include "hex.h"
 #include "make-dirs.h"
+#include "mount-table.h"
 #include "order.h"
 #include "read-all.h"
 #include "say.h"

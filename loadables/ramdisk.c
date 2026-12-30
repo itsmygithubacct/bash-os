@@ -54,11 +54,10 @@
 
 #include "loadables.h"
 #include "gnu-longopt.h"
-#include "octal-escape.h"
+#include "mount-table.h"
 
 #define RD_PROG     "ramdisk"
 #define RD_VERSION  "ramdisk (bash-os) 0.1.5"
-#define RD_LINE_MAX 8192
 #define RD_DATA_MAX 1024
 
 #ifndef MS_LAZYTIME
@@ -101,98 +100,16 @@ rd_usage_error (const char *fmt, const char *arg)
 
 /* ---------------- /proc/self/mountinfo --------------------------------- */
 
-typedef struct {
-    char *mnt;                 /* mount point, \NNN decoded               */
-    char *type;                /* filesystem type                         */
-    char *src;                 /* mount source, decoded                   */
-    dev_t dev;                 /* makedev (major, minor) of field 3       */
-} rd_mount;
-
-typedef struct {
-    rd_mount *v;
-    size_t n, cap;
-} rd_table;
-
-static void
-rd_table_free (rd_table *t)
-{
-    for (size_t i = 0; i < t->n; i++) {
-        free (t->v[i].mnt);
-        free (t->v[i].type);
-        free (t->v[i].src);
-    }
-    free (t->v);
-    t->v = NULL;
-    t->n = t->cap = 0;
-}
-
-/* Fields: id parent maj:min root mountpoint opts [optional...] - type src
-   superopts (proc_pid_mountinfo(5)). 0, or -1 after a diagnostic. */
+/* 0, or -1 after a diagnostic. */
 static int
-rd_table_load (rd_table *t)
+rd_table_load (struct mt_table *t)
 {
-    FILE *f = fopen ("/proc/self/mountinfo", "r");
-    char line[RD_LINE_MAX];
-
     memset (t, 0, sizeof *t);
-    if (!f) {
-        builtin_error ("/proc/self/mountinfo: %s", strerror (errno));
-        return -1;
-    }
-    while (fgets (line, sizeof line, f)) {
-        char *field[6] = { 0 }, *save = NULL, *tok, *type = NULL, *src = NULL;
-        unsigned maj = 0, min = 0;
-        int n = 0, dash = 0;
-
-        line[strcspn (line, "\n")] = '\0';
-        for (tok = strtok_r (line, " ", &save); tok; tok = strtok_r (NULL, " ", &save)) {
-            if (n < 6) {
-                field[n++] = tok;
-                continue;
-            }
-            if (!dash) {
-                dash = strcmp (tok, "-") == 0;
-                continue;
-            }
-            if (!type)
-                type = tok;
-            else {
-                src = tok;
-                break;
-            }
-        }
-        if (n < 6 || !type || !src || sscanf (field[2], "%u:%u", &maj, &min) != 2)
-            continue;
-        if (t->n == t->cap) {
-            size_t cap = t->cap ? t->cap * 2 : 64;
-            rd_mount *v = realloc (t->v, cap * sizeof *v);
-            if (!v) {
-                builtin_error ("memory exhausted");
-                fclose (f);
-                rd_table_free (t);
-                return -1;
-            }
-            t->v = v;
-            t->cap = cap;
-        }
-        octal_unescape (field[4], field[4], SIZE_MAX, '7');
-        octal_unescape (src, src, SIZE_MAX, '7');
-        rd_mount *m = &t->v[t->n];
-        m->mnt = strdup (field[4]);
-        m->type = strdup (type);
-        m->src = strdup (src);
-        m->dev = makedev (maj, min);
-        if (!m->mnt || !m->type || !m->src) {
-            free (m->mnt); free (m->type); free (m->src);
-            builtin_error ("memory exhausted");
-            fclose (f);
-            rd_table_free (t);
-            return -1;
-        }
-        t->n++;
-    }
-    fclose (f);
-    return 0;
+    if (!mt_read (t, "/proc/self/mountinfo", NULL))
+        return 0;
+    builtin_error ("/proc/self/mountinfo: %s", strerror (errno));
+    mt_free (t);
+    return -1;
 }
 
 /* RAM-backed: the in-memory filesystem types, or any filesystem on a zram
@@ -209,66 +126,48 @@ rd_is_zram_source (const char *src)
 }
 
 static int
-rd_is_ram (const rd_mount *m)
+rd_is_ram (const struct mt_row *m)
 {
     static const char *const types[] = { "tmpfs", "ramfs", "mqueue", "devtmpfs", "hugetlbfs", NULL };
     for (int i = 0; types[i]; i++)
         if (strcmp (m->type, types[i]) == 0)
             return 1;
-    return rd_is_zram_source (m->src);
-}
-
-/* The topmost mount whose mount point is CANON, or -1. */
-static long
-rd_find_at (const rd_table *t, const char *canon)
-{
-    long found = -1;
-    for (size_t i = 0; i < t->n; i++)
-        if (strcmp (t->v[i].mnt, canon) == 0)
-            found = (long) i;
-    return found;
+    return rd_is_zram_source (m->source);
 }
 
 /* The mount holding CANON: the longest mount point that is CANON or one of
    its ancestors, preferring entries with CANON's device, the last of equal
    length (it is on top). */
-static long
-rd_find_containing (const rd_table *t, const char *canon, dev_t dev)
+static const struct mt_row *
+rd_find_containing (const struct mt_table *t, const char *canon, dev_t dev)
 {
-    long best = -1, best_dev = -1;
+    const struct mt_row *best = NULL, *best_dev = NULL;
     size_t best_len = 0, best_dev_len = 0;
-    for (size_t i = 0; i < t->n; i++) {
-        const char *m = t->v[i].mnt;
+    for (size_t i = 0; i < t->count; i++) {
+        const struct mt_row *r = &t->row[i];
+        const char *m = r->target;
         size_t len = strlen (m);
         int under = strcmp (m, "/") == 0
                     || (strncmp (canon, m, len) == 0 && (canon[len] == '\0' || canon[len] == '/'));
         if (!under)
             continue;
-        if (len >= best_len) { best = (long) i; best_len = len; }
-        if (t->v[i].dev == dev && len >= best_dev_len) {
-            best_dev = (long) i;
+        if (len >= best_len) { best = r; best_len = len; }
+        if (r->major == major (dev) && r->minor == minor (dev) && len >= best_dev_len) {
+            best_dev = r;
             best_dev_len = len;
         }
     }
-    return best_dev >= 0 ? best_dev : best;
+    return best_dev ? best_dev : best;
 }
 
-/* Is PATH (resolved) a mount point now? 1 yes, 0 no or missing, -1 error. */
+/* Is PATH a mount point now? 1 yes, 0 no or missing, -1 error. */
 static int
 rd_is_mountpoint (const char *path)
 {
-    rd_table t;
     char *canon = realpath (path, NULL);
-    int rc;
-
-    if (!canon)
-        return 0;
-    if (rd_table_load (&t) < 0) {
-        free (canon);
-        return -1;
-    }
-    rc = rd_find_at (&t, canon) >= 0;
-    rd_table_free (&t);
+    int rc = canon ? mt_is_mounted (canon) : 0;
+    if (rc < 0)
+        builtin_error ("/proc/self/mountinfo: %s", strerror (errno));
     free (canon);
     return rc;
 }
@@ -580,7 +479,7 @@ typedef struct {
 } rd_row;
 
 static int
-rd_row_add (rd_row **rows, size_t *n, const rd_mount *m, int bytes)
+rd_row_add (rd_row **rows, size_t *n, const struct mt_row *m, int bytes)
 {
     char buf[RD_COLS][64];
     rd_usage u;
@@ -592,11 +491,11 @@ rd_row_add (rd_row **rows, size_t *n, const rd_mount *m, int bytes)
         return -1;
     }
     *rows = v;
-    if (rd_is_zram_source (m->src) && strcmp (m->type, "swap") != 0)
+    if (rd_is_zram_source (m->source) && strcmp (m->type, "swap") != 0)
         snprintf (buf[0], sizeof buf[0], "zram:%s", m->type);
     else
         snprintf (buf[0], sizeof buf[0], "%s", m->type);
-    if (rd_statfs (m->mnt, &u) == 0) {
+    if (rd_statfs (m->target, &u) == 0) {
         rd_number (u.size, bytes, buf[1], sizeof buf[1]);
         rd_number (u.used, bytes, buf[2], sizeof buf[2]);
         rd_number (u.avail, bytes, buf[3], sizeof buf[3]);
@@ -610,14 +509,14 @@ rd_row_add (rd_row **rows, size_t *n, const rd_mount *m, int bytes)
     } else
         for (int c = 1; c <= 4; c++)
             snprintf (buf[c], sizeof buf[c], "-");
-    if (stat (m->mnt, &st) == 0)
+    if (stat (m->target, &st) == 0)
         snprintf (buf[5], sizeof buf[5], "%o", (unsigned) (st.st_mode & 07777));
     else
         snprintf (buf[5], sizeof buf[5], "-");
     rd_row *r = &v[*n];
     for (int c = 0; c < RD_COLS - 1; c++)
         r->cell[c] = strdup (buf[c]);
-    r->cell[RD_COLS - 1] = strdup (m->mnt);
+    r->cell[RD_COLS - 1] = strdup (m->target);
     (*n)++;
     for (int c = 0; c < RD_COLS; c++)
         if (!r->cell[c]) {
@@ -668,7 +567,7 @@ rd_list (WORD_LIST *list)
     };
     bos_getopt g;
     int c, bytes = 0, rc = EXECUTION_SUCCESS;
-    rd_table t;
+    struct mt_table t;
     rd_row *rows = NULL;
     size_t nrows = 0;
 
@@ -686,14 +585,14 @@ rd_list (WORD_LIST *list)
         return EXECUTION_FAILURE;
     }
     if (g.noperands == 0) {
-        for (size_t i = 0; i < t.n && rc == EXECUTION_SUCCESS; i++) {
-            if (!rd_is_ram (&t.v[i]))
+        for (size_t i = 0; i < t.count && rc == EXECUTION_SUCCESS; i++) {
+            if (!rd_is_ram (&t.row[i]))
                 continue;
             /* A mount hidden under a later one at the same place would be
                sized by statfs as the one on top: show only the top. */
-            if (rd_find_at (&t, t.v[i].mnt) != (long) i)
+            if (mt_on_top (&t, t.row[i].target) != &t.row[i])
                 continue;
-            if (rd_row_add (&rows, &nrows, &t.v[i], bytes) < 0)
+            if (rd_row_add (&rows, &nrows, &t.row[i], bytes) < 0)
                 rc = EXECUTION_FAILURE;
         }
     } else
@@ -707,18 +606,18 @@ rd_list (WORD_LIST *list)
                 rc = EXECUTION_FAILURE;
                 continue;
             }
-            long at = rd_find_containing (&t, canon, st.st_dev);
-            if (at < 0 || !rd_is_ram (&t.v[at])) {
+            const struct mt_row *at = rd_find_containing (&t, canon, st.st_dev);
+            if (!at || !rd_is_ram (at)) {
                 builtin_error ("%s: not on a RAM-backed filesystem%s%s%s", path,
-                               at < 0 ? "" : " (", at < 0 ? "" : t.v[at].type, at < 0 ? "" : ")");
+                               at ? " (" : "", at ? at->type : "", at ? ")" : "");
                 rc = EXECUTION_FAILURE;
-            } else if (rd_row_add (&rows, &nrows, &t.v[at], bytes) < 0)
+            } else if (rd_row_add (&rows, &nrows, at, bytes) < 0)
                 rc = EXECUTION_FAILURE;
             free (canon);
         }
     rd_rows_print (rows, nrows);
     rd_rows_free (rows, nrows);
-    rd_table_free (&t);
+    mt_free (&t);
     bos_getopt_free (&g);
     return sh_chkwrite (rc);
 }
@@ -1010,26 +909,26 @@ out:
 /* ---------------- resize / remove --------------------------------------- */
 
 /* Resolve PATH to the mount on top at exactly that place: *T is loaded and
-   the index returned, or -1 after a diagnostic naming VERB. */
-static long
-rd_mount_at (const char *verb, const char *path, rd_table *t, char **canon)
+   the mount returned, or NULL after a diagnostic naming VERB. */
+static const struct mt_row *
+rd_mount_at (const char *verb, const char *path, struct mt_table *t, char **canon)
 {
-    long at;
+    const struct mt_row *at;
 
     *canon = realpath (path, NULL);
     if (!*canon) {
         builtin_error ("%s: %s: %s", verb, path, strerror (errno));
-        return -1;
+        return NULL;
     }
     if (rd_table_load (t) < 0) {
         free (*canon);
         *canon = NULL;
-        return -1;
+        return NULL;
     }
-    at = rd_find_at (t, *canon);
-    if (at < 0) {
+    at = mt_on_top (t, *canon);
+    if (!at) {
         builtin_error ("%s: %s is not a mount point", verb, path);
-        rd_table_free (t);
+        mt_free (t);
         free (*canon);
         *canon = NULL;
     }
@@ -1046,12 +945,12 @@ rd_resize (WORD_LIST *list)
     };
     bos_getopt g;
     int c, rc = EXECUTION_FAILURE;
-    rd_table t;
+    struct mt_table t;
     char *canon = NULL, data[RD_DATA_MAX] = "", shown[64];
     uint64_t bytes;
     unsigned pct;
     rd_usage u;
-    long at;
+    const struct mt_row *at;
 
     bos_getopt_init (&g, RD_PROG, "", longopts, list);
     while ((c = bos_getopt_next (&g)) != -1)
@@ -1076,10 +975,10 @@ rd_resize (WORD_LIST *list)
         builtin_error ("resize: invalid size '%s'", size);
         goto out;
     }
-    if ((at = rd_mount_at ("resize", path, &t, &canon)) < 0)
+    if (!(at = rd_mount_at ("resize", path, &t, &canon)))
         goto out;
-    if (strcmp (t.v[at].type, "tmpfs") != 0) {
-        builtin_error ("resize: %s is a %s mount, not tmpfs", path, t.v[at].type);
+    if (strcmp (at->type, "tmpfs") != 0) {
+        builtin_error ("resize: %s is a %s mount, not tmpfs", path, at->type);
         goto out_table;
     }
     if (rd_statfs (canon, &u) < 0) {
@@ -1089,7 +988,7 @@ rd_resize (WORD_LIST *list)
     rd_data_add (data, "size=%s", size);
     /* MS_REMOUNT replaces the per-mount flags with those given: repeat the
        mount's own, or nosuid/nodev/noexec would be dropped. */
-    if (mount (t.v[at].src, canon, NULL, MS_REMOUNT | rd_remount_flags (u.flags), data) < 0) {
+    if (mount (at->source, canon, NULL, MS_REMOUNT | rd_remount_flags (u.flags), data) < 0) {
         int e = errno;
         if (pct) {
             struct sysinfo si;
@@ -1117,7 +1016,7 @@ rd_resize (WORD_LIST *list)
     printf ("resized %s to %s\n", path, shown);
     rc = sh_chkwrite (EXECUTION_SUCCESS);
 out_table:
-    rd_table_free (&t);
+    mt_free (&t);
     free (canon);
 out:
     bos_getopt_free (&g);
@@ -1152,16 +1051,16 @@ rd_remove (WORD_LIST *list)
     }
     for (int i = 0; i < g.noperands; i++) {
         const char *path = g.operands[i];
-        rd_table t;
+        struct mt_table t;
         char *canon;
-        long at = rd_mount_at ("remove", path, &t, &canon);
+        const struct mt_row *at = rd_mount_at ("remove", path, &t, &canon);
 
-        if (at < 0) {
+        if (!at) {
             rc = EXECUTION_FAILURE;
             continue;
         }
-        if (!rd_is_ram (&t.v[at])) {
-            builtin_error ("remove: %s is not a RAM-backed mount (%s)", path, t.v[at].type);
+        if (!rd_is_ram (at)) {
+            builtin_error ("remove: %s is not a RAM-backed mount (%s)", path, at->type);
             rc = EXECUTION_FAILURE;
         } else if (umount2 (canon, lazy ? MNT_DETACH : 0) < 0) {
             builtin_error ("remove: cannot unmount %s: %s", path, strerror (errno));
@@ -1181,7 +1080,7 @@ rd_remove (WORD_LIST *list)
                     printf ("removed %s\n", path);
             }
         }
-        rd_table_free (&t);
+        mt_free (&t);
         free (canon);
     }
     bos_getopt_free (&g);

@@ -58,6 +58,7 @@
 #include "loadables.h"
 #include "free-list.h"
 #include "birth-time.h"
+#include "mount-table.h"
 #include "zone-display.h"
 #include "date-parse.h"
 #include "gnu-quote.h"
@@ -1524,29 +1525,20 @@ bf_time_string (char kind, const struct timespec *ts, char *buf, size_t sz)
     if (strftime (buf, sz, one, &tm) == 0) buf[0] = '\0';
 }
 
-/* The file system type of DEV (GNU %F), from /proc/self/mountinfo. */
-static void
-bf_fstype (dev_t dev, char *buf, size_t sz)
+/* The file system type of DEV, cached for the last device seen. */
+static const char *
+bf_fstype_cached (bf_ctx *ctx, dev_t dev)
 {
-    snprintf (buf, sz, "unknown");
-    FILE *f = fopen ("/proc/self/mountinfo", "r");
-    if (!f) return;
-    char *line = NULL;
-    size_t cap = 0;
-    while (getline (&line, &cap, f) > 0)
+    if (!ctx->fs_valid || ctx->fs_dev != dev)
     {
-        unsigned ma, mi;
-        if (sscanf (line, "%*s %*s %u:%u", &ma, &mi) != 2) continue;
-        if (ma != major (dev) || mi != minor (dev)) continue;
-        char *sep = strstr (line, " - ");
-        if (!sep) continue;
-        char type[64];
-        if (sscanf (sep + 3, "%63s", type) == 1)
-            snprintf (buf, sz, "%s", type);
-        break;
+        struct mt_table t = { 0 };
+        const struct mt_row *r = mt_read (&t, "/proc/self/mountinfo", NULL) ? NULL : mt_of_device (&t, dev);
+        snprintf (ctx->fs_type, sizeof ctx->fs_type, "%s", r ? r->type : "unknown");
+        mt_free (&t);
+        ctx->fs_dev = dev;
+        ctx->fs_valid = 1;
     }
-    free (line);
-    fclose (f);
+    return ctx->fs_type;
 }
 
 /* Print VAL under the directive's flags, width and precision (SPEC, the
@@ -1739,7 +1731,7 @@ bf_printf_emit (bf_pinfo *p, const bf_expr *e, FILE *out, bf_ctx *ctx)
                 snprintf (buf, sizeof buf, "%g", v);
                 break;
             }
-            case 'F': bf_fstype (p->st.st_dev, buf, sizeof buf); break;
+            case 'F': val = bf_fstype_cached (ctx, p->st.st_dev); break;
             case 'a': bf_time_string (0, &p->st.st_atim, buf, sizeof buf); break;
             case 'c': bf_time_string (0, &p->st.st_ctim, buf, sizeof buf); break;
             case 't': bf_time_string (0, &p->st.st_mtim, buf, sizeof buf); break;
@@ -1831,19 +1823,6 @@ bf_ok_release (bf_ctx *ctx)
     if (ctx->ok_pos < ctx->ok_len)
         (void) lseek (0, -(off_t) (ctx->ok_len - ctx->ok_pos), SEEK_CUR);
     ctx->ok_pos = ctx->ok_len = 0;
-}
-
-/* The file system type of DEV, cached for the last device seen. */
-static const char *
-bf_fstype_cached (bf_ctx *ctx, dev_t dev)
-{
-    if (!ctx->fs_valid || ctx->fs_dev != dev)
-    {
-        bf_fstype (dev, ctx->fs_type, sizeof ctx->fs_type);
-        ctx->fs_dev = dev;
-        ctx->fs_valid = 1;
-    }
-    return ctx->fs_type;
 }
 
 /* A name as GNU -ls prints it: backslash escapes for space, '"' and

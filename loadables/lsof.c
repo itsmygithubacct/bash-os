@@ -55,6 +55,7 @@
 
 #include "loadables.h"
 #include "free-list.h"
+#include "mount-table.h"
 #include "order.h"
 #include "proc-stat.h"
 #include "utility-signal.h"
@@ -922,7 +923,7 @@ bl_cmd_matches (const bl_cmdspec *c, const char *comm)
 
 /* NFS mounts, refreshed with the socket tables so -N follows a remount. */
 static dev_t *bl_nfs_devs;
-static size_t bl_n_nfs, bl_cap_nfs;
+static size_t bl_n_nfs;
 static int bl_nfs_loaded;
 
 static void
@@ -930,33 +931,20 @@ bl_load_nfs (void)
 {
     if (bl_nfs_loaded) return;
     bl_nfs_loaded = 1;
-    FILE *f = fopen ("/proc/self/mountinfo", "r");
-    if (!f) return;
-    char line[1024];
-    while (fgets (line, sizeof line, f)) {
-        unsigned maj, min;
-        if (sscanf (line, "%*d %*d %u:%u", &maj, &min) != 2) continue;
-        char *sep = strstr (line, " - ");
-        if (!sep) continue;
-        char fstype[64];
-        if (sscanf (sep + 3, "%63s", fstype) != 1) continue;
-        if (strcmp (fstype, "nfs") && strcmp (fstype, "nfs4")) continue;
-        if (bl_n_nfs == bl_cap_nfs) {
-            size_t cap = bl_cap_nfs ? bl_cap_nfs * 2 : 8;
-            dev_t *v = realloc (bl_nfs_devs, cap * sizeof *v);
-            if (!v) break;
-            bl_nfs_devs = v; bl_cap_nfs = cap;
-        }
-        bl_nfs_devs[bl_n_nfs++] = makedev (maj, min);
-    }
-    fclose (f);
+    struct mt_table t = { 0 };
+    if (!mt_read (&t, "/proc/self/mountinfo", NULL) && t.count
+        && (bl_nfs_devs = malloc (t.count * sizeof *bl_nfs_devs)))
+        for (size_t i = 0; i < t.count; i++)
+            if (!strcmp (t.row[i].type, "nfs") || !strcmp (t.row[i].type, "nfs4"))
+                bl_nfs_devs[bl_n_nfs++] = makedev (t.row[i].major, t.row[i].minor);
+    mt_free (&t);
 }
 
 static void
 bl_free_nfs (void)
 {
     free (bl_nfs_devs);
-    bl_nfs_devs = NULL; bl_n_nfs = bl_cap_nfs = 0; bl_nfs_loaded = 0;
+    bl_nfs_devs = NULL; bl_n_nfs = 0; bl_nfs_loaded = 0;
 }
 
 static int
@@ -1685,17 +1673,10 @@ bl_add_dir (bl_opts *o, const char *dir, int recursive)
 static int
 bl_is_filesystem (const char *name, const struct stat *st)
 {
-    FILE *f = fopen ("/proc/self/mountinfo", "r");
-    if (!f) return 0;
-    char line[1024], mnt[1024];
-    int hit = 0;
-    while (!hit && fgets (line, sizeof line, f)) {
-        unsigned maj, min;
-        if (sscanf (line, "%*d %*d %u:%u %*s %1023s", &maj, &min, mnt) != 3) continue;
-        if (!strcmp (mnt, name)) hit = 1;
-        else if (S_ISBLK (st->st_mode) && makedev (maj, min) == st->st_rdev) hit = 1;
-    }
-    fclose (f);
+    struct mt_table t = { 0 };
+    int hit = !mt_read (&t, "/proc/self/mountinfo", NULL)
+              && (mt_on_top (&t, name) || (S_ISBLK (st->st_mode) && mt_of_device (&t, st->st_rdev)));
+    mt_free (&t);
     return hit;
 }
 

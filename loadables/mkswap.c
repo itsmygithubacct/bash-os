@@ -33,6 +33,7 @@
 #include <linux/fiemap.h>
 
 #include "loadables.h"
+#include "mount-table.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -170,17 +171,9 @@ mkswap_check_file (int fd, const struct stat *st, const struct mkswap_request *r
 static int
 mkswap_is_mounted (dev_t dev)
 {
-    FILE *fp = fopen ("/proc/self/mountinfo", "re");
-    char *line = NULL;
-    size_t cap = 0;
-    unsigned major_no, minor_no;
-    int found = 0;
-
-    while (fp && !found && getline (&line, &cap, fp) >= 0)
-        found = sscanf (line, "%*d %*d %u:%u", &major_no, &minor_no) == 2
-                && major_no == major (dev) && minor_no == minor (dev);
-    free (line);
-    if (fp) fclose (fp);
+    struct mt_table t = { 0 };
+    int found = !mt_read (&t, "/proc/self/mountinfo", NULL) && mt_of_device (&t, dev);
+    mt_free (&t);
     return found;
 }
 

@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #include "order.h"
+#include "mount-table.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
@@ -134,40 +135,6 @@ fu_unix_sockets (struct fu_name *f)
     fclose (list);
 }
 
-/* Whether PATH is where a file system is mounted. */
-static int
-fu_is_mountpoint (const char *path)
-{
-    FILE *list = fopen ("/proc/self/mountinfo", "re");
-    char *line = NULL;
-    size_t room = 0;
-    int found = 0;
-
-    while (list && !found && getline (&line, &room, list) > 0) {
-        char *at = line, *to;
-        for (int i = 0; i < 4 && at; i++)
-            if ((at = strchr (at, ' ')))
-                at++;
-        if (!at)
-            continue;
-        at[strcspn (at, " ")] = '\0';
-        to = at;
-        for (char *s = at; *s; s++)
-            if (*s == '\\' && s[1] >= '0' && s[1] <= '3' && s[2] >= '0' && s[2] <= '7'
-                && s[3] >= '0' && s[3] <= '7') {
-                *to++ = (char) ((s[1] - '0') * 64 + (s[2] - '0') * 8 + s[3] - '0');
-                s += 3;
-            } else
-                *to++ = *s;
-        *to = '\0';
-        found = !strcmp (at, path);
-    }
-    free (line);
-    if (list)
-        fclose (list);
-    return found;
-}
-
 static void
 fu_file (struct fu_name *f)
 {
@@ -185,7 +152,7 @@ fu_file (struct fu_name *f)
     }
     full = realpath (f->given, NULL);
     f->shown = full ? full : savestring (f->given);
-    if (fu.only_mounts && !fu_is_mountpoint (f->shown)) {
+    if (fu.only_mounts && mt_is_mounted (f->shown) <= 0) {
         fprintf (stderr, "Specified filename %s is not a mountpoint.\n", f->shown);
         fu_exit (1);
     }

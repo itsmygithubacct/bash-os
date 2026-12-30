@@ -26,6 +26,7 @@
 #include "gnu-longopt.h"
 #include "human-size.h"
 #include "list-options.h"
+#include "mount-table.h"
 #include "octal-escape.h"
 #include "shim-prog-name.h"
 #include "util-size.h"
@@ -169,17 +170,13 @@ zc_mounted (int number)
     }
     if (fp)
         fclose (fp);
-    if (!found && !zc_read (number, "dev", dev, sizeof dev) && (fp = fopen ("/proc/self/mountinfo", "re"))) {
-        while (!found && getline (&line, &room, fp) > 0) {
-            char *save = NULL, *word = strtok_r (line, " ", &save);
-            for (int i = 0; word && i < 2; i++)
-                word = strtok_r (NULL, " ", &save);
-            if (word && !strcmp (word, dev) && strtok_r (NULL, " ", &save) && (word = strtok_r (NULL, " ", &save))) {
-                octal_unescape (word, word, SIZE_MAX, '3');
-                found = savestring (word);
-            }
-        }
-        fclose (fp);
+    unsigned major, minor;
+    if (!found && !zc_read (number, "dev", dev, sizeof dev) && sscanf (dev, "%u:%u", &major, &minor) == 2) {
+        struct mt_table t = { 0 };
+        const struct mt_row *r = mt_read (&t, "/proc/self/mountinfo", NULL) ? NULL : mt_of_device (&t, makedev (major, minor));
+        if (r)
+            found = savestring (r->target);
+        mt_free (&t);
     }
     free (line);
     return found;

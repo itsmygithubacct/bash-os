@@ -72,7 +72,7 @@
 #define KERNEL_ROOT_SYSFS FSTRIM_SYSFS_ROOT
 #define KERNEL_ROOT_DEVDISK FSTRIM_DEVDISK_ROOT
 #include "kernel-root.h"
-#include "octal-escape.h"
+#include "mount-table.h"
 
 #define BF_AUTOFS_MAGIC 0x0187
 
@@ -90,20 +90,6 @@ typedef struct {
     struct fstrim_range range;
     const char *types;
 } bf_opts;
-
-typedef struct {
-    char *src;
-    char *tgt;
-    char *type;
-    char *opts;
-    int gone;
-} bf_fs;
-
-typedef struct {
-    bf_fs *v;
-    size_t n;
-    size_t cap;
-} bf_table;
 
 static void
 bf_usage (FILE *out)
@@ -399,21 +385,11 @@ bf_match_fstype (const char *type, const char *pattern)
     return no;
 }
 
-/* option NAME present in the comma list, with or without a value */
+/* option NAME present in one of the lists, with or without a value */
 static int
-bf_has_option (const char *opts, const char *name)
+bf_has_option (const struct mt_row *fs, const char *name)
 {
-    size_t n = strlen (name);
-    const char *p = opts;
-
-    while (p && *p) {
-        const char *e = strchr (p, ',');
-        size_t l = e ? (size_t) (e - p) : strlen (p);
-        if (l >= n && !strncmp (p, name, n) && (l == n || p[n] == '='))
-            return 1;
-        p = e ? e + 1 : NULL;
-    }
-    return 0;
+    return mt_has_option (fs->vfs, name, strlen (name)) || mt_has_option (fs->super, name, strlen (name));
 }
 
 static int
@@ -489,151 +465,10 @@ bf_has_discard (const char *src)
 
 /* --- tables ------------------------------------------------------------ */
 
-static void
-bf_table_free (bf_table *t)
-{
-    for (size_t i = 0; i < t->n; i++) {
-        free (t->v[i].src);
-        free (t->v[i].tgt);
-        free (t->v[i].type);
-        free (t->v[i].opts);
-    }
-    free (t->v);
-    t->v = NULL;
-    t->n = t->cap = 0;
-}
-
-static char *
-bf_dup_unmangled (const char *s, size_t n)
-{
-    char *d = strndup (s, n);
-
-    if (d)
-        octal_unescape (d, d, SIZE_MAX, '3');
-    return d;
-}
-
-/* next blank-separated word; returns NULL at end of line */
-static const char *
-bf_word (const char **sp, size_t *len)
-{
-    const char *s = *sp, *e;
-
-    while (*s == ' ' || *s == '\t')
-        s++;
-    if (!*s || *s == '\n')
-        return NULL;
-    for (e = s; *e && *e != ' ' && *e != '\t' && *e != '\n'; e++)
-        ;
-    *len = (size_t) (e - s);
-    *sp = e;
-    return s;
-}
-
-static int
-bf_table_add (bf_table *t, char *src, char *tgt, char *type, char *opts)
-{
-    if (!src || !tgt || !type || !opts)
-        goto fail;
-    if (t->n == t->cap) {
-        size_t ncap = t->cap ? t->cap * 2 : 32;
-        bf_fs *nv = realloc (t->v, ncap * sizeof *nv);
-        if (!nv)
-            goto fail;
-        t->v = nv;
-        t->cap = ncap;
-    }
-    t->v[t->n].src = src;
-    t->v[t->n].tgt = tgt;
-    t->v[t->n].type = type;
-    t->v[t->n].opts = opts;
-    t->v[t->n].gone = 0;
-    t->n++;
-    return 0;
-fail:
-    free (src);
-    free (tgt);
-    free (type);
-    free (opts);
-    return -1;
-}
-
-/* fstab: SOURCE TARGET TYPE [OPTIONS [FREQ [PASS]]]; fewer than three
- * fields is a parse error and the line is skipped, as libmount does. */
-static int
-bf_parse_fstab_line (bf_table *t, const char *s)
-{
-    const char *w[4];
-    size_t l[4] = {0};
-    int n;
-
-    for (n = 0; n < 4; n++)
-        if (!(w[n] = bf_word (&s, &l[n])))
-            break;
-    if (n < 3)
-        return 0;
-    return bf_table_add (t, bf_dup_unmangled (w[0], l[0]), bf_dup_unmangled (w[1], l[1]),
-                         bf_dup_unmangled (w[2], l[2]),
-                         n > 3 ? bf_dup_unmangled (w[3], l[3]) : strdup (""));
-}
-
-/* mountinfo: ID PARENT MAJ:MIN ROOT TARGET VFS-OPTS [OPTIONAL...] - TYPE
- * SOURCE FS-OPTS. Options are matched against both option lists. As in
- * libmount, the first /dev/root source is resolved to its device and the
- * result, kept in SYSROOT, serves every later one. */
-static int
-bf_parse_mountinfo_line (bf_table *t, const char *s, char **sysroot)
-{
-    const char *sep;
-    size_t l, tl, sl, vl, fl = 0;
-    const char *tgt, *vfs, *type, *src, *fso = NULL;
-    char *opts, *dev;
-    unsigned maj = 0, min = 0;
-    int i;
-
-    for (i = 0; i < 4; i++) {
-        const char *w = bf_word (&s, &l);
-        if (!w)
-            return 0;
-        if (i == 2 && sscanf (w, "%u:%u", &maj, &min) != 2)
-            maj = min = 0;
-    }
-    if (!(tgt = bf_word (&s, &tl)) || !(vfs = bf_word (&s, &vl)))
-        return 0;
-    sep = strstr (s, " - ");
-    if (!sep)
-        return 0;
-    s = sep + 3;
-    if (!(type = bf_word (&s, &l)))
-        return 0;
-    if (!(src = bf_word (&s, &sl)))
-        return 0;
-    {
-        size_t typel = l;
-        if (!(fso = bf_word (&s, &fl)))
-            return 0;
-        opts = malloc (vl + fl + 2);
-        if (!opts)
-            return -1;
-        memcpy (opts, vfs, vl);
-        opts[vl] = ',';
-        memcpy (opts + vl + 1, fso, fl);
-        opts[vl + 1 + fl] = '\0';
-        dev = bf_dup_unmangled (src, sl);
-        if (dev && !strcmp (dev, "/dev/root")
-            && (*sysroot || (*sysroot = kr_mount_root (maj, min)))) {
-            free (dev);
-            dev = strdup (*sysroot);
-        }
-        return bf_table_add (t, dev, bf_dup_unmangled (tgt, tl),
-                             bf_dup_unmangled (type, typel), opts);
-    }
-}
-
 /* Parse FILE (format guessed from the first entry line). Returns 0, or -1
  * with errno set when the file cannot be read. */
 static int
-bf_table_parse (bf_table *t, const char *file)
+bf_table_parse (struct mt_table *t, const char *file)
 {
     FILE *f = fopen (file, "re");
     char *line = NULL, *sysroot = NULL;
@@ -642,22 +477,31 @@ bf_table_parse (bf_table *t, const char *file)
 
     if (!f)
         return -1;
-    while (getline (&line, &cap, f) > 0) {
-        const char *s = line;
+    while (!rc && getline (&line, &cap, f) > 0) {
+        struct mt_row r = { 0 };
+        const char *s = line + strspn (line, " \t");
         unsigned a, b;
 
-        while (*s == ' ' || *s == '\t')
-            s++;
-        if (*s == '#' || *s == '\n' || *s == '\0')
+        line[strcspn (line, "\n")] = '\0';
+        if (!*s || *s == '#')
             continue;
         if (mountinfo < 0)
             mountinfo = sscanf (s, "%u %u", &a, &b) == 2;
-        if ((mountinfo ? bf_parse_mountinfo_line (t, s, &sysroot)
-                       : bf_parse_fstab_line (t, s)) < 0) {
+        if (mountinfo ? mt_kernel_line (line, &r, '3') : mt_fstab_line (line, &r) <= 0)
+            continue;
+        r.line = line;
+        /* As in libmount, the first /dev/root is resolved to its device, and
+           the result serves every later one. */
+        if (mountinfo && !strcmp (r.source, "/dev/root") && (sysroot || (sysroot = kr_mount_root (r.major, r.minor))))
+            r.source = r.user = strdup (sysroot);
+        if (!r.source || (rc = mt_add (t, &r))) {
+            free (r.user);
             rc = -1;
             errno = ENOMEM;
             break;
         }
+        line = NULL;
+        cap = 0;
     }
     if (rc == 0 && ferror (f)) {
         rc = -1;
@@ -686,7 +530,7 @@ bf_guess_root (void)
 
 /* util-linux is_unwanted_fs() plus the access() test of the trim loop */
 static int
-bf_unwanted (const bf_opts *o, const bf_fs *fs)
+bf_unwanted (const bf_opts *o, const struct mt_row *fs)
 {
     struct statfs vfs;
 
@@ -694,13 +538,13 @@ bf_unwanted (const bf_opts *o, const bf_fs *fs)
         return 1;
     if (!strcmp (fs->type, "swap"))
         return 1;
-    if (bf_has_option (fs->opts, "ro") || bf_has_option (fs->opts, "X-fstrim.notrim"))
+    if (bf_has_option (fs, "ro") || bf_has_option (fs, "X-fstrim.notrim"))
         return 1;
     if (o->types && !bf_match_fstype (fs->type, o->types))
         return 1;
-    if (statfs (fs->tgt, &vfs) != 0 || vfs.f_type == BF_AUTOFS_MAGIC)
+    if (statfs (fs->target, &vfs) != 0 || vfs.f_type == BF_AUTOFS_MAGIC)
         return 1;
-    if (access (fs->tgt, W_OK) != 0 && (errno == EROFS || errno == EACCES))
+    if (access (fs->target, W_OK) != 0 && (errno == EROFS || errno == EACCES))
         return 1;
     return 0;
 }
@@ -782,96 +626,102 @@ bf_trim_fs (const bf_opts *o, const char *path, const char *devname)
 static int
 bf_all_from_file (const bf_opts *o, const char *file)
 {
-    bf_table t = {0};
+    struct mt_table t = { 0 };   /* a row without a target is out */
     bf_set seen = {0};
     size_t i;
     int cnt = 0, cnt_err = 0;
 
     if (bf_table_parse (&t, file) != 0) {
         fprintf (stderr, "fstrim: failed to parse %s: %s\n", file, strerror (errno));
-        bf_table_free (&t);
+        mt_free (&t);
         return BF_EX_FAIL;
     }
-    if (t.n == 0) {
-        bf_table_free (&t);
+    if (t.count == 0) {
+        mt_free (&t);
         return -1;
     }
 
     /* de-duplicate by mountpoint: the later entry wins */
-    if (bf_set_init (&seen, t.n + 1) < 0)
+    if (bf_set_init (&seen, t.count + 1) < 0)
         goto nomem;
-    for (i = t.n; i-- > 0;) {
-        int r = bf_set_seen (&seen, t.v[i].tgt);
+    for (i = t.count; i-- > 0;) {
+        int r = bf_set_seen (&seen, t.row[i].target);
         if (r < 0)
             goto nomem;
-        t.v[i].gone = r;
+        if (r)
+            t.row[i].target = NULL;
     }
     bf_set_free (&seen);
 
     if (o->fstab) {
         int have_root = 0;
-        for (i = 0; i < t.n; i++)
-            if (!t.v[i].gone && *t.v[i].tgt && bf_streq_paths (t.v[i].tgt, "/"))
+        for (i = 0; i < t.count; i++)
+            if (t.row[i].target && *t.row[i].target && bf_streq_paths (t.row[i].target, "/"))
                 have_root = 1;
         if (!have_root) {
             char *root = bf_guess_root ();
-            if (root && bf_table_add (&t, root, strdup ("/"), strdup (""), strdup ("")) < 0)
+            struct mt_row r = { .source = root, .user = root, .target = (char *) "/", .type = (char *) "",
+                                .vfs = (char *) "", .super = (char *) "" };
+            if (root && mt_add (&t, &r)) {
+                free (root);
                 goto nomem;
+            }
         }
     }
 
     /* drop everything that cannot or must not be trimmed */
-    for (i = t.n; i-- > 0;) {
-        bf_fs *fs = &t.v[i];
-        if (fs->gone)
+    for (i = t.count; i-- > 0;) {
+        struct mt_row *fs = &t.row[i];
+        if (!fs->target)
             continue;
-        if (!*fs->tgt || bf_unwanted (o, fs)) {
-            fs->gone = 1;
+        if (!*fs->target || bf_unwanted (o, fs)) {
+            fs->target = NULL;
             continue;
         }
         /* An unresolvable tag drops the entry, also for "/"; an fstab "/"
            source such as /dev/root is reported as written (util-linux 2.41: the
            root= guess only stands in for a missing "/" entry). */
-        if (kr_tag (fs->src) >= 0) {
-            char *r = o->fstab ? kr_resolve_tag (fs->src) : NULL;
+        if (kr_tag (fs->source) >= 0) {
+            char *r = o->fstab ? kr_resolve_tag (fs->source) : NULL;
             if (!r) {
-                fs->gone = 1;
+                fs->target = NULL;
                 continue;
             }
-            free (fs->src);
-            fs->src = r;
+            free (fs->user);
+            fs->source = fs->user = r;
         }
-        if (fs->src[0] != '/' || !bf_is_mountpoint (fs->tgt)
-            || !bf_is_directory (fs->tgt, 1) || !bf_has_discard (fs->src))
-            fs->gone = 1;
+        if (fs->source[0] != '/' || !bf_is_mountpoint (fs->target)
+            || !bf_is_directory (fs->target, 1) || !bf_has_discard (fs->source))
+            fs->target = NULL;
     }
 
     /* de-duplicate by source device: the first entry wins */
-    if (bf_set_init (&seen, t.n + 1) < 0)
+    if (bf_set_init (&seen, t.count + 1) < 0)
         goto nomem;
-    for (i = 0; i < t.n; i++) {
+    for (i = 0; i < t.count; i++) {
         int r;
-        if (t.v[i].gone)
+        if (!t.row[i].target)
             continue;
-        if ((r = bf_set_seen (&seen, t.v[i].src)) < 0)
+        if ((r = bf_set_seen (&seen, t.row[i].source)) < 0)
             goto nomem;
-        t.v[i].gone = r;
+        if (r)
+            t.row[i].target = NULL;
     }
     bf_set_free (&seen);
 
-    for (i = t.n; i-- > 0;) {
-        bf_fs *fs = &t.v[i];
+    for (i = t.count; i-- > 0;) {
+        struct mt_row *fs = &t.row[i];
         int rc;
-        if (fs->gone)
+        if (!fs->target)
             continue;
         cnt++;
-        rc = bf_trim_fs (o, fs->tgt, fs->src);
+        rc = bf_trim_fs (o, fs->target, fs->source);
         if (rc < 0)
             cnt_err++;
         else if (rc == 1 && !o->quiet_unsupported)
-            fprintf (stderr, "fstrim: %s: the discard operation is not supported\n", fs->tgt);
+            fprintf (stderr, "fstrim: %s: the discard operation is not supported\n", fs->target);
     }
-    bf_table_free (&t);
+    mt_free (&t);
 
     if (cnt && cnt == cnt_err)
         return BF_EX_FAIL;
@@ -882,7 +732,7 @@ bf_all_from_file (const bf_opts *o, const char *file)
 nomem:
     fprintf (stderr, "fstrim: allocation failure\n");
     bf_set_free (&seen);
-    bf_table_free (&t);
+    mt_free (&t);
     return BF_EX_FAIL;
 }
 

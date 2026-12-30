@@ -2,14 +2,17 @@
 /* mount-table.h: the kernel's list of mounts (/proc/self/mountinfo) and
    fstab, and the filters that mount and umount apply to them. Written for
    bash-os from proc(5), fstab(5), mount(8) and the observed behaviour of
-   util-linux 2.41. */
+   util-linux 2.41. Compiled once: runtime.h. */
 #ifndef BASHOS_MOUNT_TABLE_H
 #define BASHOS_MOUNT_TABLE_H
 
+#include "runtime.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysmacros.h>
+#include <sys/types.h>
 #include "octal-escape.h"
 
 struct mt_row {
@@ -23,7 +26,46 @@ struct mt_row {
 
 struct mt_table { struct mt_row *row; size_t count, room; };
 
-static void
+BOS_SHARED void mt_free (struct mt_table *t);
+BOS_SHARED int mt_add (struct mt_table *t, const struct mt_row *r);
+/* Take a line of mountinfo apart; 0 when it is one. MOST limits the first octal
+   digit of the escapes in it. */
+BOS_SHARED int mt_kernel_line (char *line, struct mt_row *r, char most);
+/* A line of fstab: 1 an entry, 0 nothing in it, -1 wrong. */
+BOS_SHARED int mt_fstab_line (char *line, struct mt_row *r);
+/* Read NAME, an fstab when WRONG is given: it is called for every line that
+   cannot be used. Return 0, or -1 with errno. */
+BOS_SHARED int mt_read_table (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t), char most);
+/* Add the options that only programs know, from /run/mount/utab. The newest
+   record goes to the topmost mount that it fits. */
+BOS_SHARED void mt_read_utab (struct mt_table *t, const char *name);
+/* The next word of a comma separated LIST and its length, or NULL. A comma
+   inside double quotes does not end it. */
+BOS_SHARED const char *mt_option (const char **list, size_t *length);
+/* Whether TYPE is wanted by the PATTERN of -t. "no" before the first type
+   turns the whole list around, before another one only that type. */
+BOS_SHARED int mt_type_wanted (const char *type, const char *pattern);
+/* Whether the options in LIST have NAME, of N bytes: "x" also finds "x=1",
+   "x=1" only itself. */
+BOS_SHARED int mt_has_option (const char *list, const char *name, size_t n);
+/* Whether all options in the PATTERN of -O fit those in LIST. */
+BOS_SHARED int mt_options_wanted (const char *list, const char *pattern);
+/* The mount on top of those at TARGET, or NULL. */
+BOS_SHARED struct mt_row *mt_on_top (const struct mt_table *t, const char *target);
+/* The first mount of the device DEV, or NULL. */
+BOS_SHARED struct mt_row *mt_of_device (const struct mt_table *t, dev_t dev);
+/* Is something mounted at TARGET, a resolved name? -1, with errno, when that
+   cannot be told. */
+BOS_SHARED int mt_is_mounted (const char *target);
+
+static inline int
+mt_read (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t))
+{
+    return mt_read_table (t, name, wrong, '3');
+}
+
+#ifdef BOS_BODIES
+BOS_SHARED void
 mt_free (struct mt_table *t)
 {
     for (size_t i = 0; i < t->count; i++) {
@@ -52,7 +94,7 @@ mt_field (char **at)
     return s;
 }
 
-static int
+BOS_SHARED int
 mt_add (struct mt_table *t, const struct mt_row *r)
 {
     if (t->count == t->room) {
@@ -67,8 +109,7 @@ mt_add (struct mt_table *t, const struct mt_row *r)
     return 0;
 }
 
-/* Take a line of mountinfo apart; 0 when it is one. */
-static int
+BOS_SHARED int
 mt_kernel_line (char *line, struct mt_row *r, char most)
 {
     char *f[6], *s;
@@ -99,8 +140,7 @@ mt_kernel_line (char *line, struct mt_row *r, char most)
     return 0;
 }
 
-/* A line of fstab: 1 an entry, 0 nothing in it, -1 wrong. */
-static int
+BOS_SHARED int
 mt_fstab_line (char *line, struct mt_row *r)
 {
     char *number, *end;
@@ -127,10 +167,7 @@ mt_fstab_line (char *line, struct mt_row *r)
     return 1;
 }
 
-/* Read NAME, an fstab when WRONG is given: it is called for every line that
-   cannot be used. MOST limits the first octal digit in mountinfo.
-   Return 0, or -1 with errno. */
-static int
+BOS_SHARED int
 mt_read_table (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t), char most)
 {
     char *line = NULL;
@@ -164,15 +201,7 @@ mt_read_table (struct mt_table *t, const char *name, void (*wrong) (const char *
     return saved ? -1 : 0;
 }
 
-static inline int
-mt_read (struct mt_table *t, const char *name, void (*wrong) (const char *, size_t))
-{
-    return mt_read_table (t, name, wrong, '3');
-}
-
-/* Add the options that only programs know, from /run/mount/utab. The newest
-   record goes to the topmost mount that it fits. */
-static void
+BOS_SHARED void
 mt_read_utab (struct mt_table *t, const char *name)
 {
     struct mt_table u = { 0 };
@@ -222,9 +251,7 @@ mt_read_utab (struct mt_table *t, const char *name)
     mt_free (&u);
 }
 
-/* The next word of a comma separated LIST and its length, or NULL. A comma
-   inside double quotes does not end it. */
-static const char *
+BOS_SHARED const char *
 mt_option (const char **list, size_t *length)
 {
     const char *s = *list, *p;
@@ -240,9 +267,7 @@ mt_option (const char **list, size_t *length)
     return s;
 }
 
-/* Whether TYPE is wanted by the PATTERN of -t. "no" before the first type
-   turns the whole list around, before another one only that type. */
-static int
+BOS_SHARED int
 mt_type_wanted (const char *type, const char *pattern)
 {
     const char *s;
@@ -268,9 +293,7 @@ mt_type_wanted (const char *type, const char *pattern)
     return none;
 }
 
-/* Whether the options in LIST have NAME, of N bytes: "x" also finds "x=1",
-   "x=1" only itself. */
-static int
+BOS_SHARED int
 mt_has_option (const char *list, const char *name, size_t n)
 {
     const char *s;
@@ -282,8 +305,7 @@ mt_has_option (const char *list, const char *name, size_t n)
     return 0;
 }
 
-/* Whether all options in the PATTERN of -O fit those in LIST. */
-static int
+BOS_SHARED int
 mt_options_wanted (const char *list, const char *pattern)
 {
     const char *s;
@@ -300,4 +322,33 @@ mt_options_wanted (const char *list, const char *pattern)
     }
     return 1;
 }
+
+BOS_SHARED struct mt_row *
+mt_on_top (const struct mt_table *t, const char *target)
+{
+    for (size_t i = t->count; i-- > 0;)
+        if (!strcmp (t->row[i].target, target))
+            return &t->row[i];
+    return NULL;
+}
+
+BOS_SHARED struct mt_row *
+mt_of_device (const struct mt_table *t, dev_t dev)
+{
+    for (size_t i = 0; i < t->count; i++)
+        if (t->row[i].major == major (dev) && t->row[i].minor == minor (dev))
+            return &t->row[i];
+    return NULL;
+}
+
+BOS_SHARED int
+mt_is_mounted (const char *target)
+{
+    struct mt_table t = { 0 };
+    int found = mt_read (&t, "/proc/self/mountinfo", NULL) ? -1 : mt_on_top (&t, target) != NULL, error = errno;
+    mt_free (&t);
+    errno = error;
+    return found;
+}
+#endif
 #endif

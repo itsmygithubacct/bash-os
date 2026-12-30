@@ -53,6 +53,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "mount-table.h"
 #include "kernel-root.h"
 
 #ifndef MS_LAZYTIME
@@ -60,7 +61,6 @@
 #endif
 
 #define BM_OPTS_MAX  4096
-#define BM_LINE_MAX  8192
 
 /* ---------------- options-string parser --------------------------------- */
 
@@ -158,295 +158,55 @@ bm_parse_opts (bm_opts *o, const char *opts)
 
 /* ---------------- /proc/self/mountinfo --------------------------------- */
 
-/* Each line of mountinfo looks like:
- *
- *   36 35 98:0 /mnt1 /mnt/parent rw,noatime master:1 - ext4 /dev/root rw
- *
- * Fields (1-based):
- *   1 mount-id  2 parent-id  3 dev  4 root  5 mount-point  6 mount-opts
- *   7+         optional fields (master:N, propagate_from:N, unbindable)
- *   then `-` then  fs-type  source  super-opts
- *
- * For -l we extract:
- *   src     = field after `-`            (8th)
- *   dst     = field 5 (mount-point)
- *   type    = field after `-`            (7th)
- *   opts    = field 6 + super-opts joined with `,`
- *
- * Output (mount(8) style):
- *
- *   SRC on DST type TYPE (OPTS)
- */
-
-/* mountinfo encodes special chars as \NNN octal. Decode in place. */
-static void
-bm_unescape (char *s)
-{
-    char *r = s, *w = s;
-    while (*r) {
-        if (r[0] == '\\' && isdigit ((unsigned char) r[1])
-            && isdigit ((unsigned char) r[2])
-            && isdigit ((unsigned char) r[3])) {
-            int v = (r[1]-'0')*64 + (r[2]-'0')*8 + (r[3]-'0');
-            *w++ = (char) v;
-            r += 4;
-        } else {
-            *w++ = *r++;
-        }
-    }
-    *w = '\0';
-}
-
-typedef struct bm_utab {
-    char *line, *src, *dst, *root, *opts, *id;
-    struct bm_utab *next;
-} bm_utab;
-
-/* Both tables use octal escapes. Keep the newest userspace record first
-   so stacked mounts can claim their options from the top down. */
-static int
-bm_read_utab (bm_utab **head)
-{
-    FILE *f = fopen ("/run/mount/utab", "r");
-    if (!f) return 0;
-    size_t cap = 0;
-    char *line = NULL;
-    int rc = 0;
-    while (getline (&line, &cap, f) >= 0) {
-        bm_utab u = { .line = line };
-        char *save;
-        for (char *t = strtok_r (line, " \t\r\n", &save); t;
-             t = strtok_r (NULL, " \t\r\n", &save)) {
-            char *val = strchr (t, '=');
-            if (!val) continue;
-            *val++ = 0;
-            bm_unescape (val);
-            if (!strcmp (t, "SRC")) u.src = val;
-            else if (!strcmp (t, "TARGET")) u.dst = val;
-            else if (!strcmp (t, "ROOT")) u.root = val;
-            else if (!strcmp (t, "ID")) u.id = val;
-            else if (!strcmp (t, "OPTS")) u.opts = val;
-        }
-        if (!u.src || !u.dst || !u.root || !u.opts || !*u.opts) continue;
-        bm_utab *entry = malloc (sizeof *entry);
-        if (!entry) { rc = -1; break; }
-        u.next = *head;
-        *entry = u;
-        *head = entry;
-        line = NULL;
-        cap = 0;
-    }
-    free (line);
-    fclose (f);
-    return rc;
-}
-
-typedef struct {
-    char *line, *id, *src, *dst, *root, *type, *opts, *sopts, *useropts;
-} bm_list_row;
-
+/* As mount(8) does: SRC on DST type TYPE (OPTS). */
 static int
 bm_list_mounts (void)
 {
-    FILE *f = fopen ("/proc/self/mountinfo", "r");
-    if (!f) {
+    struct mt_table t = { 0 };
+    char *sysroot = NULL;
+    if (mt_read (&t, "/proc/self/mountinfo", NULL)) {
         builtin_error ("open /proc/self/mountinfo: %s", strerror (errno));
+        mt_free (&t);
         return EXECUTION_FAILURE;
     }
-    bm_utab *utab = NULL;
-    bm_list_row *rows = NULL;
-    size_t count = 0, alloc = 0, cap = 0;
-    char *line = NULL, *sysroot = NULL;
-    int rc = EXECUTION_FAILURE;
-    if (bm_read_utab (&utab) < 0) goto done;
-    ssize_t len;
-    while ((len = getline (&line, &cap, f)) >= 0) {
-        if (len && line[len-1] == '\n') line[len-1] = 0;
-
-        /* Tokenize first 6 mandatory fields. */
-        char *tok[6] = {0};
-        int n = 0;
-        char *save = NULL;
-        char *t = strtok_r (line, " \t", &save);
-        while (t && n < 6) {
-            tok[n++] = t;
-            if (n < 6)
-                t = strtok_r (NULL, " \t", &save);
-        }
-        if (n < 6) continue;
-        char *dst  = tok[4];
-        char *opts = tok[5];
-
-        /* Find the `-` separator. After tokenizing 6 fields we've eaten
-         * the line up to tok[5]; the rest lives at save. */
-        if (!save) continue;
-        char *rest = save;
-
-        /* Skip optional fields up to and through the `-` token. */
-        char *type = NULL, *src = NULL, *sopts = NULL;
-        char *psave = NULL;
-        int saw_dash = 0;
-        for (char *t = strtok_r (rest, " \t", &psave); t;
-             t = strtok_r (NULL, " \t", &psave)) {
-            if (!saw_dash) {
-                if (strcmp (t, "-") == 0) saw_dash = 1;
-                continue;
-            }
-            if (!type) type = t;
-            else if (!src) src = t;
-            else if (!sopts) sopts = t;
-            else break;
-        }
-        if (!type || !src) continue;
-
-        bm_unescape (tok[3]);
-        bm_unescape (dst);
-        bm_unescape (src);
-
+    mt_read_utab (&t, "/run/mount/utab");
+    for (size_t i = 0; i < t.count; i++) {
+        struct mt_row *r = &t.row[i];
+        const char *src = r->source, *rest = r->super, *s;
+        size_t n;
         /* As libmount: the first /dev/root is resolved to its device, and
            the result serves every later one. */
-        if (!strcmp (src, "/dev/root")) {
-            unsigned maj, min;
-            if (!sysroot) {
-                if (sscanf (tok[2], "%u:%u", &maj, &min) != 2) maj = min = 0;
-                sysroot = kr_mount_root (maj, min);
-            }
-            if (sysroot) src = sysroot;
-        }
-
+        if (!strcmp (src, "/dev/root") && (sysroot || (sysroot = kr_mount_root (r->major, r->minor))))
+            src = sysroot;
+        printf ("%s on %s type %s (%s", src, r->target, r->type, r->vfs);
         /* As libmount: the superblock's own ro/rw is not repeated after
            the mount options. */
-        if (sopts) {
-            char *w = sopts, *r = sopts;
-            while (*r) {
-                char *end = strchr (r, ',');
-                size_t len = end ? (size_t) (end - r) : strlen (r);
-                if (!((len == 2 && (!strncmp (r, "rw", 2) || !strncmp (r, "ro", 2))))) {
-                    if (w != sopts) *w++ = ',';
-                    memmove (w, r, len);
-                    w += len;
-                }
-                r += len + (end != NULL);
-            }
-            *w = '\0';
-        }
-        if (count == alloc) {
-            size_t size = alloc ? alloc * 2 : 32;
-            bm_list_row *p = reallocarray (rows, size, sizeof *p);
-            if (!p) goto done;
-            rows = p;
-            alloc = size;
-        }
-        rows[count++] = (bm_list_row){ line, tok[0], src, dst, tok[3], type, opts, sopts, NULL };
-        line = NULL;
-        cap = 0;
-    }
-    if (!feof (f)) goto done;
-    for (bm_utab *u = utab; u; u = u->next) {
-        for (size_t i = count; i > 0; i--) {
-            bm_list_row *r = &rows[i - 1];
-            if (r->useropts) continue;
-            if (u->id && strcmp (u->id, "0")) {
-                if (strcmp (r->id, u->id)) continue;
-            } else if (strcmp (r->src, u->src) || strcmp (r->dst, u->dst)
-                       || strcmp (r->root, u->root)) continue;
-            r->useropts = u->opts;
-            break;
-        }
-    }
-    for (size_t i = 0; i < count; i++) {
-        bm_list_row *r = &rows[i];
-        printf ("%s on %s type %s (%s", r->src, r->dst, r->type, r->opts);
-        if (r->sopts && *r->sopts && strcmp (r->sopts, r->opts))
-            printf (",%s", r->sopts);
-        if (r->useropts) printf (",%s", r->useropts);
+        while ((s = mt_option (&rest, &n)))
+            if (n != 2 || (memcmp (s, "rw", 2) && memcmp (s, "ro", 2)))
+                printf (",%.*s", (int) n, s);
+        if (r->user) printf (",%s", r->user);
         puts (")");
     }
-    rc = EXECUTION_SUCCESS;
-done:
-    if (rc != EXECUTION_SUCCESS) builtin_error ("list mounts: %s", strerror (errno));
-    for (size_t i = 0; i < count; i++) free (rows[i].line);
-    free (rows);
-    while (utab) {
-        bm_utab *next = utab->next;
-        free (utab->line);
-        free (utab);
-        utab = next;
-    }
-    free (line);
     free (sysroot);
-    fclose (f);
-    return rc;
+    mt_free (&t);
+    return EXECUTION_SUCCESS;
 }
 
 static int
 bm_findmnt_table (const char *path)
 {
-    FILE *f;
-    char line[BM_LINE_MAX];
-    int rows = 0, failed;
-
+    struct mt_table t = { 0 };
     if (path == NULL || *path == '\0')
         path = "/proc/self/mountinfo";
-    f = fopen (path, "r");
-    if (!f) {
-        builtin_error ("open %s: %s", path, strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-
-    while (fgets (line, sizeof line, f)) {
-        char *tok[6] = {0};
-        char *save = NULL;
-        char *t;
-        char *rest;
-        char *type = NULL, *src = NULL;
-        char *psave = NULL;
-        int n = 0;
-        int saw_dash = 0;
-        size_t L = strlen (line);
-
-        if (L && line[L - 1] == '\n')
-            line[L - 1] = '\0';
-        t = strtok_r (line, " \t", &save);
-        while (t && n < 6) {
-            tok[n++] = t;
-            if (n < 6)
-                t = strtok_r (NULL, " \t", &save);
-        }
-        if (n < 6 || save == NULL)
-            continue;
-
-        rest = save;
-        for (t = strtok_r (rest, " \t", &psave); t;
-             t = strtok_r (NULL, " \t", &psave)) {
-            if (!saw_dash) {
-                if (strcmp (t, "-") == 0)
-                    saw_dash = 1;
-                continue;
-            }
-            if (type == NULL)
-                type = t;
-            else if (src == NULL) {
-                src = t;
-                break;
-            }
-        }
-        if (type == NULL || src == NULL)
-            continue;
-
-        bm_unescape (tok[3]);
-        bm_unescape (tok[4]);
-        bm_unescape (src);
-        printf ("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-                tok[0], tok[1], tok[2], tok[3], tok[4], tok[5], type, src);
-        rows = 1;
-    }
-
-    failed = ferror (f);
+    int failed = mt_read (&t, path, NULL), rows = t.count > 0;
     if (failed)
-        builtin_error ("read %s: %s", path, strerror (errno ? errno : EIO));
-    if (fclose (f) == EOF)
-        failed = 1;
+        builtin_error ("open %s: %s", path, strerror (errno));
+    for (size_t i = 0; i < t.count; i++) {
+        const struct mt_row *r = &t.row[i];
+        printf ("%d\t%d\t%u:%u\t%s\t%s\t%s\t%s\t%s\n",
+                r->id, r->parent, r->major, r->minor, r->root, r->target, r->vfs, r->type, r->source);
+    }
+    mt_free (&t);
     if (fflush (stdout) == EOF)
         failed = 1;
     return rows && !failed ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
@@ -583,37 +343,15 @@ bm_do_umount (const char *dst, int u_flags)
 static int
 bm_mountpoint_find (const char *canon, char *dev_out, size_t dev_outsz)
 {
-    FILE *f = fopen ("/proc/self/mountinfo", "r");
-    char line[BM_LINE_MAX];
-
-    if (!f) {
+    struct mt_table t = { 0 };
+    const struct mt_row *r = NULL;
+    int failed = mt_read (&t, "/proc/self/mountinfo", NULL);
+    if (failed)
         fprintf (stderr, "mountpoint: /proc/self/mountinfo unreadable\n");
-        return -1;
-    }
-
-    while (fgets (line, sizeof line, f)) {
-        char *tok[5] = {0};
-        char *save = NULL;
-        char *t;
-        int n = 0;
-
-        for (t = strtok_r (line, " \t\r\n", &save);
-             t && n < 5;
-             t = strtok_r (NULL, " \t\r\n", &save))
-            tok[n++] = t;
-
-        if (n < 5)
-            continue;
-        bm_unescape (tok[4]);
-        if (strcmp (tok[4], canon) == 0) {
-            snprintf (dev_out, dev_outsz, "%s", tok[2]);
-            fclose (f);
-            return 1;
-        }
-    }
-
-    fclose (f);
-    return 0;
+    else if ((r = mt_on_top (&t, canon)))
+        snprintf (dev_out, dev_outsz, "%u:%u", r->major, r->minor);
+    mt_free (&t);
+    return failed ? -1 : r != NULL;
 }
 
 static int
