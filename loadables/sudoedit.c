@@ -184,6 +184,7 @@ check_user_path(const char *path)
 static void
 edit_main(int argc,char **argv)
 {
+    if (sudo_confined(program)) _exit(1);
     bos_sudo_cli cli={0};
     if (sudo_options(&cli,edit_args,1)) _exit(1);
     if (cli.mode=='V') {

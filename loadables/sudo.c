@@ -114,6 +114,7 @@ sudo_main(int argc,char **argv)
 {
     (void)argc; (void)argv;
     program="sudo";
+    if (sudo_confined(program)) finish(1);
     bos_sudo_cli cli={0};
     int rc=sudo_options(&cli,policy_args,0);
     if (rc) finish(rc);

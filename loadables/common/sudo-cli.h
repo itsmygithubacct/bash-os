@@ -22,6 +22,8 @@
 
 #include <limits.h>
 #include "gnu-longopt.h"
+#include <sys/prctl.h>
+#include "authority-route.h"
 #include "sudo-settings.h"
 
 static const char sudo_usage[]=
@@ -53,6 +55,25 @@ static int
 sudo_assignment(const char *word)
 {
     return *word!='/' && *word!='=' && strchr(word,'=')!=NULL;
+}
+
+/* A process with the flag "no new privileges" gets no rights from a set-id
+   program. sudo says so before it looks at its arguments. The authority of
+   bash-os needs no set-id program, and an explicit delegate speaks for
+   itself. */
+static int
+sudo_confined(const char *prog)
+{
+    if (geteuid()==0 || prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1) return 0;
+    if (bashos_route_present(BASHOS_ROUTE_PRIVCMD_NODE) ||
+        bashos_route_present(BASHOS_ROUTE_PRIVCMD_NODE "-test") ||
+        bashos_route_present("/dev/bashos-auth")) return 0;
+    const char *own=getenv("BASHSUDO_EXTERNAL"),*other=getenv("BASHDOAS_EXTERNAL");
+    if ((own && *own) || (other && *other)) return 0;
+    fprintf(stderr,"%s: The \"no new privileges\" flag is set, which prevents sudo from running as root.\n"
+            "%s: If sudo is running in a container, you may need to adjust the container configuration to disable the flag.\n",
+            prog,prog);
+    return 1;
 }
 
 /* The original words also go to explicit delegates. Do not permute them. */

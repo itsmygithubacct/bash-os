@@ -149,6 +149,9 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- `sudo` and `sudoedit` say, as Debian's do, that the "no new privileges" flag
+  is set, before they look at anything else. They named the passwd database or
+  a missing authority instead.
 - `bash-os-update` refused a release with a fourth number, such as 0.1.12.2.
 - `less +F` on a pipe could keep back lines that came while it drew the first
   page, until more came. It shows them at once.

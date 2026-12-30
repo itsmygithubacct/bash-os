@@ -2,6 +2,7 @@
 """Noncompiling sudo checks: fixture groups, an independent request-digest
 oracle, and optional native shell entry-point checks."""
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -113,6 +114,18 @@ sys.exit(int(os.environ.get('DELEGATE_EXIT', '0')))
 
             ok, proc, _ = run('type -t sudo doas su')
             case('native:builtins-with-empty-path', ok and proc.stdout == b'builtin\nbuiltin\nbuiltin\n', repr(proc.stdout))
+            # With "no new privileges" set, sudo stops before it reads its arguments.
+            for command in ['sudo echo hello', 'sudo -V', 'sudo --bogus', 'sudo', 'sudoedit /tmp/x']:
+                proc = subprocess.run([str(shell), '--noprofile', '--norc', '-c', command],
+                                      env={'HOME': str(tmp), 'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}, capture_output=True, timeout=120,
+                                      preexec_fn=lambda: ctypes.CDLL(None).prctl(38, 1, 0, 0, 0))
+                name = command.split()[0]
+                case(f'native:no-new-privileges:{command}', proc.returncode == 1 and not proc.stdout and proc.stderr.decode() ==
+                     f'{name}: The "no new privileges" flag is set, which prevents sudo from running as root.\n'
+                     f'{name}: If sudo is running in a container, you may need to adjust the container configuration to disable the flag.\n',
+                     f'rc={proc.returncode} out={proc.stdout!r} err={proc.stderr!r}')
+            ok, proc, rows = run('cred no-new-privs; sudo -n /bin/true', 0, {'BASHSUDO_EXTERNAL': str(tmp / 'explicit')})
+            case('native:no-new-privileges:delegate', ok and len(rows) == 1, f'rc={proc.returncode} rows={rows} err={proc.stderr!r}')
             # Usage errors are decided before any delegate runs.
             for words in ['--invalid-fixture-option', '-nE /bin/true', '-K /bin/true', '-v /bin/true', '-s -i',
                           '-is', '-e -s /tmp/x', 'A=1', '-u', '--preserve-env=PATH /bin/true']:
