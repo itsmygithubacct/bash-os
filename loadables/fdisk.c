@@ -7,7 +7,7 @@
  * non-interactively, create a fresh GPT layout non-interactively, delete
  * existing primary/logical MBR and GPT slots from image-backed fixtures, and
  * mutate GPT entry attributes in place.
- * The interactive editor uses the common DOS and GPT readers and writers.
+ * All of it uses the common DOS and GPT code of disk-label.h.
  * A small stdin script subset is implemented in /bash-os/sfdisk.sh by
  * translating label/sector and named-field rows to the inline SPEC form below.
  * MBR extended/logical partitions are listed by walking the EBR chain, logical
@@ -120,13 +120,17 @@
 #include "run-apart.h"
 #include "shim-prog-name.h"
 
-/* ---- Magic / constants ----------------------------------------------- */
-
-#define BFD_MBR_PARTS          4
-#define BFD_GPT_PARTS          128
-#define BFD_GPT_ENTRY_SZ       128
-#define BFD_GPT_REVISION       0x00010000u
-#define BFD_MBR_BOOT_SIG       0xAA55u
+/* P as the entry E of a table; its cylinders and heads stay as they are. */
+static void
+fd_put_entry (unsigned char *e, uint64_t base, const struct dl_part *p)
+{
+    e[0] = p->boot;
+    memcpy (e + 1, p->chs, 3);
+    e[4] = p->type;
+    memcpy (e + 5, p->chs + 3, 3);
+    dl_put (e + 8, p->start - base, 4);
+    dl_put (e + 12, p->size, 4);
+}
 
 /* ---- the commands that util-linux has not ----------------------------- */
 
@@ -155,159 +159,6 @@ bfd_report (const char *fmt, ...)
     va_start (ap, fmt);
     vfprintf (stderr, fmt, ap);
     va_end (ap);
-}
-
-/* ---- Endianness helpers (little-endian on-disk) ---------------------- */
-
-static void bfd_put_le16 (void *p, uint16_t v)
-{ uint8_t *b = p; b[0] = v & 0xFF; b[1] = (v >> 8) & 0xFF; }
-
-static void bfd_put_le32 (void *p, uint32_t v)
-{ uint8_t *b = p; b[0] = v; b[1] = v >> 8; b[2] = v >> 16; b[3] = v >> 24; }
-
-/* ---- Geometry helpers ------------------------------------------------- */
-
-struct bfd_geom {
-    uint32_t sector_size;     /* logical sector size in bytes */
-    uint64_t size_bytes;      /* total device/file size */
-    uint64_t total_sectors;   /* size_bytes / sector_size */
-    int      is_block;        /* 1 if S_ISBLK, 0 if S_ISREG */
-};
-
-static int
-bfd_pwrite_full (int fd, const void *buf, size_t len, uint64_t off)
-{
-    const uint8_t *p = (const uint8_t *) buf;
-    size_t n = 0;
-    while (n < len) {
-        ssize_t w = pwrite (fd, p + n, len - n, (off_t) (off + n));
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (w == 0) { errno = EIO; return -1; }
-        n += (size_t) w;
-    }
-    return 0;
-}
-
-/* =====================================================================
- * v2 canonical table model (Phase 1.A spine)
- *
- * struct bfd_table is the in-memory representation that every mutating
- * verb will eventually load -> mutate -> serialize through. Phase 1.A
- * adds this spine *additively*: existing v1 verbs still operate via
- * direct per-verb sector I/O. The hidden --debug-roundtrip verb
- * exercises the load + serialize path so the round-trip-byte-identical
- * contract can be regression-tested before any v1 verb is migrated.
- *
- * Design reference:
- *   research/bash-os/BASHFDISK-FULL-PARITY-DESIGN.md
- *
- * Phase 1.A acceptance: for every v1-produced disk image (MBR-only,
- * MBR with extended/logical chain, GPT), bfd_table_load followed by
- * bfd_table_serialize MUST produce a byte-identical disk image.
- * ===================================================================== */
-
-enum bfd_label { BFD_LABEL_NONE, BFD_LABEL_MBR, BFD_LABEL_GPT };
-
-struct bfd_part {
-    /* common */
-    int      used;
-    uint64_t start_lba;
-    uint64_t sectors;
-
-    /* MBR-only */
-    uint8_t  mbr_type;
-    int      boot;
-    int      is_extended;
-    int      is_logical;
-    uint64_t ebr_lba;
-    uint8_t  mbr_chs_first[3];
-    uint8_t  mbr_chs_last[3];
-
-    /* GPT-only */
-    uint8_t  type_guid[16];
-    uint8_t  part_guid[16];
-    uint64_t attrs;
-    uint16_t name[36];
-};
-
-struct bfd_table {
-    enum bfd_label label;
-    struct bfd_geom geom;
-
-    /* MBR-shape view */
-    struct bfd_part  primary[BFD_MBR_PARTS];
-    struct bfd_part *logicals;
-    size_t           nlogicals;
-    size_t           nlogicals_cap;
-    int              ext_index;        /* -1 or index into primary[] */
-    uint8_t          raw_mbr[512];     /* round-trip preservation */
-    /* EBR sectors present on disk at load time. On rewrite, any of these
-     * not reused by the new chain is zeroed so no stale 0x55AA EBR
-     * signatures linger (matches util-linux compact/reorder cleanup). */
-    uint64_t         loaded_ebr_lba[128];
-    size_t           n_loaded_ebr;
-
-    /* GPT-shape view */
-    struct bfd_part  gpt[BFD_GPT_PARTS];
-    uint8_t          disk_guid[16];
-    uint32_t         gpt_revision;
-    uint32_t         gpt_n_parts;      /* what header said (default 128) */
-    uint32_t         gpt_entry_size;   /* what header said (default 128) */
-    uint64_t         gpt_first_usable;
-    uint64_t         gpt_last_usable;
-    uint64_t         gpt_primary_array_lba;
-    uint64_t         gpt_backup_array_lba;
-    uint64_t         gpt_backup_header_lba;
-    uint8_t          gpt_pmbr[512];    /* preserved protective MBR */
-    /* Set when the primary GPT header was corrupt and the table was
-     * recovered from the backup header at load time (Q6). A recovered
-     * table refuses to serialize unless --repair is in effect, so a
-     * mutating verb can't silently paper over underlying corruption. */
-    int              gpt_recovered;
-
-    int              dirty;
-};
-
-/* --- table lifecycle --- */
-
-static void
-bfd_table_init (struct bfd_table *tbl)
-{
-    memset (tbl, 0, sizeof *tbl);
-    tbl->label = BFD_LABEL_NONE;
-    tbl->ext_index = -1;
-    tbl->gpt_revision = BFD_GPT_REVISION;
-    tbl->gpt_n_parts = BFD_GPT_PARTS;
-    tbl->gpt_entry_size = BFD_GPT_ENTRY_SZ;
-}
-
-static void
-bfd_table_release (struct bfd_table *tbl)
-{
-    if (!tbl) return;
-    free (tbl->logicals);
-    tbl->logicals = NULL;
-    tbl->nlogicals = 0;
-    tbl->nlogicals_cap = 0;
-}
-
-static int
-bfd_table_grow_logicals (struct bfd_table *tbl)
-{
-    size_t want = tbl->nlogicals_cap ? tbl->nlogicals_cap * 2 : 16;
-    if (want > 127) want = 127;
-    if (want == tbl->nlogicals_cap) return -1;
-    struct bfd_part *nl = (struct bfd_part *)
-        realloc (tbl->logicals, want * sizeof *nl);
-    if (!nl) return -1;
-    memset (nl + tbl->nlogicals_cap, 0,
-            (want - tbl->nlogicals_cap) * sizeof *nl);
-    tbl->logicals = nl;
-    tbl->nlogicals_cap = want;
-    return 0;
 }
 
 /* Give up the work on D, with a message. */
@@ -426,38 +277,6 @@ bfd_load (struct dl_disk *d, const char *path)
     return d->ext < 0 || !bfd_read_chain (d) ? DL_DOS : -1;
 }
 
-/* The table of D in the older form, which some commands and the writers
-   still use. */
-static int
-bfd_old_table (struct bfd_table *tbl, const struct dl_disk *d)
-{
-    tbl->label = d->label == DL_DOS ? BFD_LABEL_MBR : d->label == DL_GPT ? BFD_LABEL_GPT : BFD_LABEL_NONE;
-    tbl->geom = (struct bfd_geom) { d->sector, d->bytes, d->sectors, !d->regular };
-    memcpy (tbl->raw_mbr, d->mbr, 512);
-    for (int i = 0; d->label == DL_DOS && i < 4 + d->logicals; i++) {
-        const struct dl_part *p = &d->part[i];
-        if (i > 3 && tbl->nlogicals == tbl->nlogicals_cap && bfd_table_grow_logicals (tbl) < 0) {
-            builtin_error ("too many logicals or out of memory");
-            return -1;
-        }
-        struct bfd_part *q = i < 4 ? &tbl->primary[i] : &tbl->logicals[tbl->nlogicals++];
-        q->used = p->used;
-        q->start_lba = p->start;
-        q->sectors = p->size;
-        q->mbr_type = p->type;
-        q->boot = p->boot == 0x80;
-        q->is_extended = i < 4 && dl_is_extended (p->type);
-        q->is_logical = i > 3;
-        q->ebr_lba = p->ebr;
-        memcpy (q->mbr_chs_first, p->chs, 3);
-        memcpy (q->mbr_chs_last, p->chs + 3, 3);
-    }
-    tbl->ext_index = d->ext;
-    tbl->n_loaded_ebr = (size_t) bfd.links;
-    memcpy (tbl->loaded_ebr_lba, bfd.link, sizeof bfd.link);
-    return 0;
-}
-
 /* ---- checking and writing ---- */
 
 /* The first sector behind P, 0 behind the last number there is. An entry of a
@@ -525,202 +344,103 @@ bfd_check (const struct dl_disk *d)
     return 0;
 }
 
-/* --- table serialize: helpers --- */
-
-static void
-bfd_put_mbr_entry_raw (uint8_t *p, uint8_t boot, const uint8_t chs_first[3],
-                       uint8_t type, const uint8_t chs_last[3],
-                       uint32_t start, uint32_t sectors)
-{
-    p[0] = boot;
-    memcpy (p + 1, chs_first, 3);
-    p[4] = type;
-    memcpy (p + 5, chs_last, 3);
-    bfd_put_le32 (p + 8, start);
-    bfd_put_le32 (p + 12, sectors);
-}
-
-static int
-bfd_table_serialize_mbr (int fd, struct bfd_table *tbl)
-{
-    /* Build new LBA-0 from preserved raw_mbr (bootloader + disk-sig
-     * bytes 0..445 stay; entries + signature rewritten). */
-    uint8_t sec0[512];
-    memcpy (sec0, tbl->raw_mbr, sizeof sec0);
-    memset (sec0 + 446, 0, 64);
-    for (int i = 0; i < BFD_MBR_PARTS; i++) {
-        const struct bfd_part *p = &tbl->primary[i];
-        if (!p->used) continue;
-        if (p->start_lba > UINT32_MAX || p->sectors > UINT32_MAX) {
-            builtin_error ("MBR primary %d: LBA too large for MBR",
-                           i + 1);
-            return -1;
-        }
-        bfd_put_mbr_entry_raw (sec0 + 446 + i * 16,
-                               p->boot ? 0x80 : 0x00,
-                               p->mbr_chs_first,
-                               p->mbr_type,
-                               p->mbr_chs_last,
-                               (uint32_t) p->start_lba,
-                               (uint32_t) p->sectors);
-    }
-    bfd_put_le16 (sec0 + 510, BFD_MBR_BOOT_SIG);
-
-    /* Serialize the EBR chain first (if there is an extended container).
-     * EBR write-order: innermost first (highest LBA), then walk down to
-     * ext_base. LBA 0 is written last so a partial write leaves the OS
-     * with the prior valid table. The set of EBR LBAs we write is tracked
-     * in active[]; any EBR sector present at load time but not reused is
-     * zeroed afterwards so no stale 0x55AA signatures linger. */
-    if (tbl->ext_index >= 0) {
-        uint64_t ext_base = tbl->primary[tbl->ext_index].start_lba;
-        uint64_t ext_end = ext_base + tbl->primary[tbl->ext_index].sectors;
-        uint64_t active[128];
-        size_t   n_active = 0;
-
-        if (tbl->nlogicals == 0) {
-            /* Empty extended container: write one clean EBR at ext_base
-             * (empty entries + boot signature) so the chain head is valid
-             * and no phantom logical is readable. */
-            uint8_t ebr[512];
-            memset (ebr, 0, sizeof ebr);
-            bfd_put_le16 (ebr + 510, BFD_MBR_BOOT_SIG);
-            if (bfd_pwrite_full (fd, ebr, sizeof ebr,
-                                 ext_base * tbl->geom.sector_size) < 0) {
-                builtin_error ("write empty EBR at LBA %llu: %s",
-                               (unsigned long long) ext_base,
-                               strerror (errno));
-                return -1;
-            }
-            active[n_active++] = ext_base;
-        } else {
-            /* compute each logical's EBR LBA: logical 1 sits at ext_base;
-             * logicals 2..N each have their EBR one sector before data */
-            uint64_t *ebr_lbas = (uint64_t *) calloc (tbl->nlogicals,
-                                                      sizeof (uint64_t));
-            if (!ebr_lbas) {
-                builtin_error ("malloc: %s", strerror (errno));
-                return -1;
-            }
-            for (size_t i = 0; i < tbl->nlogicals; i++) {
-                /* logical 1's EBR sits at ext_base; a live logical's EBR is
-                 * one sector before its data; a tombstone (used==0) has no
-                 * data, so keep its EBR at the LBA it loaded from. */
-                if (i == 0)
-                    ebr_lbas[i] = ext_base;
-                else if (tbl->logicals[i].used)
-                    ebr_lbas[i] = tbl->logicals[i].start_lba - 1;
-                else
-                    ebr_lbas[i] = tbl->logicals[i].ebr_lba;
-                if (ebr_lbas[i] < ext_base || ebr_lbas[i] >= ext_end
-                    || (tbl->logicals[i].used
-                        && ebr_lbas[i] >= tbl->logicals[i].start_lba)) {
-                    builtin_error ("logical %zu: no room for EBR sector",
-                                   i + 1);
-                    free (ebr_lbas);
-                    return -1;
-                }
-            }
-
-            /* write EBRs in reverse order (innermost first) */
-            for (ssize_t i = (ssize_t) tbl->nlogicals - 1; i >= 0; i--) {
-                uint8_t ebr[512];
-                memset (ebr, 0, sizeof ebr);
-                const struct bfd_part *l = &tbl->logicals[i];
-                if (l->used) {
-                    uint32_t rel_start =
-                        (uint32_t) (l->start_lba - ebr_lbas[i]);
-                    bfd_put_mbr_entry_raw (ebr + 446,
-                                           l->boot ? 0x80 : 0x00,
-                                           l->mbr_chs_first,
-                                           l->mbr_type,
-                                           l->mbr_chs_last,
-                                           rel_start,
-                                           (uint32_t) l->sectors);
-                }
-                /* tombstone: data slot stays zero (emptied-but-numbered) */
-                if ((size_t) i + 1 < tbl->nlogicals) {
-                    uint32_t next_rel = (uint32_t) (ebr_lbas[i + 1] - ext_base);
-                    uint32_t next_size =
-                        (uint32_t) (ext_end - ebr_lbas[i + 1]);
-                    bfd_put_mbr_entry_raw (ebr + 446 + 16, 0x00,
-                                           l->mbr_chs_first,
-                                           tbl->primary[tbl->ext_index].mbr_type,
-                                           l->mbr_chs_last,
-                                           next_rel, next_size);
-                }
-                bfd_put_le16 (ebr + 510, BFD_MBR_BOOT_SIG);
-                if (bfd_pwrite_full (fd, ebr, sizeof ebr,
-                                     ebr_lbas[i] * tbl->geom.sector_size) < 0) {
-                    builtin_error ("write EBR %zu at LBA %llu: %s",
-                                   (size_t) i + 1,
-                                   (unsigned long long) ebr_lbas[i],
-                                   strerror (errno));
-                    free (ebr_lbas);
-                    return -1;
-                }
-            }
-            for (size_t i = 0; i < tbl->nlogicals && n_active < 128; i++)
-                active[n_active++] = ebr_lbas[i];
-            free (ebr_lbas);
-        }
-
-        /* Zero any EBR sector present at load but not in the new chain
-         * (orphan cleanup). Only touch sectors inside this extended
-         * container — EBRs never sit on partition data. */
-        for (size_t i = 0; i < tbl->n_loaded_ebr; i++) {
-            uint64_t lba = tbl->loaded_ebr_lba[i];
-            if (lba < ext_base || lba >= ext_end) continue;
-            int reused = 0;
-            for (size_t j = 0; j < n_active; j++)
-                if (active[j] == lba) { reused = 1; break; }
-            if (reused) continue;
-            uint8_t zero[512];
-            memset (zero, 0, sizeof zero);
-            if (bfd_pwrite_full (fd, zero, sizeof zero,
-                                 lba * tbl->geom.sector_size) < 0) {
-                builtin_error ("zero orphan EBR at LBA %llu: %s",
-                               (unsigned long long) lba, strerror (errno));
-                return -1;
-            }
-        }
-
-        if (fsync (fd) < 0) {
-            builtin_error ("fsync after EBR chain: %s", strerror (errno));
-            return -1;
-        }
-    }
-
-    if (bfd_pwrite_full (fd, sec0, sizeof sec0, 0) < 0) {
-        builtin_error ("write MBR LBA 0: %s", strerror (errno));
-        return -1;
-    }
-    if (fsync (fd) < 0) {
-        builtin_error ("fsync after LBA 0: %s", strerror (errno));
-        return -1;
-    }
-    return 0;
-}
-
-/* Write D with the older code. */
-static int
-bfd_write_old (struct dl_disk *d)
-{
-    struct bfd_table tbl;
-    bfd_table_init (&tbl);
-    int bad = bfd_old_table (&tbl, d);
-    if (!bad)
-        bad = bfd_table_serialize_mbr (d->fd, &tbl);
-    bfd_table_release (&tbl);
-    return bad;
-}
-
 /* Take place I from 0 out of the chain; the later ones get other numbers. */
 static void
 bfd_drop_place (struct dl_disk *d, int i)
 {
     memmove (&d->part[4 + i], &d->part[5 + i], (size_t) (d->logicals - i - 1) * sizeof *d->part);
     d->logicals--;
+}
+
+/* Make the chain new. Its first sector is that of the extended partition, the
+   others lie before their partitions; an empty place stays where it is. */
+static int
+bfd_write_chain (struct dl_disk *d)
+{
+    const struct dl_part *ext = &d->part[d->ext];
+    struct dl_part none = { .ebr = ext->start }, *place = d->logicals ? &d->part[4] : &none;
+    uint64_t base = ext->start, end = base + ext->size;
+    int n = d->logicals ? d->logicals : 1;
+    static const unsigned char zero[512];
+    for (int i = 0; i < n; i++) {
+        struct dl_part *p = &place[i];
+        if (!i || p->used)
+            p->ebr = i ? p->start - 1 : base;
+        if (p->ebr < base || p->ebr >= end || (p->used && p->ebr >= p->start)) {
+            builtin_error ("logical %d: no room for EBR sector", i + 1);
+            return -1;
+        }
+    }
+    /* The last one first: a link never leads to what is not there yet. */
+    for (int i = n - 1; i >= 0; i--) {
+        const struct dl_part *p = &place[i];
+        unsigned char s[512] = { 0 };
+        if (p->used)
+            fd_put_entry (s + 446, p->ebr, p);
+        if (i < n - 1) {
+            struct dl_part link = *p;
+            link.start = p[1].ebr;
+            link.size = end - link.start;
+            link.type = ext->type;
+            link.boot = 0;
+            fd_put_entry (s + 462, base, &link);
+        }
+        s[510] = 0x55;
+        s[511] = 0xaa;
+        if (dl_write (d, p->ebr, s, sizeof s)) {
+            char which[32] = "empty EBR";
+            if (d->logicals)
+                snprintf (which, sizeof which, "EBR %d", i + 1);
+            builtin_error ("write %s at LBA %llu: %s", which, (unsigned long long) p->ebr, strerror (errno));
+            return -1;
+        }
+    }
+    for (int i = 0; i < bfd.links; i++) {
+        uint64_t at = bfd.link[i];
+        int kept = at < base || at >= end || (i < n && place[i].ebr == at);
+        for (int j = 0; j < n && !kept; j++)
+            kept = place[j].ebr == at;
+        if (!kept && dl_write (d, at, zero, sizeof zero)) {
+            builtin_error ("zero orphan EBR at LBA %llu: %s", (unsigned long long) at, strerror (errno));
+            return -1;
+        }
+    }
+    if (fsync (d->fd)) {
+        builtin_error ("fsync after EBR chain: %s", strerror (errno));
+        return -1;
+    }
+    return 0;
+}
+
+/* Sector 0 comes last: until then the table is the one before. */
+static int
+bfd_write_mbr (struct dl_disk *d)
+{
+    for (int i = 0; i < 4; i++) {
+        const struct dl_part *p = &d->part[i];
+        unsigned char *e = d->mbr + 446 + 16 * i;
+        if (p->used && (p->start > UINT32_MAX || p->size > UINT32_MAX)) {
+            builtin_error ("MBR primary %d: LBA too large for MBR", i + 1);
+            return -1;
+        }
+        if (p->used)
+            fd_put_entry (e, 0, p);
+        else
+            memset (e, 0, 16);
+    }
+    d->mbr[510] = 0x55;
+    d->mbr[511] = 0xaa;
+    if (d->ext >= 0 && bfd_write_chain (d))
+        return -1;
+    if (dl_write (d, 0, d->mbr, 512)) {
+        builtin_error ("write MBR LBA 0: %s", strerror (errno));
+        return -1;
+    }
+    if (fsync (d->fd)) {
+        builtin_error ("fsync after LBA 0: %s", strerror (errno));
+        return -1;
+    }
+    return 0;
 }
 
 static int
@@ -760,7 +480,7 @@ bfd_save (struct dl_disk *d)
         return bfd_refuse (d, "%s: %s", d->path, strerror (errno));
     close (d->fd);
     d->fd = fd;
-    int bad = dos ? bfd_write_old (d) : bfd_write_gpt (d);
+    int bad = dos ? bfd_write_mbr (d) : bfd_write_gpt (d);
     if (!bad && !d->regular && ioctl (fd, BLKRRPART) < 0 && errno != EINVAL && errno != ENOTTY)
         fprintf (stderr, "fdisk: BLKRRPART warning: %s\n", strerror (errno));
     dl_close (d);
@@ -3000,10 +2720,7 @@ fd_save (struct dl_disk *d)
             struct dl_part *p = &d->part[i];
             if (!p->used || !p->chs_size)
                 continue;
-            unsigned char *e = d->mbr + 446 + 16 * i;
-            dl_put_entry (e, 0, p->start, p->size, p->type, p->boot);
-            memcpy (e + 1, p->chs, 3);
-            memcpy (e + 5, p->chs + 3, 3);
+            fd_put_entry (d->mbr + 446 + 16 * i, 0, p);
         }
     }
     if (dl_commit (d))
