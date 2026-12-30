@@ -480,8 +480,8 @@ uz_list (void)
     return status;
 }
 
-#include "zip-show.h"
-#include "zip-extract.h"
+#include "unzip/zip-show.h"
+#include "unzip/zip-extract.h"
 
 /* unzip -T: the archive gets the time of its newest file. */
 static int

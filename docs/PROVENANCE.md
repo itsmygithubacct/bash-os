@@ -184,8 +184,8 @@ describes the binary and text copies.
 | `loadables/zipsplit.c` | MIT, project code with Info-ZIP parts adapted from Zip 3.0 (zipsplit.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/unzip.c` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (unzip.c, zipinfo.c and process.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/zip-tool.h` | MIT, project code with Info-ZIP parts adapted from Zip 3.0 (zipcloak.c, zipnote.c, zipsplit.c and fileio.c); notice at the start of the file; registered in `config/vendored-files.json` |
-| `loadables/common/zip-show.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (zipinfo.c); notice at the start of the file; registered in `config/vendored-files.json` |
-| `loadables/common/zip-extract.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (extract.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/unzip/zip-show.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (zipinfo.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/unzip/zip-extract.h` | MIT, project code with Info-ZIP parts adapted from UnZip 6.0 (extract.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/bzip2.c` | MIT, project code with bzip2-1.0.6 parts adapted from bzip2 1.0.8 (bzip2.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/bzip2recover.c` | MIT, project code with bzip2-1.0.6 parts adapted from bzip2 1.0.8 (bzip2recover.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/ssh-keygen.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh-keygen.c, sshkey.c); notice at the start of the file; registered in `config/vendored-files.json` |

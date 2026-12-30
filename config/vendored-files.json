@@ -544,17 +544,17 @@
       "notice_sha256": "0abbce85d5ae39fc7578996500a9f30863fd3149bbc02fa308e2435506100cdb"
     },
     {
-      "path": "loadables/common/zip-show.h",
+      "path": "loadables/common/unzip/zip-show.h",
       "licence": "MIT AND Info-ZIP",
-      "notice": "loadables/common/zip-show.h",
+      "notice": "loadables/common/unzip/zip-show.h",
       "source": "UnZip 6.0 (zipinfo.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 61,
       "notice_sha256": "152f261f19a5e417fedbd5e7625557f8346a7fce32a6157d3cd66d1eb70337f2"
     },
     {
-      "path": "loadables/common/zip-extract.h",
+      "path": "loadables/common/unzip/zip-extract.h",
       "licence": "MIT AND Info-ZIP",
-      "notice": "loadables/common/zip-extract.h",
+      "notice": "loadables/common/unzip/zip-extract.h",
       "source": "UnZip 6.0 (extract.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 61,
       "notice_sha256": "a89ad19d8f9d47380befc63b027a6c170ce659653d7acb3453fe8a1c8f2e9c56"
