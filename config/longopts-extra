@@ -100,7 +100,6 @@ fsck.cramfs: blocksize extract help verbose version
 fsck.fat: help variant
 fsck.msdos: help variant
 fsck.vfat: help variant
-fsfreeze: help freeze unfreeze version
 fstrim: all fstab help listed-in version offset length minimum types verbose quiet-unsupported dry-run
 gencat: header new output help usage version
 genetstat: all help interfaces listening numeric programs route statistics tcp udp unix version

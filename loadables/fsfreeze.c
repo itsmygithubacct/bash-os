@@ -25,6 +25,7 @@
 #include <sys/stat.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 
 #ifndef FIFREEZE
 #  define FIFREEZE _IOWR('X', 119, int)   /* freeze the filesystem */
@@ -33,51 +34,33 @@
 #  define FITHAW   _IOWR('X', 120, int)   /* thaw  the filesystem */
 #endif
 
-static int
-fsfreeze_try (void)
-{
-    fprintf (stderr, "Try 'fsfreeze --help' for more information.\n");
-    return EXECUTION_FAILURE;
-}
-
 /* Checks, their order, their wording and status 1 follow util-linux. */
 int
 fsfreeze_builtin (WORD_LIST *list)
 {
-    int freeze = 0, unfreeze = 0, options = 1, nops = 0;
-    const char *mp = NULL;
+    static const struct bos_longopt longopts[] = {
+        { "help", BOS_NO_ARG, 'h' }, { "freeze", BOS_NO_ARG, 'f' },
+        { "unfreeze", BOS_NO_ARG, 'u' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+    };
+    __attribute__ ((cleanup (bos_getopt_free))) bos_getopt g;
+    int freeze = 0, unfreeze = 0, opt;
 
-    for (; list; list = list->next) {
-        const char *w = list->word->word;
-        if (!options || w[0] != '-' || !w[1]) {
-            if (nops++ == 0) mp = w;
-            continue;
-        }
-        if (!strcmp (w, "--")) { options = 0; continue; }
-        if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
+    bos_getopt_init (&g, "fsfreeze", "hfuV", longopts, list);
+    /* Both of them are an error before anything after them is looked at. */
+    while (!(freeze && unfreeze) && (opt = bos_getopt_next (&g)) != -1)
+        switch (opt) {
+        case 'f': freeze = 1; break;
+        case 'u': unfreeze = 1; break;
+        case 'h':
             clearerr (stdout);
             builtin_help ();
             return (fflush (stdout) == EOF || ferror (stdout))
                 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        }
-        if (!strcmp (w, "-V") || !strcmp (w, "--version"))
+        case 'V':
             return puts ("fsfreeze from util-linux 2.41.5") == EOF || fflush (stdout) == EOF
                 ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-        if (!strcmp (w, "--freeze")) { freeze = 1; continue; }
-        if (!strcmp (w, "--unfreeze")) { unfreeze = 1; continue; }
-        if (w[1] == '-') {
-            builtin_error ("unrecognized option '%s'", w);
-            return fsfreeze_try ();
+        default: return EXECUTION_FAILURE;
         }
-        for (const char *c = w + 1; *c; c++) {
-            if (*c == 'f') freeze = 1;
-            else if (*c == 'u') unfreeze = 1;
-            else {
-                builtin_error ("invalid option -- '%c'", *c);
-                return fsfreeze_try ();
-            }
-        }
-    }
     if (freeze && unfreeze) {
         builtin_error ("mutually exclusive arguments: --freeze --unfreeze");
         return EXECUTION_FAILURE;
@@ -86,9 +69,14 @@ fsfreeze_builtin (WORD_LIST *list)
         builtin_error ("neither --freeze or --unfreeze specified");
         return EXECUTION_FAILURE;
     }
-    if (nops == 0) { builtin_error ("no filename specified"); return EXECUTION_FAILURE; }
-    if (nops > 1) { builtin_error ("unexpected number of arguments"); return fsfreeze_try (); }
+    if (!g.noperands) { builtin_error ("no filename specified"); return EXECUTION_FAILURE; }
+    if (g.noperands > 1) {
+        builtin_error ("unexpected number of arguments");
+        bos_try_help ("fsfreeze");
+        return EXECUTION_FAILURE;
+    }
 
+    const char *mp = g.operands[0];
     int fd = open (mp, O_RDONLY | O_CLOEXEC);
     if (fd < 0) { builtin_error ("cannot open %s: %s", mp, strerror (errno)); return EXECUTION_FAILURE; }
 
