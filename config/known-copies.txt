@@ -1,0 +1,8 @@
+# Copies that tests/copies.py knows, one group in a line.
+_bashauth/cred_exec.c:bashos_ce_env_append doas.c:bda_append_env
+_bashauth/cred_exec.c:bashos_cred_exec_run_setup _bashauth/sudoedit.c:bashos_sudoedit_run_setup
+_git/index.c:bgit_index_remember_verified _git/pack.c:bgit_pack_remember_verified
+_git/merge.c:bgit_text_add _git/patch.c:bgit_word_side_add
+_perl/environment.c:bos_perl_env_getenv _python/environment.c:bos_python_env_getenv
+fdisk.c:fd_die sfdisk.c:sf_die
+iconv.c:bic_sbcs ls.c:bl_dtype_to_filetype
