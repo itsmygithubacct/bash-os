@@ -4,6 +4,31 @@ All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 A fourth number is for a release with nothing but an urgent repair.
 
+## 0.1.12.3 — 2026-12-30
+
+### Security
+
+- Mbed TLS 4.1.2 with TF-PSA-Crypto 1.1.2 takes the place of 4.1.0 and 1.1.0 and
+  brings their security repairs. Commands that open TLS connections no longer accept
+  an answer that gives TLS 1.3 as the version of a TLS 1.2 connection
+  (CVE-2026-115490), or a retry with a group that they did not offer. An IP address
+  written as a DNS name in a certificate, and a certificate with only a path length
+  in its basic constraints, no longer count for more than in OpenSSL. A TLS 1.3
+  client refuses extensions that it did not ask for.
+- `crypto x509-chain-verify-mbedtls` called a certificate valid that signs itself
+  and has the name of the trusted one, whatever its key, and took any trusted
+  certificate for a CA. All releases from 0.1.0 to 0.1.12.2 are affected. The
+  verifier of TLS connections decides now. `--time` takes nothing but a number of
+  seconds: another word left the times of validity out. TLS connections were not
+  affected.
+- `crypto x509-parse-mbedtls -v` no longer takes an RSA signature of the wrong
+  length for valid.
+
+### Fixes
+
+- `openssl enc -chacha20` counts on in the next 4 bytes of the IV when the first 4
+  are used up, as OpenSSL does.
+
 ## 0.1.12.2 — 2026-12-29
 
 ### Security
