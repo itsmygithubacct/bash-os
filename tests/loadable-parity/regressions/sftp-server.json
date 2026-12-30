@@ -4,7 +4,8 @@
   "reference": "The sftp-server of Debian 13 (OpenSSH 10). The expected output was recorded from it.",
   "coverage": [
     "Requests of version 3 and the extensions of OpenSSH, byte by byte.",
-    "Options, log lines, refused requests and damaged messages."
+    "Options, log lines, refused requests and damaged messages.",
+    "A user without a line in /etc/passwd."
   ],
   "exclusions": [
     "Numbers of users and times, which differ between hosts, are left out."
@@ -49,6 +50,16 @@
       "stdout": "",
       "stderr": "exact",
       "stderr_text": "Invalid query type\n"
+    },
+    {
+      "id": "no-account",
+      "kind": "contract",
+      "purpose": "A user without a line in /etc/passwd is told that before any option is looked at. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; cat -v out; echo \"[$rc]\"; }\nPATH=$PATH:/usr/lib/openssh\nrun sftp-server; run sftp-server -Q requests; run sftp-server -Z; run sftp-server -l nosuch\n",
+      "expected_status": 0,
+      "stdout": "No user found for uid 1000\n[1]\nNo user found for uid 1000\n[1]\nNo user found for uid 1000\n[1]\nNo user found for uid 1000\n[1]\n",
+      "stderr": "empty"
     }
   ]
 }

@@ -106,8 +106,9 @@ def validate(suite):
             raise ValueError(f"{name}: expected_status must be explicit")
         if case.get("stderr") not in ("empty", "nonempty", "exact"):
             raise ValueError(f"{name}: invalid stderr policy")
-        if not isinstance(case.get("cross_device", False), bool):
-            raise ValueError(f"{name}: cross_device must be a boolean")
+        for option in "cross_device", "no_account":
+            if not isinstance(case.get(option, False), bool):
+                raise ValueError(f"{name}: {option} must be a boolean")
         if not 0 < case.get("timeout", 15) <= 15:
             raise ValueError(f"{name}: timeout must be at most 15 seconds")
         if kind == "contract" and "stdout" not in case and "stdout_base64" not in case:
@@ -130,7 +131,7 @@ def limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def sandbox_argv(tree, binary, metadata, mode, script, *, cross_device=False):
+def sandbox_argv(tree, binary, metadata, mode, script, *, cross_device=False, no_account=False):
     if not shutil.which("bwrap"):
         raise RuntimeError("bubblewrap is required; refusing host execution")
     args = ["bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent",
@@ -142,9 +143,12 @@ def sandbox_argv(tree, binary, metadata, mode, script, *, cross_device=False):
             args += ["--symlink", os.readlink(path), str(path)]
         elif path.exists():
             args += ["--ro-bind", str(path), str(path)]
+    if no_account:
+        args += ["--uid", "1000", "--gid", "1000"]
     args += ["--dir", "/etc"]
     for name in ("passwd", "group", "nsswitch.conf"):
-        args += ["--ro-bind", str(metadata / name), "/etc/" + name]
+        source = name + ".others" if no_account and name != "nsswitch.conf" else name
+        args += ["--ro-bind", str(metadata / source), "/etc/" + name]
     for name in ("ld.so.cache", "terminfo", "alternatives"):
         if (Path("/etc") / name).exists():
             args += ["--ro-bind", "/etc/" + name, "/etc/" + name]
@@ -200,7 +204,7 @@ def execute(root, binary, metadata, mode, case):
     tree = root / "tree"
     tree.mkdir()
     args = sandbox_argv(tree, binary, metadata, mode, case["script"],
-                        cross_device=case.get("cross_device", False))
+                        cross_device=case.get("cross_device", False), no_account=case.get("no_account", False))
     with syscall_filter() as seccomp, (root / "stdout").open("wb") as out, (root / "stderr").open("wb") as err:
         args[1:1] = ["--seccomp", str(seccomp.fileno())]
         proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
@@ -235,6 +239,8 @@ def run_suite(suite, binary, output):
         metadata = Path(tmp)
         (metadata / "passwd").write_text(f"runner:x:{os.getuid()}:{os.getgid()}::/tmp:/bin/bash\n")
         (metadata / "group").write_text(f"runner:x:{os.getgid()}:\n")
+        (metadata / "passwd.others").write_text("root:x:0:0:root:/root:/bin/bash\n")
+        (metadata / "group.others").write_text("root:x:0:\n")
         (metadata / "nsswitch.conf").write_text("passwd: files\ngroup: files\nhosts: files\n")
         # Availability is checked in the same mandatory isolation as fixtures.
         # "time" is a word of the shell first, and a builtin after that.

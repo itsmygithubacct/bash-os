@@ -97,6 +97,7 @@
 #include "ssh-private.h"
 #include "ssh-agent-messages.h"
 #include "ssh-time.h"
+#include "ssh-user.h"
 
 static struct {
     int fd, quiet, confirm, certs, plain, hash;
@@ -242,10 +243,10 @@ ad_hop (struct sp_bytes *rule, const char *spec, const char **files, int count)
         for (int i = 0; i < count; i++) {
             const char *path = files[i];
             if (path[0] == '~' && path[1] == '/') {
-                struct passwd *pw = getpwuid (getuid ());
-                if (!pw)
-                    continue;
-                char *full = sk_fmt ("%s%s", pw->pw_dir, path + 1);
+                const char *home = bos_ssh_home ();
+                if (!home)
+                    _exit (255);
+                char *full = sk_fmt ("%s%s", home, path + 1);
                 ad_host_keys (&hop, host, full);
                 free (full);
             } else
@@ -879,12 +880,10 @@ ad_main (int argc, char **argv)
         for (int i = 0; i < argc; i++)
             bad |= !(remove ? ad_remove_file (argv[i]) : ad_add_file (argv[i]));
     } else {
-        struct passwd *who = getpwuid (getuid ());
+        struct passwd *who = bos_ssh_user ("No user found with uid", "\n");
         int count = 0;
-        if (!who) {
-            ad_tell ("No user found with uid %u\n", (unsigned) getuid ());
+        if (!who)
             _exit (1);
-        }
         for (size_t i = 0; i < sizeof usual / sizeof *usual; i++) {
             struct stat st;
             char *path = sk_fmt ("%s/.ssh/%s", who->pw_dir, usual[i]);

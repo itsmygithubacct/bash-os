@@ -25,6 +25,7 @@
 #include <readline/readline.h>
 #include <readline/history.h>
 #include "sftp-client.h"
+#include "ssh-user.h"
 #include "std-files.h"
 
 static struct {
@@ -879,8 +880,9 @@ sx_do (const char *line, int stop, int tell)
         break;
     }
     case SX_LCD: {
-        struct passwd *pw = one ? NULL : getpwuid (getuid ());
-        const char *to = one ? one : pw ? pw->pw_dir : "/";
+        const char *to = one ? one : bos_ssh_home ();
+        if (!to)
+            sf_quit (255);
         if (chdir (to)) {
             sf_say ("Couldn't change local directory to \"%s\": %s", to, strerror (errno));
             bad = -1;

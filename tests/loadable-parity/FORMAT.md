@@ -93,6 +93,11 @@ the script starts. Fixtures cannot choose mount paths or perform mounts.
 Check effects there explicitly in the script because tree comparison covers
 only the working directory.
 
+The user of a fixture is called `runner` and has a line in `/etc/passwd`. For
+commands that look their user up, `"no_account": true` runs both sides as user
+and group 1000 instead, with only root in `/etc/passwd` and `/etc/group`. The
+working directory belongs to that user as usual.
+
 Use relative fixture paths, deterministic small inputs, C locale and UTC.
 No absolute device/system paths, real network peers, installed user credentials,
 system-service changes, package installations, stress loads or host process

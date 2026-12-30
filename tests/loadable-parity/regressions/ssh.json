@@ -7,7 +7,8 @@
     "Documented known-hosts add and verify contracts using relative fixture files",
     "OpenSSH known_hosts filtering for plain, hashed, comma-separated alias, and absent entries",
     "OpenSSH known_hosts removal and resulting file state",
-    "The command line of OpenSSH's client: messages, settings of -G, lists of -Q, sessions, host keys, forwardings, shared connections and concurrent bulk data"
+    "The command line of OpenSSH's client: messages, settings of -G, lists of -Q, sessions, host keys, forwardings, shared connections and concurrent bulk data",
+    "A user without a line in /etc/passwd"
   ],
   "exclusions": [
     "Only loopback connections to the sshd builtin are made; no external host, installed credentials, PTY or system service is used.",
@@ -426,6 +427,16 @@
       "timeout": 15,
       "script": "set +e\nexport LC_ALL=C.UTF-8 HOME=$PWD\nexec 2>&1\nfor word in $'Port=\\303\\251' $'LogLevel=\\033[1m\\\\' $'Port=\\2332J'; do\n    ssh -F none -G -o \"$word\" host\ndone\n",
       "stdout": "command-line line 0: Bad port '\\303\\251'.\r\ncommand-line line 0: unsupported log level '\\033[1m\\\\'\r\ncommand-line line 0: Bad port '\\2332J'.\r\n"
+    },
+    {
+      "id": "no-account",
+      "kind": "contract",
+      "purpose": "A user without a line in /etc/passwd is told that before any option is looked at. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; cat -v out; echo \"[$rc]\"; }\nrun ssh; run ssh -V; run ssh -Z; run ssh -Q cipher; run ssh -G h; run ssh h true; run ssh -O check -S ./s h\nls\n",
+      "expected_status": 0,
+      "stdout": "No user exists for uid 1000^M\n[255]\nNo user exists for uid 1000^M\n[255]\nNo user exists for uid 1000^M\n[255]\nNo user exists for uid 1000^M\n[255]\nNo user exists for uid 1000^M\n[255]\nNo user exists for uid 1000^M\n[255]\nNo user exists for uid 1000^M\n[255]\nout\n",
+      "stderr": "empty"
     }
   ]
 }

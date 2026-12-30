@@ -18,7 +18,7 @@
 #include "scp-client.h"
 
 extern int bashsftp_scp_dispatch (WORD_LIST *list);
-extern int bashsftp_private_wanted (WORD_LIST *list);
+extern int bashsftp_private_wanted (WORD_LIST *list, int variable);
 
 int
 scp_builtin (WORD_LIST *list)
@@ -26,7 +26,10 @@ scp_builtin (WORD_LIST *list)
   int remote = 0;
   for (WORD_LIST *l = list; l; l = l->next)
     remote |= *l->word->word != '-' && sf_colon (l->word->word);
-  int older = remote ? bashsftp_private_wanted (list) : 0;
+  /* A user without an entry in /etc/passwd gets to no host, however
+     BASHSSH_TRANSPORT is set: the usual way says so as OpenSSH does. */
+  int variable = remote && getenv ("BASHSSH_TRANSPORT") && getpwuid (getuid ());
+  int older = remote ? bashsftp_private_wanted (list, variable) : 0;
   if (older < 0)
     return EXECUTION_FAILURE;
   if (!older)

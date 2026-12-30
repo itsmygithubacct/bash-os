@@ -42,6 +42,7 @@
 #include "command-run.h"
 #include "sftp-session.h"
 #include "ssh-native-gone.h"
+#include "ssh-user.h"
 
 /* ---------- shared blob + I/O helpers (mirrors ssh/sshd) ---------- */
 
@@ -778,12 +779,13 @@ sftp_private (WORD_LIST *list)
   return last_rc;
 }
 
-/* Is the older way asked for? 1: yes; -1: the one without encryption, which is
-   gone, and that has been said. */
+/* Is the older way asked for, by an option or, if VARIABLE is set, by
+   BASHSSH_TRANSPORT? 1: yes; -1: the one without encryption, which is gone, and
+   that has been said. */
 int
-bashsftp_private_wanted (WORD_LIST *list)
+bashsftp_private_wanted (WORD_LIST *list, int variable)
 {
-  const char *transport = getenv ("BASHSSH_TRANSPORT"), *no = NULL;
+  const char *transport = variable ? getenv ("BASHSSH_TRANSPORT") : NULL, *no = NULL;
   int yes = transport && (!strcmp (transport, "openssh") || !strcmp (transport, "ssh"));
   if (transport && !strcmp (transport, "native"))
     no = "BASHSSH_TRANSPORT=native";
@@ -801,7 +803,7 @@ bashsftp_private_wanted (WORD_LIST *list)
 int
 sftp_builtin (WORD_LIST *list)
 {
-  int older = bashsftp_private_wanted (list);
+  int older = bashsftp_private_wanted (list, 1);
   if (older < 0)
     return EXECUTION_FAILURE;
   return older ? sftp_private (list) : bos_run_apart (list, sx_main);
@@ -872,7 +874,7 @@ bashsftp_scp_dispatch (WORD_LIST *list)
   snprintf (s.port, sizeof s.port, "%s", "22");
 
   int recursive = 0;
-  const char *src = NULL, *dst = NULL, *w;
+  const char *src = NULL, *dst = NULL, *extra = NULL, *w;
   while ((w = bos_next_word (&list)))
     {
       if (!strcmp (w, "-r")) recursive = 1;
@@ -893,8 +895,12 @@ bashsftp_scp_dispatch (WORD_LIST *list)
         { builtin_error ("unknown option: %s", w); return EX_USAGE; }
       else if (!src) src = w;
       else if (!dst) dst = w;
-      else { builtin_error ("extra argument: %s", w); return EX_USAGE; }
+      else { extra = w; break; }
     }
+  if (!bos_ssh_user ("scp: unknown user", "\r\n"))
+    return 255;
+  if (extra)
+    { builtin_error ("extra argument: %s", extra); return EX_USAGE; }
   if (!src || !dst)
     { builtin_error ("usage: scp [-r] [-P PORT] [-i KEY] SRC DST"); return EX_USAGE; }
 

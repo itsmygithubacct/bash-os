@@ -21,6 +21,7 @@
 #include <syslog.h>
 #include <time.h>
 #include "sftp-wire.h"
+#include "ssh-user.h"
 
 /* ---- the log ---- */
 
@@ -1329,14 +1330,15 @@ sv_start_dir (const char *text)
 static void
 sv_main (int argc, char **argv)
 {
-    struct passwd *pw = getpwuid (geteuid ());
+    struct passwd *pw = bos_ssh_user ("No user found for uid", "\n");
     const char *from = sv.from ? sv.from : getenv ("SSH_CONNECTION");
     char *dir = NULL, *end;
     int opt, i, to_stderr = 0, facility = LOG_AUTH;
-    if (!pw) {
-        fprintf (stderr, "No user found for uid %lu\r\n", (unsigned long) geteuid ());
-        _exit (255);
-    }
+    if (!pw)
+        _exit (1);
+    /* The log, %u and %d name the effective user, where that is another one. */
+    if (geteuid () != getuid () && getpwuid (geteuid ()))
+        pw = getpwuid (geteuid ());
     sv.user = savestring (pw->pw_name);
     sv.home = savestring (pw->pw_dir);
     sv.name = argv[0];

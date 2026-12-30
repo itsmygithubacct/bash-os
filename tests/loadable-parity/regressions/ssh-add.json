@@ -3,7 +3,8 @@
   "loadable": "ssh-add",
   "reference": "The same script runs with the ssh-add of openssh-client of Debian 13 (OpenSSH 10.0).",
   "coverage": [
-    "Plain keys, a certificate, lifetimes, confirmation, tests of a key, and errors."
+    "Plain keys, a certificate, lifetimes, confirmation, tests of a key, and errors.",
+    "A user without a line in /etc/passwd."
   ],
   "exclusions": [
     "Passphrases and the lock of the agent need SSH_ASKPASS: tests/ssh-tools-smoke.py compares them.",
@@ -47,6 +48,17 @@
       "stdout": "",
       "stderr": "exact",
       "stderr_text": "Could not open a connection to your authentication agent.\n"
+    },
+    {
+      "id": "no-account",
+      "kind": "contract",
+      "purpose": "The usual keys and the usual files with host keys need a line in /etc/passwd, all else does not. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; cat -v out; echo \"[$rc]\"; }\nrun ssh-add; run ssh-add -h h nosuch\neval \"$(ssh-agent -s)\" > out\nrun ssh-add; run ssh-add -d; run ssh-add -h h nosuch; run ssh-add -H '~/hosts' -h h nosuch; run ssh-add -h ''\nrun ssh-add -H hosts -h h nosuch; run ssh-add -l; run ssh-add nosuch; run ssh-add -Z\nssh-agent -k > out\n",
+      "expected_status": 0,
+      "stdout": "Could not open a connection to your authentication agent.\n[2]\nCould not open a connection to your authentication agent.\n[2]\nNo user found with uid 1000\n[1]\nNo user found with uid 1000\n[1]\ntilde_expand: No such uid 1000^M\n[255]\ntilde_expand: No such uid 1000^M\n[255]\nInvalid key destination constraint \"\": does not specify user or host^M\n[255]\nNo host keys found for destination \"h\"^M\n[255]\nThe agent has no identities.\n[1]\nnosuch: No such file or directory\n[1]\nunknown option -- Z^M\nusage: ssh-add [-CcDdKkLlqvXx] [-E fingerprint_hash] [-H hostkey_file]\n               [-h destination_constraint] [-S provider] [-t life]\n               [file ...]\n       ssh-add -s pkcs11 [-Cv] [certificate ...]\n       ssh-add -e pkcs11\n       ssh-add -T pubkey ...\n[1]\n",
+      "stderr": "empty",
+      "timeout": 15
     }
   ]
 }

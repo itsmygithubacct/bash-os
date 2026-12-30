@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include "sftp-client.h"
+#include "ssh-user.h"
 #include "std-files.h"
 
 static struct {
@@ -1102,6 +1103,9 @@ sn_main (int argc, char **argv)
         case 'X': sf_special (value); break;
         default: sn_usage ();
         }
+    /* OpenSSH does this here: a wrong option is told first, a wrong operand is not. */
+    if (!bos_ssh_user ("scp: unknown user", "\r\n"))
+        sf_quit (255);
     (void) agent;
     sf_arg (&sn.ssh, "-oForwardAgent=no");
     signal (SIGINT, sf_killed);

@@ -70,6 +70,20 @@ done''')
         result = runner.run_suite(suite, self.binary, self.root / "devices")
         self.assertEqual(result["summary"]["PASS"], 2)
 
+    def test_user_without_an_account_is_opt_in(self):
+        named = dict(id="named", kind="contract", purpose="the user has a name", script="id -un; id -gn",
+                     expected_status=0, stdout="runner\nrunner\n", stderr="empty")
+        with self.assertRaisesRegex(ValueError, "no_account"):
+            runner.validate(dict(version=1, loadable="id", cases=[dict(named, no_account="yes")]))
+        nameless = dict(id="nameless", kind="parity", purpose="only root has a line", requires=["id"], no_account=True,
+                        script="id; cat /etc/passwd /etc/group; touch mine; [[ -O mine && -G mine && -O . ]]",
+                        expected_status=0, stderr="empty")
+        fixed = dict(nameless, id="fixed", kind="contract",
+                     stdout="uid=1000 gid=1000 groups=1000\nroot:x:0:0:root:/root:/bin/bash\nroot:x:0:\n")
+        suite = runner.validate(dict(version=1, loadable="id", cases=[named, nameless, fixed]))
+        result = runner.run_suite(suite, self.binary, self.root / "accounts")
+        self.assertEqual(result["summary"]["PASS"], 3, result)
+
     def test_cli_keeps_evidence_for_suites_with_the_same_loadable(self):
         case = dict(id="same-case", kind="contract", purpose="test fixture",
                     script="true", expected_status=0, stdout="", stderr="empty")

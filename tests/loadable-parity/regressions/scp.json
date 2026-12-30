@@ -5,7 +5,8 @@
   "coverage": [
     "Local contents, overwrite/truncation, empty source, destination directory, umask/modes",
     "Same-file path, hardlink and symlink preservation",
-    "Local colon/dash paths, missing paths, nonrecursive directories, usage statuses"
+    "Local colon/dash paths, missing paths, nonrecursive directories, usage statuses",
+    "A user without a line in /etc/passwd, by every way into the command"
   ],
   "exclusions": [
     "No host other than this one is contacted. Transfers over ssh are in the sshd cases."
@@ -185,6 +186,88 @@
       "stdout": "",
       "stderr": "exact",
       "stderr_text": "scp: SSH protocol v.1 is no longer supported\r\n"
+    },
+    {
+      "id": "no-account-no-operands",
+      "kind": "contract",
+      "purpose": "A user without a line in /etc/passwd is told that, not the usage. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "scp",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "scp: unknown user 1000\r\n"
+    },
+    {
+      "id": "no-account-missing-files",
+      "kind": "contract",
+      "purpose": "A user without a line in /etc/passwd is told that, not that the files are missing. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "scp nosuch nosuch2",
+      "expected_status": 255,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "scp: unknown user 1000\r\n"
+    },
+    {
+      "id": "account-no-operands",
+      "kind": "contract",
+      "purpose": "A user with a line in /etc/passwd gets the usage and status 1. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "scp",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "usage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n"
+    },
+    {
+      "id": "account-missing-files",
+      "kind": "contract",
+      "purpose": "A user with a line in /etc/passwd gets the message of cp and status 1. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "script": "scp nosuch nosuch2",
+      "expected_status": 1,
+      "stdout": "",
+      "stderr": "exact",
+      "stderr_text": "cp: cannot stat 'nosuch': No such file or directory\n"
+    },
+    {
+      "id": "no-account-order",
+      "kind": "contract",
+      "purpose": "Wrong options are told before the missing account, everything else after it: nothing is copied, sent or started. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; cat -v out; echo \"[$rc]\"; }\nprintf '#!/bin/sh\\n: > started\\n' > prog; chmod 755 prog; echo x > a; mkdir d\nrun scp -Z a b; run scp -P 0 a h:b; run scp -l x a h:b; run scp -X foo a h:b; run scp -1; run scp -P\nrun scp -q; run scp a; run scp a b; run scp a a d; run scp -r d e; run scp -- a b; run scp a -Z; run scp '' ''\nrun scp nosuch h:b; run scp scp://h:x/a b; run scp -S ./prog a h:b; run scp -S ./prog h:a b; run scp -D ./prog a h:b\nrun scp -O -S ./prog a h:b; run scp -3 -S ./prog h:a i:b; run scp -R -S ./prog h:a i:b; run scp -f a; run scp -t .\nls\n",
+      "expected_status": 0,
+      "stdout": "scp: unknown option -- Z^M\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: bad port \"0\"\n^M\n[255]\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: Invalid -X option^M\n[255]\nscp: SSH protocol v.1 is no longer supported^M\n[255]\nscp: option requires an argument -- P^M\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\na\nd\nout\nprog\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-account-in-a-shell",
+      "kind": "contract",
+      "purpose": "The shell goes on with the status, in functions, pipelines, subshells, substitutions and scripts. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "set +e +o pipefail\necho x > a\nf () { scp \"$@\"; echo \"in the function: $?\"; return 3; }\nprintf 'scp a b\\necho \"in the script: $?\"\\n' > script\n{\nf a b; echo \"after it: $?\"\nscp a b | wc -c; echo \"pipeline: ${PIPESTATUS[*]}\"\ntrue | scp a b; echo \"pipeline: ${PIPESTATUS[*]}\"\n(scp a b; echo \"in the subshell: $?\"; exit 4); echo \"after it: $?\"\nx=$(scp a b 2>&1); echo \"substitution: $? ${#x}\"\nscp a b & wait $!; echo \"background: $?\"\nif scp a b; then echo yes; else echo \"condition: $?\"; fi\nscp a b 2> /dev/null; echo \"no messages: $?\"\nscp a b 2>&-; echo \"no standard error: $?\"\n\"$BASH\" script; echo \"after it: $?\"\n} 2>&1 | cat -v\nls\n",
+      "expected_status": 0,
+      "stdout": "scp: unknown user 1000^M\nin the function: 255\nafter it: 3\nscp: unknown user 1000^M\n0\npipeline: 255 0\nscp: unknown user 1000^M\npipeline: 0 255\nscp: unknown user 1000^M\nin the subshell: 255\nafter it: 4\nsubstitution: 255 23\nscp: unknown user 1000^M\nbackground: 255\nscp: unknown user 1000^M\ncondition: 255\nno messages: 255\nno standard error: 255\nscp: unknown user 1000^M\nin the script: 255\nafter it: 0\na\nscript\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-account-transport-variable",
+      "kind": "contract",
+      "purpose": "BASHSSH_TRANSPORT, which only bash-os knows, changes nothing for a user without an account. Expected output from Debian 13 OpenSSH 10.0p2.",
+      "no_account": true,
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; cat -v out; echo \"[$rc]\"; }\necho x > a\nfor BASHSSH_TRANSPORT in openssh ssh native; do\n    export BASHSSH_TRANSPORT; echo \"$BASHSSH_TRANSPORT\"\n    run scp a h:b; run scp h:a b; run scp -q a h:b; run scp a a h:b; run scp -Z a h:b; run scp a b\ndone\n",
+      "expected_status": 0,
+      "stdout": "openssh\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown option -- Z^M\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: unknown user 1000^M\n[255]\nssh\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown option -- Z^M\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: unknown user 1000^M\n[255]\nnative\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown option -- Z^M\nusage: scp [-346ABCOpqRrsTv] [-c cipher] [-D sftp_server_path] [-F ssh_config]\n           [-i identity_file] [-J destination] [-l limit] [-o ssh_option]\n           [-P port] [-S program] [-X sftp_option] source ... target\n[1]\nscp: unknown user 1000^M\n[255]\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-account-older-way",
+      "kind": "contract",
+      "purpose": "The older way of --openssh looks the user up after its options too. \"builtin scp\" runs it in the shell itself, which goes on. The same as a file.",
+      "no_account": true,
+      "script": "run () { rc=0; \"$@\" > out 2>&1 < /dev/null || rc=$?; cat -v out; echo \"[$rc]\"; }\nset +e +o pipefail; echo x > a\nrun scp --openssh a h:b; run scp --ssh h:a b; run scp --openssh -r -P 22 a h:b; run scp --openssh a b h:c; run scp --openssh -i h:k\nrun scp --openssh -Z a h:b; run scp --openssh a h:b -P; run scp --native a h:b\nbuiltin scp --openssh a h:b 2> err; echo \"goes on: $?\"\nprintf '#!%s\\nBASHOS_SHIM_COMMAND=scp=scp\\nbuiltin scp \"$@\"\\n' \"$BASH\" > file; chmod 755 file\nrun ./file; run ./file nosuch nosuch2; run ./file --openssh a h:b\nls\n",
+      "expected_status": 0,
+      "stdout": "scp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown option: -Z\n[1]\nscp: missing port\n[1]\nscp: --native is gone: it had no encryption and no login; without it, ssh makes the connection\n[1]\ngoes on: 255\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\nscp: unknown user 1000^M\n[255]\na\nerr\nfile\nout\n",
+      "stderr": "empty"
     }
   ]
 }
