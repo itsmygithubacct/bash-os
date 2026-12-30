@@ -1,26 +1,35 @@
 #!/usr/bin/env python3
-"""Independent byte-exact crypto boundary, repeated-call and failure checks."""
+"""Independent byte-exact crypto boundary, repeated-call and failure checks.
+
+BASH_OS_RUNNER='qemu-x86_64 -cpu Nehalem' runs the shell on a processor without
+AES and carry-less multiplication: the code with the tables, which a PC skips.
+"""
 import hashlib
 import hmac
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from cryptography.hazmat.primitives.cmac import CMAC
-from cryptography.hazmat.primitives.ciphers import algorithms
+from cryptography.hazmat.primitives.padding import PKCS7
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM, ChaCha20Poly1305, AESSIV
 
 BINARY = str(Path(sys.argv.pop(1) if len(sys.argv) > 1 else 'out/bash').resolve())
+RUNNER = shlex.split(os.environ.get('BASH_OS_RUNNER', ''))
+if RUNNER:
+    RUNNER[0] = shutil.which(RUNNER[0]) or sys.exit(f'{RUNNER[0]}: not found')
 ENV = {**os.environ, 'PATH': '', 'LC_ALL': 'C', 'BASHCRYPTO_NONCE_GUARD': '0'}
 if ENV.get('CRYPTO_STATE_LOAD_ENV'):
     ENV.update(BASH_ENV=ENV['CRYPTO_STATE_LOAD_ENV'], LD_PRELOAD=ENV['CRYPTO_STATE_ASAN_LIB'],
                ASAN_OPTIONS='detect_leaks=0:abort_on_error=1', UBSAN_OPTIONS='halt_on_error=1')
 
 def shell(script, *args, data=None):
-    p = subprocess.run([BINARY, '--noprofile', '--norc', '-c', script, '_', *map(str, args)],
+    p = subprocess.run([*RUNNER, BINARY, '--noprofile', '--norc', '-c', script, '_', *map(str, args)],
                        input=data, capture_output=True, env=ENV, timeout=60)
     assert b'AddressSanitizer' not in p.stderr and b'runtime error:' not in p.stderr, p.stderr
     return p
@@ -129,6 +138,21 @@ class CryptoTests(unittest.TestCase):
             p = shell('crypto aes-siv-cmac -e -k "$1"', '00'*length, data=b'fixture')
             self.assertNotEqual(p.returncode, 0)
             self.assertEqual(p.stdout, b'')
+
+    def test_aes_block_modes_in_both_directions(self):
+        """GCM and SIV only ever encrypt blocks: this is what checks decryption."""
+        data, iv = hashlib.shake_256(b'blocks').digest(8452), bytes(range(240, 256))
+        for bits in [128, 192, 256]:
+            for name, mode in [('ecb', modes.ECB()), ('cbc', modes.CBC(iv)), ('ctr', modes.CTR(iv))]:
+                key, padder = bytes(range(bits//8)), PKCS7(128).padder()
+                encryptor = Cipher(algorithms.AES(key), mode).encryptor()
+                cipher = encryptor.update(data if name == 'ctr' else padder.update(data)+padder.finalize())
+                args = f'openssl enc -aes-{bits}-{name} -K {key.hex()}'+(f' -iv {iv.hex()}' if name != 'ecb' else '')
+                for flag, source, expected in [('-e', data, cipher), ('-d', cipher, data)]:
+                    with self.subTest(bits=bits, name=name, flag=flag):
+                        p = shell(f'{args} {flag}', data=source)
+                        self.assertEqual(p.returncode, 0, p.stderr)
+                        self.assertEqual(p.stdout, expected)
 
     def test_nonce_guard_failure_then_valid_decryption(self):
         with tempfile.TemporaryDirectory() as d:

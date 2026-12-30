@@ -21,6 +21,27 @@
 
 #define MBEDTLS_VERSION_C
 
+/* The names that upstream's tf-psa-crypto/build_info.h gives to processors and
+ * to the compiler. Without them the faster code for each is left out. */
+#if defined(__aarch64__)
+#define MBEDTLS_ARCH_IS_ARM64
+#elif defined(__arm__)
+#define MBEDTLS_ARCH_IS_ARM32
+#elif defined(__x86_64__)
+#define MBEDTLS_ARCH_IS_X64
+#elif defined(__i386__)
+#define MBEDTLS_ARCH_IS_X86
+#endif
+#if defined(__ARM_ARCH) && defined(__ARM_ARCH_PROFILE)
+#if __ARM_ARCH >= 8 && __ARM_ARCH_PROFILE == 'A'
+#define MBEDTLS_ARCH_IS_ARMV8_A
+#endif
+#endif
+#if defined(__GNUC__) && !defined(__clang__)
+#define MBEDTLS_COMPILER_IS_GCC
+#define MBEDTLS_GCC_VERSION (__GNUC__ * 10000 + __GNUC_MINOR__ * 100 + __GNUC_PATCHLEVEL__)
+#endif
+
 #include "mbedtls_config.h"
 #include "crypto_config.h"
 #if defined(TF_PSA_CRYPTO_INCLUDE_AFTER_RAW_CONFIG)

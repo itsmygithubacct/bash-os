@@ -202,6 +202,10 @@
  * Performance / size knobs
  * ---------------------------------------------------------------------*/
 
+/* AES and GCM with the instructions of the processor, on x86 and on ARMv8.
+ * Whether it has them is asked at run time; the tables are for all others. */
+#define MBEDTLS_AESNI_C
+#define MBEDTLS_AESCE_C
 #define MBEDTLS_AES_ROM_TABLES           /* +8 KB ROM, ~2x faster AES */
 #define MBEDTLS_ECP_NIST_OPTIM           /* speed win on P-256/384/521 */
 #define MBEDTLS_MPI_MAX_SIZE     1024    /* 8192-bit RSA cap; covers all CAs */

@@ -650,8 +650,10 @@ are code of this project behind the functions of upstream. `p256-m.c` reads
 `/dev/urandom` and keeps a workaround for GCC on AArch64; `pk_ecc.c` and
 `pk_rsa.c` take a public key without importing it first; and `ssl_*.c`,
 `x509_crt.c` and `x509_oid.c` allow RSA with public keys alone. `ssl_client.c`,
-`ssl_tls13_generic.c` and `psa_crypto.c` have small local changes. The libssh
-headers identify 0.11.2. The Tree-sitter
+`ssl_tls13_generic.c`, `psa_crypto.c`, `x509_crt.c` (names of hosts) and `aesce.h`
+(a second look at the processor that no compiler drops) have small local changes.
+`build_info.h` names the processor and the compiler, which switches on the AES code
+for x86 and ARMv8. The libssh headers identify 0.11.2. The Tree-sitter
 runtime is upstream's development line for 0.27.0 at commit
 a53c3b03a005ef51f21e12f39c2a27e10d008b6e (2026-05-18): every file of its
 `lib/src` and `lib/include` that `loadables/_tree_sitter` carries matches that
