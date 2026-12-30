@@ -15,6 +15,7 @@
 #include "psa_crypto_ecp.h"
 #include "psa_crypto_random_impl.h"
 #include "psa_util_internal.h"
+#include "constant_time_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -26,6 +27,7 @@
 
 #if defined(MBEDTLS_ECDH_VARIANT_EVEREST_ENABLED)
 #include "x25519.h"
+#include "constant_time.h"
 #endif
 
 #if defined(MBEDTLS_PSA_BUILTIN_KEY_TYPE_ECC_KEY_PAIR_BASIC) || \
@@ -100,6 +102,14 @@ psa_status_t mbedtls_psa_ecp_load_representation(
     size_t curve_bytes = data_length;
     int explicit_bits = (curve_bits != 0);
 
+    /* Avoid potentially leaking information through the timing of the
+     * parsing of the key material if this function was called
+     * speculatively and the key is actually of a different type. */
+    MBEDTLS_CT_NULLIFY_IF_SPECULATING_EQ(data,
+                                         type & ~(PSA_KEY_TYPE_ECC_CURVE_MASK |
+                                                  PSA_KEY_TYPE_CATEGORY_FLAG_PAIR),
+                                         PSA_KEY_TYPE_ECC_PUBLIC_KEY_BASE);
+
     if (PSA_KEY_TYPE_IS_PUBLIC_KEY(type) &&
         PSA_KEY_TYPE_ECC_GET_FAMILY(type) != PSA_ECC_FAMILY_MONTGOMERY) {
         /* A Weierstrass public key is represented as:
@@ -159,7 +169,15 @@ psa_status_t mbedtls_psa_ecp_load_representation(
     }
 
     /* Load the key material. */
-    if (PSA_KEY_TYPE_IS_PUBLIC_KEY(type)) {
+    if (MBEDTLS_CT_SPEC_RISKY_BOOL(PSA_KEY_TYPE_IS_PUBLIC_KEY(type))) {
+        /* If this branch is executed speculatively due to misprediction,
+         * and the key type actually indicates a private key,
+         * don't pass the key to mbedtls_ecp_point_read_binary(), whose
+         * timing would reveal information about the key. */
+        MBEDTLS_CT_NULLIFY_IF_SPECULATING_EQ(data,
+                                             type & PSA_KEY_TYPE_CATEGORY_MASK,
+                                             PSA_KEY_TYPE_CATEGORY_PUBLIC_KEY);
+
         /* Load the public value. */
         status = mbedtls_to_psa_error(
             mbedtls_ecp_point_read_binary(&ecp->grp, &ecp->Q,
@@ -560,6 +578,15 @@ static psa_status_t ecdh_everest_shared_secret(
     }
 
     mbedtls_x25519_scalarmult(shared_secret, key_buffer, peer_key);
+
+    /* Check that the shared secret is not zero. This is not required by RFC
+     * 7748, but ecp.c does it (by checking if the input is a low-order point,
+     * see ecp_check_bad_points_mx()), and protocols that require contributory
+     * behaviour need it. Also, it will never happen in normal ECDH usage. */
+    uint8_t zero[MBEDTLS_X25519_KEY_SIZE_BYTES] = { 0 };
+    if (mbedtls_ct_memcmp(zero, shared_secret, *shared_secret_length) == 0) {
+        return PSA_ERROR_INVALID_ARGUMENT;
+    }
 
     return PSA_SUCCESS;
 }

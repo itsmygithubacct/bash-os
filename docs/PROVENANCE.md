@@ -632,9 +632,16 @@ from the same 2026-09-06 snapshot and adapted to the public builtin names and
 this repository's helper staging. The checked-in helper sources are the build
 inputs; building does not fetch moving library branches.
 
-The staged Mbed TLS headers identify 4.1.0, with TF-PSA-Crypto compatibility
-headers and a selected configuration. This supersedes the collection's stale
-3.6.x version label. The libssh headers identify 0.11.2. The Tree-sitter
+The staged Mbed TLS is 4.1.2 with its TF-PSA-Crypto 1.1.2 and a selected
+configuration, from the release archive `mbedtls-4.1.2.tar.bz2` (SHA-256
+`392215e5e4846df04e2f4c4516079303bd73edde837d8f3e68fb4d4d7ddf0126`). Include
+paths are reduced to file names. MD5, SHA-1, SHA-2, ChaCha20, Poly1305 and X25519
+are code of this project behind the functions of upstream. `p256-m.c` reads
+`/dev/urandom` and keeps a workaround for GCC on AArch64; `pk_ecc.c` and
+`pk_rsa.c` take a public key without importing it first; and `ssl_*.c`,
+`x509_crt.c` and `x509_oid.c` allow RSA with public keys alone. `ssl_client.c`,
+`ssl_tls13_generic.c` and `psa_crypto.c` have small local changes. The libssh
+headers identify 0.11.2. The Tree-sitter
 runtime is upstream's development line for 0.27.0 at commit
 a53c3b03a005ef51f21e12f39c2a27e10d008b6e (2026-05-18): every file of its
 `lib/src` and `lib/include` that `loadables/_tree_sitter` carries matches that

@@ -87,9 +87,28 @@ int mbedtls_chacha20_starts(mbedtls_chacha20_context *ctx,
     return 0;
 }
 
+/* keystream_used once the block with the counter 0xffffffff is used up. To go
+   on would repeat the keystream. */
+#define SPENT 65
+
+int mbedtls_chacha20_check_counter_wrap(const mbedtls_chacha20_context *ctx,
+                                        size_t size)
+{
+    size_t left = ctx->keystream_used < 64 ? 64 - ctx->keystream_used : 0;
+    uint64_t blocks = ((uint64_t) 1 << 32) - ctx->state[12];
+
+    if (size <= left) return 0;
+    /* After a block was made, a counter of 0 is one that has wrapped. */
+    if (ctx->keystream_used == SPENT || (left && ctx->state[12] == 0)) blocks = 0;
+    return (size - left - 1) / 64 >= blocks ? MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA : 0;
+}
+
 int mbedtls_chacha20_update(mbedtls_chacha20_context *ctx, size_t size,
                             const unsigned char *input, unsigned char *output)
 {
+    int ret = mbedtls_chacha20_check_counter_wrap(ctx, size);
+
+    if (ret != 0) return ret;
     while (size) {
         if (ctx->keystream_used >= 64) {
             mbedtls_chacha20_block(ctx->state, ctx->keystream);
@@ -102,6 +121,7 @@ int mbedtls_chacha20_update(mbedtls_chacha20_context *ctx, size_t size,
             output[i] = input[i] ^ ctx->keystream[ctx->keystream_used + i];
         }
         ctx->keystream_used += take;
+        if (ctx->keystream_used == 64 && ctx->state[12] == 0) ctx->keystream_used = SPENT;
         input += take; output += take; size -= take;
     }
     return 0;

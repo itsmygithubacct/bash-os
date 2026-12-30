@@ -487,6 +487,8 @@ check 'curl --interface keeps to the interface' python3 tests/curl-interface.py 
 check 'wget keeps what came before a connection broke' python3 tests/wget-retry.py out/bash
 check 'httpd refuses header names that are none' python3 tests/httpd-headers.py out/bash
 check 'answers over TLS that are cut off' python3 tests/tls-cut-off.py out/bash
+check 'first answers of TLS servers' python3 tests/tls-server-hello.py out/bash out/bash-static
+check 'names in certificates of TLS servers' python3 tests/tls-names.py out/bash out/bash-static
 check misc-smoke python3 tests/misc-smoke.py out/bash
 check 'bashlogger private datagrams' python3 tests/sol-bashlogger-socket.py out/bash
 check 'bashsyslogd private routing' python3 tests/sol-bashsyslogd-check.py out/bash

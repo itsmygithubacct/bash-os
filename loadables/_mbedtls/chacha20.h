@@ -10,11 +10,12 @@
 #include <stdint.h>
 
 #define MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA  -0x0051
+#define MBEDTLS_CHACHA20_BLOCK_SIZE_BYTES    64
 
 typedef struct mbedtls_chacha20_context {
     uint32_t state[16];
     unsigned char keystream[64];
-    size_t keystream_used;     /* 0..64 — bytes consumed from current block */
+    size_t keystream_used;     /* 0..64 — bytes consumed from current block; 65: no more blocks */
 } mbedtls_chacha20_context;
 
 void mbedtls_chacha20_init  (mbedtls_chacha20_context *ctx);
@@ -25,6 +26,10 @@ int  mbedtls_chacha20_setkey  (mbedtls_chacha20_context *ctx,
 int  mbedtls_chacha20_starts  (mbedtls_chacha20_context *ctx,
                                const unsigned char nonce[12],
                                uint32_t counter);
+/* 0 if SIZE more bytes do not make the block counter wrap, else
+ * MBEDTLS_ERR_CHACHA20_BAD_INPUT_DATA, which the update returns as well. */
+int  mbedtls_chacha20_check_counter_wrap (const mbedtls_chacha20_context *ctx,
+                                          size_t size);
 int  mbedtls_chacha20_update  (mbedtls_chacha20_context *ctx, size_t size,
                                const unsigned char *input,
                                unsigned char *output);

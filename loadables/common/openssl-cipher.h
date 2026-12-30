@@ -227,6 +227,7 @@ struct oc_ctx {
     int encrypt;
     mbedtls_aes_context aes;
     mbedtls_chacha20_context chacha;
+    uint64_t chacha_left;       /* bytes until its counter of 32 bits is used up */
     struct oc_des des;
     uint16_t rc2[64];
     struct oc_rc4 rc4;
@@ -281,6 +282,7 @@ oc_start (struct oc_ctx *c, const struct oc_cipher *cipher, const uint8_t *key, 
         mbedtls_chacha20_init (&c->chacha);
         mbedtls_chacha20_setkey (&c->chacha, key);
         mbedtls_chacha20_starts (&c->chacha, iv + 4, bos_le32 (iv));
+        c->chacha_left = (((uint64_t) 1 << 32) - bos_le32 (iv)) * 64;
     }
 }
 
@@ -314,7 +316,18 @@ oc_stream (struct oc_ctx *c, const uint8_t *in, size_t n, uint8_t *out)
     int size = c->cipher->block;
     enum oc_mode mode = c->cipher->mode;
     if (c->cipher->kind == OC_CHACHA) {
+        /* The library ends with the counter, the first 4 bytes of the IV.
+           OpenSSL then goes on with the next 4. */
+        while (n > c->chacha_left) {
+            size_t first = c->chacha_left;
+            mbedtls_chacha20_update (&c->chacha, first, in, out);
+            in += first, out += first, n -= first;
+            for (int i = 4; i < 8 && !++c->iv[i]; i++);
+            mbedtls_chacha20_starts (&c->chacha, c->iv + 4, 0);
+            c->chacha_left = (uint64_t) 1 << 38;
+        }
         mbedtls_chacha20_update (&c->chacha, n, in, out);
+        c->chacha_left -= n;
         return;
     }
     if (c->cipher->kind == OC_RC4) {

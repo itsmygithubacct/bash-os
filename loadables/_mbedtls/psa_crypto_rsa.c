@@ -26,6 +26,7 @@
 #include "rsa.h"
 #include "error_common.h"
 #include "rsa_internal.h"
+#include "constant_time_internal.h"
 
 #if defined(MBEDTLS_PSA_BUILTIN_ALG_RSA_PKCS1V15_CRYPT) || \
     defined(MBEDTLS_PSA_BUILTIN_ALG_RSA_OAEP) || \
@@ -64,9 +65,21 @@ psa_status_t mbedtls_psa_rsa_load_representation(
     mbedtls_rsa_init(*p_rsa);
 
     /* Parse the data. */
-    if (PSA_KEY_TYPE_IS_KEY_PAIR(type)) {
+    if (MBEDTLS_CT_SPEC_RISKY_BOOL(PSA_KEY_TYPE_IS_KEY_PAIR(type))) {
+        /* Avoid potentially leaking information through the timing of the
+         * parsing of the key material if this function was called
+         * speculatively and the key is actually of a different type. */
+        MBEDTLS_CT_NULLIFY_IF_SPECULATING_EQ(data,
+                                             type,
+                                             PSA_KEY_TYPE_RSA_KEY_PAIR);
         status = mbedtls_to_psa_error(mbedtls_rsa_parse_key(*p_rsa, data, data_length));
     } else {
+        /* Avoid potentially leaking information through the timing of the
+         * parsing of the key material if this function was called
+         * speculatively and the key is actually of a different type. */
+        MBEDTLS_CT_NULLIFY_IF_SPECULATING_EQ(data,
+                                             type,
+                                             PSA_KEY_TYPE_RSA_PUBLIC_KEY);
         status = mbedtls_to_psa_error(mbedtls_rsa_parse_pubkey(*p_rsa, data, data_length));
     }
     if (status != PSA_SUCCESS) {
@@ -646,14 +659,13 @@ psa_status_t mbedtls_psa_asymmetric_decrypt(const psa_key_attributes_t *attribut
 
         if (alg == PSA_ALG_RSA_PKCS1V15_CRYPT) {
 #if defined(MBEDTLS_PSA_BUILTIN_ALG_RSA_PKCS1V15_CRYPT)
-            status = mbedtls_to_psa_error(
-                mbedtls_rsa_pkcs1_decrypt(rsa,
-                                          mbedtls_psa_get_random,
-                                          MBEDTLS_PSA_RANDOM_STATE,
-                                          output_length,
-                                          input,
-                                          output,
-                                          output_size));
+            int sensitive_ret = 0;
+            int ret = mbedtls_rsa_rsaes_pkcs1_v15_decrypt_ext(
+                rsa, mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE,
+                output_length, input, output, output_size, &sensitive_ret);
+            /* Some errors need translating, but the 2 possible non-zero values
+             * of sensitive_ret do not need translating. */
+            status = mbedtls_to_psa_error(ret) | sensitive_ret;
 #else
             status = PSA_ERROR_NOT_SUPPORTED;
 #endif /* MBEDTLS_PSA_BUILTIN_ALG_RSA_PKCS1V15_CRYPT */
