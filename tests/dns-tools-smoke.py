@@ -73,7 +73,21 @@ if [ "$2" = new ]; then
   mkdir /tmp/bin; for n in $3; do printf '#!/bin/bash\nPATH=${PATH#/tmp/bin:} exec %q --norc --noprofile -c '"'"'"$0" "$@"'"'"' %s "$@"\n' "$4" $n > /tmp/bin/$n; done
   chmod +x /tmp/bin/*; PATH=/tmp/bin:$PATH
 fi
-t () { echo "## $*"; timeout -s KILL 20 "$@" > o 2> e < ${IN:-/dev/null}; echo "status $?"; cat o; sed 's/^/2: /' e; } 2> /dev/null
+# Debian's nslookup reads its questions in a thread of its own. When they come all
+# at once, or one follows "exit", it can stop with a failed assertion or lose a line.
+# So the lines come one by one, and Debian's is asked again when it stopped that
+# way. When ours stops, the check fails.
+side=$2
+lines () { while IFS= read -r line || [ -n "$line" ]; do printf '%s\n' "$line"; sleep .1; done; }
+t () {
+  local try status
+  echo "## $*"
+  for try in $(seq 50); do
+    if [ "$IN" ]; then lines < $IN | timeout -s KILL 20 "$@"; else timeout -s KILL 20 "$@" < /dev/null; fi > o 2> e; status=$?
+    [ "$side $1 $status" = "ref nslookup 134" ] && grep -q '^[a-z]*\.c:.* failed, back trace' e || break
+  done
+  echo "status $status"; cat o; sed 's/^/2: /' e
+} 2> /dev/null
 . "$5"
 """
 
@@ -330,8 +344,7 @@ def main():
         for name in SCENARIOS:
             want, have = results["ref", name], results["new", name]
             for _ in range(5):
-                # Debian's nslookup loses a race of its own now and then when it reads
-                # questions from a file, and stops with a failed assertion.
+                # On a busy machine Debian's nslookup can lose a line even so.
                 if name != "nslookup" or want == have:
                     break
                 want = run(folder, binary, "ref", name)
