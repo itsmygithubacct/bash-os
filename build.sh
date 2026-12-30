@@ -140,6 +140,34 @@ if [[ "$CC" == *-gcc ]]; then STRIPTOOL="${STRIPTOOL:-${CC%-gcc}-strip}"; else S
 # Hardened by default; a consumer overrides CFLAGS/LDFLAGS_EXTRA wholesale.
 CFLAGS="${CFLAGS:--O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2}"
 LDFLAGS="-Wl,--build-id=none -Wl,-z,relro -Wl,-z,now ${LDFLAGS_EXTRA:-}"; [[ $STATIC == 1 ]] && LDFLAGS="-static $LDFLAGS"
+# Packed relative relocations make the full dynamic shell 2 MB smaller and its
+# start cheaper. An older loader does not know them (glibc before 2.36, musl
+# before 1.2.4), so a small program with such relocations has to work first.
+if [[ $STATIC == 0 ]] && packed=$(mktemp -d); then
+  if "$CC" $LDFLAGS -Wl,--fatal-warnings -Wl,-z,pack-relative-relocs -x c - -o "$packed/probe" >/dev/null 2>&1 <<EOF
+#include <stdlib.h>
+#ifdef __GLIBC__
+# if !__GLIBC_PREREQ (2, 36)
+#  error
+# endif
+#elif $CROSS
+# error
+#endif
+static int x[4];
+static int *volatile p[] = { x, x + 1, x + 2, x + 3, x, x + 1, x + 2, x + 3 };
+int
+main (void)
+{
+  for (int i = 0; i < 8; i++)
+    if (p[i] != x + i % 4) return 1;
+  return 0;
+}
+EOF
+  then
+    if [[ $CROSS == 1 ]] || "$packed/probe" >/dev/null 2>&1; then LDFLAGS="$LDFLAGS -Wl,-z,pack-relative-relocs"; fi
+  fi
+  rm -rf "$packed"
+fi
 # Read login profiles when a noninteractive login is requested through argv[0].
 CPPFLAGS="${CPPFLAGS:-} -DNON_INTERACTIVE_LOGIN_SHELLS"
 [[ $STATIC == 0 ]] || CPPFLAGS="$CPPFLAGS -DBASHOS_STATIC=1"
