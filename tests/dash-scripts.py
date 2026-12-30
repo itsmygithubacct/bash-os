@@ -66,13 +66,17 @@ def run_terminal(shell, work, env, typed):
                 out += data
         return True
 
-    alive = True
+    def prompted():
+        """Is there a prompt since the last line? The terminal may echo a key behind it."""
+        return re.search(rb"\$ (\^[CDZ])?$", out[start:])
+
+    alive, start = True, 0
     for line in (typed or "").splitlines():
         key = {"^C": b"\x03", "^D": b"\x04", "^Z": b"\x1a"}.get(line)
         if key:
             alive = alive and read(0.5, lambda: False)
         else:
-            alive = alive and read(10, lambda: out.endswith(b"$ "))
+            alive = alive and read(10, prompted)
         if not alive:
             break
         start = len(out)

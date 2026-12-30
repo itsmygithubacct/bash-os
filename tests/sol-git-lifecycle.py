@@ -8,6 +8,7 @@ import select
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,8 +23,15 @@ def fd_state(pid):
 
 
 def signal_state(pid):
-    return [s for s in Path(f'/proc/{pid}/status').read_text().splitlines()
-            if s.startswith(('SigBlk:', 'SigIgn:', 'SigCgt:'))]
+    """The signals of the shell once it sleeps, waiting for a command: while it
+    still works, it holds some back for a moment."""
+    end = time.monotonic() + 20
+    while True:
+        status = Path(f'/proc/{pid}/status').read_text().splitlines()
+        if any(s.startswith('State:\tS') for s in status):
+            return [s for s in status if s.startswith(('SigBlk:', 'SigIgn:', 'SigCgt:'))]
+        assert time.monotonic() < end, 'the shell does not come to rest'
+        time.sleep(0.01)
 
 
 with tempfile.TemporaryDirectory(prefix='sol-git-lifecycle-') as name:
@@ -88,7 +96,8 @@ done
                 child.stdin.flush()
                 marker(b'done\n')
                 assert fd_state(child.pid) == fds, 'parent leaked descriptors'
-                assert signal_state(child.pid) == signals, 'parent signal state changed'
+                now = signal_state(child.pid)
+                assert now == signals, f'parent signal state changed: {signals} to {now}'
                 assert not Path(f'/proc/{child.pid}/task/{child.pid}/children').read_text().strip(), 'unreaped child'
                 assert config_lock.read_bytes() == b'other writer sentinel\n', 'removed foreign lock'
                 assert (repo/'.git/config').read_bytes() == config_before, 'failed write changed config'
