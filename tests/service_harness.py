@@ -170,8 +170,10 @@ class ServiceTest(unittest.TestCase):
         """Run the command, or bash with the words SHELL, on a new terminal.
         Each of ANSWERS is a prompt to wait for and the line, or keys that
         end with a control character, to type then."""
+        ready, go = os.pipe()
         pid, fd = pty.fork()
         if pid == 0:
+            os.read(ready, 1)   # a prompt turns the echo off: not before the modes are read
             os.setgroups(groups)
             os.setresgid(uid, uid, uid)
             os.setresuid(uid, uid, uid)
@@ -179,6 +181,9 @@ class ServiceTest(unittest.TestCase):
             os.execve(self.binary, [self.binary, "--norc",
                                     *(shell or ["-c", self.command + ' "$@"; exit $?', "_", *args])], self.env)
         modes = termios.tcgetattr(fd)
+        os.write(go, b"x")
+        os.close(ready)
+        os.close(go)
         out, seen, answers, end = "", 0, list(answers), time.monotonic() + 40
         while time.monotonic() < end:
             if answers and answers[0][0] in out[seen:]:

@@ -410,15 +410,17 @@ def attempts(binary):
     with Server(binary) as server:
         yield "5 wrong keys", offers(server, 5), (0, 6, False)
         yield "6 wrong keys", offers(server, 6), (255, 6, True)
-    with Server(binary, "MaxAuthTries 2\nLoginGraceTime 1") as server:
+    with Server(binary, "MaxAuthTries 2") as server:
         yield "1 of 2", offers(server, 1), (0, 2, False)
         yield "2 of 2", offers(server, 2), (255, 2, True)
+    # A busy machine needs more than a second for a login.
+    with Server(binary, "LoginGraceTime 5") as server:
         began = time.time()
         with socket.create_connection(("127.0.0.1", int(server.port)), 15) as idle:
             while idle.recv(1024):
                 pass
         yield "the time is up", time.time() - began < 12, True
-        yield "a session goes on", server.ssh("sleep 1.5; echo in")[1], "in"
+        yield "a session goes on", server.ssh("sleep 5.5; echo in")[1], "in"
 
 
 def addresses(binary):
