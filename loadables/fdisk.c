@@ -3576,7 +3576,7 @@ static char *fdisk_doc[] = {
     "        p:[N:]START,SIZE[,TYPE[,BOOT]]   MBR primary (N = 1..4)",
     "        e:[N:]START,SIZE[,TYPE]          MBR extended container (unique)",
     "        l:START,SIZE[,TYPE[,BOOT]]       MBR logical (must follow an e:)",
-    "        g:[N:]START,SIZE[,TYPE-GUID[,NAME[,ATTRS]]]  GPT entry (N=1..128)",
+    "        g:[N:]START,SIZE[,TYPE-GUID[,NAME[,ATTRS]]]  GPT entry (N=1 and up)",
     "      START is an absolute LBA or '+' (next free). SIZE is absolute",
     "      sectors, a '+<n>{K,M,G,T,P}' human size, or '+' (remaining). The",
     "      optional 'N:' pins an exact slot; otherwise the next free slot",
