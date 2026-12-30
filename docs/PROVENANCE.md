@@ -25,8 +25,14 @@ bash-os is assembled from these sources:
   `--printf`, `-L`, birth time via statx) plus a small `-A NAME` array load.
   `tests/stat-parity.sh` holds it to byte-identical output with coreutils 9.7.
   It replaces bash's own GPL stat loadable in every variant, including the
-  pure list. Its quoting comes from `common/gnu-quotearg.h`, which has parts under
-  GPL-3.0-or-later, as does that of `ls` and `paste`.
+  pure list. Its quoting comes from `common/gnu-quotearg.h`, as does that of `ls`
+  and `paste`.
+- **Written anew for bash-os** (MIT): `ls`, with `dir` and `vdir`, and
+  `common/gnu-quotearg.h`, by a language model, from general knowledge of these
+  commands and from what Debian's `ls` and `stat` print. No GNU source was opened
+  for it, parts whose origin was in doubt were written again, and a comparison
+  with the source of coreutils 9.7 finds only names and tables in common. They
+  replace files that followed GNU coreutils.
 - **Written for bash-os** (MIT): `cut`, the coreutils cut(1) surface — `-b`,
   `-c` (bytes, as GNU's), `-f`, `-d`, `-s`, `-z`, `--complement`,
   `--output-delimiter` (empty means NUL), the long options and their
@@ -115,8 +121,6 @@ describes the binary and text copies.
 |---|---|
 | command sources and `loadables/common/` except the entries below and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
 | `loadables/common/sed-regex.h` | LGPL-2.1-or-later, GNU sed 4.9 gnulib regex; notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
-| `loadables/ls.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU coreutils 9.7 (src/ls.c, lib/human.c, lib/filevercmp.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
-| `loadables/common/gnu-quotearg.h` | MIT, project code with GPL-3.0-or-later parts that follow GNU coreutils 9.7 (lib/quotearg.c from gnulib); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
 | `loadables/bc.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU bc 1.07.1 (bc/libmath.b); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
 | `loadables/prlimit.c` | MIT, project code with GPL-2.0-or-later parts that follow util-linux 2.41 (sys-utils/prlimit.c); notice `loadables/common/COPYING.GPL-2.0.txt`; registered in `config/vendored-files.json` |
 | `loadables/git.c` | MIT, project code with LGPL-2.1-or-later parts that follow GNU C Library (string/strverscmp.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |

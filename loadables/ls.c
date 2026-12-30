@@ -1,4823 +1,2151 @@
-/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
-/* MIT, but for this: the colour rules, the sizes and the order of versions follow src/ls.c,
-   lib/human.c and lib/filevercmp.c of GNU coreutils 9.7.
-   Copyright (C) 1985-2025 Free Software Foundation, Inc.
-   Copyright (C) 1995 Ian Jackson
-   Copyright (C) 2001 Anthony Towns
-   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
-/* bashls.c — GNU coreutils 9.7-parity ls(1) as a bash builtin.
+/* SPDX-License-Identifier: MIT */
+/* ls, and what dir and vdir call.
  *
- * v3 of the bash-os ls loadable.  v1/v2 were a POSIX-shape ls; this
- * version targets byte-identical output with Debian 13's
- * `ls (GNU coreutils) 9.7` in the C locale, per spec
- * 98-deb_parity-ls-gnu-coreutils.md.  The behavioral oracle is
- * coreutils-9.7 src/ls.c plus its gnulib helpers (quotearg, human,
- * filevercmp, xstrtol, argmatch); some algorithms below follow them closely.
- *
- * Surface: the full GNU 9.7 option set —
- *   short: -a -A -b -B -c -C -d -D -f -F -g -G -h -H -i -I -k -l -L -m
- *          -n -N -o -p -q -Q -r -R -s -S -t -T -u -U -v -w -x -X -Z -1
- *   long:  every GNU long option incl. --sort/--time/--time-style/
- *          --quoting-style/--indicator-style/--format/--block-size/
- *          --width/--tabsize/--ignore/--hide/--color/--classify/
- *          --hyperlink/--zero/--dired/--context/--group-directories-first/
- *          --author/--full-time/--si/--help/--version
- * Parsing uses libc getopt_long(3) with argument permutation (disabled
- * when POSIXLY_CORRECT is set), abbreviation, and optional_argument
- * semantics; the libc getopt globals are saved/restored around the call
- * so bash and sibling loadables are never corrupted.
- *
- * Known divergences from GNU ls (documented; out of scope per spec):
- *   - locale support: names sort with strcoll as GNU's do, but there are
- *     no translated time formats;
- *   - SELinux/SMACK contexts come from the security.selinux xattr only
- *     ("?" when absent, like GNU on a no-SELinux kernel);
- *   - +FORMAT time styles support the strftime(3) of the host libc
- *     plus %N (nanoseconds); exotic gnulib-only conversions differ.
- *
- * No static mutable state apart from the qsort context pointer (bash is
- * single-threaded); repeated invocation in one session cannot leak.
- *
- * --- LICENSE ---
- * MIT License — same boilerplate as binhex.c.
- */
-
+ * Written from general knowledge of ls and from what ls of Debian prints, and compared with the
+ * coreutils manual afterwards. */
 #include <config.h>
 
-#if defined (HAVE_UNISTD_H)
-#  include <unistd.h>
-#endif
+#include "own.h"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
 #include <dirent.h>
-#include <stdint.h>
-#include <inttypes.h>
-#include <limits.h>
-#include <sys/stat.h>
-#include <sys/types.h>
+#include <fcntl.h>
+#include <fnmatch.h>
+#include <grp.h>
+#include <langinfo.h>
+#include <pwd.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/xattr.h>
-#include <sys/syscall.h>
-#include <fcntl.h>
-#include <pwd.h>
-#include <grp.h>
 #include <time.h>
-#include <locale.h>
-#include <stdarg.h>
-#include <fnmatch.h>
 #include <wchar.h>
-#include <wctype.h>
 
-#include "loadables.h"
-#include "birth-time.h"
-#include "zone-display.h"
+#include "block-size.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wshadow"
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#include "date-format.h"
+#pragma GCC diagnostic pop
 #include "digit-group.h"
-#include "shim-prog-name.h"
-#include "text-collate.h"
+#include "file-mode-string.h"
 #include "gnu-quotearg.h"
-#include "utility-signal.h"
+#include "shim-prog-name.h"
 
-/* The system <getopt.h> is shadowed by bash's builtins/getopt.h on the
-   loadable include path, so declare the libc getopt_long(3) interface
-   directly (identical ABI on glibc and musl).  <unistd.h> already
-   declares optarg/optind/opterr/optopt and plain getopt.  */
-struct option
-{
-    const char *name;
-    int has_arg;
-    int *flag;
-    int val;
-};
-#define no_argument        0
-#define required_argument  1
-#define optional_argument  2
-extern int getopt_long (int, char *const *, const char *,
-                        const struct option *, int *);
+typedef enum { ONE, LONG, DOWN, ACROSS, COMMAS } Layout;
+typedef enum { BY_NAME, BY_NOTHING, BY_SIZE, BY_TIME, BY_VERSION, BY_EXTENSION, BY_WIDTH } Order;
+typedef enum { MODIFIED, ACCESSED, CHANGED, BORN } Clock;
+typedef enum { NO_MARK, SLASH, FILE_TYPE, CLASSIFY } Marks;
+typedef enum { LINK_UNSET, LINK_STAYS, LINK_TO_DIR, LINK_OPERAND, LINK_ALWAYS } Links;
 
-/* ---------------- C-locale character classes ---------------- */
+/* In the order of their names in LS_COLORS */
+typedef enum {
+    C_BLOCK, C_CAPABLE, C_CHAR, C_CLEAR, C_DIR, C_DOOR, C_END, C_EXEC, C_FILE, C_LEFT, C_LINK, C_HARD, C_MISSING, C_NORMAL,
+    C_ORPHAN, C_OTHER, C_FIFO, C_RIGHT, C_RESET, C_SETGID, C_SOCKET, C_STICKY, C_SETUID, C_STICKY_OTHER, COLORS
+} Color;
 
-#define BL_ISPRINT(c)  (0x20 <= (c) && (c) < 0x7f)
-#define BL_ISDIGIT(c)  ('0' <= (c) && (c) <= '9')
-#define BL_ISALPHA(c)  (('a' <= (c) && (c) <= 'z') || ('A' <= (c) && (c) <= 'Z'))
-#define BL_ISALNUM(c)  (BL_ISDIGIT (c) || BL_ISALPHA (c))
+typedef struct { char *text; size_t length; } Value; /* It can have null bytes. TEXT is NULL if there is none. */
 
-/* ---------------- enums (mirroring coreutils ls.c) ---------------- */
+typedef struct Suffix {
+    struct Suffix *next; /* the one before it in LS_COLORS */
+    Value name, value;
+    bool exact; /* another one differs only in its letters' case */
+} Suffix;
 
-enum bl_filetype
-  {
-    BL_T_UNKNOWN, BL_T_FIFO, BL_T_CHARDEV, BL_T_DIRECTORY, BL_T_BLOCKDEV,
-    BL_T_NORMAL, BL_T_SYMLINK, BL_T_SOCK, BL_T_WHITEOUT, BL_T_ARG_DIRECTORY
-  };
-static const char bl_filetype_letter[] = "?pcdb-lswd";
+typedef struct {
+    char *name, *shown, *target, *context;
+    size_t cut;       /* for -v: where the suffix of NAME starts */
+    size_t width;     /* of SHOWN. -1 stays what it is, and takes one away from what is added. */
+    struct stat st;   /* st_mode has only the type unless KNOWN */
+    struct timespec when;
+    mode_t target_mode;
+    bool known, timed, quoted, target_known, acl, labelled, is_dir;
+} File;
 
-enum bl_format
-  {
-    BL_FMT_LONG,            /* -l and other long options */
-    BL_FMT_ONE_PER_LINE,    /* -1 */
-    BL_FMT_MANY_PER_LINE,   /* -C */
-    BL_FMT_HORIZONTAL,      /* -x */
-    BL_FMT_COMMAS           /* -m */
-  };
+typedef struct { File *list; size_t count, room; } Files;
+typedef struct { size_t inode, blocks, links, owner, group, author, context, major, minor, size, time; } Widths;
 
-enum bl_sort
-  {
-    BL_SORT_NAME, BL_SORT_EXTENSION, BL_SORT_WIDTH, BL_SORT_SIZE,
-    BL_SORT_VERSION, BL_SORT_TIME, BL_SORT_NONE
-  };
-
-enum bl_time
-  {
-    BL_TIME_MTIME, BL_TIME_CTIME, BL_TIME_ATIME, BL_TIME_BTIME
-  };
-
-enum bl_indicator
-  {
-    BL_IND_NONE, BL_IND_SLASH, BL_IND_FILE_TYPE, BL_IND_CLASSIFY
-  };
-
-enum bl_deref
-  {
-    BL_DEREF_UNDEFINED, BL_DEREF_NEVER, BL_DEREF_COMMAND_LINE_ARGUMENTS,
-    BL_DEREF_COMMAND_LINE_SYMLINK_TO_DIR, BL_DEREF_ALWAYS
-  };
-
-enum bl_acl_type
-  {
-    BL_ACL_NONE, BL_ACL_LSM_CONTEXT_ONLY, BL_ACL_YES, BL_ACL_UNKNOWN
-  };
-
-/* Color indicator slots (order matches coreutils indicator_name[]).  */
-enum bl_indicator_no
-  {
-    BLC_LEFT, BLC_RIGHT, BLC_END, BLC_RESET, BLC_NORM, BLC_FILE, BLC_DIR,
-    BLC_LINK, BLC_FIFO, BLC_SOCK, BLC_BLK, BLC_CHR, BLC_MISSING, BLC_ORPHAN,
-    BLC_EXEC, BLC_DOOR, BLC_SETUID, BLC_SETGID, BLC_STICKY,
-    BLC_OTHER_WRITABLE, BLC_STICKY_OTHER_WRITABLE, BLC_CAP, BLC_MULTIHARDLINK,
-    BLC_CLR_TO_EOL,
-    BLC_N_INDICATORS
-  };
-
-/* human-readable formatting option bits (gnulib human.h subset).  */
-enum
-  {
-    BL_HUMAN_CEILING = 0,
-    BL_HUMAN_ROUND_TO_NEAREST = 1,
-    BL_HUMAN_FLOOR = 2,
-    BL_HUMAN_GROUP_DIGITS = 4,
-    BL_HUMAN_SUPPRESS_POINT_ZERO = 8,
-    BL_HUMAN_AUTOSCALE = 16,
-    BL_HUMAN_BASE_1024 = 32,
-    BL_HUMAN_SPACE_BEFORE_UNIT = 64,
-    BL_HUMAN_SI = 128,
-    BL_HUMAN_B = 256
-  };
-#define BL_HUMAN_INEXACT_MASK \
-  (BL_HUMAN_ROUND_TO_NEAREST | BL_HUMAN_FLOOR | BL_HUMAN_CEILING)
-#define BL_HUMAN_BUFLEN 200
-
-/* ---------------- small data structures ---------------- */
-
-typedef struct { size_t len; const char *string; } bl_bin_str;
-
-typedef struct bl_color_ext
-{
-    struct bl_color_ext *next;
-    bl_bin_str ext;
-    bl_bin_str seq;
-    int exact_match;
-} bl_color_ext;
-
-typedef struct bl_pattern
-{
-    struct bl_pattern *next;
-    const char *pattern;
-} bl_pattern;
-
-/* Device/inode set for -R loop detection.  Mirrors GNU's active_dir_set:
-   it holds the chain of directories currently being descended into; a
-   marker entry on the pending queue pops a directory off when its whole
-   subtree is done.  */
-typedef struct ls_seen_dir
-{
-    dev_t dev;
-    ino_t ino;
-    struct ls_seen_dir *next;
-} ls_seen_dir;
-
-/* Pending-directory queue (a stack, like GNU's).  name == NULL marks a
-   "subtree finished" entry whose realname names the finished dir.  */
-typedef struct bl_pending
-{
+typedef struct Dir {
+    struct Dir *next;
     char *name;
-    char *realname;
-    int command_line_arg;
-    struct bl_pending *next;
-} bl_pending;
+    bool operand;
+} Dir;
 
-/* One collected file.  */
-typedef struct
+typedef struct Place { struct Place *outer; dev_t dev; ino_t ino; Dir *until; } Place;
+typedef struct Name { struct Name *next; unsigned id; char text[]; } Name;
+typedef struct Pattern { struct Pattern *next; const char *text; } Pattern;
+
+typedef struct {
+    Layout layout;
+    Order order;
+    Clock clock;
+    Marks marks;
+    Links links;
+    int style; /* BL_Q_... */
+    bool all, almost, backups, reverse, dirs_first, as_files, recursive, numeric, no_owner, no_group, author, context;
+    bool inode, blocks, hidden_marks, zero, dired, colors, hyperlinks;
+    struct bos_block_size unit, file_unit; /* for blocks, and for the sizes */
+    long width, tab;
+    char *old_time, *new_time; /* formats */
+    char *months[12]; /* all as wide as the widest, or none */
+    char *dated[2][12]; /* the formats with the months in them, as they are needed */
+    Pattern *ignored, *hidden;
+    Value color[COLORS];
+    Suffix *suffixes;
+    bool link_as_target, target_matters;
+
+    Files files;
+    Widths widths;
+    Dir *dirs;
+    Place *places;
+    Name *users, *groups;
+    struct timespec now;
+    char *host;
+    char *real; /* the folder being shown, for hyperlinks */
+    bl_buf out, dired_names, dired_dirs;
+    size_t written, uncounted; /* bytes, and those of them that only color */
+    size_t line;               /* where a line of -l starts, or its part after the owners */
+    bool any_quoted, any_color, shown_before;
+    int status;
+} Ls;
+
+/* --- output -------------------------------------------------------------- */
+
+static void put(Ls *ls, const char *text, size_t n)
 {
-    char         *name;
-    char         *linkname;   /* symlink target, when read */
-    char         *absolute_name; /* canonical path for --hyperlink */
-    char         *scontext;   /* malloc'd security context or NULL ("?") */
-    struct stat   st;
-    int           stat_ok;
-    int           ftype;      /* enum bl_filetype */
-    mode_t        mode;       /* st.st_mode of whichever stat ran (0 if none) */
-    mode_t        linkmode;   /* target mode when followed for -F/-l */
-    int           linkok;
-    int           acl_type;   /* enum bl_acl_type */
-    int           quoted;     /* tri-state: -1 unknown, 0 no, 1 yes */
-    size_t        width;      /* cached display width (0 = not cached) */
-    off_t         size;       /* st.st_size copy for the comparator */
-    struct timespec mtime;    /* the SELECTED timestamp (-c/-u/--time) */
-    struct timespec btime;    /* birth time, (-1,-1) if unavailable */
-} ls_entry;
-
-/* Tiny per-call uid/gid name cache (kept from v2). 16 slots is plenty. */
-#define BL_NAME_CACHE 16
-typedef struct
-{
-    int   used;
-    uid_t key[BL_NAME_CACHE];
-    char  name[BL_NAME_CACHE][40];
-} ls_idcache;
-
-/* Growable off_t array for --dired position pairs.  */
-typedef struct { off_t *v; size_t len, cap; } bl_posbuf;
-
-/* ---------------- the per-call context ---------------- */
-
-/* Per-call options AND run state.  Lives on the builtin's stack; no
-   global mutable state apart from the qsort context pointer.  */
-typedef struct ls_opts ls_opts;
-struct ls_opts
-{
-    /* option state (parse results) */
-    int aflag;        /* -a: ignore minimal (show everything) */
-    int Aflag;        /* -A: hide only . and .. */
-    int dflag;        /* -d: list dirs themselves */
-    int fflag;        /* sort_type == none (set by -f/-U/--sort=none) */
-    int qflag;        /* -q tri-state: -1 default, 0 show, 1 hide ctl */
-    int Sflag;        /* sort_type == size (comparator gate) */
-    int cflag;        /* time_type == ctime */
-    int uflag;        /* time_type == atime */
-    int rflag;        /* -r: reverse sort */
-    int Rflag;        /* -R: recursive */
-    int Lflag;        /* dereference == ALWAYS */
-    int numeric_ids;          /* -n */
-    int print_owner;          /* !-g */
-    int print_group;          /* !-G/-o */
-    int print_author;         /* --author */
-    int print_scontext;       /* -Z */
-    int print_inode;          /* -i */
-    int print_block_size;     /* -s */
-    int print_with_color;
-    int print_hyperlink;
-    int dired;                /* -D */
-    int group_directories_first;
-    int immediate_dirs;       /* alias of dflag, kept in dflag */
-    int recursive;            /* alias of Rflag, kept in Rflag */
-    int format;               /* enum bl_format */
-    int sort_type;            /* enum bl_sort */
-    int time_type;            /* enum bl_time */
-    int indicator_style;      /* enum bl_indicator */
-    int quoting_style;        /* enum bl_quoting */
-    int deref;                /* enum bl_deref */
-    int qmark_funny_chars;
-    char eolbyte;
-    size_t line_length;       /* 0 = no limit */
-    size_t tabsize;
-    size_t max_idx;           /* max possible display columns */
-    bl_pattern *ignore_patterns;
-    bl_pattern *hide_patterns;
-    int human_output_opts;            /* for blocks / totals */
-    uintmax_t output_block_size;
-    int file_human_output_opts;       /* for -l file sizes */
-    uintmax_t file_output_block_size;
-    const char *long_time_fmt[2];     /* [0] old, [1] recent */
-    char *time_fmt_heap;              /* malloc'd backing for +FORMAT */
-    int align_variable_outer_quotes;
-    unsigned char filename_quote_map[32];   /* set_char_quoting bitmap */
-    unsigned char dirname_quote_map[32];
-    int check_symlink_mode;
-    int format_needs_stat;
-    int format_needs_type;
-    int explicit_time;
-
-    /* color state */
-    bl_bin_str color_indicator[BLC_N_INDICATORS];
-    bl_color_ext *color_ext_list;
-    char *color_buf;          /* backing storage for parsed LS_COLORS */
-    int color_symlink_as_referent;
-    int used_color;
-
-    /* hyperlink state */
-    char *hostname;
-
-    /* dired state */
-    off_t dired_pos;
-    bl_posbuf dired_obstack;
-    bl_posbuf subdired_obstack;
-
-    /* per-directory listing state */
-    ls_entry *ents;
-    size_t n_used, n_alloc;
-    int cwd_some_quoted;
-    int any_has_acl;
-    int inode_number_width;
-    int block_size_width;
-    int nlink_width;
-    int owner_width;
-    int group_width;
-    int author_width;
-    int scontext_width;
-    int major_device_number_width;
-    int minor_device_number_width;
-    int file_size_width;
-
-    /* run state */
-    int exit_status;
-    bl_pending *pending_dirs;
-    ls_seen_dir *active_dir_set;      /* -R loop detection */
-    int print_dir_name;
-    int first_dir;                    /* first print_dir? (blank-line glue) */
-    struct timespec current_time;
-    int current_time_ok;
-    ls_idcache ucache, gcache;
-    bl_buf qbuf;                      /* scratch for quoting */
-    bl_buf qbuf2;                     /* scratch for symlink targets etc */
-
-    /* printing context (so helpers can keep historical signatures) */
-    size_t name_start_col;            /* column where the name begins */
-    const ls_entry *cur_file;         /* entry being printed (long fmt) */
-};
-
-/* qsort(3) has no userdata pointer; bash is single-threaded so a file
-   global is acceptable for the comparator context.  */
-static ls_opts *bl_sort_opts;
-
-/* ---------------- tiny helpers ---------------- */
-
-static void *
-bl_xmalloc (size_t n)
-{
-    void *p = malloc (n ? n : 1);
-    return p;
-}
-
-static char *
-bl_xstrdup (const char *s)
-{
-    return s ? strdup (s) : NULL;
-}
-
-static void
-bl_posbuf_push (bl_posbuf *pb, off_t v)
-{
-    if (pb->len == pb->cap)
-    {
-        size_t ncap = pb->cap ? pb->cap * 2 : 64;
-        off_t *nv = realloc (pb->v, ncap * sizeof *nv);
-        if (nv == NULL)
-            return;
-        pb->v = nv;
-        pb->cap = ncap;
+    bl_buf_add(&ls->out, text, n);
+    if (ls->out.n > 32768) {
+        fwrite(ls->out.p, 1, ls->out.n, stdout);
+        ls->written += ls->out.n;
+        ls->out.n = 0;
     }
-    pb->v[pb->len++] = v;
 }
 
-/* All run output flows through these so --dired byte offsets stay
-   accurate.  Color escape sequences intentionally bypass them, exactly
-   like GNU ls (put_indicator does not advance dired_pos).  */
-static void
-bl_outbyte (ls_opts *o, char c)
+static void puts_(Ls *ls, const char *text) { put(ls, text, strlen(text)); }
+static void put1(Ls *ls, char c) { put(ls, &c, 1); }
+static void end_line(Ls *ls) { put1(ls, ls->zero ? '\0' : '\n'); }
+
+static void blanks(Ls *ls, size_t n)
 {
-    o->dired_pos++;
-    putchar (c);
+    while (n--)
+        put1(ls, ' ');
 }
 
-static void
-bl_outbuf (ls_opts *o, const char *s, size_t n)
+/* TEXT, which has a WIDTH, in a field. */
+/* N in digits, and how many they are */
+static size_t decimal(char *out, uint64_t n)
 {
-    o->dired_pos += n;
-    fwrite (s, 1, n, stdout);
+    char digits[24], *p = digits + sizeof digits;
+    do
+        *--p = (char)('0' + n % 10);
+    while (n /= 10);
+    size_t length = (size_t)(digits + sizeof digits - p);
+    memcpy(out, p, length);
+    out[length] = '\0';
+    return length;
 }
 
-static void
-bl_outstr (ls_opts *o, const char *s)
+static size_t digits_of(uint64_t n)
 {
-    bl_outbuf (o, s, strlen (s));
+    size_t length = 1;
+    while (n /= 10)
+        length++;
+    return length;
 }
 
-static void
-bl_dired_indent (ls_opts *o)
+static void field(Ls *ls, const char *text, size_t width, size_t room, bool right)
 {
-    if (o->dired)
-        bl_outstr (o, "  ");
+    size_t rest = room > width ? room - width : 0;
+    blanks(ls, right ? rest : 0);
+    puts_(ls, text);
+    blanks(ls, right ? 0 : rest);
 }
 
-static void
-bl_push_dired_pos (ls_opts *o, bl_posbuf *pb)
+static void flush(Ls *ls)
 {
-    if (o->dired && pb)
-        bl_posbuf_push (pb, o->dired_pos);
+    if (ls->out.n)
+        fwrite(ls->out.p, 1, ls->out.n, stdout);
+    ls->written += ls->out.n;
+    ls->out.n = 0;
+    fflush(stdout);
 }
 
-/* GNU error()-shaped diagnostics for option/usage problems: these keep
-   the literal "ls: " prefix for byte parity.  Runtime file errors go
-   through builtin_error() instead (so `bashls` reports as a builtin). */
-/* The name GNU would print: "ls", or dir/vdir under the bashy-box shim
-   (BASHOS_SHIM_COMMAND, see common/shim-prog-name.h). */
-static const char *bl_prog = "ls";
-
-static void
-bl_try_help (void)
+/* A message about a file. One given as an operand makes for a worse status. */
+static void wrong(Ls *ls, bool operand, const char *what, const char *name)
 {
-    fprintf (stderr, "Try '%s --help' for more information.\n", bl_prog);
+    int error = errno;
+    char *quoted = bos_quoteaf(name);
+    flush(ls);
+    builtin_error("%s %s: %s", what, quoted ? quoted : name, strerror(error));
+    free(quoted);
+    if (operand)
+        ls->status = 2;
+    else if (!ls->status)
+        ls->status = 1;
 }
 
-/* ---------------- uid/gid name cache (from v2) ---------------- */
-
-static const char *
-bl_lookup_uid (ls_idcache *c, uid_t u)
+/* In UTF-8, a text with something in it that does not print has a width of -1. */
+static ssize_t width_or_not(const char *text)
 {
-    for (int i = 0; i < c->used; i++)
-        if (c->key[i] == u) return c->name[i];
-    struct passwd *pw = getpwuid (u);
-    if (c->used < BL_NAME_CACHE)
-    {
-        c->key[c->used] = u;
-        if (pw)
-            snprintf (c->name[c->used], sizeof c->name[0], "%s", pw->pw_name);
-        else
-            snprintf (c->name[c->used], sizeof c->name[0], "%ju", (uintmax_t) u);
-        return c->name[c->used++];
+    size_t left = strlen(text), n;
+    ssize_t width = 0;
+    if (MB_CUR_MAX == 1) {
+        for (; *text; text++)
+            width += isprint((unsigned char)*text) != 0;
+        return width;
     }
-    static char scratch[40];
-    if (pw) snprintf (scratch, sizeof scratch, "%s", pw->pw_name);
-    else    snprintf (scratch, sizeof scratch, "%ju", (uintmax_t) u);
-    return scratch;
-}
-
-static const char *
-bl_lookup_gid (ls_idcache *c, gid_t g)
-{
-    for (int i = 0; i < c->used; i++)
-        if (c->key[i] == g) return c->name[i];
-    struct group *gr = getgrgid (g);
-    if (c->used < BL_NAME_CACHE)
-    {
-        c->key[c->used] = g;
-        if (gr)
-            snprintf (c->name[c->used], sizeof c->name[0], "%s", gr->gr_name);
-        else
-            snprintf (c->name[c->used], sizeof c->name[0], "%ju", (uintmax_t) g);
-        return c->name[c->used++];
-    }
-    static char scratch[40];
-    if (gr) snprintf (scratch, sizeof scratch, "%s", gr->gr_name);
-    else    snprintf (scratch, sizeof scratch, "%ju", (uintmax_t) g);
-    return scratch;
-}
-
-static int
-bl_timespec_cmp (struct timespec a, struct timespec b)
-{
-    if (a.tv_sec != b.tv_sec)
-        return a.tv_sec < b.tv_sec ? -1 : 1;
-    if (a.tv_nsec != b.tv_nsec)
-        return a.tv_nsec < b.tv_nsec ? -1 : 1;
-    return 0;
-}
-
-
-/* ================ quote_name layer (ls.c shape) ================ */
-
-/* Display width of BUF[0..LEN) in a multibyte locale. A name with an invalid
-   byte or a control character has the width -1, as in GNU ls: with it, the sums
-   of the layouts wrap round, which decides where columns and lines end.  */
-static size_t
-bl_mb_width (const char *buf, size_t len)
-{
-    size_t w = 0;
-    mbstate_t mbs;
-    memset (&mbs, 0, sizeof mbs);
-    for (size_t i = 0; i < len; )
-    {
-        wchar_t wc;
-        size_t bytes = mbrtowc (&wc, buf + i, len - i, &mbs);
-        if (bytes == (size_t) -1 || bytes == (size_t) -2)
-            return (size_t) -1;
-        if (bytes == 0) bytes = 1;
-        int cw = wcwidth (wc);
-        if (cw < 0)
-            return (size_t) -1;
-        w += (size_t) cw;
-        i += bytes;
-    }
-    return w;
-}
-
-/* -q in a multibyte locale (coreutils quote_name_buf): each nonprintable
-   character, or invalid byte, becomes one '?'.  Rewrites B in place. */
-static void
-bl_mb_qmark (bl_buf *b)
-{
-    size_t r = 0, q = 0, len = b->len;
-    char *p = b->p;
-    while (r < len)
-    {
-        unsigned char ch = (unsigned char) p[r];
-        if (ch < 0x80)
-        {
-            p[q++] = bl_qmark_byte (ch) ? '?' : (char) ch;
-            r++;
+    mbstate_t state = { 0 };
+    for (; left; text += n, left -= n) {
+        if ((unsigned char)*text < 0x80) {
+            if (!isprint((unsigned char)*text))
+                return -1;
+            width++;
+            n = 1;
             continue;
         }
-        mbstate_t mbs;
-        wchar_t wc;
-        memset (&mbs, 0, sizeof mbs);
-        size_t bytes = mbrtowc (&wc, p + r, len - r, &mbs);
-        if (bytes == (size_t) -1 || bytes == 0) { p[q++] = '?'; r++; continue; }
-        if (bytes == (size_t) -2) { p[q++] = '?'; r = len; continue; }
-        if (iswprint ((wint_t) wc))
-        {
-            memmove (p + q, p + r, bytes);
-            q += bytes;
-        }
-        else
-            p[q++] = '?';
-        r += bytes;
-    }
-    b->len = q;
-    p[q] = '\0';
-}
-
-/* Quote NAME into B per the filename quoting options.  Returns the
-   byte length, sets *QUOTEDP, and (when WIDTHP) the display width.
-   Mirrors coreutils quote_name_buf for the unibyte case.  */
-static size_t
-bl_quote_name_buf (ls_opts *o, bl_buf *b, const char *name,
-                   const unsigned char *qmap, int needs_general_quoting,
-                   size_t *widthp, int *padp)
-{
-    int qs = o->quoting_style;
-    int needs_further_quoting =
-        o->qmark_funny_chars
-        && (qs == BL_Q_SHELL || qs == BL_Q_SHELL_ALWAYS || qs == BL_Q_LITERAL);
-    int quoted = 0;
-    size_t len;
-
-    b->len = 0;
-    if (b->p) b->p[0] = '\0';
-
-    if (needs_general_quoting != 0)
-    {
-        bl_quotearg_append (b, name, qs, qmap);
-        len = b->len;
-        quoted = (b->p == NULL || name[0] != b->p[0]
-                  || strlen (name) != len);
-    }
-    else
-    {
-        bl_buf_str (b, name);
-        len = b->len;
-    }
-
-    if (needs_further_quoting && b->p)
-    {
-        if (MB_CUR_MAX > 1)
-        {
-            bl_mb_qmark (b);
-            len = b->len;
-        }
-        else
-            for (size_t i = 0; i < len; i++)
-                if (bl_qmark_byte ((unsigned char) b->p[i]))
-                    b->p[i] = '?';
-    }
-
-    if (widthp)
-    {
-        size_t w = 0;
-        if (MB_CUR_MAX > 1 && b->p)
-            w = bl_mb_width (b->p, len);
-        else if (needs_further_quoting)
-            w = len;
-        else if (b->p)
-            for (size_t i = 0; i < len; i++)
-                if (BL_ISPRINT ((unsigned char) b->p[i]))
-                    w++;
-        *widthp = w;
-    }
-
-    if (padp)
-        *padp = (o->align_variable_outer_quotes && o->cwd_some_quoted
-                 && !quoted);
-    return len;
-}
-
-/* Would NAME be altered by the current filename quoting options?  */
-static int
-bl_needs_quoting (ls_opts *o, const char *name)
-{
-    int pad;
-    size_t len = bl_quote_name_buf (o, &o->qbuf, name,
-                                    o->filename_quote_map, -1, NULL, &pad);
-    return o->qbuf.p == NULL || name[0] != o->qbuf.p[0]
-           || strlen (name) != len;
-}
-
-/* Display width of NAME under the current quoting (including the
-   alignment pad column when applicable).  */
-static size_t
-bl_name_width (const char *name, ls_opts *o)
-{
-    size_t w = 0;
-    int pad = 0;
-    bl_quote_name_buf (o, &o->qbuf, name, o->filename_quote_map, -1, &w, &pad);
-    return w + (pad ? 1 : 0);
-}
-
-/* %XX-escape STR per RFC3986 for --hyperlink; if PATH, keep '/'.  */
-static char *
-bl_file_escape (const char *str, int path)
-{
-    bl_buf b = {0};
-    for (const unsigned char *p = (const unsigned char *) str; *p; p++)
-    {
-        unsigned char c = *p;
-        if ((path && c == '/')
-            || BL_ISALNUM (c) || c == '-' || c == '.' || c == '_' || c == '~')
-            bl_buf_ch (&b, (char) c);
-        else
-        {
-            char hex[4];
-            snprintf (hex, sizeof hex, "%%%02x", c);
-            bl_buf_str (&b, hex);
-        }
-    }
-    if (b.p == NULL)
-        bl_buf_str (&b, "");
-    return b.p;
-}
-
-/* forward decls used by the printers */
-static int bl_is_colored (ls_opts *o, int type);
-static void bl_put_indicator (ls_opts *o, const bl_bin_str *ind);
-static void bl_prep_non_filename_text (ls_opts *o);
-static const bl_bin_str *bl_get_color_indicator (ls_opts *o,
-                                                 const ls_entry *f,
-                                                 int symlink_target);
-
-/* Emit NAME (already chosen: file or link target) with quoting, pad,
-   color, hyperlink, and dired position tracking.  Mirrors quote_name +
-   print_name_with_quoting.  Returns the printed byte length + pad.  */
-static size_t
-bl_quote_name_out (ls_opts *o, const char *name, int needs_general_quoting,
-                   const bl_bin_str *color, int allow_pad,
-                   bl_posbuf *stack, const char *absolute_name,
-                   const unsigned char *qmap)
-{
-    int pad = 0;
-    size_t len = bl_quote_name_buf (o, &o->qbuf, name, qmap,
-                                    needs_general_quoting, NULL, &pad);
-    const char *buf = o->qbuf.p ? o->qbuf.p : "";
-
-    if (pad && allow_pad)
-        bl_outbyte (o, ' ');
-
-    if (color)
-    {
-        if (bl_is_colored (o, BLC_NORM))
-        {
-            /* restore_default_color(): LEFT+RIGHT — "\033[m" resets */
-            bl_put_indicator (o, &o->color_indicator[BLC_LEFT]);
-            bl_put_indicator (o, &o->color_indicator[BLC_RIGHT]);
-        }
-        bl_put_indicator (o, &o->color_indicator[BLC_LEFT]);
-        bl_put_indicator (o, color);
-        bl_put_indicator (o, &o->color_indicator[BLC_RIGHT]);
-    }
-
-    int skip_quotes = 0;
-    if (absolute_name)
-    {
-        if (o->align_variable_outer_quotes && o->cwd_some_quoted && !pad)
-        {
-            skip_quotes = 1;
-            putchar (buf[0]);
-        }
-        char *h = bl_file_escape (o->hostname ? o->hostname : "", 0);
-        char *n2 = bl_file_escape (absolute_name, 1);
-        printf ("\033]8;;file://%s%s%s\a", h, *n2 == '/' ? "" : "/", n2);
-        free (h);
-        free (n2);
-    }
-
-    bl_push_dired_pos (o, stack);
-    fwrite (buf + skip_quotes, 1, len - (skip_quotes ? 2 : 0), stdout);
-    o->dired_pos += len;
-    bl_push_dired_pos (o, stack);
-
-    if (absolute_name)
-    {
-        fputs ("\033]8;;\a", stdout);
-        if (skip_quotes)
-            putchar (buf[len - 1]);
-    }
-
-    return len + (pad ? 1 : 0);
-}
-
-/* print_name_with_quoting equivalent.  SYMLINK_TARGET selects
-   f->linkname.  Uses o->name_start_col for the color EOL heuristic.  */
-static size_t
-bl_print_name_q (ls_opts *o, const ls_entry *f, int symlink_target,
-                 bl_posbuf *stack)
-{
-    const char *name = symlink_target ? f->linkname : f->name;
-    const bl_bin_str *color =
-        o->print_with_color ? bl_get_color_indicator (o, f, symlink_target)
-                            : NULL;
-    int used_color_this_time =
-        o->print_with_color && (color || bl_is_colored (o, BLC_NORM));
-
-    size_t len = bl_quote_name_out (o, name, f->quoted, color,
-                                    !symlink_target, stack,
-                                    f->absolute_name,
-                                    o->filename_quote_map);
-
-    if (used_color_this_time)
-    {
-        bl_prep_non_filename_text (o);
-        size_t start_col = o->name_start_col;
-        if (o->line_length
-            && (start_col / o->line_length
-                != (start_col + len - 1) / o->line_length))
-            bl_put_indicator (o, &o->color_indicator[BLC_CLR_TO_EOL]);
-    }
-    return len;
-}
-
-/* Print a free-standing name with the current quoting (used for
-   symlink targets via the historical shape `bl_print_name (tgt, o)`:
-   color and indicator handling for targets stays in the caller).  */
-static void
-bl_print_name (const char *tgt, ls_opts *o)
-{
-    (void) bl_print_name_q (o, o->cur_file, tgt == o->cur_file->linkname,
-                            NULL);
-}
-
-/* ================= human-readable sizes ================= */
-
-static const char bl_power_letter[] = "0KMGTPEZYRQ";
-
-static long double
-bl_adjust_value (int inexact_style, long double value)
-{
-    if (inexact_style != BL_HUMAN_ROUND_TO_NEAREST && value < UINTMAX_MAX)
-    {
-        uintmax_t u = (uintmax_t) value;
-        value = u + (inexact_style == BL_HUMAN_CEILING && u != value);
-    }
-    return value;
-}
-
-/* Port of gnulib human_readable (C locale: '.' decimal point).  BUF must hold BL_HUMAN_BUFLEN bytes.  */
-static char *
-bl_human_readable (uintmax_t n, char *buf, int opts,
-                   uintmax_t from_block_size, uintmax_t to_block_size)
-{
-    int inexact_style = opts & BL_HUMAN_INEXACT_MASK;
-    unsigned int base = (opts & BL_HUMAN_BASE_1024) ? 1024 : 1000;
-    uintmax_t amt;
-    int tenths;
-    int exponent = -1;
-    int exponent_max = (int) sizeof bl_power_letter - 2;
-    char *p;
-    char *psuffix;
-    int rounding;
-
-    psuffix = buf + BL_HUMAN_BUFLEN - 1 - 4;
-    p = psuffix;
-
-    if (to_block_size <= from_block_size)
-    {
-        if (to_block_size != 0 && from_block_size % to_block_size == 0)
-        {
-            uintmax_t multiplier = from_block_size / to_block_size;
-            amt = n * multiplier;
-            if (multiplier == 0 || amt / multiplier == n)
-            {
-                tenths = 0;
-                rounding = 0;
-                goto use_integer_arithmetic;
-            }
-        }
-    }
-    else if (from_block_size != 0 && to_block_size % from_block_size == 0)
-    {
-        uintmax_t divisor = to_block_size / from_block_size;
-        uintmax_t r10 = (n % divisor) * 10;
-        uintmax_t r2 = (r10 % divisor) * 2;
-        amt = n / divisor;
-        tenths = (int) (r10 / divisor);
-        rounding = r2 < divisor ? 0 < r2 : 2 + (divisor < r2);
-        goto use_integer_arithmetic;
-    }
-
-    {
-        /* Fall back on long double (mirrors gnulib).  */
-        long double dto_block_size = (long double) to_block_size;
-        long double damt = n * (from_block_size / dto_block_size);
-        size_t buflen;
-        size_t nonintegerlen;
-
-        if (!(opts & BL_HUMAN_AUTOSCALE))
-        {
-            snprintf (buf, BL_HUMAN_BUFLEN, "%.0Lf",
-                      bl_adjust_value (inexact_style, damt));
-            buflen = strlen (buf);
-            nonintegerlen = 0;
-        }
-        else
-        {
-            long double e = 1;
-            exponent = 0;
-            do
-            {
-                e *= base;
-                exponent++;
-            }
-            while (e * base <= damt && exponent < exponent_max);
-            damt /= e;
-            snprintf (buf, BL_HUMAN_BUFLEN, "%.1Lf",
-                      bl_adjust_value (inexact_style, damt));
-            buflen = strlen (buf);
-            nonintegerlen = 2;
-            if (1 + nonintegerlen + !(opts & BL_HUMAN_BASE_1024) < buflen
-                || ((opts & BL_HUMAN_SUPPRESS_POINT_ZERO)
-                    && buf[buflen - 1] == '0'))
-            {
-                snprintf (buf, BL_HUMAN_BUFLEN, "%.0Lf",
-                          bl_adjust_value (inexact_style, damt * 10) / 10);
-                buflen = strlen (buf);
-                nonintegerlen = 0;
-            }
-        }
-        p = psuffix - buflen;
-        memmove (p, buf, buflen);
-    }
-    goto do_suffix;
-
-use_integer_arithmetic:
-    {
-        if (opts & BL_HUMAN_AUTOSCALE)
-        {
-            exponent = 0;
-            if (base <= amt)
-            {
-                do
-                {
-                    unsigned int r10 =
-                        (unsigned int) ((amt % base) * 10 + tenths);
-                    unsigned int r2 = (r10 % base) * 2 + (rounding >> 1);
-                    amt /= base;
-                    tenths = (int) (r10 / base);
-                    rounding = (r2 < base
-                                ? (r2 + rounding) != 0
-                                : 2 + (base < r2 + rounding));
-                    exponent++;
-                }
-                while (base <= amt && exponent < exponent_max);
-
-                if (amt < 10)
-                {
-                    if (inexact_style == BL_HUMAN_ROUND_TO_NEAREST
-                        ? 2 < rounding + (tenths & 1)
-                        : inexact_style == BL_HUMAN_CEILING && 0 < rounding)
-                    {
-                        tenths++;
-                        rounding = 0;
-                        if (tenths == 10)
-                        {
-                            amt++;
-                            tenths = 0;
-                        }
-                    }
-                    if (amt < 10
-                        && (tenths || !(opts & BL_HUMAN_SUPPRESS_POINT_ZERO)))
-                    {
-                        *--p = (char) ('0' + tenths);
-                        *--p = '.';
-                        tenths = rounding = 0;
-                    }
-                }
-            }
-        }
-
-        if (inexact_style == BL_HUMAN_ROUND_TO_NEAREST
-            ? 5 < tenths + (0 < rounding + (int) (amt & 1))
-            : inexact_style == BL_HUMAN_CEILING && 0 < tenths + rounding)
-        {
-            amt++;
-            if ((opts & BL_HUMAN_AUTOSCALE)
-                && amt == base && exponent < exponent_max)
-            {
-                exponent++;
-                if (!(opts & BL_HUMAN_SUPPRESS_POINT_ZERO))
-                {
-                    *--p = '0';
-                    *--p = '.';
-                }
-                amt = 1;
-            }
-        }
-
-        do
-        {
-            *--p = (char) ('0' + (int) (amt % 10));
-        }
-        while ((amt /= 10) != 0);
-    }
-
-do_suffix:
-    if (opts & BL_HUMAN_SI)
-    {
-        if (exponent < 0)
-        {
-            uintmax_t power;
-            exponent = 0;
-            for (power = 1; power < to_block_size; power *= base)
-                if (++exponent == exponent_max)
-                    break;
-        }
-        if (exponent)
-            *psuffix++ = (!(opts & BL_HUMAN_BASE_1024) && exponent == 1
-                          ? 'k' : bl_power_letter[exponent]);
-        if (opts & BL_HUMAN_B)
-        {
-            if ((opts & BL_HUMAN_BASE_1024) && exponent)
-                *psuffix++ = 'i';
-            *psuffix++ = 'B';
-        }
-    }
-    *psuffix = '\0';
-    if (opts & BL_HUMAN_GROUP_DIGITS)
-    {
-        memmove (buf, p, (size_t) (psuffix - p) + 1);
-        bos_group_digits (buf, BL_HUMAN_BUFLEN);
-        return buf;
-    }
-    return p;
-}
-
-/* ================= SIZE argument parsing (xstrtoumax+humblock) ===== */
-
-enum { BL_LONGINT_OK = 0, BL_LONGINT_OVERFLOW = 1, BL_LONGINT_INVALID_SUFFIX = 2,
-       BL_LONGINT_INVALID = 4 };
-
-static int
-bl_bkm_scale (uintmax_t *x, uintmax_t scale_factor)
-{
-    if (*x > UINTMAX_MAX / scale_factor)
-    {
-        *x = UINTMAX_MAX;
-        return BL_LONGINT_OVERFLOW;
-    }
-    *x *= scale_factor;
-    return BL_LONGINT_OK;
-}
-
-static int
-bl_bkm_scale_by_power (uintmax_t *x, int base, int power)
-{
-    int err = BL_LONGINT_OK;
-    while (power--)
-        err |= bl_bkm_scale (x, (uintmax_t) base);
-    return err;
-}
-
-/* xstrtoumax with the gnulib suffix machinery.  VALID_SUFFIXES as in
-   gnulib ("" means none; '0' enables the B/iB second suffix).  */
-static int
-bl_xstrtoumax (const char *nptr, char **endptr, int strtol_base,
-               uintmax_t *val, const char *valid_suffixes)
-{
-    char *t_ptr;
-    char **p = endptr ? endptr : &t_ptr;
-    const char *q = nptr;
-    while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\v'
-           || *q == '\f' || *q == '\r')
-        q++;
-    if (*q == '-')
-    {
-        *p = (char *) nptr;
-        return BL_LONGINT_INVALID;
-    }
-
-    errno = 0;
-    uintmax_t tmp = strtoumax (nptr, p, strtol_base);
-    int err = BL_LONGINT_OK;
-
-    if (*p == nptr)
-    {
-        if (!(valid_suffixes && *nptr && strchr (valid_suffixes, *nptr)))
-            return BL_LONGINT_INVALID;
-        tmp = 1;
-    }
-    else if (errno != 0)
-    {
-        if (errno != ERANGE)
-            return BL_LONGINT_INVALID;
-        err = BL_LONGINT_OVERFLOW;
-    }
-
-    if (valid_suffixes == NULL)
-    {
-        *val = tmp;
-        return err;
-    }
-
-    if (**p != '\0')
-    {
-        int xbase = 1024;
-        int suffixes = 1;
-        int overflow;
-
-        if (!strchr (valid_suffixes, **p))
-        {
-            *val = tmp;
-            return err | BL_LONGINT_INVALID_SUFFIX;
-        }
-        switch (**p)
-        {
-            case 'E': case 'G': case 'g': case 'k': case 'K':
-            case 'M': case 'm': case 'P': case 'Q': case 'R':
-            case 'T': case 't': case 'Y': case 'Z':
-                if (strchr (valid_suffixes, '0'))
-                    switch (p[0][1])
-                    {
-                        case 'i':
-                            if (p[0][2] == 'B')
-                                suffixes += 2;
-                            break;
-                        case 'B':
-                        case 'D':
-                            xbase = 1000;
-                            suffixes++;
-                            break;
-                    }
-        }
-        switch (**p)
-        {
-            case 'b': overflow = bl_bkm_scale (&tmp, 512); break;
-            case 'B': overflow = bl_bkm_scale (&tmp, 1024); break;
-            case 'c': overflow = BL_LONGINT_OK; break;
-            case 'E': overflow = bl_bkm_scale_by_power (&tmp, xbase, 6); break;
-            case 'G': case 'g':
-                overflow = bl_bkm_scale_by_power (&tmp, xbase, 3); break;
-            case 'k': case 'K':
-                overflow = bl_bkm_scale_by_power (&tmp, xbase, 1); break;
-            case 'M': case 'm':
-                overflow = bl_bkm_scale_by_power (&tmp, xbase, 2); break;
-            case 'P': overflow = bl_bkm_scale_by_power (&tmp, xbase, 5); break;
-            case 'Q': overflow = bl_bkm_scale_by_power (&tmp, xbase, 10); break;
-            case 'R': overflow = bl_bkm_scale_by_power (&tmp, xbase, 9); break;
-            case 'T': case 't':
-                overflow = bl_bkm_scale_by_power (&tmp, xbase, 4); break;
-            case 'w': overflow = bl_bkm_scale (&tmp, 2); break;
-            case 'Y': overflow = bl_bkm_scale_by_power (&tmp, xbase, 8); break;
-            case 'Z': overflow = bl_bkm_scale_by_power (&tmp, xbase, 7); break;
-            default:
-                *val = tmp;
-                return err | BL_LONGINT_INVALID_SUFFIX;
-        }
-        err |= overflow;
-        *p += suffixes;
-        if (**p)
-            err |= BL_LONGINT_INVALID_SUFFIX;
-    }
-    *val = tmp;
-    return err;
-}
-
-/* humblock: parse a block-size spec (or the BLOCK_SIZE/BLOCKSIZE env). */
-static int
-bl_humblock (const char *spec, uintmax_t *block_size, int *options)
-{
-    int opts = 0;
-
-    if (!spec
-        && !(spec = getenv ("BLOCK_SIZE"))
-        && !(spec = getenv ("BLOCKSIZE")))
-        *block_size = getenv ("POSIXLY_CORRECT") ? 512 : 1024;
-    else
-    {
-        if (*spec == '\'')
-        {
-            opts |= BL_HUMAN_GROUP_DIGITS;
-            spec++;
-        }
-        /* "human-readable" / "si" (unique abbreviations accepted) */
-        size_t sl = strlen (spec);
-        if (sl && strncmp (spec, "human-readable", sl) == 0)
-        {
-            opts |= BL_HUMAN_AUTOSCALE | BL_HUMAN_SI | BL_HUMAN_BASE_1024;
-            *block_size = 1;
-        }
-        else if (sl && strncmp (spec, "si", sl) == 0)
-        {
-            opts |= BL_HUMAN_AUTOSCALE | BL_HUMAN_SI;
-            *block_size = 1;
-        }
-        else
-        {
-            char *ptr;
-            int e = bl_xstrtoumax (spec, &ptr, 0, block_size,
-                                   "eEgGkKmMpPtTyYzZ0");
-            if (e != BL_LONGINT_OK)
-            {
-                *options = 0;
-                return e;
-            }
-            for (; !('0' <= *spec && *spec <= '9'); spec++)
-                if (spec == ptr)
-                {
-                    opts |= BL_HUMAN_SI;
-                    if (ptr[-1] == 'B')
-                        opts |= BL_HUMAN_B;
-                    if (ptr[-1] != 'B' || ptr[-2] == 'i')
-                        opts |= BL_HUMAN_BASE_1024;
-                    break;
-                }
-        }
-    }
-    *options = opts;
-    return BL_LONGINT_OK;
-}
-
-static int
-bl_human_options (const char *spec, int *opts, uintmax_t *block_size)
-{
-    int e = bl_humblock (spec, block_size, opts);
-    if (*block_size == 0)
-    {
-        *block_size = getenv ("POSIXLY_CORRECT") ? 512 : 1024;
-        e = BL_LONGINT_INVALID;
-    }
-    return e;
-}
-
-/* ================= time formatting ================= */
-
-/* strftime with %N (nanoseconds) pre-substitution, GNU nstrftime-style. */
-static size_t
-bl_strftime_ns (char *out, size_t outsz, const char *fmt,
-                const struct tm *tm, long nsec)
-{
-    bl_buf f = {0};
-    for (const char *p = fmt; *p; p++)
-    {
-        if (p[0] == '%' && p[1] == 'N')
-        {
-            char ns[16];
-            snprintf (ns, sizeof ns, "%09ld", nsec);
-            bl_buf_str (&f, ns);
-            p++;
-        }
-        else if (p[0] == '%' && p[1] == 'Z')
-        {
-            char buf[256];
-            const char *label = bd_zone_display (tm, 0, buf, sizeof buf);
-            bl_buf_str (&f, label ? label : "%Z");
-            p++;
-        }
-        else if (p[0] == '%' && p[1] != '\0')
-        {
-            bl_buf_ch (&f, p[0]);
-            bl_buf_ch (&f, p[1]);
-            p++;
-        }
-        else
-            bl_buf_ch (&f, *p);
-    }
-    /* strftime returning 0 is ambiguous; use a leading marker so empty
-       formats still round-trip (GNU nstrftime does similarly).  */
-    size_t r = 0;
-    if (f.p != NULL)
-    {
-        bl_buf pre = {0};
-        bl_buf_ch (&pre, '\1');
-        bl_buf_str (&pre, f.p);
-        char tmp[1024];
-        size_t got = strftime (tmp, sizeof tmp, pre.p ? pre.p : "\1", tm);
-        if (got > 0 && tmp[0] == '\1')
-        {
-            r = got - 1;
-            if (r >= outsz)
-                r = outsz - 1;
-            memcpy (out, tmp + 1, r);
-            out[r] = '\0';
-        }
-        else
-            out[0] = '\0';
-        free (pre.p);
-    }
-    else
-        out[0] = '\0';
-    free (f.p);
-    return r;
-}
-
-/* Expected number of columns in a long-format timestamp (epoch 0,
-   non-recent format), for the "?" fallback alignment.  */
-static int
-bl_long_time_expected_width (ls_opts *o)
-{
-    time_t epoch = 0;
-    struct tm tm;
-    char buf[1024];
-    if (localtime_r (&epoch, &tm) == NULL)
-        return 0;
-    size_t len = bl_strftime_ns (buf, sizeof buf, o->long_time_fmt[0], &tm, 0);
-    int w = 0;
-    for (size_t i = 0; i < len; i++)
-        if (BL_ISPRINT ((unsigned char) buf[i]))
-            w++;
-    return w;
-}
-
-/* ================= filevercmp (gnulib port) ================= */
-
-static size_t
-bl_file_prefixlen (const char *s, size_t len)
-{
-    size_t prefixlen = 0;
-    for (size_t i = 0; ;)
-    {
-        if (i == len)
-            return prefixlen;
-        i++;
-        prefixlen = i;
-        while (i + 1 < len && s[i] == '.'
-               && (BL_ISALPHA ((unsigned char) s[i + 1]) || s[i + 1] == '~'))
-            for (i += 2;
-                 i < len && (BL_ISALNUM ((unsigned char) s[i]) || s[i] == '~');
-                 i++)
-                continue;
-    }
-}
-
-static int
-bl_ver_order (const char *s, size_t pos, size_t len)
-{
-    if (pos == len)
-        return -1;
-    unsigned char c = (unsigned char) s[pos];
-    if (BL_ISDIGIT (c))
-        return 0;
-    else if (BL_ISALPHA (c))
-        return c;
-    else if (c == '~')
-        return -2;
-    else
-        return (int) c + UCHAR_MAX + 1;
-}
-
-static int
-bl_verrevcmp (const char *s1, size_t s1_len, const char *s2, size_t s2_len)
-{
-    size_t s1_pos = 0, s2_pos = 0;
-    while (s1_pos < s1_len || s2_pos < s2_len)
-    {
-        int first_diff = 0;
-        while ((s1_pos < s1_len && !BL_ISDIGIT ((unsigned char) s1[s1_pos]))
-               || (s2_pos < s2_len && !BL_ISDIGIT ((unsigned char) s2[s2_pos])))
-        {
-            int s1_c = bl_ver_order (s1, s1_pos, s1_len);
-            int s2_c = bl_ver_order (s2, s2_pos, s2_len);
-            if (s1_c != s2_c)
-                return s1_c - s2_c;
-            s1_pos++;
-            s2_pos++;
-        }
-        while (s1_pos < s1_len && s1[s1_pos] == '0')
-            s1_pos++;
-        while (s2_pos < s2_len && s2[s2_pos] == '0')
-            s2_pos++;
-        while (s1_pos < s1_len && s2_pos < s2_len
-               && BL_ISDIGIT ((unsigned char) s1[s1_pos])
-               && BL_ISDIGIT ((unsigned char) s2[s2_pos]))
-        {
-            if (!first_diff)
-                first_diff = s1[s1_pos] - s2[s2_pos];
-            s1_pos++;
-            s2_pos++;
-        }
-        if (s1_pos < s1_len && BL_ISDIGIT ((unsigned char) s1[s1_pos]))
-            return 1;
-        if (s2_pos < s2_len && BL_ISDIGIT ((unsigned char) s2[s2_pos]))
+        wchar_t c;
+        n = mbrtowc(&c, text, left, &state);
+        int w = n == (size_t)-1 || n == (size_t)-2 ? -1 : wcwidth(c);
+        if (w < 0)
             return -1;
-        if (first_diff)
-            return first_diff;
+        width += w;
     }
-    return 0;
-}
-
-static int
-bl_filevercmp (const char *a, const char *b)
-{
-    if (!a[0])
-        return -!!b[0];
-    if (!b[0])
-        return 1;
-
-    if (a[0] == '.')
-    {
-        if (b[0] != '.')
-            return -1;
-        int adot = !a[1];
-        int bdot = !b[1];
-        if (adot)
-            return -!bdot;
-        if (bdot)
-            return 1;
-        int adotdot = a[1] == '.' && !a[2];
-        int bdotdot = b[1] == '.' && !b[2];
-        if (adotdot)
-            return -!bdotdot;
-        if (bdotdot)
-            return 1;
-    }
-    else if (b[0] == '.')
-        return 1;
-
-    size_t alen = strlen (a), blen = strlen (b);
-    size_t aprefixlen = bl_file_prefixlen (a, alen);
-    size_t bprefixlen = bl_file_prefixlen (b, blen);
-    int one_pass_only = aprefixlen == alen && bprefixlen == blen;
-    int result = bl_verrevcmp (a, aprefixlen, b, bprefixlen);
-    return (result || one_pass_only) ? result
-                                     : bl_verrevcmp (a, alen, b, blen);
-}
-
-/* ================= the sort comparator ================= */
-
-static int
-bl_is_linked_directory (const ls_entry *f)
-{
-    return f->ftype == BL_T_DIRECTORY || f->ftype == BL_T_ARG_DIRECTORY
-           || S_ISDIR (f->linkmode);
-}
-
-/* Names compare as GNU ls compares them: with strcoll when the collating
-   locale orders other than by code point (en_US.UTF-8), else by bytes. */
-static int
-bl_namecmp (const char *a, const char *b)
-{
-    return tc_locale ? strcoll_l (a, b, tc_locale) : strcmp (a, b);
-}
-
-static int
-bl_entcmp (const void *va, const void *vb)
-{
-    const ls_entry *a = va, *b = vb;
-    ls_opts *o = bl_sort_opts;
-    int cmp;
-
-    if (o->group_directories_first)
-    {
-        int d = bl_is_linked_directory (b) - bl_is_linked_directory (a);
-        if (d)
-            return d;
-    }
-
-    if (bl_sort_opts->Sflag)
-    {
-        /* sort by size (descending → bigger first) */
-        if (a->size != b->size)
-            cmp = (a->size > b->size) ? -1 : 1;
-        else
-            cmp = bl_namecmp (a->name, b->name);
-    }
-    else if (o->sort_type == BL_SORT_TIME)
-    {
-        cmp = bl_timespec_cmp (b->mtime, a->mtime);
-        if (cmp == 0)
-            cmp = bl_namecmp (a->name, b->name);
-    }
-    else if (o->sort_type == BL_SORT_VERSION)
-    {
-        cmp = bl_filevercmp (a->name, b->name);
-        if (cmp == 0)
-            cmp = strcmp (a->name, b->name);
-    }
-    else if (o->sort_type == BL_SORT_EXTENSION)
-    {
-        const char *e1 = strrchr (a->name, '.');
-        const char *e2 = strrchr (b->name, '.');
-        cmp = bl_namecmp (e1 ? e1 : "", e2 ? e2 : "");
-        if (cmp == 0)
-            cmp = bl_namecmp (a->name, b->name);
-    }
-    else if (o->sort_type == BL_SORT_WIDTH)
-    {
-        cmp = (int) ((long) a->width - (long) b->width);
-        if (cmp == 0)
-            cmp = bl_namecmp (a->name, b->name);
-    }
-    else
-    {
-        cmp = bl_namecmp (a->name, b->name);
-    }
-    if (o->rflag)
-        cmp = -cmp;
-    return cmp;
-}
-
-/* ================= mode string / indicators ================= */
-
-/* Mode string: 10 chars + NUL, like sbase's pattern (kept from v2). */
-static void
-bl_mode_string (mode_t m, char out[12])
-{
-    memcpy (out, "----------", 10);
-    out[10] = '\0';
-    if      (S_ISREG (m))  out[0] = '-';
-    else if (S_ISBLK (m))  out[0] = 'b';
-    else if (S_ISCHR (m))  out[0] = 'c';
-    else if (S_ISDIR (m))  out[0] = 'd';
-    else if (S_ISFIFO (m)) out[0] = 'p';
-    else if (S_ISLNK (m))  out[0] = 'l';
-    else if (S_ISSOCK (m)) out[0] = 's';
-    else                   out[0] = '?';
-    if (m & S_IRUSR) out[1] = 'r';
-    if (m & S_IWUSR) out[2] = 'w';
-    if (m & S_IXUSR) out[3] = 'x';
-    if (m & S_IRGRP) out[4] = 'r';
-    if (m & S_IWGRP) out[5] = 'w';
-    if (m & S_IXGRP) out[6] = 'x';
-    if (m & S_IROTH) out[7] = 'r';
-    if (m & S_IWOTH) out[8] = 'w';
-    if (m & S_IXOTH) out[9] = 'x';
-    if (m & S_ISUID) out[3] = (out[3] == 'x') ? 's' : 'S';
-    if (m & S_ISGID) out[6] = (out[6] == 'x') ? 's' : 'S';
-    if (m & S_ISVTX) out[9] = (out[9] == 'x') ? 't' : 'T';
-}
-
-/* Single-byte type indicator, or 0 (GNU get_type_indicator).  */
-static char
-bl_get_type_indicator (ls_opts *o, int stat_ok, mode_t mode, int type)
-{
-    char c;
-    if (stat_ok ? S_ISREG (mode) : type == BL_T_NORMAL)
-    {
-        if (stat_ok && o->indicator_style == BL_IND_CLASSIFY
-            && (mode & (S_IXUSR | S_IXGRP | S_IXOTH)))
-            c = '*';
-        else
-            c = 0;
-    }
-    else
-    {
-        if (stat_ok ? S_ISDIR (mode)
-                    : type == BL_T_DIRECTORY || type == BL_T_ARG_DIRECTORY)
-            c = '/';
-        else if (o->indicator_style == BL_IND_SLASH)
-            c = 0;
-        else if (stat_ok ? S_ISLNK (mode) : type == BL_T_SYMLINK)
-            c = '@';
-        else if (stat_ok ? S_ISFIFO (mode) : type == BL_T_FIFO)
-            c = '|';
-        else if (stat_ok ? S_ISSOCK (mode) : type == BL_T_SOCK)
-            c = '=';
-        else
-            c = 0;
-    }
-    return c;
-}
-
-static int
-bl_print_type_indicator (ls_opts *o, int stat_ok, mode_t mode, int type)
-{
-    char c = bl_get_type_indicator (o, stat_ok, mode, type);
-    if (c)
-        bl_outbyte (o, c);
-    return c != 0;
-}
-
-/* ================= color engine ================= */
-
-static int
-bl_c_strncasecmp (const char *a, const char *b, size_t n)
-{
-    for (size_t i = 0; i < n; i++)
-    {
-        unsigned char ca = (unsigned char) a[i], cb = (unsigned char) b[i];
-        if ('A' <= ca && ca <= 'Z') ca += 'a' - 'A';
-        if ('A' <= cb && cb <= 'Z') cb += 'a' - 'A';
-        if (ca != cb)
-            return ca < cb ? -1 : 1;
-        if (ca == 0)
-            return 0;
-    }
-    return 0;
-}
-
-/* coreutils 9.7 built-in default palette.  */
-static void
-bl_init_color_defaults (ls_opts *o)
-{
-    static const struct { size_t len; const char *s; } defs[BLC_N_INDICATORS] =
-    {
-        { 2, "\033[" },   /* lc */
-        { 1, "m" },       /* rc */
-        { 0, NULL },      /* ec */
-        { 1, "0" },       /* rs */
-        { 0, NULL },      /* no */
-        { 0, NULL },      /* fi */
-        { 5, "01;34" },   /* di */
-        { 5, "01;36" },   /* ln */
-        { 2, "33" },      /* pi */
-        { 5, "01;35" },   /* so */
-        { 5, "01;33" },   /* bd */
-        { 5, "01;33" },   /* cd */
-        { 0, NULL },      /* mi */
-        { 0, NULL },      /* or */
-        { 5, "01;32" },   /* ex */
-        { 5, "01;35" },   /* do */
-        { 5, "37;41" },   /* su */
-        { 5, "30;43" },   /* sg */
-        { 5, "37;44" },   /* st */
-        { 5, "34;42" },   /* ow */
-        { 5, "30;42" },   /* tw */
-        { 0, NULL },      /* ca */
-        { 0, NULL },      /* mh */
-        { 3, "\033[K" },  /* cl */
-    };
-    for (int i = 0; i < BLC_N_INDICATORS; i++)
-    {
-        o->color_indicator[i].len = defs[i].len;
-        o->color_indicator[i].string = defs[i].s;
-    }
-}
-
-static const char bl_indicator_name[][3] =
-{
-    "lc", "rc", "ec", "rs", "no", "fi", "di", "ln", "pi", "so",
-    "bd", "cd", "mi", "or", "ex", "do", "su", "sg", "st",
-    "ow", "tw", "ca", "mh", "cl"
-};
-
-static int
-bl_is_colored (ls_opts *o, int type)
-{
-    size_t len = o->color_indicator[type].len;
-    const char *s = o->color_indicator[type].string;
-    return !(len == 0
-             || (len == 1 && s[0] == '0')
-             || (len == 2 && s[0] == '0' && s[1] == '0'));
-}
-
-static void
-bl_prep_non_filename_text (ls_opts *o)
-{
-    if (o->color_indicator[BLC_END].string != NULL)
-        bl_put_indicator (o, &o->color_indicator[BLC_END]);
-    else
-    {
-        bl_put_indicator (o, &o->color_indicator[BLC_LEFT]);
-        bl_put_indicator (o, &o->color_indicator[BLC_RESET]);
-        bl_put_indicator (o, &o->color_indicator[BLC_RIGHT]);
-    }
-}
-
-/* Color escape output: NOT counted in dired_pos, exactly like GNU.  */
-static void
-bl_put_indicator (ls_opts *o, const bl_bin_str *ind)
-{
-    if (!o->used_color)
-    {
-        o->used_color = 1;
-        bl_prep_non_filename_text (o);
-    }
-    if (ind->len)
-        fwrite (ind->string, ind->len, 1, stdout);
-}
-
-static void
-bl_set_normal_color (ls_opts *o)
-{
-    if (o->print_with_color && bl_is_colored (o, BLC_NORM))
-    {
-        bl_put_indicator (o, &o->color_indicator[BLC_LEFT]);
-        bl_put_indicator (o, &o->color_indicator[BLC_NORM]);
-        bl_put_indicator (o, &o->color_indicator[BLC_RIGHT]);
-    }
-}
-
-/* LS_COLORS value lexer (port of coreutils get_funky_string).  */
-static int
-bl_get_funky_string (char **dest, const char **src, int equals_end,
-                     size_t *output_count)
-{
-    char num = 0;
-    size_t count = 0;
-    enum { ST_GND, ST_BACKSLASH, ST_OCTAL, ST_HEX, ST_CARET, ST_END, ST_ERROR }
-        state = ST_GND;
-    const char *p = *src;
-    char *q = *dest;
-
-    while (state < ST_END)
-    {
-        switch (state)
-        {
-            case ST_GND:
-                switch (*p)
-                {
-                    case ':':
-                    case '\0':
-                        state = ST_END;
-                        break;
-                    case '\\':
-                        state = ST_BACKSLASH;
-                        ++p;
-                        break;
-                    case '^':
-                        state = ST_CARET;
-                        ++p;
-                        break;
-                    case '=':
-                        if (equals_end)
-                        {
-                            state = ST_END;
-                            break;
-                        }
-                        /* fall through */
-                    default:
-                        *(q++) = *(p++);
-                        ++count;
-                        break;
-                }
-                break;
-
-            case ST_BACKSLASH:
-                switch (*p)
-                {
-                    case '0': case '1': case '2': case '3':
-                    case '4': case '5': case '6': case '7':
-                        state = ST_OCTAL;
-                        num = *p - '0';
-                        break;
-                    case 'x': case 'X':
-                        state = ST_HEX;
-                        num = 0;
-                        break;
-                    case 'a': num = '\a'; break;
-                    case 'b': num = '\b'; break;
-                    case 'e': num = 27; break;
-                    case 'f': num = '\f'; break;
-                    case 'n': num = '\n'; break;
-                    case 'r': num = '\r'; break;
-                    case 't': num = '\t'; break;
-                    case 'v': num = '\v'; break;
-                    case '?': num = 127; break;
-                    case '_': num = ' '; break;
-                    case '\0': state = ST_ERROR; break;
-                    default: num = *p; break;
-                }
-                if (state == ST_BACKSLASH)
-                {
-                    *(q++) = num;
-                    ++count;
-                    state = ST_GND;
-                }
-                ++p;
-                break;
-
-            case ST_OCTAL:
-                if (*p < '0' || *p > '7')
-                {
-                    *(q++) = num;
-                    ++count;
-                    state = ST_GND;
-                }
-                else
-                    num = (char) ((num << 3) + (*(p++) - '0'));
-                break;
-
-            case ST_HEX:
-                switch (*p)
-                {
-                    case '0': case '1': case '2': case '3': case '4':
-                    case '5': case '6': case '7': case '8': case '9':
-                        num = (char) ((num << 4) + (*(p++) - '0'));
-                        break;
-                    case 'a': case 'b': case 'c': case 'd': case 'e': case 'f':
-                        num = (char) ((num << 4) + (*(p++) - 'a') + 10);
-                        break;
-                    case 'A': case 'B': case 'C': case 'D': case 'E': case 'F':
-                        num = (char) ((num << 4) + (*(p++) - 'A') + 10);
-                        break;
-                    default:
-                        *(q++) = num;
-                        ++count;
-                        state = ST_GND;
-                        break;
-                }
-                break;
-
-            case ST_CARET:
-                state = ST_GND;
-                if (*p >= '@' && *p <= '~')
-                {
-                    *(q++) = *(p++) & 037;
-                    ++count;
-                }
-                else if (*p == '?')
-                {
-                    *(q++) = 127;
-                    ++count;
-                    ++p;
-                }
-                else
-                    state = ST_ERROR;
-                break;
-
-            default:
-                state = ST_ERROR;
-                break;
-        }
-    }
-
-    *dest = q;
-    *src = p;
-    *output_count = count;
-    return state != ST_ERROR;
-}
-
-static int
-bl_known_term_type (void)
-{
-    const char *term = getenv ("TERM");
-    if (!term || !*term)
-        return 0;
-    static const char *const pats[] =
-    {
-        "Eterm", "ansi", "*color*", "con[0-9]*x[0-9]*", "cons25", "console",
-        "cygwin", "*direct*", "dtterm", "gnome", "hurd", "jfbterm", "konsole",
-        "kterm", "linux", "linux-c", "mlterm", "putty", "rxvt*", "screen*",
-        "st", "terminator", "tmux*", "vt100", "vt220", "xterm*", NULL
-    };
-    for (int i = 0; pats[i]; i++)
-        if (fnmatch (pats[i], term, 0) == 0)
-            return 1;
-    return 0;
-}
-
-static void
-bl_parse_ls_color (ls_opts *o)
-{
-    const char *p;
-    char *buf;
-    char label0, label1;
-    bl_color_ext *ext = NULL;
-
-    if ((p = getenv ("LS_COLORS")) == NULL || *p == '\0')
-    {
-        const char *colorterm = getenv ("COLORTERM");
-        if (!(colorterm && *colorterm) && !bl_known_term_type ())
-            o->print_with_color = 0;
-        return;
-    }
-
-    buf = o->color_buf = bl_xstrdup (p);
-    if (buf == NULL)
-        return;
-
-    enum { PS_START = 1, PS_2, PS_3, PS_4, PS_DONE, PS_FAIL } state = PS_START;
-    label0 = label1 = 0;
-    while (1)
-    {
-        switch (state)
-        {
-            case PS_START:
-                switch (*p)
-                {
-                    case ':':
-                        ++p;
-                        break;
-                    case '*':
-                        ext = bl_xmalloc (sizeof *ext);
-                        if (ext == NULL) { state = PS_FAIL; break; }
-                        ext->next = o->color_ext_list;
-                        o->color_ext_list = ext;
-                        ext->exact_match = 0;
-                        ext->seq.len = 0;
-                        ext->seq.string = NULL;
-                        ++p;
-                        ext->ext.string = buf;
-                        state = (bl_get_funky_string (&buf, &p, 1, &ext->ext.len)
-                                 ? PS_4 : PS_FAIL);
-                        break;
-                    case '\0':
-                        state = PS_DONE;
-                        goto done;
-                    default:
-                        label0 = *p++;
-                        state = PS_2;
-                        break;
-                }
-                break;
-
-            case PS_2:
-                if (*p)
-                {
-                    label1 = *p++;
-                    state = PS_3;
-                }
-                else
-                    state = PS_FAIL;
-                break;
-
-            case PS_3:
-                state = PS_FAIL;
-                if (*(p++) == '=')
-                {
-                    for (int i = 0; i < BLC_N_INDICATORS; i++)
-                    {
-                        if (label0 == bl_indicator_name[i][0]
-                            && label1 == bl_indicator_name[i][1])
-                        {
-                            o->color_indicator[i].string = buf;
-                            state = (bl_get_funky_string (&buf, &p, 0,
-                                                          &o->color_indicator[i].len)
-                                     ? PS_START : PS_FAIL);
-                            break;
-                        }
-                    }
-                    if (state == PS_FAIL)
-                        fprintf (stderr,
-                                 "%s: unrecognized prefix: %s\n", bl_prog,
-                                 bos_q ((char[3]) { label0, label1, 0 }));
-                }
-                break;
-
-            case PS_4:
-                if (*(p++) == '=')
-                {
-                    ext->seq.string = buf;
-                    state = (bl_get_funky_string (&buf, &p, 0, &ext->seq.len)
-                             ? PS_START : PS_FAIL);
-                }
-                else
-                    state = PS_FAIL;
-                break;
-
-            case PS_FAIL:
-                goto done;
-
-            default:
-                goto done;
-        }
-    }
-done:
-
-    if (state == PS_FAIL)
-    {
-        fprintf (stderr,
-                 "%s: unparsable value for LS_COLORS environment variable\n", bl_prog);
-        free (o->color_buf);
-        o->color_buf = NULL;
-        for (bl_color_ext *e = o->color_ext_list; e != NULL;)
-        {
-            bl_color_ext *e2 = e;
-            e = e->next;
-            free (e2);
-        }
-        o->color_ext_list = NULL;
-        bl_init_color_defaults (o);
-        o->print_with_color = 0;
-    }
-    else
-    {
-        /* Mark case-clashing extensions for exact matching; disable
-           shadowed duplicates.  */
-        for (bl_color_ext *e1 = o->color_ext_list; e1 != NULL; e1 = e1->next)
-        {
-            int case_ignored = 0;
-            for (bl_color_ext *e2 = e1->next; e2 != NULL; e2 = e2->next)
-            {
-                if (e2->ext.len < (size_t) -1 && e1->ext.len == e2->ext.len)
-                {
-                    if (memcmp (e1->ext.string, e2->ext.string,
-                                e1->ext.len) == 0)
-                        e2->ext.len = (size_t) -1;
-                    else if (bl_c_strncasecmp (e1->ext.string, e2->ext.string,
-                                               e1->ext.len) == 0)
-                    {
-                        if (case_ignored)
-                            e2->ext.len = (size_t) -1;
-                        else if (e1->seq.len == e2->seq.len
-                                 && memcmp (e1->seq.string, e2->seq.string,
-                                            e1->seq.len) == 0)
-                        {
-                            e2->ext.len = (size_t) -1;
-                            case_ignored = 1;
-                        }
-                        else
-                        {
-                            e1->exact_match = 1;
-                            e2->exact_match = 1;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (o->color_indicator[BLC_LINK].len == 6
-        && strncmp (o->color_indicator[BLC_LINK].string, "target", 6) == 0)
-        o->color_symlink_as_referent = 1;
-}
-
-static mode_t
-bl_file_or_link_mode (ls_opts *o, const ls_entry *f)
-{
-    return (o->color_symlink_as_referent && f->linkok)
-           ? f->linkmode : f->st.st_mode;
-}
-
-static const bl_bin_str *
-bl_get_color_indicator (ls_opts *o, const ls_entry *f, int symlink_target)
-{
-    int type;
-    bl_color_ext *ext = NULL;
-    const char *name;
-    mode_t mode;
-    int linkok;
-
-    if (symlink_target)
-    {
-        name = f->linkname;
-        mode = f->linkmode;
-        linkok = f->linkok ? 0 : -1;
-    }
-    else
-    {
-        name = f->name;
-        mode = bl_file_or_link_mode (o, f);
-        linkok = f->linkok;
-    }
-
-    if (linkok == -1 && bl_is_colored (o, BLC_MISSING))
-        type = BLC_MISSING;
-    else if (!f->stat_ok)
-    {
-        static const int filetype_indicator[] =
-        {
-            BLC_ORPHAN, BLC_FIFO, BLC_CHR, BLC_DIR, BLC_BLK, BLC_FILE,
-            BLC_LINK, BLC_SOCK, BLC_FILE, BLC_DIR
-        };
-        type = filetype_indicator[f->ftype];
-    }
-    else
-    {
-        if (S_ISREG (mode))
-        {
-            type = BLC_FILE;
-            if ((mode & S_ISUID) != 0 && bl_is_colored (o, BLC_SETUID))
-                type = BLC_SETUID;
-            else if ((mode & S_ISGID) != 0 && bl_is_colored (o, BLC_SETGID))
-                type = BLC_SETGID;
-            else if ((mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0
-                     && bl_is_colored (o, BLC_EXEC))
-                type = BLC_EXEC;
-            else if (1 < f->st.st_nlink && bl_is_colored (o, BLC_MULTIHARDLINK))
-                type = BLC_MULTIHARDLINK;
-        }
-        else if (S_ISDIR (mode))
-        {
-            type = BLC_DIR;
-            if ((mode & S_ISVTX) && (mode & S_IWOTH)
-                && bl_is_colored (o, BLC_STICKY_OTHER_WRITABLE))
-                type = BLC_STICKY_OTHER_WRITABLE;
-            else if ((mode & S_IWOTH) != 0 && bl_is_colored (o, BLC_OTHER_WRITABLE))
-                type = BLC_OTHER_WRITABLE;
-            else if ((mode & S_ISVTX) != 0 && bl_is_colored (o, BLC_STICKY))
-                type = BLC_STICKY;
-        }
-        else if (S_ISLNK (mode))
-            type = BLC_LINK;
-        else if (S_ISFIFO (mode))
-            type = BLC_FIFO;
-        else if (S_ISSOCK (mode))
-            type = BLC_SOCK;
-        else if (S_ISBLK (mode))
-            type = BLC_BLK;
-        else if (S_ISCHR (mode))
-            type = BLC_CHR;
-        else
-            type = BLC_ORPHAN;
-    }
-
-    if (type == BLC_FILE)
-    {
-        size_t len = strlen (name);
-        const char *nend = name + len;
-        for (ext = o->color_ext_list; ext != NULL; ext = ext->next)
-        {
-            if (ext->ext.len <= len && ext->ext.len < (size_t) -1)
-            {
-                if (ext->exact_match)
-                {
-                    if (memcmp (nend - ext->ext.len, ext->ext.string,
-                                ext->ext.len) == 0)
-                        break;
-                }
-                else
-                {
-                    if (bl_c_strncasecmp (nend - ext->ext.len, ext->ext.string,
-                                          ext->ext.len) == 0)
-                        break;
-                }
-            }
-        }
-    }
-
-    if (type == BLC_LINK && !linkok)
-    {
-        if (o->color_symlink_as_referent || bl_is_colored (o, BLC_ORPHAN))
-            type = BLC_ORPHAN;
-    }
-
-    const bl_bin_str *s = ext ? &ext->seq : &o->color_indicator[type];
-    return s->string ? s : NULL;
-}
-
-/* ================= ACL / security context ================= */
-
-/* Check the file's xattrs for a POSIX ACL and the SELinux context.
-   Returns a BL_ACL_* classification; *SCONTEXT_OUT gets a malloc'd
-   context string or NULL (rendered as "?").  Matches what GNU's
-   file_has_aclinfo reports on a Linux host without SELinux.  */
-static int
-bl_file_aclinfo (const char *path, int deref, int get_scontext,
-                 char **scontext_out)
-{
-    char sbuf[2048];
-    char *list = sbuf;
-    char *heap = NULL;
-    ssize_t n;
-
-    *scontext_out = NULL;
-
-    errno = 0;
-    n = deref ? listxattr (path, list, sizeof sbuf)
-              : llistxattr (path, list, sizeof sbuf);
-    if (n < 0 && errno == ERANGE)
-    {
-        ssize_t need = deref ? listxattr (path, NULL, 0)
-                             : llistxattr (path, NULL, 0);
-        if (need > 0 && (heap = bl_xmalloc ((size_t) need)) != NULL)
-        {
-            list = heap;
-            n = deref ? listxattr (path, list, (size_t) need)
-                      : llistxattr (path, list, (size_t) need);
-        }
-    }
-    if (n < 0)
-    {
-        int e = errno;
-        free (heap);
-        if (e == EACCES || e == ENOENT)
-            return BL_ACL_UNKNOWN;
-        return BL_ACL_NONE;
-    }
-
-    int have_acl = 0, have_selinux = 0;
-    for (ssize_t i = 0; i < n; i += (ssize_t) strlen (list + i) + 1)
-    {
-        const char *nm = list + i;
-        if (strcmp (nm, "system.posix_acl_access") == 0
-            || strcmp (nm, "system.posix_acl_default") == 0
-            || strcmp (nm, "system.nfs4_acl") == 0)
-            have_acl = 1;
-        else if (strcmp (nm, "security.selinux") == 0)
-            have_selinux = 1;
-    }
-    free (heap);
-
-    if (have_selinux && get_scontext)
-    {
-        char vbuf[1024];
-        ssize_t vn = deref
-            ? getxattr (path, "security.selinux", vbuf, sizeof vbuf - 1)
-            : lgetxattr (path, "security.selinux", vbuf, sizeof vbuf - 1);
-        if (vn > 0)
-        {
-            while (vn > 0 && vbuf[vn - 1] == '\0')
-                vn--;
-            vbuf[vn] = '\0';
-            *scontext_out = bl_xstrdup (vbuf);
-        }
-        else
-            have_selinux = 0;
-    }
-
-    if (!have_acl && !have_selinux)
-        return BL_ACL_NONE;
-    if (have_selinux && !have_acl)
-        return BL_ACL_LSM_CONTEXT_ONLY;
-    return BL_ACL_YES;
-}
-
-/* ================= seen-dir set (-R loop detection) ================= */
-
-/* Push DEV/INO onto the active set.  Returns 1 if already present
-   (cycle), 0 if added, -1 on allocation failure.  */
-static int
-bl_seen_dir_add (ls_seen_dir **seen, dev_t dev, ino_t ino)
-{
-    for (ls_seen_dir *p = *seen; p; p = p->next)
-        if (p->dev == dev && p->ino == ino)
-            return 1;
-    ls_seen_dir *n = malloc (sizeof *n);
-    if (!n)
-        return -1;
-    n->dev = dev;
-    n->ino = ino;
-    n->next = *seen;
-    *seen = n;
-    return 0;
-}
-
-/* Pop the most recently pushed entry (subtree finished).  */
-static void
-bl_seen_dir_pop (ls_seen_dir **seen)
-{
-    if (*seen)
-    {
-        ls_seen_dir *head = *seen;
-        *seen = head->next;
-        free (head);
-    }
-}
-
-static void
-bl_seen_dir_free (ls_seen_dir *seen)
-{
-    while (seen)
-    {
-        ls_seen_dir *next = seen->next;
-        free (seen);
-        seen = next;
-    }
-}
-
-/* ================= path + misc helpers ================= */
-
-/* Build path = dir + "/" + name when dir is non-NULL/".".  Result is
-   malloc'd; caller frees.  GNU attach() semantics: a bare "." prefix
-   is dropped.  */
-static char *
-bl_join_path (const char *dir, const char *name)
-{
-    if (!dir || !*dir || (dir[0] == '.' && dir[1] == '\0'))
-        return strdup (name);
-    size_t dl = strlen (dir), nl = strlen (name);
-    int need_slash = (dir[dl - 1] != '/');
-    char *p = malloc (dl + (need_slash ? 1 : 0) + nl + 1);
-    if (!p) return NULL;
-    memcpy (p, dir, dl);
-    if (need_slash) p[dl++] = '/';
-    memcpy (p + dl, name, nl + 1);
-    return p;
-}
-
-/* file_name_concat semantics: always join (keeps a "." prefix; the -R
-   headers use this, so `ls -R .` prints "./dir1:" like GNU).  */
-static char *
-bl_concat_path (const char *dir, const char *name)
-{
-    if (!dir || !*dir)
-        return strdup (name);
-    size_t dl = strlen (dir), nl = strlen (name);
-    int need_slash = (dir[dl - 1] != '/');
-    char *p = malloc (dl + (need_slash ? 1 : 0) + nl + 1);
-    if (!p) return NULL;
-    memcpy (p, dir, dl);
-    if (need_slash) p[dl++] = '/';
-    memcpy (p + dl, name, nl + 1);
-    return p;
-}
-
-static char *bl_areadlink (const char *path, off_t size_hint);
-
-/* realpath with a CAN_MISSING fallback (missing final components are
-   allowed and symlink chains are followed), for --hyperlink.  */
-static char *
-bl_canonicalize (const char *name)
-{
-    char *cur = bl_xstrdup (name);
-
-    for (int depth = 0; cur && depth < 40; depth++)
-    {
-        char *r = realpath (cur, NULL);
-        if (r)
-        {
-            free (cur);
-            return r;
-        }
-
-        /* canonicalize the parent and re-append the last component */
-        char *base = strrchr (cur, '/');
-        char *rd;
-        const char *last;
-        if (base)
-        {
-            size_t dlen = (size_t) (base - cur);
-            char dirbuf_root[2] = "/";
-            char *dir = dlen ? bl_xmalloc (dlen + 1) : NULL;
-            if (dlen && dir)
-            {
-                memcpy (dir, cur, dlen);
-                dir[dlen] = '\0';
-            }
-            rd = realpath (dlen ? (dir ? dir : ".") : dirbuf_root, NULL);
-            free (dir);
-            last = base + 1;
-        }
-        else
-        {
-            rd = getcwd (NULL, 0);
-            last = cur;
-        }
-        if (!rd)
-            return cur;   /* best effort */
-
-        char *path = bl_concat_path (rd, last);
-        if (!path)
-        {
-            free (rd);
-            return cur;
-        }
-
-        /* If the final component is a symlink, chase it (CAN_MISSING
-           resolves through dangling links).  */
-        struct stat st;
-        if (lstat (path, &st) == 0 && S_ISLNK (st.st_mode))
-        {
-            char *tgt = bl_areadlink (path, st.st_size);
-            if (tgt)
-            {
-                char *next = (tgt[0] == '/') ? bl_xstrdup (tgt)
-                                             : bl_concat_path (rd, tgt);
-                free (tgt);
-                free (path);
-                free (rd);
-                free (cur);
-                cur = next;
-                continue;
-            }
-        }
-        free (rd);
-        free (cur);
-        return path;
-    }
-    return cur;
-}
-
-/* Shell-escape-always quoting of NAME for diagnostics (GNU quoteaf).  */
-static const char *
-bl_quoteaf (ls_opts *o, const char *name)
-{
-    o->qbuf2.len = 0;
-    if (o->qbuf2.p) o->qbuf2.p[0] = '\0';
-    bl_quotearg_append (&o->qbuf2, name, BL_Q_SHELL_ESCAPE_ALWAYS, NULL);
-    return o->qbuf2.p ? o->qbuf2.p : name;
-}
-
-static void
-bl_set_exit_status (ls_opts *o, int serious)
-{
-    if (serious)
-        o->exit_status = 2;
-    else if (o->exit_status == 0)
-        o->exit_status = 1;
-}
-
-/* GNU file_failure: report a file access failure (errno applies).  */
-static void
-bl_file_failure (ls_opts *o, int serious, const char *message,
-                 const char *file)
-{
-    builtin_error ("%s %s: %s", message, bl_quoteaf (o, file),
-                   strerror (errno));
-    bl_set_exit_status (o, serious);
-}
-
-/* ================= file table management ================= */
-
-static void
-bl_free_entry (ls_entry *e)
-{
-    free (e->name);
-    free (e->linkname);
-    free (e->absolute_name);
-    free (e->scontext);
-}
-
-static void
-bl_clear_files (ls_opts *o)
-{
-    for (size_t i = 0; i < o->n_used; i++)
-        bl_free_entry (&o->ents[i]);
-    o->n_used = 0;
-    o->cwd_some_quoted = 0;
-    o->any_has_acl = 0;
-    o->inode_number_width = 0;
-    o->block_size_width = 0;
-    o->nlink_width = 0;
-    o->owner_width = 0;
-    o->group_width = 0;
-    o->author_width = 0;
-    o->scontext_width = 0;
-    o->major_device_number_width = 0;
-    o->minor_device_number_width = 0;
-    o->file_size_width = 0;
-}
-
-/* POSIX wants file sizes printed without a sign even when negative
-   (treat as wrapped-around positive values).  */
-static uintmax_t
-bl_unsigned_file_size (off_t size)
-{
-    return (uintmax_t) size;
-}
-
-static int
-bl_dtype_to_filetype (unsigned char d)
-{
-    switch (d)
-    {
-        case DT_BLK: return BL_T_BLOCKDEV;
-        case DT_CHR: return BL_T_CHARDEV;
-        case DT_DIR: return BL_T_DIRECTORY;
-        case DT_FIFO: return BL_T_FIFO;
-        case DT_LNK: return BL_T_SYMLINK;
-        case DT_REG: return BL_T_NORMAL;
-        case DT_SOCK: return BL_T_SOCK;
-        default: return BL_T_UNKNOWN;
-    }
-}
-
-static int
-bl_mode_to_filetype (mode_t m)
-{
-    if (S_ISREG (m)) return BL_T_NORMAL;
-    if (S_ISDIR (m)) return BL_T_DIRECTORY;
-    if (S_ISLNK (m)) return BL_T_SYMLINK;
-    if (S_ISFIFO (m)) return BL_T_FIFO;
-    if (S_ISSOCK (m)) return BL_T_SOCK;
-    if (S_ISBLK (m)) return BL_T_BLOCKDEV;
-    if (S_ISCHR (m)) return BL_T_CHARDEV;
-    return BL_T_UNKNOWN;
-}
-
-/* Read the symlink target (areadlink-with-size shape).  */
-static char *
-bl_areadlink (const char *path, off_t size_hint)
-{
-    size_t bufsz = (size_hint > 0 ? (size_t) size_hint : 256) + 1;
-    for (;;)
-    {
-        char *buf = bl_xmalloc (bufsz);
-        if (!buf)
-            return NULL;
-        ssize_t got = readlink (path, buf, bufsz);
-        if (got < 0)
-        {
-            free (buf);
-            return NULL;
-        }
-        if ((size_t) got < bufsz)
-        {
-            buf[got] = '\0';
-            return buf;
-        }
-        free (buf);
-        bufsz *= 2;
-    }
-}
-
-/* Add one file to the table: stat as needed, fetch link/ACL/context
-   info, and accumulate the long-format column widths.  Returns the
-   file's block count (for the "total" line).  Port of gobble_file.  */
-static uintmax_t
-bl_gobble_file (ls_opts *o, const char *name, int type,
-                int command_line_arg, const char *dirname)
-{
-    uintmax_t blocks = 0;
-
-    if (o->n_used == o->n_alloc)
-    {
-        size_t ncap = o->n_alloc ? o->n_alloc * 2 : 64;
-        ls_entry *bigger = realloc (o->ents, ncap * sizeof *bigger);
-        if (!bigger)
-            return 0;
-        o->ents = bigger;
-        o->n_alloc = ncap;
-    }
-
-    ls_entry *e = &o->ents[o->n_used];
-    memset (e, 0, sizeof *e);
-    e->ftype = type;
-    e->quoted = -1;
-    e->btime.tv_sec = -1;
-    e->btime.tv_nsec = -1;
-
-    if (!o->cwd_some_quoted && o->align_variable_outer_quotes)
-    {
-        e->quoted = bl_needs_quoting (o, name);
-        if (e->quoted)
-            o->cwd_some_quoted = 1;
-    }
-
-    int check_stat =
-        (command_line_arg
-         || o->print_hyperlink
-         || o->format_needs_stat
-         || (o->format_needs_type && type == BL_T_UNKNOWN)
-         || ((type == BL_T_DIRECTORY || type == BL_T_UNKNOWN)
-             && o->print_with_color
-             && (bl_is_colored (o, BLC_OTHER_WRITABLE)
-                 || bl_is_colored (o, BLC_STICKY)
-                 || bl_is_colored (o, BLC_STICKY_OTHER_WRITABLE)))
-         || ((o->print_inode || o->format_needs_type)
-             && (type == BL_T_SYMLINK || type == BL_T_UNKNOWN)
-             && (o->deref == BL_DEREF_ALWAYS
-                 || o->color_symlink_as_referent || o->check_symlink_mode))
-         || (o->print_inode)
-         || ((type == BL_T_NORMAL || type == BL_T_UNKNOWN)
-             && (o->indicator_style == BL_IND_CLASSIFY
-                 || (o->print_with_color
-                     && (bl_is_colored (o, BLC_EXEC)
-                         || bl_is_colored (o, BLC_SETUID)
-                         || bl_is_colored (o, BLC_SETGID))))));
-
-    char *joined = NULL;
-    const char *full_name = name;
-    if (name[0] != '/' && dirname)
-    {
-        joined = bl_join_path (dirname, name);
-        if (joined)
-            full_name = joined;
-    }
-
-    int do_deref;
-
-    if (!check_stat)
-        do_deref = (o->deref == BL_DEREF_ALWAYS);
-    else
-    {
-        int err;
-        struct stat st;
-
-        if (o->print_hyperlink)
-            e->absolute_name = bl_canonicalize (full_name);
-
-        switch (o->deref)
-        {
-            case BL_DEREF_ALWAYS:
-                err = stat (full_name, &st);
-                do_deref = 1;
-                break;
-
-            case BL_DEREF_COMMAND_LINE_ARGUMENTS:
-            case BL_DEREF_COMMAND_LINE_SYMLINK_TO_DIR:
-                if (command_line_arg)
-                {
-                    int need_lstat;
-                    err = stat (full_name, &st);
-                    do_deref = 1;
-                    if (o->deref == BL_DEREF_COMMAND_LINE_ARGUMENTS)
-                        break;
-                    need_lstat = (err < 0
-                                  ? (errno == ENOENT || errno == ELOOP)
-                                  : !S_ISDIR (st.st_mode));
-                    if (!need_lstat)
-                        break;
-                    /* fall through to lstat */
-                }
-                /* fall through */
-            case BL_DEREF_NEVER:
-            default:
-                err = lstat (full_name, &st);
-                do_deref = 0;
-                break;
-        }
-
-        if (err != 0)
-        {
-            /* Failure to stat a command line argument leads to exit
-               status 2; for other files it is a minor problem.  */
-            bl_file_failure (o, command_line_arg, "cannot access", full_name);
-            if (command_line_arg)
-            {
-                free (joined);
-                return 0;
-            }
-            e->name = bl_xstrdup (name);
-            o->n_used++;
-            free (joined);
-            return 0;
-        }
-
-        e->stat_ok = 1;
-        e->st = st;
-        e->mode = st.st_mode;
-        e->ftype = type = bl_mode_to_filetype (st.st_mode);
-        e->size = st.st_size;
-        if (o->time_type == BL_TIME_BTIME)
-            e->btime = bos_birth_time (full_name, do_deref);
-        /* -c uses ctime, -u atime, --time=birth btime; default mtime. */
-        if (o->cflag)      e->mtime = st.st_ctim;
-        else if (o->uflag) e->mtime = st.st_atim;
-        else if (o->time_type == BL_TIME_BTIME) e->mtime = e->btime;
-        else               e->mtime = st.st_mtim;
-    }
-
-    if (type == BL_T_DIRECTORY && command_line_arg && !o->dflag)
-        e->ftype = type = BL_T_ARG_DIRECTORY;
-
-    int get_scontext = (o->format == BL_FMT_LONG) | o->print_scontext;
-    if (get_scontext && e->stat_ok)
-    {
-        e->acl_type = bl_file_aclinfo (full_name, do_deref,
-                                       o->print_scontext || 1, &e->scontext);
-        if (e->acl_type != BL_ACL_NONE)
-            o->any_has_acl = 1;
-    }
-
-    if (type == BL_T_SYMLINK
-        && (o->format == BL_FMT_LONG || o->check_symlink_mode))
-    {
-        struct stat linkstats;
-        e->linkname = bl_areadlink (full_name, e->stat_ok ? e->st.st_size : 0);
-        if (e->linkname == NULL)
-            bl_file_failure (o, command_line_arg,
-                             "cannot read symbolic link", full_name);
-        if (e->linkname && e->quoted == 0 && bl_needs_quoting (o, e->linkname))
-            e->quoted = -1;
-        if (e->linkname
-            && (o->indicator_style >= BL_IND_FILE_TYPE || o->check_symlink_mode)
-            && stat (full_name, &linkstats) == 0)
-        {
-            e->linkok = 1;
-            e->linkmode = linkstats.st_mode;
-        }
-    }
-
-    if (e->stat_ok)
-        blocks = (uintmax_t) e->st.st_blocks;
-
-    if (o->format == BL_FMT_LONG || o->print_block_size)
-    {
-        char hbuf[BL_HUMAN_BUFLEN];
-        int len = (int) strlen (e->stat_ok
-                                ? bl_human_readable (blocks, hbuf,
-                                                     o->human_output_opts, 512,
-                                                     o->output_block_size)
-                                : "?");
-        if (o->block_size_width < len)
-            o->block_size_width = len;
-    }
-
-    if (o->format == BL_FMT_LONG && e->stat_ok)
-    {
-        if (o->print_owner)
-        {
-            int len;
-            if (o->numeric_ids)
-            {
-                char nb[24];
-                len = snprintf (nb, sizeof nb, "%ju",
-                                (uintmax_t) e->st.st_uid);
-            }
-            else
-                len = (int) strlen (bl_lookup_uid (&o->ucache, e->st.st_uid));
-            if (o->owner_width < len)
-                o->owner_width = len;
-        }
-        if (o->print_group)
-        {
-            int len;
-            if (o->numeric_ids)
-            {
-                char nb[24];
-                len = snprintf (nb, sizeof nb, "%ju",
-                                (uintmax_t) e->st.st_gid);
-            }
-            else
-                len = (int) strlen (bl_lookup_gid (&o->gcache, e->st.st_gid));
-            if (o->group_width < len)
-                o->group_width = len;
-        }
-        if (o->print_author)
-        {
-            int len;
-            if (o->numeric_ids)
-            {
-                char nb[24];
-                len = snprintf (nb, sizeof nb, "%ju",
-                                (uintmax_t) e->st.st_uid);
-            }
-            else
-                len = (int) strlen (bl_lookup_uid (&o->ucache, e->st.st_uid));
-            if (o->author_width < len)
-                o->author_width = len;
-        }
-    }
-
-    if (o->print_scontext)
-    {
-        int len = (int) strlen (e->scontext ? e->scontext : "?");
-        if (o->scontext_width < len)
-            o->scontext_width = len;
-    }
-
-    if (o->format == BL_FMT_LONG)
-    {
-        char nb[32];
-        int b_len = snprintf (nb, sizeof nb, "%ju",
-                              e->stat_ok ? (uintmax_t) e->st.st_nlink : 1);
-        if (!e->stat_ok)
-            b_len = 1; /* "?" */
-        if (o->nlink_width < b_len)
-            o->nlink_width = b_len;
-
-        if (e->stat_ok
-            && (S_ISCHR (e->st.st_mode) || S_ISBLK (e->st.st_mode)))
-        {
-            int len = snprintf (nb, sizeof nb, "%ju",
-                                (uintmax_t) major (e->st.st_rdev));
-            if (o->major_device_number_width < len)
-                o->major_device_number_width = len;
-            len = snprintf (nb, sizeof nb, "%ju",
-                            (uintmax_t) minor (e->st.st_rdev));
-            if (o->minor_device_number_width < len)
-                o->minor_device_number_width = len;
-            len = o->major_device_number_width + 2
-                  + o->minor_device_number_width;
-            if (o->file_size_width < len)
-                o->file_size_width = len;
-        }
-        else
-        {
-            char hbuf[BL_HUMAN_BUFLEN];
-            int len = (int) strlen (e->stat_ok
-                                    ? bl_human_readable (
-                                          bl_unsigned_file_size (e->st.st_size),
-                                          hbuf, o->file_human_output_opts, 1,
-                                          o->file_output_block_size)
-                                    : "?");
-            if (o->file_size_width < len)
-                o->file_size_width = len;
-        }
-    }
-
-    if (o->print_inode)
-    {
-        char nb[32];
-        int len = snprintf (nb, sizeof nb, "%ju",
-                            e->stat_ok ? (uintmax_t) e->st.st_ino : 0);
-        if (!e->stat_ok)
-            len = 1; /* "?" */
-        if (o->inode_number_width < len)
-            o->inode_number_width = len;
-    }
-
-    e->name = bl_xstrdup (name);
-    o->n_used++;
-    free (joined);
-    return blocks;
-}
-
-/* ================= pending-directory queue ================= */
-
-static void
-bl_queue_directory (ls_opts *o, const char *name, const char *realname,
-                    int command_line_arg)
-{
-    bl_pending *n = bl_xmalloc (sizeof *n);
-    if (!n)
-        return;
-    n->realname = bl_xstrdup (realname);
-    n->name = bl_xstrdup (name);
-    n->command_line_arg = command_line_arg;
-    n->next = o->pending_dirs;
-    o->pending_dirs = n;
-}
-
-static int
-bl_is_directory_entry (const ls_entry *f)
-{
-    return f->ftype == BL_T_DIRECTORY || f->ftype == BL_T_ARG_DIRECTORY;
-}
-
-/* Remove directories from the table and queue them for listing.
-   Port of extract_dirs_from_files.  */
-static void
-bl_extract_dirs_from_files (ls_opts *o, const char *dirname,
-                            int command_line_arg)
-{
-    size_t i, j;
-    ls_entry *ents = o->ents;
-
-    if (dirname && o->Rflag)
-    {
-        /* Marker so the loop-detection set pops DIRNAME after its
-           whole subtree is processed.  */
-        bl_queue_directory (o, NULL, dirname, 0);
-    }
-
-    /* Queue in reverse so the pending stack preserves sort order.  */
-    for (i = o->n_used; 0 < i;)
-    {
-        i--;
-        const char *nm = ents[i].name;
-        if (dirname)
-        {
-            if (!strcmp (nm, ".") || !strcmp (nm, "..")) continue;
-        }
-        if (S_ISLNK (ents[i].mode) && !o->Lflag) continue;
-        if (!bl_is_directory_entry (&ents[i]))
-            continue;
-        if (!dirname || nm[0] == '/')
-            bl_queue_directory (o, nm, ents[i].linkname, command_line_arg);
-        else
-        {
-            char *full = bl_concat_path (dirname, nm);
-            if (full)
-            {
-                bl_queue_directory (o, full, ents[i].linkname,
-                                    command_line_arg);
-                free (full);
-            }
-        }
-        if (ents[i].ftype == BL_T_ARG_DIRECTORY)
-            bl_free_entry (&ents[i]);
-    }
-
-    /* Compact: drop the queued command-line directories.  */
-    for (i = 0, j = 0; i < o->n_used; i++)
-    {
-        if (ents[i].ftype != BL_T_ARG_DIRECTORY)
-        {
-            if (j != i)
-                ents[j] = ents[i];
-            j++;
-        }
-    }
-    o->n_used = j;
-}
-
-/* ================= sorting ================= */
-
-static void
-bl_sort_entries (ls_opts *o)
-{
-    ls_entry *ents = o->ents;
-
-    /* Cache display widths when the layout or sort needs them.  */
-    if (o->sort_type == BL_SORT_WIDTH
-        || (o->line_length
-            && (o->format == BL_FMT_MANY_PER_LINE
-                || o->format == BL_FMT_HORIZONTAL)))
-    {
-        for (size_t i = 0; i < o->n_used; i++)
-            ents[i].width = bl_name_width (ents[i].name, o);
-    }
-
-    bl_sort_opts = o;
-    if (!o->fflag && o->n_used) {
-        tc_init ();
-        qsort (ents, o->n_used, sizeof *ents, bl_entcmp);
-    }
-}
-
-/* ================= printers ================= */
-
-static const char *
-bl_format_inode (ls_opts *o, char buf[32], const ls_entry *f)
-{
-    (void) o;
-    if (f->stat_ok)
-    {
-        snprintf (buf, 32, "%ju", (uintmax_t) f->st.st_ino);
-        return buf;
-    }
-    return "?";
-}
-
-/* Display width of one entry including inode/blocks/context prefixes
-   and the type indicator (length_of_file_name_and_frills).  */
-static size_t
-bl_frills_width (ls_opts *o, const ls_entry *f)
-{
-    size_t len = 0;
-    char buf[BL_HUMAN_BUFLEN];
-
-    if (o->print_inode)
-        len += 1 + (o->format == BL_FMT_COMMAS
-                    ? strlen (bl_format_inode (o, buf, f))
-                    : (size_t) o->inode_number_width);
-    if (o->print_block_size)
-        len += 1 + (o->format == BL_FMT_COMMAS
-                    ? strlen (!f->stat_ok ? "?"
-                              : bl_human_readable ((uintmax_t) f->st.st_blocks,
-                                                   buf, o->human_output_opts,
-                                                   512, o->output_block_size))
-                    : (size_t) o->block_size_width);
-    if (o->print_scontext)
-        len += 1 + (o->format == BL_FMT_COMMAS
-                    ? strlen (f->scontext ? f->scontext : "?")
-                    : (size_t) o->scontext_width);
-
-    len += f->width ? f->width : bl_name_width (f->name, o);
-
-    if (o->indicator_style != BL_IND_NONE)
-    {
-        char c = bl_get_type_indicator (o, f->stat_ok, f->st.st_mode,
-                                        f->ftype);
-        len += (c != 0);
-    }
-    return len;
-}
-
-static void
-bl_outf (ls_opts *o, const char *fmt, ...)
-{
-    char tmp[1024];
-    va_list ap;
-    va_start (ap, fmt);
-    int n = vsnprintf (tmp, sizeof tmp, fmt, ap);
-    va_end (ap);
-    if (n > 0)
-        bl_outbuf (o, tmp, ((size_t) n < sizeof tmp) ? (size_t) n
-                                                     : sizeof tmp - 1);
-}
-
-/* Print one entry's frills + name (+indicator); the non-long formats
-   all route through here (print_file_name_and_frills).  The caller
-   sets o->name_start_col.  Returns the printed display width.  */
-static size_t
-bl_print_colored_name (const ls_entry *f, ls_opts *o)
-{
-    char buf[BL_HUMAN_BUFLEN];
-
-    bl_set_normal_color (o);
-
-    if (o->print_inode)
-        bl_outf (o, "%*s ",
-                 o->format == BL_FMT_COMMAS ? 0 : o->inode_number_width,
-                 bl_format_inode (o, buf, f));
-
-    if (o->print_block_size)
-    {
-        const char *blocks =
-            (!f->stat_ok
-             ? "?"
-             : bl_human_readable ((uintmax_t) f->st.st_blocks, buf,
-                                  o->human_output_opts, 512,
-                                  o->output_block_size));
-        int blocks_width = (int) strlen (blocks);
-        int pad = 0;
-        if (o->block_size_width && o->format != BL_FMT_COMMAS)
-            pad = o->block_size_width - blocks_width;
-        if (pad < 0)
-            pad = 0;
-        bl_outf (o, "%*s%s ", pad, "", blocks);
-    }
-
-    if (o->print_scontext)
-        bl_outf (o, "%*s ",
-                 o->format == BL_FMT_COMMAS ? 0 : o->scontext_width,
-                 f->scontext ? f->scontext : "?");
-
-    o->cur_file = f;
-    size_t width = bl_print_name_q (o, f, 0, NULL);
-
-    if (o->indicator_style != BL_IND_NONE)
-        width += (size_t) bl_print_type_indicator (o, f->stat_ok,
-                                                   f->st.st_mode, f->ftype);
     return width;
 }
 
-/* user/group/context column in long format (format_user_or_group).  */
-static void
-bl_format_user_or_group (ls_opts *o, const char *name, uintmax_t id,
-                         int width)
+static size_t text_width(const char *text)
 {
-    if (name)
-    {
-        int name_width = (int) strlen (name);
-        int pad = width - name_width;
-        if (pad < 0)
-            pad = 0;
-        bl_outstr (o, name);
-        do
-            bl_outbyte (o, ' ');
-        while (pad--);
-    }
-    else
-        bl_outf (o, "%*ju ", width, id);
+    ssize_t width = width_or_not(text);
+    return width > 0 ? (size_t)width : 0;
 }
 
-static void
-bl_format_user (ls_opts *o, uid_t u, int width, int stat_ok)
+/* Question marks for what does not print. */
+static void hide_controls(char *text)
 {
-    bl_format_user_or_group (o,
-                             !stat_ok ? "?"
-                             : (o->numeric_ids ? NULL
-                                : bl_lookup_uid (&o->ucache, u)),
-                             (uintmax_t) u, width);
+    size_t left = strlen(text), n;
+    char *to = text;
+    mbstate_t state = { 0 };
+    for (; left; text += n, left -= n) {
+        int prints;
+        n = bos_quote_next(text, left, &state, &prints);
+        if (prints)
+            memmove(to, text, n), to += n;
+        else
+            *to++ = '?';
+    }
+    *to = '\0';
 }
 
-static void
-bl_format_group (ls_opts *o, gid_t g, int width, int stat_ok)
+/* --- colors -------------------------------------------------------------- */
+
+static const char color_names[] = "bdcacdcldidoecexfilclnmhminoorowpircrssgsostsutw";
+static const char *const usual_colors[COLORS] = {
+    [C_LEFT] = "\033[", [C_RIGHT] = "m", [C_RESET] = "0", [C_DIR] = "01;34", [C_LINK] = "01;36", [C_FIFO] = "33",
+    [C_SOCKET] = "01;35", [C_BLOCK] = "01;33", [C_CHAR] = "01;33", [C_EXEC] = "01;32", [C_DOOR] = "01;35",
+    [C_SETUID] = "37;41", [C_SETGID] = "30;43", [C_STICKY] = "37;44", [C_OTHER] = "34;42", [C_STICKY_OTHER] = "30;42",
+    [C_CLEAR] = "\033[K",
+};
+
+/* One value of LS_COLORS, up to the END character, with its escapes replaced. False if it is wrong. */
+static bool color_value(const char **at, char end, Value *value)
 {
-    bl_format_user_or_group (o,
-                             !stat_ok ? "?"
-                             : (o->numeric_ids ? NULL
-                                : bl_lookup_gid (&o->gcache, g)),
-                             (uintmax_t) g, width);
-}
-
-/* Print one entry in long format (print_long_format).  */
-static void
-bl_print_long_format (ls_opts *o, const ls_entry *f)
-{
-    char modebuf[12];
-    char buf[2048];
-    char *p;
-    struct timespec when_timespec;
-    struct tm when_local;
-    int btime_ok = 1;
-
-    if (f->stat_ok)
-    {
-        bl_mode_string (f->st.st_mode, modebuf);
-        modebuf[10] = ' ';
-        modebuf[11] = '\0';
-    }
-    else
-    {
-        modebuf[0] = bl_filetype_letter[f->ftype];
-        memset (modebuf + 1, '?', 10);
-        modebuf[11] = '\0';
-    }
-    if (!o->any_has_acl)
-        modebuf[10] = '\0';
-    else if (f->acl_type == BL_ACL_LSM_CONTEXT_ONLY)
-        modebuf[10] = '.';
-    else if (f->acl_type == BL_ACL_YES)
-        modebuf[10] = '+';
-    else if (f->acl_type == BL_ACL_UNKNOWN)
-        modebuf[10] = '?';
-
-    when_timespec = f->mtime;
-    if (o->time_type == BL_TIME_BTIME
-        && f->btime.tv_sec == -1 && f->btime.tv_nsec == -1)
-        btime_ok = 0;
-
-    p = buf;
-
-    if (o->print_inode)
-    {
-        char ib[32];
-        p += sprintf (p, "%*s ", o->inode_number_width,
-                      bl_format_inode (o, ib, f));
-    }
-
-    if (o->print_block_size)
-    {
-        char hbuf[BL_HUMAN_BUFLEN];
-        const char *blocks =
-            (!f->stat_ok
-             ? "?"
-             : bl_human_readable ((uintmax_t) f->st.st_blocks, hbuf,
-                                  o->human_output_opts, 512,
-                                  o->output_block_size));
-        int blocks_width = (int) strlen (blocks);
-        for (int pad = o->block_size_width - blocks_width; 0 < pad; pad--)
-            *p++ = ' ';
-        while ((*p++ = *blocks++))
-            continue;
-        p[-1] = ' ';
-    }
-
-    {
-        char nb[32];
-        if (f->stat_ok)
-            snprintf (nb, sizeof nb, "%ju", (uintmax_t) f->st.st_nlink);
-        p += sprintf (p, "%s %*s ", modebuf, o->nlink_width,
-                      !f->stat_ok ? "?" : nb);
-    }
-
-    bl_dired_indent (o);
-
-    if (o->print_owner || o->print_group || o->print_author
-        || o->print_scontext)
-    {
-        bl_outbuf (o, buf, (size_t) (p - buf));
-        if (o->print_owner)
-            bl_format_user (o, f->st.st_uid, o->owner_width, f->stat_ok);
-        if (o->print_group)
-            bl_format_group (o, f->st.st_gid, o->group_width, f->stat_ok);
-        if (o->print_author)
-            bl_format_user (o, f->st.st_uid, o->author_width, f->stat_ok);
-        if (o->print_scontext)
-            bl_format_user_or_group (o, f->scontext ? f->scontext : "?", 0,
-                                     o->scontext_width);
-        p = buf;
-    }
-
-    if (f->stat_ok && (S_ISCHR (f->st.st_mode) || S_ISBLK (f->st.st_mode)))
-    {
-        int blanks_width = (o->file_size_width
-                            - (o->major_device_number_width + 2
-                               + o->minor_device_number_width));
-        if (blanks_width < 0)
-            blanks_width = 0;
-        p += sprintf (p, "%*ju, %*ju ",
-                      o->major_device_number_width + blanks_width,
-                      (uintmax_t) major (f->st.st_rdev),
-                      o->minor_device_number_width,
-                      (uintmax_t) minor (f->st.st_rdev));
-    }
-    else
-    {
-        char hbuf[BL_HUMAN_BUFLEN];
-        const char *size =
-            (!f->stat_ok
-             ? "?"
-             : bl_human_readable (bl_unsigned_file_size (f->st.st_size), hbuf,
-                                  o->file_human_output_opts, 1,
-                                  o->file_output_block_size));
-        int size_width = (int) strlen (size);
-        for (int pad = o->file_size_width - size_width; 0 < pad; pad--)
-            *p++ = ' ';
-        while ((*p++ = *size++))
-            continue;
-        p[-1] = ' ';
-    }
-
-    {
-        ssize_t s = -1;
-
-        if (f->stat_ok && btime_ok
-            && localtime_r (&when_timespec.tv_sec, &when_local))
-        {
-            struct timespec six_months_ago;
-            int recent;
-
-            if (!o->current_time_ok
-                || bl_timespec_cmp (o->current_time, when_timespec) < 0)
-            {
-                clock_gettime (CLOCK_REALTIME, &o->current_time);
-                o->current_time_ok = 1;
+    const char *s = *at;
+    char *to = value->text = xmalloc(strlen(s) + 1);
+    while (*s && *s != ':' && !(end && *s == end)) {
+        if (*s == '^') {
+            char c = *++s;
+            if (c == '?')
+                *to++ = 127; /* and the ? stays, in Debian too */
+            else if (c >= '@' && c <= '~')
+                *to++ = (char)(c & 31), s++;
+            else
+                goto bad;
+        } else if (*s != '\\') {
+            *to++ = *s++;
+        } else {
+            static const char from[] = "abefnrtv?_", made[] = "\a\b\033\f\n\r\t\v\177 ";
+            char c = *++s;
+            const char *letter = c ? strchr(from, c) : NULL;
+            unsigned code = 0;
+            if (!c)
+                goto bad;
+            if (c >= '0' && c <= '7') {
+                while (*s >= '0' && *s <= '7')
+                    code = code * 8 + (unsigned)(*s++ - '0');
+                *to++ = (char)code;
+            } else if (c == 'x' || c == 'X') {
+                while (isxdigit((unsigned char)*++s))
+                    code = code * 16 + (unsigned)(isdigit((unsigned char)*s) ? *s - '0' : (*s | 32) - 'a' + 10);
+                *to++ = (char)code;
+            } else {
+                *to++ = letter ? made[letter - from] : c;
+                s++;
             }
-
-            /* Half a Gregorian year: 31556952/2 seconds.  */
-            six_months_ago.tv_sec = o->current_time.tv_sec - 31556952 / 2;
-            six_months_ago.tv_nsec = o->current_time.tv_nsec;
-
-            recent = (bl_timespec_cmp (six_months_ago, when_timespec) < 0
-                      && bl_timespec_cmp (when_timespec, o->current_time) < 0);
-
-            s = (ssize_t) bl_strftime_ns (p, 1024,
-                                          o->long_time_fmt[recent],
-                                          &when_local,
-                                          when_timespec.tv_nsec);
-            if (s == 0 && o->long_time_fmt[recent][0] != '\0')
-                s = -1;
-        }
-
-        if (0 <= s)
-        {
-            p += s;
-            *p++ = ' ';
-        }
-        else
-        {
-            char tb[32];
-            if (f->stat_ok && btime_ok)
-                snprintf (tb, sizeof tb, "%jd",
-                          (intmax_t) when_timespec.tv_sec);
-            p += sprintf (p, "%*s ", bl_long_time_expected_width (o),
-                          (!f->stat_ok || !btime_ok) ? "?" : tb);
         }
     }
-
-    bl_outbuf (o, buf, (size_t) (p - buf));
-    o->name_start_col = (size_t) (p - buf);
-    o->cur_file = f;
-    size_t w = bl_print_name_q (o, f, 0, &o->dired_obstack);
-
-    if (f->ftype == BL_T_SYMLINK)
-    {
-        if (f->linkname)
-        {
-            const char *tgt = f->linkname;
-            bl_outstr (o, " -> ");
-            o->name_start_col = (size_t) (p - buf) + w + 4;
-            bl_print_name (tgt, o);
-            if (o->indicator_style != BL_IND_NONE)
-                bl_print_type_indicator (o, 1, f->linkmode, BL_T_UNKNOWN);
-        }
-    }
-    else if (o->indicator_style != BL_IND_NONE)
-        bl_print_type_indicator (o, f->stat_ok, f->st.st_mode, f->ftype);
+    *to = '\0';
+    value->length = (size_t)(to - value->text);
+    *at = s;
+    return true;
+bad:
+    free(value->text);
+    value->text = NULL;
+    return false;
 }
 
-/* ================= column layout ================= */
-
-/* Assuming cursor is at position FROM, indent up to position TO, using
-   tabs where possible.  */
-static void
-bl_indent (ls_opts *o, size_t from, size_t to)
+static bool is_text(const Value *value, const char *text)
 {
-    while (from < to)
-    {
-        if (o->tabsize != 0 && to / o->tabsize > (from + 1) / o->tabsize)
-        {
-            bl_outbyte (o, '\t');
-            from += o->tabsize - from % o->tabsize;
+    return value->text && value->length == strlen(text) && !memcmp(value->text, text, value->length);
+}
+
+static bool same_value(const Value *a, const Value *b)
+{
+    return a->length == b->length && !memcmp(a->text, b->text, a->length);
+}
+
+static void forget_suffix(Suffix *s)
+{
+    free(s->name.text);
+    free(s->value.text);
+    free(s);
+}
+
+static bool read_colors(Ls *ls, const char *s)
+{
+    while (*s) {
+        if (*s == ':') {
+            s++;
+            continue;
         }
+        if (*s == '*') {
+            s++;
+            Suffix *one = xmalloc(sizeof *one);
+            *one = (Suffix){ .next = ls->suffixes };
+            if (!color_value(&s, '=', &one->name) || *s != '=' || (s++, !color_value(&s, '\0', &one->value))) {
+                forget_suffix(one);
+                return false;
+            }
+            ls->suffixes = one;
+            continue;
+        }
+        if (!s[1] || s[2] != '=')
+            return false;
+        int i = 0;
+        while (i < COLORS && strncmp(color_names + 2 * i, s, 2))
+            i++;
+        char name[] = { s[0], s[1], '\0' };
+        Value value;
+        s += 3;
+        if (i == COLORS || !color_value(&s, '\0', &value)) { /* Debian says this about a wrong value too. */
+            builtin_error("unrecognized prefix: %s", bos_q(name));
+            return false;
+        }
+        free(ls->color[i].text);
+        ls->color[i] = value;
+    }
+    return true;
+}
+
+/* The case of a suffix matters if an earlier entry has it in another case, with another color.
+ * An earlier one with the same case does not count, and neither does one with the same color
+ * or any that comes before that. */
+static void compare_suffixes(Ls *ls)
+{
+    for (Suffix *a = ls->suffixes, *b; a; a = a->next) {
+        bool done = false;
+        for (Suffix **at = &a->next; (b = *at);) {
+            if (a->name.length != b->name.length || strcasecmp(a->name.text, b->name.text)) {
+                at = &b->next;
+                continue;
+            }
+            bool same = same_value(&a->name, &b->name);
+            done |= !same && same_value(&a->value, &b->value);
+            if (same || done) {
+                *at = b->next;
+                forget_suffix(b);
+            } else {
+                a->exact = b->exact = true;
+                at = &b->next;
+            }
+        }
+    }
+}
+
+/* Without LS_COLORS, terminals that dircolors does not know get no colors. */
+static bool known_terminal(void)
+{
+    static const char *const known[] = {
+        "Eterm", "ansi", "*color*", "con[0-9]*x[0-9]*", "cons25", "console", "cygwin", "*direct*", "dtterm", "gnome",
+        "hurd", "jfbterm", "konsole", "kterm", "linux", "linux-c", "mlterm", "putty", "rxvt*", "screen*", "st", "terminator",
+        "tmux*", "vt100", "vt220", "xterm*",
+    };
+    const char *term = getenv("TERM"), *color = getenv("COLORTERM");
+    if (color && *color)
+        return true;
+    for (size_t i = 0; term && i < sizeof known / sizeof *known; i++)
+        if (!fnmatch(known[i], term, 0))
+            return true;
+    return false;
+}
+
+static bool has_color(const Ls *ls, Color c)
+{
+    const Value *value = &ls->color[c];
+    return value->length && !is_text(value, "0") && !is_text(value, "00");
+}
+
+static void start_colors(Ls *ls)
+{
+    const char *given = getenv("LS_COLORS");
+    if (!given || !*given) {
+        if (!known_terminal()) {
+            ls->colors = false;
+            return;
+        }
+        given = "";
+    }
+    for (int i = 0; i < COLORS; i++)
+        if (usual_colors[i])
+            ls->color[i] = (Value){ savestring(usual_colors[i]), strlen(usual_colors[i]) };
+    if (!read_colors(ls, given)) {
+        builtin_error("unparsable value for LS_COLORS environment variable");
+        ls->colors = false;
+        return;
+    }
+    ls->link_as_target = is_text(&ls->color[C_LINK], "target");
+    /* Otherwise links are not followed, and what they lead to has no color. */
+    ls->target_matters = has_color(ls, C_ORPHAN) || (ls->link_as_target && has_color(ls, C_EXEC))
+        || (has_color(ls, C_MISSING) && ls->layout == LONG);
+    compare_suffixes(ls);
+}
+
+static void put_value(Ls *ls, const Value *value)
+{
+    if (value->text)
+        put(ls, value->text, value->length);
+}
+
+static void put_color(Ls *ls, const Value *value)
+{
+    size_t start = ls->written + ls->out.n;
+    if (!ls->any_color) {
+        ls->any_color = true;
+        if (ls->color[C_END].text) {
+            put_value(ls, &ls->color[C_END]);
+        } else {
+            put_value(ls, &ls->color[C_LEFT]);
+            put_value(ls, &ls->color[C_RESET]);
+            put_value(ls, &ls->color[C_RIGHT]);
+        }
+    }
+    put_value(ls, &ls->color[C_LEFT]);
+    put_value(ls, value);
+    put_value(ls, &ls->color[C_RIGHT]);
+    ls->uncounted += ls->written + ls->out.n - start;
+}
+
+static void end_color(Ls *ls)
+{
+    if (ls->color[C_END].text)
+        put_value(ls, &ls->color[C_END]), ls->uncounted += ls->color[C_END].length;
+    else
+        put_color(ls, &ls->color[C_RESET]);
+}
+
+static void normal_color(Ls *ls)
+{
+    if (ls->colors && has_color(ls, C_NORMAL))
+        put_color(ls, &ls->color[C_NORMAL]);
+}
+
+static const Value *suffix_color(const Ls *ls, const char *name)
+{
+    size_t n = strlen(name);
+    for (const Suffix *s = ls->suffixes; s; s = s->next)
+        if (s->name.length <= n && !(s->exact ? strcmp : strcasecmp)(name + n - s->name.length, s->name.text))
+            return &s->value;
+    return NULL;
+}
+
+static bool can_do_more(const char *path)
+{
+    return getxattr(path, "security.capability", NULL, 0) > 0;
+}
+
+/* The color of a file with this name and mode. PATH is where it is. */
+static const Value *mode_color(const Ls *ls, const char *name, const char *path, mode_t mode, nlink_t links, bool known)
+{
+    Color c = C_ORPHAN;
+    if (S_ISREG(mode)) {
+        c = C_FILE;
+        if (known) {
+            if (mode & S_ISUID && has_color(ls, C_SETUID))
+                c = C_SETUID;
+            else if (mode & S_ISGID && has_color(ls, C_SETGID))
+                c = C_SETGID;
+            else if (has_color(ls, C_CAPABLE) && can_do_more(path))
+                c = C_CAPABLE;
+            else if (mode & (S_IXUSR | S_IXGRP | S_IXOTH) && has_color(ls, C_EXEC))
+                c = C_EXEC;
+            else if (links > 1 && has_color(ls, C_HARD))
+                c = C_HARD;
+        }
+        if (c == C_FILE) {
+            const Value *value = suffix_color(ls, name);
+            if (value)
+                return value;
+        }
+    } else if (S_ISDIR(mode)) {
+        c = C_DIR;
+        if (mode & S_ISVTX && mode & S_IWOTH && has_color(ls, C_STICKY_OTHER))
+            c = C_STICKY_OTHER;
+        else if (mode & S_IWOTH && has_color(ls, C_OTHER))
+            c = C_OTHER;
+        else if (mode & S_ISVTX && has_color(ls, C_STICKY))
+            c = C_STICKY;
+    } else {
+        c = S_ISLNK(mode) ? C_LINK : S_ISFIFO(mode) ? C_FIFO : S_ISSOCK(mode) ? C_SOCKET : S_ISBLK(mode) ? C_BLOCK
+            : S_ISCHR(mode) ? C_CHAR : C_ORPHAN;
+    }
+    return ls->color[c].text ? &ls->color[c] : NULL;
+}
+
+/* --- names --------------------------------------------------------------- */
+
+static char *join(const char *folder, const char *name)
+{
+    size_t n = strlen(folder);
+    char *path = xmalloc(n + strlen(name) + 2);
+    memcpy(path, folder, n);
+    if (n && folder[n - 1] != '/')
+        path[n++] = '/';
+    strcpy(path + n, name);
+    return path;
+}
+
+/* As messages and links name it: the name alone in the folder that ls was started in. */
+static char *path_of(const char *folder, const char *name)
+{
+    return !folder || !strcmp(folder, ".") || *name == '/' ? savestring(name) : join(folder, name);
+}
+
+/* Characters that the marks after a name, or the colon after the name of a folder, make special */
+static const unsigned char *special(const Ls *ls, unsigned char map[32], bool folder)
+{
+    memset(map, 0, 32);
+    if (folder) {
+        BL_QMAP_SET(map, ':');
+        return map;
+    }
+    if (ls->style == BL_Q_ESCAPE)
+        BL_QMAP_SET(map, ' ');
+    if (ls->marks > SLASH)
+        for (const char *s = ls->marks == CLASSIFY ? "@|=>" : "*@|=>"; *s; s++)
+            BL_QMAP_SET(map, *s); /* ls has no backslash for the * of -F */
+    return map;
+}
+
+/* NAME as it is shown. QUOTED, if not NULL, tells whether it got quotes or escapes. */
+static char *shown_name(const Ls *ls, const char *name, bool folder, bool *quoted)
+{
+    unsigned char map[32];
+    bl_buf b = { 0 };
+    bl_quotearg_append(&b, name, ls->style, special(ls, map, folder));
+    if (quoted)
+        *quoted = strlen(b.p) != strlen(name);
+    if (ls->hidden_marks)
+        hide_controls(b.p);
+    return b.p;
+}
+
+/* Names of users and groups, each looked up once */
+static const char *name_of(Name **known, unsigned id, bool group)
+{
+    for (Name *n = *known; n; n = n->next)
+        if (n->id == id)
+            return n->text;
+    struct group *g = group ? getgrgid(id) : NULL;
+    struct passwd *p = group ? NULL : getpwuid(id);
+    const char *text = g ? g->gr_name : p ? p->pw_name : "";
+    Name *n = xmalloc(sizeof *n + strlen(text) + 1);
+    n->id = id;
+    strcpy(n->text, text);
+    n->next = *known;
+    *known = n;
+    return n->text;
+}
+
+/* --- sorting ------------------------------------------------------------- */
+
+/* The end without its suffixes: (\.[A-Za-z~][A-Za-z0-9~]*)* */
+static const char *without_suffix(const char *name)
+{
+    const char *cut = NULL;
+    for (const char *s = name; *s;) {
+        if (*s == '.' && (isalpha((unsigned char)s[1]) || s[1] == '~')) {
+            if (!cut)
+                cut = s;
+            for (s += 2; isalnum((unsigned char)*s) || *s == '~'; s++)
+                ;
+        } else {
+            cut = NULL;
+            s++;
+        }
+    }
+    return cut ? cut : name + strlen(name);
+}
+
+/* "Version-sort ordering rules" in the manual: a name is a text without digits, a number, a text
+ * and so on, and each of them can be empty. */
+static const char *part_end(const char *s, const char *end, bool number)
+{
+    while (s < end && (isdigit((unsigned char)*s) != 0) == number)
+        s++;
+    return s;
+}
+
+/* A ~ is before the end, and letters are before all else. */
+static int text_rank(const char *s, const char *end)
+{
+    return s == end ? 1 : *s == '~' ? 0 : isalpha((unsigned char)*s) ? 2 : 3;
+}
+
+static int compare_texts(const char *a, const char *a_end, const char *b, const char *b_end)
+{
+    for (;; a++, b++) {
+        int x = text_rank(a, a_end), y = text_rank(b, b_end);
+        if (x == y && a == a_end)
+            return 0;
+        if (x == y)
+            x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x != y)
+            return x < y ? -1 : 1;
+    }
+}
+
+/* They can have any length. Without the zeros in front, the longer one is larger. */
+static int compare_numbers(const char *a, const char *a_end, const char *b, const char *b_end)
+{
+    a += strspn(a, "0");
+    b += strspn(b, "0");
+    if (a_end - a != b_end - b)
+        return a_end - a < b_end - b ? -1 : 1;
+    return memcmp(a, b, (size_t)(a_end - a));
+}
+
+static int compare_parts(const char *a, const char *a_end, const char *b, const char *b_end)
+{
+    int result = 0;
+    for (bool number = false; !result && (a < a_end || b < b_end); number = !number) {
+        const char *a_next = part_end(a, a_end, number), *b_next = part_end(b, b_end, number);
+        result = (number ? compare_numbers : compare_texts)(a, a_next, b, b_next);
+        a = a_next;
+        b = b_next;
+    }
+    return result;
+}
+
+/* "Special priority in GNU Coreutils version sort" in the manual */
+static int name_rank(const char *name)
+{
+    return !*name ? 0 : !strcmp(name, ".") ? 1 : !strcmp(name, "..") ? 2 : *name == '.' ? 3 : 4;
+}
+
+/* First without the suffixes, which start at A_CUT and B_CUT, and then with them */
+static int compare_versions(const char *a, const char *a_cut, const char *b, const char *b_cut)
+{
+    int result = name_rank(a) - name_rank(b);
+    result = result ? result : compare_parts(a, a_cut, b, b_cut);
+    return result ? result : compare_parts(a, a + strlen(a), b, b + strlen(b));
+}
+
+static const Ls *sorting; /* for qsort, which has no room for it */
+
+static int compare_names(const char *a, const char *b)
+{
+    int result = strcoll(a, b);
+    return result ? result : strcmp(a, b);
+}
+
+/* Whether names line up behind the quotes of others */
+static bool aligns(const Ls *ls)
+{
+    return ls->any_quoted && (ls->style == BL_Q_SHELL || ls->style == BL_Q_SHELL_ESCAPE || ls->style == BL_Q_C_MAYBE)
+        && (ls->layout == LONG || ((ls->layout == DOWN || ls->layout == ACROSS) && ls->width));
+}
+
+static bool pads(const Ls *ls, const File *f) { return aligns(ls) && !f->quoted; }
+
+static int compare_files(const void *one, const void *two)
+{
+    const File *a = *(File *const *)one, *b = *(File *const *)two;
+    int result = 0;
+    if (sorting->dirs_first && a->is_dir != b->is_dir)
+        return a->is_dir ? -1 : 1;
+    switch (sorting->order) {
+    case BY_SIZE: result = (a->st.st_size < b->st.st_size) - (a->st.st_size > b->st.st_size); break;
+    case BY_TIME:
+        result = a->when.tv_sec != b->when.tv_sec ? (a->when.tv_sec < b->when.tv_sec ? 1 : -1)
+            : (a->when.tv_nsec < b->when.tv_nsec) - (a->when.tv_nsec > b->when.tv_nsec);
+        break;
+    case BY_VERSION:
+        result = compare_versions(a->name, a->name + a->cut, b->name, b->name + b->cut);
+        result = result ? result : strcmp(a->name, b->name);
+        break;
+    case BY_EXTENSION: {
+        const char *x = strrchr(a->name, '.'), *y = strrchr(b->name, '.');
+        result = compare_names(x ? x : "", y ? y : "");
+        break;
+    }
+    case BY_WIDTH: {
+        ssize_t x = (ssize_t)a->width + pads(sorting, a), y = (ssize_t)b->width + pads(sorting, b);
+        result = (x > y) - (x < y);
+        break;
+    }
+    default: break;
+    }
+    result = result ? result : compare_names(a->name, b->name);
+    return sorting->reverse ? -result : result;
+}
+
+static void sort_files(Ls *ls)
+{
+    Files *files = &ls->files;
+    if (ls->order == BY_NOTHING || files->count < 2)
+        return;
+    File **order = xmalloc(files->count * sizeof *order), *list = xmalloc(files->room * sizeof *list);
+    for (size_t i = 0; i < files->count; i++) {
+        File *f = order[i] = &files->list[i];
+        const char *name = f->name + (*f->name == '.');
+        f->cut = ls->order == BY_VERSION ? (size_t)(without_suffix(name) - f->name) : 0;
+    }
+    sorting = ls;
+    qsort(order, files->count, sizeof *order, compare_files);
+    for (size_t i = 0; i < files->count; i++)
+        list[i] = *order[i];
+    free(order);
+    free(files->list);
+    files->list = list;
+}
+
+/* --- finding out about a file --------------------------------------------- */
+
+static bool wants_details(const Ls *ls)
+{
+    return ls->layout == LONG || ls->order == BY_SIZE || ls->order == BY_TIME || ls->blocks || ls->context || ls->inode
+        || ls->hyperlinks;
+}
+
+/* Whether the type that a folder has for each name is not enough. */
+static bool wants_stat(const Ls *ls, mode_t type)
+{
+    if (wants_details(ls) || !type)
+        return wants_details(ls) || ls->marks || ls->colors || ls->recursive || ls->dirs_first;
+    if (S_ISLNK(type))
+        return ls->links == LINK_ALWAYS && (ls->marks || ls->colors || ls->recursive || ls->dirs_first);
+    if (S_ISDIR(type))
+        return ls->colors && (has_color(ls, C_OTHER) || has_color(ls, C_STICKY) || has_color(ls, C_STICKY_OTHER));
+    return S_ISREG(type) && (ls->marks == CLASSIFY || (ls->colors && (has_color(ls, C_EXEC) || has_color(ls, C_SETUID)
+                             || has_color(ls, C_SETGID) || has_color(ls, C_CAPABLE) || has_color(ls, C_HARD))));
+}
+
+static struct timespec birth(int folder, const char *name, int flags)
+{
+    struct timespec when = { .tv_sec = -1, .tv_nsec = -1 };
+#ifdef STATX_BTIME
+    struct statx sx;
+    if (!statx(folder, name, flags, STATX_BTIME, &sx) && sx.stx_mask & STATX_BTIME)
+        when = (struct timespec){ .tv_sec = sx.stx_btime.tv_sec, .tv_nsec = sx.stx_btime.tv_nsec };
+#else
+    (void)folder, (void)name, (void)flags;
+#endif
+    return when;
+}
+
+static char *read_target(int folder, const char *name, off_t size)
+{
+    size_t room = size > 0 && size < PATH_MAX ? (size_t)size + 1 : 256;
+    for (;;) {
+        char *text = xmalloc(room);
+        ssize_t n = readlinkat(folder, name, text, room);
+        if (n >= 0 && (size_t)n < room) {
+            text[n] = '\0';
+            return text;
+        }
+        free(text);
+        if (n < 0)
+            return NULL;
+        room *= 2;
+    }
+}
+
+/* Whether there is an access list, and the security context. */
+static void read_attributes(const Ls *ls, File *f, const char *path, bool follow)
+{
+    char list[4096];
+    ssize_t n = follow ? listxattr(path, list, sizeof list) : llistxattr(path, list, sizeof list);
+    for (char *s = list; n > 0 && s < list + n; s += strlen(s) + 1) {
+        f->acl |= !strcmp(s, "system.posix_acl_access") || !strcmp(s, "system.posix_acl_default");
+        f->labelled |= !strcmp(s, "security.selinux");
+    }
+    if (!ls->context)
+        return;
+    n = follow ? getxattr(path, "security.selinux", list, sizeof list - 1) : lgetxattr(path, "security.selinux", list, sizeof list - 1);
+    list[n > 0 ? n : 0] = '\0';
+    f->context = savestring(n > 0 ? list : "?");
+}
+
+static File *new_file(Ls *ls, const char *name, mode_t type, ino_t inode)
+{
+    if (ls->files.count == ls->files.room) {
+        ls->files.room = ls->files.room ? ls->files.room * 2 : 64;
+        ls->files.list = xreallocarray(ls->files.list, ls->files.room, sizeof *ls->files.list);
+    }
+    File *f = &ls->files.list[ls->files.count++];
+    memset(f, 0, sizeof *f);
+    f->name = savestring(name);
+    f->st.st_mode = type;
+    f->st.st_ino = inode;
+    return f;
+}
+
+static void forget_files(Ls *ls)
+{
+    for (size_t i = 0; i < ls->files.count; i++) {
+        File *f = &ls->files.list[i];
+        free(f->name);
+        free(f->shown);
+        free(f->target);
+        free(f->context);
+    }
+    ls->files.count = 0;
+}
+
+/* An operand or a name in FOLDER, which is open as FD. False if there is no such operand. */
+static bool add_file(Ls *ls, int fd, const char *folder, const char *name, mode_t type, ino_t inode)
+{
+    File *f = new_file(ls, name, type, inode);
+    bool operand = !folder;
+    char *path = NULL;
+    if (operand || wants_stat(ls, type)) {
+        bool follow = ls->links == LINK_ALWAYS || (operand && ls->links == LINK_OPERAND);
+        struct stat st;
+        int failed = -1;
+        if (operand && ls->links == LINK_TO_DIR) {
+            /* Only a link to a folder is followed here. */
+            failed = stat(name, &st);
+            follow = !failed && S_ISDIR(st.st_mode);
+        }
+        if (!follow || ls->links != LINK_TO_DIR)
+            failed = fstatat(fd, name, &st, follow ? 0 : AT_SYMLINK_NOFOLLOW);
+        path = path_of(folder, name);
+        if (failed) {
+            wrong(ls, operand, "cannot access", path);
+            f->st.st_ino = 0;
+            if (operand) {
+                free(path);
+                free(f->name);
+                ls->files.count--;
+                return false;
+            }
+        } else {
+            f->st = st;
+            f->known = true;
+            f->timed = true;
+            f->when = ls->clock == ACCESSED ? st.st_atim : ls->clock == CHANGED ? st.st_ctim : st.st_mtim;
+            if (ls->clock == BORN) {
+                f->when = birth(fd, name, follow ? 0 : AT_SYMLINK_NOFOLLOW);
+                f->timed = f->when.tv_nsec >= 0;
+            }
+            if (ls->layout == LONG || ls->context)
+                read_attributes(ls, f, path, follow);
+        }
+    }
+    f->is_dir = S_ISDIR(f->st.st_mode);
+    if (S_ISLNK(f->st.st_mode) && (ls->layout == LONG || ls->dirs_first || ls->colors)) {
+        struct stat st;
+        if (ls->layout == LONG && f->known) {
+            f->target = read_target(fd, name, f->st.st_size);
+            if (!f->target)
+                wrong(ls, operand, "cannot read symbolic link", path);
+        }
+        bool matters = ls->marks > SLASH || (ls->colors && ls->target_matters);
+        if ((ls->dirs_first || matters) && !fstatat(fd, name, &st, 0)) {
+            f->is_dir = S_ISDIR(st.st_mode) && ls->dirs_first;
+            f->target_known = true;
+            f->target_mode = st.st_mode;
+        }
+    }
+    f->shown = shown_name(ls, name, false, &f->quoted);
+    f->width = (size_t)width_or_not(f->shown);
+    ls->any_quoted |= f->quoted;
+    free(path);
+    return true;
+}
+
+/* --- numbers and times ---------------------------------------------------- */
+
+/* As -h shows it: rounded up, with one decimal below 10 */
+static void human(char *out, size_t room, uint64_t bytes, uint64_t base)
+{
+    static const char units[] = "KMGTPE";
+    int power = -1;
+    uint64_t unit = 1;
+    while (power < 5 && bytes / unit >= base)
+        unit *= base, power++;
+    if (power < 0) {
+        snprintf(out, room, "%" PRIu64, bytes);
+        return;
+    }
+    uint64_t whole = bytes / unit, rest = bytes % unit;
+    if (whole < 10) {
+        uint64_t tenths = whole * 10 + (uint64_t)(((unsigned __int128)rest * 10 + unit - 1) / unit);
+        if (tenths < 100) {
+            struct lconv *local = localeconv();
+            snprintf(out, room, "%d%s%d%c", (int)(tenths / 10), local && *local->decimal_point ? local->decimal_point : ".",
+                     (int)(tenths % 10), base == 1000 && !power ? 'k' : units[power]);
+            return;
+        }
+        whole = 10;
+        rest = 0;
+    }
+    whole += rest != 0;
+    if (whole == base && power < 5) {
+        snprintf(out, room, "1%s0%c", localeconv()->decimal_point, units[power + 1]);
+        return;
+    }
+    snprintf(out, room, "%d%c", (int)whole, base == 1000 && !power ? 'k' : units[power]);
+}
+
+static void amount(char *out, size_t room, uint64_t bytes, const struct bos_block_size *unit)
+{
+    if (unit->human) {
+        human(out, room, bytes, (uint64_t)unit->human);
+        return;
+    }
+    size_t n = decimal(out, unit->size == 1 ? bytes : bytes / unit->size + (bytes % unit->size != 0));
+    if (unit->group)
+        bos_group_digits(out, room);
+    if (*unit->unit)
+        strncat(out, unit->unit, room - (unit->group ? strlen(out) : n) - 1);
+}
+
+static void blocks_text(const Ls *ls, const File *f, char *out, size_t room)
+{
+    if (f->known)
+        amount(out, room, (uint64_t)f->st.st_blocks * 512, &ls->unit);
+    else
+        snprintf(out, room, "?");
+}
+
+/* The names of months get blanks up to the widest, so that the columns are straight, but not
+ * if one has a % in it. That goes for the first %b of a format alone. */
+static void read_months(Ls *ls)
+{
+    size_t widest = 0;
+    for (int i = 0; i < 12; i++) {
+        const char *name = nl_langinfo((nl_item)(ABMON_1 + i));
+        size_t n = text_width(name);
+        if (strchr(name, '%'))
+            return;
+        widest = n > widest ? n : widest;
+    }
+    for (int i = 0; i < 12; i++) {
+        bl_buf b = { 0 };
+        bl_buf_str(&b, nl_langinfo((nl_item)(ABMON_1 + i)));
+        for (size_t n = text_width(b.p); n < widest; n++)
+            bl_buf_str(&b, " ");
+        ls->months[i] = b.p;
+    }
+}
+
+static char *with_month(const char *format, const char *month)
+{
+    for (const char *s = format; *s; s++) {
+        if (*s != '%' || !s[1] || *++s != 'b')
+            continue;
+        bl_buf b = { 0 };
+        bl_buf_add(&b, format, (size_t)(s - 1 - format));
+        bl_buf_str(&b, month);
+        bl_buf_str(&b, s + 1);
+        return b.p;
+    }
+    return savestring(format);
+}
+
+static char *time_text(Ls *ls, struct timespec when)
+{
+    struct tm tm;
+    if (!localtime_r(&when.tv_sec, &tm)) {
+        char number[32];
+        snprintf(number, sizeof number, "%jd", (intmax_t)when.tv_sec);
+        return savestring(number);
+    }
+    /* Half a year of the Gregorian calendar, of 365.2425 days */
+    time_t limit = ls->now.tv_sec - 31556952 / 2;
+    bool recent = (when.tv_sec > limit || (when.tv_sec == limit && when.tv_nsec > ls->now.tv_nsec))
+        && (when.tv_sec < ls->now.tv_sec || (when.tv_sec == ls->now.tv_sec && when.tv_nsec <= ls->now.tv_nsec));
+    const char *format = recent ? ls->new_time : ls->old_time;
+    if (ls->months[0]) {
+        char **dated = &ls->dated[recent][tm.tm_mon];
+        if (!*dated)
+            *dated = with_month(format, ls->months[tm.tm_mon]);
+        format = *dated;
+    }
+    char *text = bos_date_format(format, &tm, when.tv_sec, when.tv_nsec, tm.tm_gmtoff, tm.tm_zone);
+    return text ? text : savestring("");
+}
+
+/* --- one entry ------------------------------------------------------------ */
+
+
+static void wider(size_t *width, size_t n) { *width = n > *width ? n : *width; }
+
+static void hyperlink(Ls *ls, const char *path)
+{
+    static const char hex[] = "0123456789abcdef";
+    puts_(ls, "\033]8;;file://");
+    for (const char *part = ls->host, *next = path; part; part = next, next = NULL)
+        for (const char *s = part; *s; s++) {
+            if (isalnum((unsigned char)*s) || strchr("-._~", *s) || (*s == '/' && part == path)) {
+                put1(ls, *s);
+            } else {
+                char code[] = { '%', hex[(unsigned char)*s >> 4], hex[*s & 15] };
+                put(ls, code, 3);
+            }
+        }
+    puts_(ls, "\a");
+}
+
+typedef enum { NAME, HEADING, TARGET } Role;
+
+/* SHOWN is a name as it is to be printed. LINK is where a hyperlink leads, or NULL. */
+static void put_name(Ls *ls, const char *shown, const Value *color, const char *link, bool pad, Role role, size_t column)
+{
+    size_t width = pad + strlen(shown); /* ls counts bytes here */
+    bool normal = ls->colors && role != HEADING && has_color(ls, C_NORMAL);
+    bl_buf *dired = !ls->dired ? NULL : role == HEADING ? &ls->dired_dirs : role == TARGET ? NULL : &ls->dired_names;
+    if (pad)
+        put1(ls, ' ');
+    if (color && normal)
+        put_color(ls, &(Value){ 0 });
+    if (color)
+        put_color(ls, color);
+    if (link) {
+        /* The quotes stay outside of it. */
+        bool outside = aligns(ls) && !pad && strchr("'\"", *shown);
+        if (outside)
+            put1(ls, *shown);
+        hyperlink(ls, link);
+        put(ls, shown + outside, strlen(shown) - 2 * outside);
+        puts_(ls, "\033]8;;\a");
+        if (outside)
+            put1(ls, shown[strlen(shown) - 1]);
+    } else {
+        char numbers[64];
+        size_t start = ls->written + ls->out.n - ls->uncounted;
+        puts_(ls, shown);
+        if (dired) {
+            snprintf(numbers, sizeof numbers, " %zu %zu", start, start + strlen(shown));
+            bl_buf_str(dired, numbers);
+        }
+    }
+    if (color || normal) {
+        end_color(ls);
+        if (ls->width && width && column / (size_t)ls->width != (column + width - 1) / (size_t)ls->width)
+            put_value(ls, &ls->color[C_CLEAR]), ls->uncounted += ls->color[C_CLEAR].length;
+    }
+}
+
+static char mark_of(const Ls *ls, mode_t mode, bool known)
+{
+    if (!ls->marks)
+        return 0;
+    if (S_ISDIR(mode))
+        return '/';
+    if (ls->marks == SLASH)
+        return 0;
+    if (S_ISREG(mode))
+        return ls->marks == CLASSIFY && known && mode & (S_IXUSR | S_IXGRP | S_IXOTH) ? '*' : 0;
+    return S_ISLNK(mode) ? '@' : S_ISFIFO(mode) ? '|' : S_ISSOCK(mode) ? '=' : 0;
+}
+
+/* Where PATH is without links, even if there is nothing. NULL if the links do not end: Linux
+ * follows no more than 40 in all, see path_resolution(7). */
+static char *real_path(const char *path)
+{
+    enum { MOST_LINKS = 40 };
+    char *done = realpath(path, NULL), *text = NULL;
+    if (done)
+        return done;
+    done = *path == '/' ? savestring("/") : getcwd(NULL, 0);
+    const char *rest = text = savestring(path);
+    for (int links = 0; done && *(rest += strspn(rest, "/"));) {
+        size_t length = strcspn(rest, "/");
+        char *name = substring(rest, 0, (int)length);
+        rest += length;
+        if (!strcmp(name, "..")) {
+            char *slash = strrchr(done, '/');
+            slash[slash == done] = '\0';
+        } else if (strcmp(name, ".")) {
+            char *next = join(done, name), *target = read_target(AT_FDCWD, next, 0);
+            if (!target) {
+                free(done);
+                done = next;
+            } else if (links++ == MOST_LINKS) {
+                free(done);
+                free(next);
+                done = NULL;
+            } else {
+                char *longer = xmalloc(strlen(target) + strlen(rest) + 1);
+                strcpy(stpcpy(longer, target), rest);
+                free(text);
+                rest = text = longer;
+                if (*target == '/')
+                    strcpy(done, "/");
+                free(next);
+            }
+            free(target);
+        }
+        free(name);
+    }
+    free(text);
+    return done;
+}
+
+/* The name with its color and mark. COLUMN is where it starts. */
+static void put_file(Ls *ls, const char *folder, const File *f, size_t column)
+{
+    char *path = path_of(folder, f->name);
+    const Value *color = NULL;
+    if (ls->colors) {
+        bool link = S_ISLNK(f->st.st_mode);
+        if (link && !f->target_known && has_color(ls, C_ORPHAN))
+            color = &ls->color[C_ORPHAN];
+        else if (link && ls->link_as_target && f->target_known)
+            color = mode_color(ls, f->name, path, f->target_mode, 1, true);
+        else if (link && ls->link_as_target)
+            color = has_color(ls, C_ORPHAN) ? &ls->color[C_ORPHAN] : NULL;
+        else if (f->st.st_mode)
+            color = mode_color(ls, f->name, path, f->st.st_mode, f->st.st_nlink, f->known);
+    }
+    char *link = ls->hyperlinks ? real_path(path) : NULL;
+    put_name(ls, f->shown, color, link, pads(ls, f), NAME, column);
+    if (f->target) {
+        char *shown = shown_name(ls, f->target, false, NULL);
+        puts_(ls, " -> ");
+        color = NULL;
+        if (ls->colors && f->target_known) {
+            char *slash = strrchr(path, '/'), *place = NULL;
+            if (*f->target != '/' && slash) {
+                char *start = substring(path, 0, (int)(slash - path) + 1);
+                place = join(start, f->target);
+                free(start);
+            }
+            struct stat st;
+            nlink_t links = stat(path, &st) ? 1 : st.st_nlink;
+            color = mode_color(ls, f->target, place ? place : f->target, f->target_mode, links, true);
+            free(place);
+        } else if (ls->colors) {
+            color = has_color(ls, C_MISSING) ? &ls->color[C_MISSING] : has_color(ls, C_ORPHAN) ? &ls->color[C_ORPHAN] : NULL;
+        }
+        put_name(ls, shown, color, link, false, TARGET, column + pads(ls, f) + strlen(f->shown) + 4);
+        free(shown);
+        char mark = f->target_known ? mark_of(ls, f->target_mode, true) : 0;
+        if (mark)
+            put1(ls, mark);
+    } else if (ls->layout != LONG || !S_ISLNK(f->st.st_mode)) {
+        char mark = mark_of(ls, f->st.st_mode, f->known);
+        if (mark)
+            put1(ls, mark);
+    }
+    free(link);
+    free(path);
+}
+
+/* The inode, the blocks and the context, each with a blank behind it */
+static void put_head(Ls *ls, const File *f)
+{
+    char text[400];
+    if (ls->inode) {
+        if (f->st.st_ino)
+            decimal(text, f->st.st_ino);
         else
-        {
-            bl_outbyte (o, ' ');
+            strcpy(text, "?");
+        field(ls, text, strlen(text), ls->widths.inode, true);
+        put1(ls, ' ');
+    }
+    if (ls->blocks) {
+        blocks_text(ls, f, text, sizeof text);
+        field(ls, text, text_width(text), ls->widths.blocks, true);
+        put1(ls, ' ');
+    }
+    if (ls->context && ls->layout != LONG) {
+        const char *context = f->context ? f->context : "?";
+        field(ls, context, strlen(context), ls->widths.context, true);
+        put1(ls, ' ');
+    }
+}
+
+static size_t head_width(const Ls *ls, const File *f)
+{
+    char text[400];
+    size_t n = 0;
+    if (ls->layout != COMMAS)
+        return (ls->inode ? 1 + ls->widths.inode : 0) + (ls->blocks ? 1 + ls->widths.blocks : 0) + (ls->context ? 1 + ls->widths.context : 0);
+    if (ls->inode)
+        n += 1 + (f->st.st_ino ? digits_of(f->st.st_ino) : 1);
+    if (ls->blocks) {
+        blocks_text(ls, f, text, sizeof text);
+        n += 1 + text_width(text);
+    }
+    if (ls->context)
+        n += 1 + (f->context ? strlen(f->context) : 1);
+    return n;
+}
+static size_t file_width(const Ls *ls, const File *f)
+{
+    return head_width(ls, f) + pads(ls, f) + f->width + (mark_of(ls, f->st.st_mode, f->known) != 0);
+}
+
+/* --- layouts -------------------------------------------------------------- */
+
+/* A number, or a name at the left side */
+static size_t position(const Ls *ls) { return ls->written + ls->out.n - ls->uncounted; }
+
+static void put_owner(Ls *ls, const File *f, bool group, size_t width)
+{
+    char number[24];
+    unsigned id = group ? f->st.st_gid : f->st.st_uid;
+    const char *name = !f->known ? "?" : ls->numeric ? "" : name_of(group ? &ls->groups : &ls->users, id, group);
+    if (*name) {
+        field(ls, name, text_width(name), width, false);
+    } else {
+        decimal(number, id);
+        field(ls, number, strlen(number), width, true);
+    }
+    put1(ls, ' ');
+    ls->line = position(ls);
+}
+
+static size_t owner_width(Ls *ls, const File *f, bool group)
+{
+    unsigned id = group ? f->st.st_gid : f->st.st_uid;
+    const char *name = !f->known ? "?" : ls->numeric ? "" : name_of(group ? &ls->groups : &ls->users, id, group);
+    return *name ? text_width(name) : digits_of(id);
+}
+
+static bool is_device(const File *f) { return f->known && (S_ISCHR(f->st.st_mode) || S_ISBLK(f->st.st_mode)); }
+
+static void size_text(const Ls *ls, const File *f, char *out, size_t room)
+{
+    if (f->known)
+        amount(out, room, (uint64_t)f->st.st_size, &ls->file_unit);
+    else
+        snprintf(out, room, "?");
+}
+
+static void measure(Ls *ls)
+{
+    char text[400];
+    memset(&ls->widths, 0, sizeof ls->widths);
+    if (ls->layout == COMMAS)
+        return; /* there are no columns */
+    for (size_t i = 0; i < ls->files.count; i++) {
+        const File *f = &ls->files.list[i];
+        if (!f->known && ls->layout != LONG)
+            continue; /* a ? takes no room in a column */
+        if (ls->inode)
+            wider(&ls->widths.inode, f->st.st_ino ? digits_of(f->st.st_ino) : 1);
+        if (ls->blocks) {
+            blocks_text(ls, f, text, sizeof text);
+            wider(&ls->widths.blocks, text_width(text));
+        }
+        if (ls->context)
+            wider(&ls->widths.context, f->context ? strlen(f->context) : 1);
+        if (ls->layout != LONG)
+            continue;
+        wider(&ls->widths.links, f->known ? digits_of(f->st.st_nlink) : 1);
+        if (!ls->no_owner)
+            wider(&ls->widths.owner, owner_width(ls, f, false));
+        if (!ls->no_group)
+            wider(&ls->widths.group, owner_width(ls, f, true));
+        if (ls->author)
+            wider(&ls->widths.author, owner_width(ls, f, false));
+        if (is_device(f)) {
+            wider(&ls->widths.major, (size_t)snprintf(NULL, 0, "%u", major(f->st.st_rdev)));
+            wider(&ls->widths.minor, (size_t)snprintf(NULL, 0, "%u", minor(f->st.st_rdev)));
+            wider(&ls->widths.size, ls->widths.major + 2 + ls->widths.minor);
+        } else {
+            size_text(ls, f, text, sizeof text);
+            wider(&ls->widths.size, text_width(text));
+        }
+    }
+    if (ls->layout == LONG) {
+        char *when = time_text(ls, (struct timespec){ 0 });
+        ls->widths.time = text_width(when);
+        for (const char *p = when; *p && MB_CUR_MAX == 1; p++)
+            if (!isprint((unsigned char)*p))
+                ls->widths.time = 0; /* for a name in such a locale the other characters count */
+        free(when);
+    }
+}
+
+static void put_long(Ls *ls, const char *folder, const File *f, bool any_acl)
+{
+    char text[400], mode[12];
+    normal_color(ls);
+    if (ls->dired)
+        puts_(ls, "  ");
+    ls->line = position(ls);
+    put_head(ls, f);
+    bos_file_mode_string(f->st.st_mode, mode);
+    if (!f->known)
+        memset(mode + 1, '?', 9);
+    puts_(ls, mode);
+    if (any_acl)
+        put1(ls, !f->known ? '?' : f->acl ? '+' : f->labelled ? '.' : ' ');
+    put1(ls, ' ');
+    if (f->known)
+        decimal(text, f->st.st_nlink);
+    else
+        strcpy(text, "?");
+    field(ls, text, strlen(text), ls->widths.links, true);
+    put1(ls, ' ');
+    if (!ls->no_owner)
+        put_owner(ls, f, false, ls->widths.owner);
+    if (!ls->no_group)
+        put_owner(ls, f, true, ls->widths.group);
+    if (ls->author)
+        put_owner(ls, f, false, ls->widths.author);
+    if (ls->context) {
+        const char *context = f->context ? f->context : "?";
+        field(ls, context, strlen(context), ls->widths.context, false);
+        put1(ls, ' ');
+        ls->line = position(ls);
+    }
+    if (is_device(f)) {
+        size_t rest = ls->widths.size - (ls->widths.major + 2 + ls->widths.minor);
+        snprintf(text, sizeof text, "%*u, %*u", (int)(ls->widths.major + rest), major(f->st.st_rdev), (int)ls->widths.minor, minor(f->st.st_rdev));
+        puts_(ls, text);
+    } else {
+        size_text(ls, f, text, sizeof text);
+        field(ls, text, text_width(text), ls->widths.size, true);
+    }
+    put1(ls, ' ');
+    if (f->known && f->timed) {
+        char *when = time_text(ls, f->when);
+        puts_(ls, when);
+        free(when);
+    } else {
+        field(ls, "?", 1, ls->widths.time, true);
+    }
+    put1(ls, ' ');
+    put_file(ls, folder, f, position(ls) - ls->line);
+    end_line(ls);
+}
+
+/* Blanks, and tabs where one takes the place of two blanks or more */
+static void go_to(Ls *ls, size_t from, size_t to)
+{
+    size_t tab = (size_t)ls->tab;
+    while (from < to)
+        if (tab && to / tab > (from + 1) / tab) {
+            put1(ls, '\t');
+            from += tab - from % tab;
+        } else {
+            put1(ls, ' ');
             from++;
         }
-    }
 }
 
-#define BL_MIN_COLUMN_WIDTH 3
-
-/* Compute the column layout (calculate_columns).  On success returns
-   the column count and stores a malloc'd width array in *COL_ARR_OUT
-   (caller frees).  */
-static size_t
-bl_calculate_columns (ls_opts *o, int by_columns, size_t **col_arr_out)
+/* The most columns that fit. ROOM gets how wide each is. */
+static size_t choose_columns(const Ls *ls, const size_t *widths, size_t **room)
 {
-    size_t n = o->n_used;
-    size_t max_cols = (0 < o->max_idx && o->max_idx < n) ? o->max_idx : n;
-    ls_entry *ents = o->ents;
-
-    struct { int valid_len; size_t line_len; size_t *col_arr; } *ci;
-    ci = bl_xmalloc (max_cols * sizeof *ci);
-    size_t *backing = bl_xmalloc (max_cols * (max_cols + 1) / 2
-                                  * sizeof (size_t));
-    if (!ci || !backing)
-    {
-        free (ci);
-        free (backing);
-        *col_arr_out = NULL;
-        return 1;
-    }
-    {
-        size_t *bp = backing;
-        for (size_t i = 0; i < max_cols; i++)
-        {
-            ci[i].col_arr = bp;
-            bp += i + 1;
-            /* coreutils init_column_info: every column starts at the
-               minimum width, the last one included.  */
-            ci[i].valid_len = 1;
-            ci[i].line_len = (i + 1) * BL_MIN_COLUMN_WIDTH;
-            for (size_t j = 0; j <= i; j++)
-                ci[i].col_arr[j] = BL_MIN_COLUMN_WIDTH;
-        }
-    }
-
-    for (size_t filesno = 0; filesno < n; filesno++)
-    {
-        size_t name_length = bl_frills_width (o, &ents[filesno]);
-        for (size_t i = 0; i < max_cols; i++)
-        {
-            if (ci[i].valid_len)
-            {
-                size_t idx = (by_columns
-                              ? filesno / ((n + i) / (i + 1))
-                              : filesno % (i + 1));
-                size_t real_length = name_length + (idx == i ? 0 : 2);
-                if (ci[i].col_arr[idx] < real_length)
-                {
-                    ci[i].line_len += real_length - ci[i].col_arr[idx];
-                    ci[i].col_arr[idx] = real_length;
-                    /* GNU: a layout must stay narrower than the line. */
-                    ci[i].valid_len = ci[i].line_len < o->line_length;
-                }
+    size_t count = ls->files.count, limit = (size_t)ls->width, columns = (limit + 2) / 3;
+    columns = columns > count ? count : columns ? columns : 1;
+    size_t *now = *room = xmalloc(columns * sizeof *now);
+    for (;; columns--) {
+        size_t rows = (count + columns - 1) / columns, line = columns * 3, i = 0;
+        for (size_t c = 0; c < columns; c++)
+            now[c] = 3;
+        bool fits = true; /* unless a column gets wider and then the line is too long */
+        for (; i < count && fits; i++) {
+            size_t c = ls->layout == DOWN ? i / rows : i % columns, width = widths[i] + (c == columns - 1 ? 0 : 2);
+            if (width > now[c]) {
+                line += width - now[c];
+                now[c] = width;
+                fits = line < limit || columns == 1;
             }
         }
+        if (fits)
+            return columns;
     }
-
-    size_t cols;
-    for (cols = max_cols; 1 < cols; --cols)
-        if (ci[cols - 1].valid_len)
-            break;
-
-    size_t *out = bl_xmalloc (cols * sizeof *out);
-    if (out)
-        memcpy (out, ci[cols - 1].col_arr, cols * sizeof *out);
-    free (ci);
-    free (backing);
-    *col_arr_out = out;
-    return cols;
 }
 
-/* Many-per-line (-C) grid.  Down-then-across: the layout is computed
-   column-major and emitted row-major, matching GNU `ls -C`.  */
-static void
-bl_print_grid (ls_opts *o)
+static void put_columns(Ls *ls, const char *folder)
 {
-    ls_entry *ents = o->ents;
-    size_t *col_arr = NULL;
-    size_t cols = bl_calculate_columns (o, 1, &col_arr);
-    if (!col_arr)
-        return;
-    size_t rows = o->n_used / cols + (o->n_used % cols != 0);
-
-    for (size_t row = 0; row < rows; row++)
-    {
-        size_t col = 0;
-        size_t idx = row;
-        size_t pos = 0;
-
-        while (1)
-        {
-            const ls_entry *f = &ents[idx];
-            size_t name_length = bl_frills_width (o, f);
-            size_t max_name_length = col_arr[col++];
-            o->name_start_col = pos;
-            bl_print_colored_name (&ents[idx], o);
-            if (o->n_used - rows <= idx)
+    size_t count = ls->files.count, *widths = xmalloc(count * sizeof *widths), *room;
+    for (size_t i = 0; i < count; i++)
+        widths[i] = file_width(ls, &ls->files.list[i]);
+    size_t columns = choose_columns(ls, widths, &room), rows = (count + columns - 1) / columns;
+    for (size_t row = 0; row < rows; row++) {
+        size_t start = 0;
+        for (size_t c = 0; c < columns; c++) {
+            size_t i = ls->layout == DOWN ? c * rows + row : row * columns + c;
+            size_t next = ls->layout == DOWN ? i + rows : i + 1;
+            if (i >= count)
                 break;
-            idx += rows;
-            bl_indent (o, pos + name_length, pos + max_name_length);
-            pos += max_name_length;
+            const File *f = &ls->files.list[i];
+            normal_color(ls);
+            put_head(ls, f);
+            put_file(ls, folder, f, start);
+            if (next < count && c + 1 < columns)
+                go_to(ls, start + widths[i], start + room[c]);
+            start += room[c];
         }
-        bl_outbyte (o, o->eolbyte);
+        end_line(ls);
     }
-    free (col_arr);
+    free(widths);
+    free(room);
 }
 
-/* Across (-x) layout.  */
-static void
-bl_print_horizontal (ls_opts *o)
+/* Between commas, or with -w0 between blanks, as many as fit */
+static void put_separated(Ls *ls, const char *folder, char mark)
 {
-    ls_entry *ents = o->ents;
-    size_t *col_arr = NULL;
-    size_t cols = bl_calculate_columns (o, 0, &col_arr);
-    if (!col_arr)
-        return;
-    size_t pos = 0;
-    size_t name_length = bl_frills_width (o, &ents[0]);
-    size_t max_name_length = col_arr[0];
-
-    o->name_start_col = 0;
-    {
-        size_t idx = 0;
-        bl_print_colored_name (&ents[idx], o);
-    }
-
-    for (size_t filesno = 1; filesno < o->n_used; filesno++)
-    {
-        size_t col = filesno % cols;
-        if (col == 0)
-        {
-            bl_outbyte (o, o->eolbyte);
-            pos = 0;
+    size_t column = 0;
+    for (size_t i = 0; i < ls->files.count; i++) {
+        const File *f = &ls->files.list[i];
+        size_t width = ls->width ? file_width(ls, f) : 0;
+        if (i) {
+            /* Nothing follows a first name without a width. */
+            bool same = !ls->width || (column != (size_t)-1 && column + width + 2 < (size_t)ls->width);
+            put1(ls, mark);
+            put1(ls, same ? ' ' : ls->zero ? '\0' : '\n');
+            column = same ? column + 2 : 0;
         }
+        normal_color(ls);
+        put_head(ls, f);
+        put_file(ls, folder, f, column);
+        column += width;
+    }
+    end_line(ls);
+}
+
+static void put_files(Ls *ls, const char *folder)
+{
+    if (!ls->files.count)
+        return;
+    if (ls->layout == COMMAS) {
+        put_separated(ls, folder, ',');
+    } else if (ls->layout == DOWN || ls->layout == ACROSS) {
+        if (ls->width)
+            put_columns(ls, folder);
         else
-        {
-            bl_indent (o, pos + name_length, pos + max_name_length);
-            pos += max_name_length;
+            put_separated(ls, folder, ' ');
+    } else {
+        bool any_acl = false;
+        for (size_t i = 0; i < ls->files.count; i++)
+            any_acl |= ls->files.list[i].acl || ls->files.list[i].labelled;
+        for (size_t i = 0; i < ls->files.count; i++) {
+            const File *f = &ls->files.list[i];
+            if (ls->layout == LONG) {
+                put_long(ls, folder, f, any_acl);
+                continue;
+            }
+            normal_color(ls);
+            put_head(ls, f);
+            put_file(ls, folder, f, 0);
+            end_line(ls);
         }
-        o->name_start_col = pos;
-        bl_print_colored_name (&ents[filesno], o);
-        name_length = bl_frills_width (o, &ents[filesno]);
-        max_name_length = col_arr[col];
-    }
-    bl_outbyte (o, o->eolbyte);
-    free (col_arr);
-}
-
-/* -m / unlimited-width layouts: name + SEP + ' '.  */
-static void
-bl_print_with_separator (ls_opts *o, char sep)
-{
-    ls_entry *ents = o->ents;
-    size_t pos = 0;
-
-    for (size_t filesno = 0; filesno < o->n_used; filesno++)
-    {
-        size_t len = o->line_length ? bl_frills_width (o, &ents[filesno]) : 0;
-
-        if (filesno != 0)
-        {
-            char separator;
-            /* coreutils print_with_separator: pos + len + 2 < width.  */
-            size_t next_pos = 2 + pos + len;
-
-            if (!o->line_length
-                || (next_pos < o->line_length && pos <= SIZE_MAX - len - 2))
-            {
-                pos += 2;
-                separator = ' ';
-            }
-            else
-            {
-                pos = 0;
-                separator = o->eolbyte;
-            }
-            bl_outbyte (o, sep);
-            bl_outbyte (o, separator);
-        }
-        o->name_start_col = pos;
-        bl_print_colored_name (&ents[filesno], o);
-        pos += len;
-    }
-    bl_outbyte (o, o->eolbyte);
-}
-
-static void
-bl_print_current_files (ls_opts *o)
-{
-    ls_entry *ents = o->ents;
-
-    switch (o->format)
-    {
-        case BL_FMT_ONE_PER_LINE:
-            for (size_t i = 0; i < o->n_used; i++)
-            {
-                o->name_start_col = 0;
-                bl_print_colored_name (&ents[i], o);
-                bl_outbyte (o, o->eolbyte);
-            }
-            break;
-
-        case BL_FMT_MANY_PER_LINE:
-            if (!o->line_length)
-                bl_print_with_separator (o, ' ');
-            else
-                bl_print_grid (o);
-            break;
-
-        case BL_FMT_HORIZONTAL:
-            if (!o->line_length)
-                bl_print_with_separator (o, ' ');
-            else
-                bl_print_horizontal (o);
-            break;
-
-        case BL_FMT_COMMAS:
-            bl_print_with_separator (o, ',');
-            break;
-
-        case BL_FMT_LONG:
-            for (size_t i = 0; i < o->n_used; i++)
-            {
-                bl_set_normal_color (o);
-                bl_print_long_format (o, &ents[i]);
-                bl_outbyte (o, o->eolbyte);
-            }
-            break;
     }
 }
 
-/* ================= directory listing ================= */
+/* --- folders -------------------------------------------------------------- */
 
-static void
-bl_print_dir (ls_opts *o, const char *name, const char *realname,
-              int command_line_arg)
+static bool matches(const Pattern *p, const char *name)
 {
-    DIR *d;
-    struct dirent *de;
-    uintmax_t total_blocks = 0;
-
-    errno = 0;
-    d = opendir (name);
-    if (!d)
-    {
-        bl_file_failure (o, command_line_arg, "cannot open directory", name);
-        return;
-    }
-
-    if (o->Rflag)
-    {
-        struct stat st;
-        int fd = dirfd (d);
-        if ((0 <= fd ? fstat (fd, &st) : stat (name, &st)) < 0)
-        {
-            bl_file_failure (o, command_line_arg,
-                             "cannot determine device and inode of", name);
-            closedir (d);
-            return;
-        }
-        int seen_rc = bl_seen_dir_add (&o->active_dir_set,
-                                       st.st_dev, st.st_ino);
-        if (seen_rc > 0)
-        {
-            builtin_error ("%s: not listing already-listed directory", name);
-            closedir (d);
-            bl_set_exit_status (o, 1);
-            return;
-        }
-        if (seen_rc < 0)
-        {
-            closedir (d);
-            return;
-        }
-    }
-
-    bl_clear_files (o);
-
-    if (o->Rflag || o->print_dir_name)
-    {
-        if (!o->first_dir)
-            bl_outbyte (o, '\n');
-        o->first_dir = 0;
-        bl_dired_indent (o);
-
-        char *absolute_name = NULL;
-        if (o->print_hyperlink)
-            absolute_name = bl_canonicalize (name);
-        bl_quote_name_out (o, realname ? realname : name, -1, NULL, 1,
-                           &o->subdired_obstack, absolute_name,
-                           o->dirname_quote_map);
-        free (absolute_name);
-        bl_outstr (o, ":\n");
-    }
-
-    while (1)
-    {
-        errno = 0;
-        de = bos_program_is_dead () ? NULL : readdir (d);
-        if (de)
-        {
-            const char *name2 = de->d_name;
-            {
-                const char *name3 = name2;
-                /* file_ignored(): default ignore mode hides dotfiles;
-                   -A hides only . and ..; then --hide (unless -a/-A)
-                   and -I/-B patterns.  */
-                const char *name = name3;
-                if (!o->aflag && !o->Aflag && name[0] == '.') continue;
-                if (o->Aflag && (!strcmp (name, ".") || !strcmp (name, ".."))) continue;
-                if (!o->aflag && !o->Aflag)
-                {
-                    int hidden = 0;
-                    for (bl_pattern *pp = o->hide_patterns; pp; pp = pp->next)
-                        if (fnmatch (pp->pattern, name, FNM_PERIOD) == 0)
-                        {
-                            hidden = 1;
-                            break;
-                        }
-                    if (hidden) continue;
-                }
-                {
-                    int ignored = 0;
-                    for (bl_pattern *pp = o->ignore_patterns; pp; pp = pp->next)
-                        if (fnmatch (pp->pattern, name, FNM_PERIOD) == 0)
-                        {
-                            ignored = 1;
-                            break;
-                        }
-                    if (ignored) continue;
-                }
-            }
-            total_blocks += bl_gobble_file (o, name2,
-                                            bl_dtype_to_filetype (de->d_type),
-                                            0, name);
-        }
-        else
-        {
-            int err = errno;
-            if (err == 0)
-                break;
-            bl_file_failure (o, command_line_arg, "reading directory", name);
-            if (err != EOVERFLOW)
-                break;
-        }
-    }
-
-    if (closedir (d) != 0)
-        bl_file_failure (o, command_line_arg, "closing directory", name);
-
-    bl_sort_entries (o);
-
-    if (o->Rflag)
-        bl_extract_dirs_from_files (o, name, 0);
-
-    if (o->format == BL_FMT_LONG || o->print_block_size)
-    {
-        char buf[BL_HUMAN_BUFLEN + 3];
-        char *p = bl_human_readable (total_blocks, buf + 1,
-                                     o->human_output_opts, 512,
-                                     o->output_block_size);
-        char *pend = p + strlen (p);
-        *--p = ' ';
-        *pend++ = o->eolbyte;
-        bl_dired_indent (o);
-        bl_outstr (o, "total");
-        bl_outbuf (o, p, (size_t) (pend - p));
-    }
-
-    if (o->n_used)
-        bl_print_current_files (o);
+    for (; p; p = p->next)
+        if (!fnmatch(p->text, name, FNM_PERIOD))
+            return true;
+    return false;
 }
 
-/* //DIRED// trailer dump.  */
-static void
-bl_dired_dump (const char *prefix, const bl_posbuf *pb)
+static bool left_out(const Ls *ls, const char *name)
 {
-    if (pb->len > 0)
-    {
-        fputs (prefix, stdout);
-        for (size_t i = 0; i < pb->len; i++)
-            printf (" %jd", (intmax_t) pb->v[i]);
-        putchar ('\n');
-    }
+    size_t n = strlen(name);
+    if (!ls->all && !ls->almost && (*name == '.' || matches(ls->hidden, name)))
+        return true;
+    if (!ls->all && (!strcmp(name, ".") || !strcmp(name, "..")))
+        return true;
+    return (ls->backups && n && name[n - 1] == '~') || matches(ls->ignored, name);
 }
 
-/* ================= option tables ================= */
-
-enum
+static mode_t type_of(const struct dirent *entry)
 {
-    BL_OPT_AUTHOR = 1000, BL_OPT_BLOCK_SIZE, BL_OPT_COLOR,
-    BL_OPT_DEREF_CL_SYMLINK_TO_DIR, BL_OPT_FILE_TYPE, BL_OPT_FORMAT,
-    BL_OPT_FULL_TIME, BL_OPT_GROUP_DIRS, BL_OPT_HIDE, BL_OPT_HYPERLINK,
-    BL_OPT_INDICATOR_STYLE, BL_OPT_QUOTING_STYLE, BL_OPT_SHOW_CONTROL_CHARS,
-    BL_OPT_SI, BL_OPT_SORT, BL_OPT_TIME, BL_OPT_TIME_STYLE, BL_OPT_ZERO,
-    BL_OPT_HELP, BL_OPT_VERSION
-};
-
-/* Same order as coreutils' table (the ambiguity diagnostics list
-   candidates in table order).  */
-static const struct option bl_long_options[] =
-{
-    {"all", no_argument, NULL, 'a'},
-    {"escape", no_argument, NULL, 'b'},
-    {"directory", no_argument, NULL, 'd'},
-    {"dired", no_argument, NULL, 'D'},
-    {"full-time", no_argument, NULL, BL_OPT_FULL_TIME},
-    {"group-directories-first", no_argument, NULL, BL_OPT_GROUP_DIRS},
-    {"human-readable", no_argument, NULL, 'h'},
-    {"inode", no_argument, NULL, 'i'},
-    {"kibibytes", no_argument, NULL, 'k'},
-    {"numeric-uid-gid", no_argument, NULL, 'n'},
-    {"no-group", no_argument, NULL, 'G'},
-    {"hide-control-chars", no_argument, NULL, 'q'},
-    {"reverse", no_argument, NULL, 'r'},
-    {"size", no_argument, NULL, 's'},
-    {"width", required_argument, NULL, 'w'},
-    {"almost-all", no_argument, NULL, 'A'},
-    {"ignore-backups", no_argument, NULL, 'B'},
-    {"classify", optional_argument, NULL, 'F'},
-    {"file-type", no_argument, NULL, BL_OPT_FILE_TYPE},
-    {"si", no_argument, NULL, BL_OPT_SI},
-    {"dereference-command-line", no_argument, NULL, 'H'},
-    {"dereference-command-line-symlink-to-dir", no_argument, NULL,
-     BL_OPT_DEREF_CL_SYMLINK_TO_DIR},
-    {"hide", required_argument, NULL, BL_OPT_HIDE},
-    {"ignore", required_argument, NULL, 'I'},
-    {"indicator-style", required_argument, NULL, BL_OPT_INDICATOR_STYLE},
-    {"dereference", no_argument, NULL, 'L'},
-    {"literal", no_argument, NULL, 'N'},
-    {"quote-name", no_argument, NULL, 'Q'},
-    {"quoting-style", required_argument, NULL, BL_OPT_QUOTING_STYLE},
-    {"recursive", no_argument, NULL, 'R'},
-    {"format", required_argument, NULL, BL_OPT_FORMAT},
-    {"show-control-chars", no_argument, NULL, BL_OPT_SHOW_CONTROL_CHARS},
-    {"sort", required_argument, NULL, BL_OPT_SORT},
-    {"tabsize", required_argument, NULL, 'T'},
-    {"time", required_argument, NULL, BL_OPT_TIME},
-    {"time-style", required_argument, NULL, BL_OPT_TIME_STYLE},
-    {"zero", no_argument, NULL, BL_OPT_ZERO},
-    {"color", optional_argument, NULL, BL_OPT_COLOR},
-    {"hyperlink", optional_argument, NULL, BL_OPT_HYPERLINK},
-    {"block-size", required_argument, NULL, BL_OPT_BLOCK_SIZE},
-    {"context", no_argument, NULL, 'Z'},
-    {"author", no_argument, NULL, BL_OPT_AUTHOR},
-    {"help", no_argument, NULL, BL_OPT_HELP},
-    {"version", no_argument, NULL, BL_OPT_VERSION},
-    {NULL, 0, NULL, 0}
-};
-
-static const char *const bl_sort_args[] =
-{ "none", "size", "time", "version", "extension", "name", "width", NULL };
-static const int bl_sort_vals[] =
-{ BL_SORT_NONE, BL_SORT_SIZE, BL_SORT_TIME, BL_SORT_VERSION,
-  BL_SORT_EXTENSION, BL_SORT_NAME, BL_SORT_WIDTH };
-
-static const char *const bl_time_args[] =
-{ "atime", "access", "use", "ctime", "status", "mtime", "modification",
-  "birth", "creation", NULL };
-static const int bl_time_vals[] =
-{ BL_TIME_ATIME, BL_TIME_ATIME, BL_TIME_ATIME, BL_TIME_CTIME, BL_TIME_CTIME,
-  BL_TIME_MTIME, BL_TIME_MTIME, BL_TIME_BTIME, BL_TIME_BTIME };
-
-static const char *const bl_format_args[] =
-{ "verbose", "long", "commas", "horizontal", "across", "vertical",
-  "single-column", NULL };
-static const int bl_format_vals[] =
-{ BL_FMT_LONG, BL_FMT_LONG, BL_FMT_COMMAS, BL_FMT_HORIZONTAL,
-  BL_FMT_HORIZONTAL, BL_FMT_MANY_PER_LINE, BL_FMT_ONE_PER_LINE };
-
-static const char *const bl_when_args[] =
-{ "always", "yes", "force", "never", "no", "none", "auto", "tty",
-  "if-tty", NULL };
-static const int bl_when_vals[] = { 2, 2, 2, 0, 0, 0, 1, 1, 1 };
-
-static const char *const bl_indicator_args[] =
-{ "none", "slash", "file-type", "classify", NULL };
-static const int bl_indicator_vals[] =
-{ BL_IND_NONE, BL_IND_SLASH, BL_IND_FILE_TYPE, BL_IND_CLASSIFY };
-
-static const char *const bl_quoting_args[] =
-{ "literal", "shell", "shell-always", "shell-escape", "shell-escape-always",
-  "c", "c-maybe", "escape", "locale", "clocale", NULL };
-static const int bl_quoting_vals[] =
-{ BL_Q_LITERAL, BL_Q_SHELL, BL_Q_SHELL_ALWAYS, BL_Q_SHELL_ESCAPE,
-  BL_Q_SHELL_ESCAPE_ALWAYS, BL_Q_C, BL_Q_C_MAYBE, BL_Q_ESCAPE,
-  BL_Q_LOCALE, BL_Q_CLOCALE };
-
-/* gnulib hard_locale (LC_TIME): true unless LC_TIME is C or POSIX.  musl
-   reports LC_TIME of C.UTF-8 as "C" (only its LC_CTYPE differs), where
-   glibc reports "C.UTF-8"; so a C.* name in the governing variable
-   (LC_ALL, else LC_TIME, else LANG) also counts, as it does with GNU ls.  */
-static int
-bl_hard_time_locale (void)
-{
-    const char *lc = setlocale (LC_TIME, NULL);
-    if (lc && strcmp (lc, "C") != 0 && strcmp (lc, "POSIX") != 0)
-        return 1;
-    static const char *const vars[] = { "LC_ALL", "LC_TIME", "LANG" };
-    for (size_t i = 0; i < sizeof vars / sizeof vars[0]; i++)
-    {
-        const char *v = getenv (vars[i]);
-        if (v && *v)
-            return strncmp (v, "C.", 2) == 0 && lc && strcmp (lc, "C") == 0;
+#ifdef DT_DIR
+    switch (entry->d_type) {
+    case DT_DIR: return S_IFDIR;
+    case DT_REG: return S_IFREG;
+    case DT_LNK: return S_IFLNK;
+    case DT_FIFO: return S_IFIFO;
+    case DT_SOCK: return S_IFSOCK;
+    case DT_CHR: return S_IFCHR;
+    case DT_BLK: return S_IFBLK;
     }
+#endif
+    (void)entry;
     return 0;
 }
 
-/* gnulib-argmatch-shaped lookup: exact match, else unambiguous prefix
-   (prefixes hitting several distinct values are ambiguous).  Returns
-   the matched value, or prints the GNU diagnostic and returns -1.  */
-static int
-bl_argmatch (const char *context, const char *arg,
-             const char *const *args, const int *vals, int quiet)
+/* The folders among the files that are now in the list, in front of those that wait. */
+static void queue_folders(Ls *ls, const char *folder)
 {
-    size_t arglen = strlen (arg);
-    int matchind = -1;
-    int ambiguous = 0;
+    Dir **at = &ls->dirs;
+    for (size_t i = 0; i < ls->files.count; i++) {
+        const File *f = &ls->files.list[i];
+        if (!S_ISDIR(f->st.st_mode) || (folder && (!strcmp(f->name, ".") || !strcmp(f->name, ".."))))
+            continue;
+        Dir *d = xmalloc(sizeof *d);
+        *d = (Dir){ .next = *at, .name = folder ? join(folder, f->name) : savestring(f->name), .operand = !folder };
+        *at = d;
+        at = &d->next;
+    }
+}
 
-    for (int i = 0; args[i]; i++)
-    {
-        if (strncmp (args[i], arg, arglen) == 0)
-        {
-            if (strlen (args[i]) == arglen)
-                return vals[i];          /* exact */
-            else if (matchind == -1)
-                matchind = i;
-            else if (vals[i] != vals[matchind])
-                ambiguous = 1;
+static void put_heading(Ls *ls, const char *name)
+{
+    if (ls->shown_before)
+        put1(ls, '\n');
+    ls->shown_before = true;
+    if (ls->dired)
+        puts_(ls, "  ");
+    char *shown = shown_name(ls, name, true, NULL), *link = ls->hyperlinks && ls->real ? ls->real : NULL;
+    bool quoted = ls->any_quoted;
+    ls->any_quoted = false;
+    put_name(ls, shown, NULL, link, false, HEADING, 0);
+    ls->any_quoted = quoted;
+    free(shown);
+    puts_(ls, ":\n");
+}
+
+/* With -L a folder can be in itself. */
+static bool been_there(Ls *ls, const Dir *d, int fd)
+{
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        wrong(ls, d->operand, "cannot access", d->name);
+        return true;
+    }
+    while (ls->places && ls->places->until == d) {
+        Place *done = ls->places;
+        ls->places = done->outer;
+        free(done);
+    }
+    for (Place *p = ls->places; p; p = p->outer)
+        if (p->dev == st.st_dev && p->ino == st.st_ino) {
+            flush(ls);
+            builtin_error("%s: not listing already-listed directory", bos_qf(d->name));
+            ls->status = 2;
+            return true;
         }
-    }
-    if (matchind >= 0 && !ambiguous)
-        return vals[matchind];
-
-    if (!quiet)
-    {
-        fprintf (stderr, "%s: %s argument %s for %s\n", bl_prog,
-                 ambiguous ? "ambiguous" : "invalid", bos_q (arg), bos_q (context));
-        fputs ("Valid arguments are:\n", stderr);
-        for (int i = 0; args[i]; i++)
-        {
-            if (i == 0 || vals[i] != vals[i - 1])
-                fprintf (stderr, "%s  - %s", i == 0 ? "" : "\n", bos_q (args[i]));
-            else
-                fprintf (stderr, ", %s", bos_q (args[i]));
-        }
-        fputc ('\n', stderr);
-        bl_try_help ();
-    }
-    return -1;
+    Place *p = xmalloc(sizeof *p);
+    *p = (Place){ .outer = ls->places, .dev = st.st_dev, .ino = st.st_ino, .until = d->next };
+    ls->places = p;
+    return false;
 }
 
-static long
-bl_decode_line_length (const char *spec)
+static void put_total(Ls *ls)
 {
-    uintmax_t val;
-    int e = bl_xstrtoumax (spec, NULL, 0, &val, "");
-    if (e == BL_LONGINT_OK)
-        return val <= (uintmax_t) (LONG_MAX / 2) ? (long) val : 0;
-    if (e == BL_LONGINT_OVERFLOW)
-        return 0;
-    return -1;
+    char text[400];
+    uint64_t sum = 0;
+    for (size_t i = 0; i < ls->files.count; i++)
+        sum += ls->files.list[i].known ? (uint64_t)ls->files.list[i].st.st_blocks * 512 : 0;
+    amount(text, sizeof text, sum, &ls->unit);
+    if (ls->dired)
+        puts_(ls, "  ");
+    puts_(ls, "total ");
+    puts_(ls, text);
+    end_line(ls);
 }
 
-/* Long-option prefix matching for GNU-shaped getopt diagnostics.  */
-static int
-bl_match_long (const char *word, size_t wl, const struct option **first)
+static void show_folder(Ls *ls, const Dir *d, bool heading)
 {
-    int n = 0;
-    *first = NULL;
-    for (const struct option *op = bl_long_options; op->name; op++)
-    {
-        if (strncmp (op->name, word, wl) == 0)
-        {
-            if (strlen (op->name) == wl)
-            {
-                *first = op;
-                return 1;       /* exact */
-            }
-            if (!*first)
-                *first = op;
-            n++;
-        }
-    }
-    return n;
-}
-
-/* Free everything hanging off the context.  */
-static void
-bl_free_all (ls_opts *o)
-{
-    bl_clear_files (o);
-    free (o->ents);
-    o->ents = NULL;
-    for (bl_pattern *p = o->ignore_patterns; p;)
-    {
-        bl_pattern *n = p->next;
-        free (p);
-        p = n;
-    }
-    o->ignore_patterns = NULL;
-    for (bl_pattern *p = o->hide_patterns; p;)
-    {
-        bl_pattern *n = p->next;
-        free (p);
-        p = n;
-    }
-    o->hide_patterns = NULL;
-    while (o->pending_dirs)
-    {
-        bl_pending *t = o->pending_dirs;
-        o->pending_dirs = t->next;
-        free (t->name);
-        free (t->realname);
-        free (t);
-    }
-    bl_seen_dir_free (o->active_dir_set);
-    o->active_dir_set = NULL;
-    for (bl_color_ext *e = o->color_ext_list; e;)
-    {
-        bl_color_ext *n = e->next;
-        free (e);
-        e = n;
-    }
-    o->color_ext_list = NULL;
-    free (o->color_buf);
-    o->color_buf = NULL;
-    free (o->hostname);
-    o->hostname = NULL;
-    free (o->qbuf.p);
-    o->qbuf.p = NULL;
-    free (o->qbuf2.p);
-    o->qbuf2.p = NULL;
-    free (o->dired_obstack.v);
-    o->dired_obstack.v = NULL;
-    free (o->subdired_obstack.v);
-    o->subdired_obstack.v = NULL;
-    free (o->time_fmt_heap);
-    o->time_fmt_heap = NULL;
-}
-
-static void
-bl_add_pattern (bl_pattern **list, const char *pattern)
-{
-    bl_pattern *n = bl_xmalloc (sizeof *n);
-    if (!n)
+    DIR *folder = opendir(d->name);
+    if (!folder) {
+        wrong(ls, d->operand, "cannot open directory", d->name);
         return;
-    n->pattern = pattern;
-    n->next = *list;
-    *list = n;
+    }
+    int fd = dirfd(folder);
+    if (ls->recursive && been_there(ls, d, fd)) {
+        closedir(folder);
+        return;
+    }
+    free(ls->real);
+    ls->real = ls->hyperlinks ? realpath(d->name, NULL) : NULL;
+    clock_gettime(CLOCK_REALTIME, &ls->now);
+    ls->any_quoted = false;
+    if (heading)
+        put_heading(ls, d->name);
+    /* Without an order or a total, names need not wait for each other. */
+    bool at_once = ls->order == BY_NOTHING && ls->layout == ONE && !ls->blocks && !ls->recursive;
+    if (at_once)
+        memset(&ls->widths, 0, sizeof ls->widths);
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(folder);
+        if (!entry) {
+            if (errno)
+                wrong(ls, d->operand, "cannot open directory", d->name);
+            break;
+        }
+        if (interrupt_state)
+            break;
+        if (left_out(ls, entry->d_name))
+            continue;
+        add_file(ls, fd, d->name, entry->d_name, type_of(entry), entry->d_ino);
+        if (at_once) {
+            put_files(ls, d->name);
+            forget_files(ls);
+        }
+    }
+    closedir(folder);
+    sort_files(ls);
+    measure(ls);
+    if (ls->layout == LONG || ls->blocks)
+        put_total(ls);
+    put_files(ls, d->name);
+    if (ls->recursive)
+        queue_folders(ls, d->name);
+    forget_files(ls);
 }
 
-extern char *ls_doc[];
-
-/* ================= the builtin ================= */
-
-/* What differs between ls and its two other names when no option says
-   otherwise: the layout, and that dir and vdir write escapes as -b does. */
-enum bl_mode { BL_MODE_LS, BL_MODE_DIR, BL_MODE_VDIR };
-
-static int
-bl_run (WORD_LIST *list, const char *self, enum bl_mode mode)
+static void show_operands(Ls *ls, char *const *names, int count)
 {
-    ls_opts o;
-    memset (&o, 0, sizeof o);
-    bl_prog = bos_shim_prog_name (self);
-    o.qflag = -1;
-    o.print_owner = 1;
-    o.print_group = 1;
-    o.eolbyte = '\n';
-    o.deref = BL_DEREF_UNDEFINED;
-    o.file_output_block_size = 1;
-    o.print_dir_name = 1;
-    o.first_dir = 1;
-    o.long_time_fmt[0] = "%b %e  %Y";
-    o.long_time_fmt[1] = "%b %e %H:%M";
-    bl_init_color_defaults (&o);
-
-    /* parse-stage tri-states */
-    int format_opt = -1;
-    int sort_opt = -1;
-    int quoting_style_opt = -1;
-    long width_opt = -1;
-    long tabsize_opt = -1;
-    int kibibytes_specified = 0;
-    const char *time_style_option = NULL;
-    int show_help = 0, show_version = 0;
-    int usage_rc = -1;
-
-    /* Build argv[] for getopt_long.  The word strings belong to bash;
-       only the pointer array is ours.  */
-    int argc = 1;
-    for (WORD_LIST *w = list; w; w = w->next)
-        argc++;
-    char **argv = bl_xmalloc (((size_t) argc + 1) * sizeof *argv);
-    if (argv == NULL)
-    {
-        builtin_error ("memory exhausted");
-        return EXECUTION_FAILURE;
-    }
-    argv[0] = (char *) self;
-    {
-        int i = 1;
-        for (WORD_LIST *w = list; w; w = w->next)
-            argv[i++] = w->word->word;
-        argv[i] = NULL;
-    }
-
-    /* libc getopt globals are shared with bash and sibling loadables:
-       snapshot all four, reinitialize, and restore before returning.  */
-    int save_optind = optind;
-    int save_opterr = opterr;
-    int save_optopt = optopt;
-    char *save_optarg = optarg;
-    optind = 0;
-    opterr = 0;
-
-    const char *optstring = getenv ("POSIXLY_CORRECT")
-        ? "+:abcdfghiklmnopqrstuvw:xABCDFGHI:LNQRST:UXZ1"
-        : ":abcdfghiklmnopqrstuvw:xABCDFGHI:LNQRST:UXZ1";
-
-    while (usage_rc < 0)
-    {
-        int oi = -1;
-        int c = getopt_long (argc, argv, optstring, bl_long_options, &oi);
-        if (c == -1)
-            break;
-
-        switch (c)
-        {
-            case 'a': o.aflag = 1; o.Aflag = 0; break;
-            case 'A': o.Aflag = 1; o.aflag = 0; break;
-
-            case 'b': quoting_style_opt = BL_Q_ESCAPE; break;
-
-            case 'c':
-                o.cflag = 1; o.uflag = 0;
-                o.time_type = BL_TIME_CTIME;
-                o.explicit_time = 1;
-                break;
-
-            case 'd': o.dflag = 1; break;
-
-            case 'f':
-                /* -f: same as -a -U */
-                o.aflag = 1; o.Aflag = 0;
-                sort_opt = BL_SORT_NONE;
-                break;
-
-            case BL_OPT_FILE_TYPE:
-                o.indicator_style = BL_IND_FILE_TYPE;
-                break;
-
-            case 'g':
-                format_opt = BL_FMT_LONG;
-                o.print_owner = 0;
-                break;
-
-            case 'h':
-                o.file_human_output_opts = o.human_output_opts =
-                    BL_HUMAN_AUTOSCALE | BL_HUMAN_SI | BL_HUMAN_BASE_1024;
-                o.file_output_block_size = o.output_block_size = 1;
-                break;
-
-            case 'i': o.print_inode = 1; break;
-            case 'k': kibibytes_specified = 1; break;
-            case 'l': format_opt = BL_FMT_LONG; break;
-            case 'm': format_opt = BL_FMT_COMMAS; break;
-
-            case 'n':
-                o.numeric_ids = 1;
-                format_opt = BL_FMT_LONG;
-                break;
-
-            case 'o':
-                format_opt = BL_FMT_LONG;
-                o.print_group = 0;
-                break;
-
-            case 'p': o.indicator_style = BL_IND_SLASH; break;
-            case 'q': o.qflag = 1; break;
-            case 'r': o.rflag = 1; break;
-            case 's': o.print_block_size = 1; break;
-            case 't': sort_opt = BL_SORT_TIME; break;
-
-            case 'u':
-                o.uflag = 1; o.cflag = 0;
-                o.time_type = BL_TIME_ATIME;
-                o.explicit_time = 1;
-                break;
-
-            case 'v': sort_opt = BL_SORT_VERSION; break;
-
-            case 'w':
-                width_opt = bl_decode_line_length (optarg);
-                if (width_opt < 0)
-                {
-                    fprintf (stderr, "%s: invalid line width: %s\n", bl_prog, bos_q (optarg));
-                    usage_rc = 2;
-                }
-                break;
-
-            case 'x': format_opt = BL_FMT_HORIZONTAL; break;
-
-            case 'B':
-                bl_add_pattern (&o.ignore_patterns, "*~");
-                bl_add_pattern (&o.ignore_patterns, ".*~");
-                break;
-
-            case 'C': format_opt = BL_FMT_MANY_PER_LINE; break;
-
-            case 'D':
-                format_opt = BL_FMT_LONG;
-                o.print_hyperlink = 0;
-                o.dired = 1;
-                break;
-
-            case 'F':
-            {
-                int i = optarg
-                    ? bl_argmatch ("--classify", optarg, bl_when_args,
-                                   bl_when_vals, 0)
-                    : 2;
-                if (i < 0)
-                    usage_rc = 1;
-                else if (i == 2 || (i == 1 && isatty (STDOUT_FILENO)))
-                    o.indicator_style = BL_IND_CLASSIFY;
-                break;
-            }
-
-            case 'G': o.print_group = 0; break;
-            case 'H': o.deref = BL_DEREF_COMMAND_LINE_ARGUMENTS; break;
-
-            case BL_OPT_DEREF_CL_SYMLINK_TO_DIR:
-                o.deref = BL_DEREF_COMMAND_LINE_SYMLINK_TO_DIR;
-                break;
-
-            case 'I': bl_add_pattern (&o.ignore_patterns, optarg); break;
-            case 'L': o.deref = BL_DEREF_ALWAYS; break;
-            case 'N': quoting_style_opt = BL_Q_LITERAL; break;
-            case 'Q': quoting_style_opt = BL_Q_C; break;
-            case 'R': o.Rflag = 1; break;
-            case 'S': sort_opt = BL_SORT_SIZE; break;
-
-            case 'T':
-            {
-                uintmax_t v;
-                if (bl_xstrtoumax (optarg, NULL, 0, &v, "") != BL_LONGINT_OK
-                    || v > (uintmax_t) (LONG_MAX / 2))
-                {
-                    fprintf (stderr, "%s: invalid tab size: %s\n", bl_prog, bos_q (optarg));
-                    usage_rc = 2;
-                }
-                else
-                    tabsize_opt = (long) v;
-                break;
-            }
-
-            case 'U': sort_opt = BL_SORT_NONE; break;
-            case 'X': sort_opt = BL_SORT_EXTENSION; break;
-
-            case '1':
-                /* -1 has no effect after -l.  */
-                if (format_opt != BL_FMT_LONG)
-                    format_opt = BL_FMT_ONE_PER_LINE;
-                break;
-
-            case BL_OPT_AUTHOR: o.print_author = 1; break;
-            case BL_OPT_HIDE: bl_add_pattern (&o.hide_patterns, optarg); break;
-
-            case BL_OPT_SORT:
-                sort_opt = bl_argmatch ("--sort", optarg, bl_sort_args,
-                                        bl_sort_vals, 0);
-                if (sort_opt < 0)
-                    usage_rc = 1;
-                break;
-
-            case BL_OPT_GROUP_DIRS:
-                o.group_directories_first = 1;
-                break;
-
-            case BL_OPT_TIME:
-            {
-                int t = bl_argmatch ("--time", optarg, bl_time_args,
-                                     bl_time_vals, 0);
-                if (t < 0)
-                    usage_rc = 1;
-                else
-                {
-                    o.time_type = t;
-                    o.explicit_time = 1;
-                    o.cflag = (t == BL_TIME_CTIME);
-                    o.uflag = (t == BL_TIME_ATIME);
-                }
-                break;
-            }
-
-            case BL_OPT_FORMAT:
-                format_opt = bl_argmatch ("--format", optarg, bl_format_args,
-                                          bl_format_vals, 0);
-                if (format_opt < 0)
-                    usage_rc = 1;
-                break;
-
-            case BL_OPT_FULL_TIME:
-                format_opt = BL_FMT_LONG;
-                time_style_option = "full-iso";
-                break;
-
-            case BL_OPT_COLOR:
-            {
-                int i = optarg
-                    ? bl_argmatch ("--color", optarg, bl_when_args,
-                                   bl_when_vals, 0)
-                    : 2;
-                if (i < 0)
-                    usage_rc = 1;
-                else
-                    o.print_with_color =
-                        (i == 2 || (i == 1 && isatty (STDOUT_FILENO)));
-                break;
-            }
-
-            case BL_OPT_HYPERLINK:
-            {
-                int i = optarg
-                    ? bl_argmatch ("--hyperlink", optarg, bl_when_args,
-                                   bl_when_vals, 0)
-                    : 2;
-                if (i < 0)
-                    usage_rc = 1;
-                else
-                    o.print_hyperlink =
-                        (i == 2 || (i == 1 && isatty (STDOUT_FILENO)));
-                break;
-            }
-
-            case BL_OPT_INDICATOR_STYLE:
-            {
-                int i = bl_argmatch ("--indicator-style", optarg,
-                                     bl_indicator_args, bl_indicator_vals, 0);
-                if (i < 0)
-                    usage_rc = 1;
-                else
-                    o.indicator_style = i;
-                break;
-            }
-
-            case BL_OPT_QUOTING_STYLE:
-            {
-                int i = bl_argmatch ("--quoting-style", optarg,
-                                     bl_quoting_args, bl_quoting_vals, 0);
-                if (i < 0)
-                    usage_rc = 1;
-                else
-                    quoting_style_opt = i;
-                break;
-            }
-
-            case BL_OPT_TIME_STYLE:
-                time_style_option = optarg;
-                break;
-
-            case BL_OPT_SHOW_CONTROL_CHARS:
-                o.qflag = 0;
-                break;
-
-            case BL_OPT_BLOCK_SIZE:
-            {
-                int e = bl_human_options (optarg, &o.human_output_opts,
-                                          &o.output_block_size);
-                if (e != BL_LONGINT_OK)
-                {
-                    if (e & BL_LONGINT_OVERFLOW)
-                        fprintf (stderr,
-                                 "%s: --block-size argument '%s' too large\n", bl_prog,
-                                 optarg);
-                    else
-                        fprintf (stderr,
-                                 "%s: invalid %s--block-size argument '%s'\n", bl_prog,
-                                 e & BL_LONGINT_INVALID_SUFFIX ? "suffix in " : "",
-                                 optarg);
-                    usage_rc = 2;
-                }
-                else
-                {
-                    o.file_human_output_opts = o.human_output_opts;
-                    o.file_output_block_size = o.output_block_size;
-                }
-                break;
-            }
-
-            case BL_OPT_SI:
-                o.file_human_output_opts = o.human_output_opts =
-                    BL_HUMAN_AUTOSCALE | BL_HUMAN_SI;
-                o.file_output_block_size = o.output_block_size = 1;
-                break;
-
-            case 'Z': o.print_scontext = 1; break;
-
-            case BL_OPT_ZERO:
-                o.eolbyte = 0;
-                o.qflag = 0;
-                if (format_opt != BL_FMT_LONG)
-                    format_opt = BL_FMT_ONE_PER_LINE;
-                o.print_with_color = 0;
-                quoting_style_opt = BL_Q_LITERAL;
-                break;
-
-            case BL_OPT_HELP: show_help = 1; break;
-            case BL_OPT_VERSION: show_version = 1; break;
-
-            case ':':
-            {
-                const char *bad =
-                    (1 <= optind - 1 && optind - 1 < argc) ? argv[optind - 1]
-                                                           : "";
-                if (bad[0] == '-' && bad[1] == '-')
-                {
-                    const struct option *m;
-                    size_t wl = strcspn (bad + 2, "=");
-                    bl_match_long (bad + 2, wl, &m);
-                    fprintf (stderr, "%s: option '--%s' requires an argument\n", bl_prog,
-                             m ? m->name : bad + 2);
-                }
-                else
-                    fprintf (stderr,
-                             "%s: option requires an argument -- '%c'\n", bl_prog,
-                             optopt);
-                bl_try_help ();
-                usage_rc = 2;
-                break;
-            }
-
-            case '?':
-            default:
-            {
-                const char *bad =
-                    (1 <= optind - 1 && optind - 1 < argc) ? argv[optind - 1]
-                                                           : "";
-                if (bad[0] == '-' && bad[1] == '-' && bad[2] != '\0')
-                {
-                    const struct option *m;
-                    size_t wl = strcspn (bad + 2, "=");
-                    int nm = bl_match_long (bad + 2, wl, &m);
-                    if (nm == 1 && m && bad[2 + wl] == '='
-                        && m->has_arg == no_argument)
-                        fprintf (stderr,
-                                 "%s: option '--%s' doesn't allow an argument\n", bl_prog,
-                                 m->name);
-                    else if (nm == 0)
-                        fprintf (stderr, "%s: unrecognized option '%s'\n", bl_prog, bad);
-                    else if (nm > 1)
-                    {
-                        fprintf (stderr,
-                                 "%s: option '%s' is ambiguous; possibilities:", bl_prog, bad);
-                        for (const struct option *op = bl_long_options;
-                             op->name; op++)
-                            if (strncmp (op->name, bad + 2, wl) == 0)
-                                fprintf (stderr, " '--%s'", op->name);
-                        fputc ('\n', stderr);
-                    }
-                    else
-                        fprintf (stderr, "%s: unrecognized option '%s'\n", bl_prog, bad);
-                }
-                else if (optopt)
-                    fprintf (stderr, "%s: invalid option -- '%c'\n", bl_prog, optopt);
-                else
-                    fprintf (stderr, "%s: unrecognized option '%s'\n", bl_prog, bad);
-                bl_try_help ();
-                usage_rc = 2;
-                break;
-            }
+    clock_gettime(CLOCK_REALTIME, &ls->now);
+    if (!count) {
+        if (ls->as_files) {
+            add_file(ls, AT_FDCWD, NULL, ".", 0, 0);
+        } else {
+            Dir *d = xmalloc(sizeof *d);
+            *d = (Dir){ .name = savestring("."), .operand = true };
+            ls->dirs = d;
         }
     }
-
-    int first_operand = optind;
-
-    /* Restore the shared libc getopt state on every path from here.  */
-    optind = save_optind;
-    opterr = save_opterr;
-    optopt = save_optopt;
-    optarg = save_optarg;
-
-    if (usage_rc >= 0)
-    {
-        bl_free_all (&o);
-        free (argv);
-        return usage_rc;
-    }
-
-    if (show_help)
-    {
-        printf ("Usage: %s [OPTION]... [FILE]...\n", self);
-        for (int i = 1; ls_doc[i]; i++)
-        {
-            fputs (ls_doc[i], stdout);
-            putchar ('\n');
-        }
-        fflush (stdout);
-        bl_free_all (&o);
-        free (argv);
-        return EXECUTION_SUCCESS;
-    }
-
-    if (show_version)
-    {
-        printf ("%s (bash-os coreutils) 9.7-compat\n"
-                "bashls loadable builtin; output-compatible with GNU"
-                " coreutils 9.7 %s in the C locale.\n"
-                "License MIT (bash-os); not GNU coreutils code.\n", self, self);
-        fflush (stdout);
-        bl_free_all (&o);
-        free (argv);
-        return EXECUTION_SUCCESS;
-    }
-
-    /* ---- post-parse computation (decode_switches tail) ---- */
-
-    if (!o.output_block_size)
-    {
-        const char *ls_block_size = getenv ("LS_BLOCK_SIZE");
-        bl_human_options (ls_block_size, &o.human_output_opts,
-                          &o.output_block_size);
-        if (ls_block_size || getenv ("BLOCK_SIZE"))
-        {
-            o.file_human_output_opts = o.human_output_opts;
-            o.file_output_block_size = o.output_block_size;
-        }
-        if (kibibytes_specified)
-        {
-            o.human_output_opts = 0;
-            o.output_block_size = 1024;
-        }
-    }
-
-    o.format = (0 <= format_opt ? format_opt
-                : mode == BL_MODE_DIR ? BL_FMT_MANY_PER_LINE
-                : mode == BL_MODE_VDIR ? BL_FMT_LONG
-                : isatty (STDOUT_FILENO) ? BL_FMT_MANY_PER_LINE
-                                         : BL_FMT_ONE_PER_LINE);
-
-    {
-        long linelen = width_opt;
-        if (o.format == BL_FMT_MANY_PER_LINE
-            || o.format == BL_FMT_HORIZONTAL
-            || o.format == BL_FMT_COMMAS
-            || o.print_with_color)
-        {
-            if (linelen < 0)
-            {
-                struct winsize ws;
-                if (isatty (STDOUT_FILENO)
-                    && 0 <= ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws)
-                    && 0 < ws.ws_col)
-                    linelen = ws.ws_col;
-            }
-            if (linelen < 0)
-            {
-                const char *p = getenv ("COLUMNS");
-                if (p && *p)
-                {
-                    linelen = bl_decode_line_length (p);
-                    if (linelen < 0)
-                        fprintf (stderr,
-                                 "%s: ignoring invalid width in environment "
-                                 "variable COLUMNS: %s\n", bl_prog, bos_q (p));
-                }
+    for (int i = 0; i < count; i++)
+        add_file(ls, AT_FDCWD, NULL, names[i], 0, 0);
+    sort_files(ls);
+    measure(ls);
+    if (!ls->as_files) {
+        queue_folders(ls, NULL);
+        size_t kept = 0;
+        for (size_t i = 0; i < ls->files.count; i++) {
+            File *f = &ls->files.list[i];
+            if (S_ISDIR(f->st.st_mode)) {
+                free(f->name);
+                free(f->shown);
+                free(f->target);
+                free(f->context);
+            } else {
+                ls->files.list[kept++] = *f;
             }
         }
-        o.line_length = linelen < 0 ? 80 : (size_t) linelen;
+        ls->files.count = kept;
     }
+    ls->shown_before = ls->files.count > 0;
+    put_files(ls, NULL);
+    forget_files(ls);
+}
 
-    o.max_idx = o.line_length / BL_MIN_COLUMN_WIDTH;
-    o.max_idx += o.line_length % BL_MIN_COLUMN_WIDTH != 0;
+/* --- options --------------------------------------------------------------- */
 
-    if (o.format == BL_FMT_MANY_PER_LINE || o.format == BL_FMT_HORIZONTAL
-        || o.format == BL_FMT_COMMAS)
-    {
-        if (0 <= tabsize_opt)
-            o.tabsize = (size_t) tabsize_opt;
+/* One that is too large is 0, which is no limit, and leaves its mark in errno. */
+static bool number_option(const char *text, long *value)
+{
+    char *end;
+    errno = 0;
+    unsigned long n = strtoul(text, &end, 0);
+    if (end == text || *end || strchr(text, '-') || (errno && errno != ERANGE))
+        return false;
+    *value = errno || n > LONG_MAX ? 0 : (long)n;
+    errno = errno ? errno : n > LONG_MAX ? EOVERFLOW : 0;
+    return true;
+}
+
+static bool time_formats(Ls *ls, const char *style, const char *name)
+{
+    static const char *const names[] = { "full-iso", "long-iso", "iso", "locale", NULL };
+    if (!strncmp(style, "posix-", 6)) {
+        const char *locale = setlocale(LC_TIME, NULL);
+        if (locale && strcmp(locale, "C") && strcmp(locale, "POSIX"))
+            style += 6;
         else
-        {
-            o.tabsize = 8;
-            const char *p = getenv ("TABSIZE");
-            if (p)
-            {
-                uintmax_t tmp;
-                if (bl_xstrtoumax (p, NULL, 0, &tmp, "") == BL_LONGINT_OK
-                    && tmp <= (uintmax_t) (LONG_MAX / 2))
-                    o.tabsize = (size_t) tmp;
-                else
-                    fprintf (stderr,
-                             "%s: ignoring invalid tab size in environment "
-                             "variable TABSIZE: %s\n", bl_prog, bos_q (p));
-            }
+            style = "locale";
+    }
+    if (*style == '+') {
+        const char *line = strchr(style, '\n');
+        if (line && strchr(line + 1, '\n')) {
+            builtin_error("invalid time style format %s", bos_q(style + 1));
+            return false;
+        }
+        ls->old_time = line ? substring(style, 1, (int)(line - style)) : savestring(style + 1);
+        ls->new_time = savestring(line ? line + 1 : style + 1);
+        return true;
+    }
+    int unclear = 0, kind = bos_argmatch_find(style, names, NULL, &unclear);
+    if (kind < 0) {
+        builtin_error("%s argument %s for %s", unclear ? "ambiguous" : "invalid", bos_q(style), bos_q("time style"));
+        fputs("Valid arguments are:\n  - [posix-]full-iso\n  - [posix-]long-iso\n  - [posix-]iso\n  - [posix-]locale\n"
+              "  - +FORMAT (e.g., +%H:%M) for a 'date'-style format\n", stderr);
+        bos_try_help(name);
+        return false;
+    }
+    static const char *const formats[][2] = {
+        { "%Y-%m-%d %H:%M:%S.%N %z", "%Y-%m-%d %H:%M:%S.%N %z" }, { "%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M" },
+        { "%Y-%m-%d ", "%m-%d %H:%M" }, { "%b %e  %Y", "%b %e %H:%M" },
+    };
+    ls->old_time = savestring(formats[kind][0]);
+    ls->new_time = savestring(formats[kind][1]);
+    return true;
+}
+
+static void block_units(Ls *ls, const char *option)
+{
+    ls->unit = (struct bos_block_size){ .size = getenv("POSIXLY_CORRECT") ? 512 : 1024 };
+    ls->file_unit = (struct bos_block_size){ .size = 1 };
+    const char *common = getenv("LS_BLOCK_SIZE");
+    common = common ? common : getenv("BLOCK_SIZE");
+    struct bos_block_size found = { 0 };
+    if (option || common) {
+        if (!bos_parse_block_size(option ? option : common, &found))
+            ls->unit = ls->file_unit = found;
+    } else if (getenv("BLOCKSIZE") && !bos_parse_block_size(getenv("BLOCKSIZE"), &found)) {
+        ls->unit = found;
+    }
+}
+
+static long line_width(void)
+{
+    struct winsize size;
+    if (!ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) && size.ws_col)
+        return size.ws_col;
+    const char *given = getenv("COLUMNS");
+    long width;
+    if (given && *given) {
+        if (number_option(given, &width))
+            return width;
+        builtin_error("ignoring invalid width in environment variable COLUMNS: %s", bos_q(given));
+    }
+    return 80;
+}
+
+static void add_pattern(Pattern **list, const char *text)
+{
+    Pattern *p = xmalloc(sizeof *p);
+    *p = (Pattern){ .next = *list, .text = text };
+    *list = p;
+}
+
+typedef struct {
+    int layout, order, clock, style, colors, hyperlinks, controls; /* -1: not given */
+    long width, tab;
+    bool kibibytes;
+    const char *time_style, *block_size;
+} Given;
+
+/* The value of one of the options that have WORDS, or -1 after a message */
+static int word(const char *prog, const char *option, const char *arg, const char *const *names, const int *values)
+{
+    return bos_argmatch(prog, option, arg, names, values);
+}
+
+/* WHEN of --color, --hyperlink and --classify: 1, 0, or whether standard output is a terminal */
+static int when_word(const char *prog, const char *option, const char *arg)
+{
+    static const char *const names[] = { "always", "yes", "force", "never", "no", "none", "auto", "tty", "if-tty", NULL };
+    static const int values[] = { 1, 1, 1, 0, 0, 0, 2, 2, 2 };
+    int value = arg ? word(prog, option, arg, names, values) : 1;
+    return value == 2 ? isatty(STDOUT_FILENO) : value;
+}
+
+static const char *const style_names[] = {
+    "literal", "shell", "shell-always", "shell-escape", "shell-escape-always", "c", "c-maybe", "escape", "locale", "clocale", NULL
+};
+
+enum {
+    AUTHOR = BOS_OPT_FIRST, BLOCK_SIZE, COLOR, DEREF_TO_DIR, FILE_TYPES, FORMAT, FULL_TIME, DIRS_FIRST, HIDE, HYPERLINK, MARKS,
+    STYLE, SHOW_CONTROLS, SI, SORT, TIME, TIME_STYLE, ZERO
+};
+
+static const struct bos_longopt options[] = {
+    { "all", BOS_NO_ARG, 'a' }, { "almost-all", BOS_NO_ARG, 'A' }, { "author", BOS_NO_ARG, AUTHOR },
+    { "block-size", BOS_REQ_ARG, BLOCK_SIZE }, { "classify", BOS_OPT_ARG, 'F' }, { "color", BOS_OPT_ARG, COLOR },
+    { "context", BOS_NO_ARG, 'Z' }, { "directory", BOS_NO_ARG, 'd' }, { "dired", BOS_NO_ARG, 'D' },
+    { "dereference-command-line", BOS_NO_ARG, 'H' }, { "dereference-command-line-symlink-to-dir", BOS_NO_ARG, DEREF_TO_DIR },
+    { "dereference", BOS_NO_ARG, 'L' }, { "escape", BOS_NO_ARG, 'b' }, { "full-time", BOS_NO_ARG, FULL_TIME },
+    { "file-type", BOS_NO_ARG, FILE_TYPES }, { "format", BOS_REQ_ARG, FORMAT },
+    { "group-directories-first", BOS_NO_ARG, DIRS_FIRST }, { "human-readable", BOS_NO_ARG, 'h' },
+    { "hide-control-chars", BOS_NO_ARG, 'q' }, { "hide", BOS_REQ_ARG, HIDE }, { "hyperlink", BOS_OPT_ARG, HYPERLINK },
+    { "inode", BOS_NO_ARG, 'i' }, { "ignore-backups", BOS_NO_ARG, 'B' }, { "ignore", BOS_REQ_ARG, 'I' },
+    { "indicator-style", BOS_REQ_ARG, MARKS }, { "kibibytes", BOS_NO_ARG, 'k' }, { "literal", BOS_NO_ARG, 'N' },
+    { "numeric-uid-gid", BOS_NO_ARG, 'n' }, { "no-group", BOS_NO_ARG, 'G' }, { "quote-name", BOS_NO_ARG, 'Q' },
+    { "quoting-style", BOS_REQ_ARG, STYLE }, { "reverse", BOS_NO_ARG, 'r' }, { "recursive", BOS_NO_ARG, 'R' },
+    { "size", BOS_NO_ARG, 's' }, { "si", BOS_NO_ARG, SI }, { "show-control-chars", BOS_NO_ARG, SHOW_CONTROLS },
+    { "sort", BOS_REQ_ARG, SORT }, { "tabsize", BOS_REQ_ARG, 'T' }, { "time", BOS_REQ_ARG, TIME },
+    { "time-style", BOS_REQ_ARG, TIME_STYLE }, { "width", BOS_REQ_ARG, 'w' }, { "zero", BOS_NO_ARG, ZERO }, OWN_LONGOPTS
+};
+
+/* One option. A status other than -1 ends ls. */
+static int take_option(Ls *ls, Given *given, const char *prog, int option, const char *arg)
+{
+    static const char *const layout_names[] = {
+        "verbose", "long", "commas", "horizontal", "across", "vertical", "single-column", NULL
+    };
+    static const int layouts[] = { LONG, LONG, COMMAS, ACROSS, ACROSS, DOWN, ONE };
+    static const char *const order_names[] = { "none", "size", "time", "version", "extension", "name", "width", NULL };
+    static const int orders[] = { BY_NOTHING, BY_SIZE, BY_TIME, BY_VERSION, BY_EXTENSION, BY_NAME, BY_WIDTH };
+    static const char *const clock_names[] = {
+        "atime", "access", "use", "ctime", "status", "mtime", "modification", "birth", "creation", NULL
+    };
+    static const int clocks[] = { ACCESSED, ACCESSED, ACCESSED, CHANGED, CHANGED, MODIFIED, MODIFIED, BORN, BORN };
+    static const char *const mark_names[] = { "none", "slash", "file-type", "classify", NULL };
+    int value = 0;
+    switch (option) {
+    case 'a': ls->all = true; break;
+    case 'A': ls->almost = true, ls->all = false; break;
+    case 'b': given->style = BL_Q_ESCAPE; break;
+    case 'B': ls->backups = true; break;
+    case 'c': given->clock = CHANGED; break;
+    case 'C': given->layout = DOWN; break;
+    case 'd': ls->as_files = true; break;
+    case 'D': given->layout = LONG, ls->dired = true, given->hyperlinks = 0; break;
+    case 'f': ls->all = true, given->order = BY_NOTHING; break;
+    case 'F':
+        if ((value = when_word(prog, "--classify", arg)) > 0)
+            ls->marks = CLASSIFY;
+        break;
+    case 'g': given->layout = LONG, ls->no_owner = true; break;
+    case 'G': ls->no_group = true; break;
+    case 'h': given->block_size = "human-readable"; break;
+    case 'H': ls->links = LINK_OPERAND; break;
+    case 'i': ls->inode = true; break;
+    case 'I': add_pattern(&ls->ignored, arg); break;
+    case 'k': given->kibibytes = true; break;
+    case 'l': given->layout = LONG; break;
+    case 'L': ls->links = LINK_ALWAYS; break;
+    case 'm': given->layout = COMMAS; break;
+    case 'n': given->layout = LONG, ls->numeric = true; break;
+    case 'N': given->style = BL_Q_LITERAL; break;
+    case 'o': given->layout = LONG, ls->no_group = true; break;
+    case 'p': ls->marks = SLASH; break;
+    case 'q': given->controls = 1; break;
+    case 'Q': given->style = BL_Q_C; break;
+    case 'r': ls->reverse = true; break;
+    case 'R': ls->recursive = true; break;
+    case 's': ls->blocks = true; break;
+    case 'S': given->order = BY_SIZE; break;
+    case 't': given->order = BY_TIME; break;
+    case 'T':
+        if (!number_option(arg, &given->tab)) {
+            builtin_error("invalid tab size: %s", bos_q(arg));
+            return 2;
+        }
+        if (errno) {
+            builtin_error("invalid tab size: %s: %s", bos_q(arg), strerror(EOVERFLOW));
+            return 2;
+        }
+        break;
+    case 'u': given->clock = ACCESSED; break;
+    case 'U': given->order = BY_NOTHING; break;
+    case 'v': given->order = BY_VERSION; break;
+    case 'w':
+        if (!number_option(arg, &given->width)) {
+            builtin_error("invalid line width: %s", bos_q(arg));
+            return 2;
+        }
+        break;
+    case 'x': given->layout = ACROSS; break;
+    case 'X': given->order = BY_EXTENSION; break;
+    case 'Z': ls->context = true; break;
+    case '1': given->layout = given->layout == LONG ? LONG : ONE; break;
+    case AUTHOR: ls->author = true; break;
+    case BLOCK_SIZE: {
+        struct bos_block_size unit;
+        if (bos_block_size_arg(arg, "--block-size", &unit))
+            return 2;
+        given->block_size = arg;
+        break;
+    }
+    case COLOR: value = given->colors = when_word(prog, "--color", arg); break;
+    case DEREF_TO_DIR: ls->links = LINK_TO_DIR; break;
+    case FILE_TYPES: ls->marks = FILE_TYPE; break;
+    case FORMAT: value = given->layout = word(prog, "--format", arg, layout_names, layouts); break;
+    case FULL_TIME: given->layout = LONG, given->time_style = "full-iso"; break;
+    case DIRS_FIRST: ls->dirs_first = true; break;
+    case HIDE: add_pattern(&ls->hidden, arg); break;
+    case HYPERLINK: value = given->hyperlinks = when_word(prog, "--hyperlink", arg); break;
+    case MARKS:
+        value = word(prog, "--indicator-style", arg, mark_names, NULL);
+        ls->marks = value < 0 ? NO_MARK : (Marks)value;
+        break;
+    case STYLE: value = given->style = word(prog, "--quoting-style", arg, style_names, NULL); break;
+    case SHOW_CONTROLS: given->controls = 0; break;
+    case SI: given->block_size = "si"; break;
+    case SORT: value = given->order = word(prog, "--sort", arg, order_names, orders); break;
+    case TIME: value = given->clock = word(prog, "--time", arg, clock_names, clocks); break;
+    case TIME_STYLE: given->time_style = arg; break;
+    case ZERO:
+        ls->zero = true;
+        given->colors = 0;
+        given->controls = 0;
+        given->layout = given->layout == LONG ? LONG : ONE;
+        given->style = BL_Q_LITERAL;
+        break;
+    default: return -2;
+    }
+    return value < 0 ? 1 : -1;
+}
+
+/* Its name in "Try 'ls --help'". AS is 'l' for ls, 'd' for dir and 'v' for vdir. */
+static const char *called(int as)
+{
+    return bos_shim_prog_name(as == 'd' ? "dir" : as == 'v' ? "vdir" : "ls");
+}
+
+/* What the options leave open. A status other than -1 ends ls. */
+static int settle(Ls *ls, const Given *given, int as)
+{
+    bool terminal = as == 'l' && isatty(STDOUT_FILENO);
+    ls->layout = given->layout >= 0 ? (Layout)given->layout : as == 'v' ? LONG : as == 'd' || terminal ? DOWN : ONE;
+    ls->style = given->style;
+    const char *style = getenv("QUOTING_STYLE");
+    if (ls->style < 0 && style) {
+        for (int i = 0; style_names[i]; i++)
+            if (!strcmp(style, style_names[i]))
+                ls->style = i;
+        if (ls->style < 0)
+            builtin_error("ignoring invalid value of environment variable QUOTING_STYLE: %s", bos_q(style));
+    }
+    if (ls->style < 0)
+        ls->style = as != 'l' ? BL_Q_ESCAPE : terminal ? BL_Q_SHELL_ESCAPE : BL_Q_LITERAL;
+    ls->hidden_marks = given->controls >= 0 ? given->controls : terminal;
+    ls->clock = given->clock >= 0 ? (Clock)given->clock : MODIFIED;
+    ls->order = given->order >= 0 ? (Order)given->order : given->clock >= 0 && ls->layout != LONG ? BY_TIME : BY_NAME;
+    ls->colors = given->colors > 0;
+    ls->hyperlinks = given->hyperlinks > 0;
+    ls->tab = 8;
+    const char *tab = getenv("TABSIZE");
+    if (ls->layout == DOWN || ls->layout == ACROSS || ls->layout == COMMAS || ls->colors) {
+        ls->width = given->width >= 0 ? given->width : line_width();
+        if (given->tab < 0 && tab && (!number_option(tab, &ls->tab) || errno == ERANGE)) {
+            builtin_error("ignoring invalid tab size in environment variable TABSIZE: %s", bos_q(tab));
+            ls->tab = 8;
         }
     }
-
-    o.qmark_funny_chars = (o.qflag < 0 ? mode == BL_MODE_LS && isatty (STDOUT_FILENO) : o.qflag);
-    o.qflag = o.qmark_funny_chars;
-
-    {
-        int qs = quoting_style_opt;
-        if (qs < 0)
-        {
-            const char *q_style = getenv ("QUOTING_STYLE");
-            if (q_style)
-            {
-                qs = bl_argmatch ("$QUOTING_STYLE", q_style, bl_quoting_args,
-                                  bl_quoting_vals, 1);
-                if (qs < 0)
-                    fprintf (stderr,
-                             "%s: ignoring invalid value of environment "
-                             "variable QUOTING_STYLE: %s\n", bl_prog, bos_q (q_style));
-            }
-        }
-        if (qs < 0)
-            qs = mode != BL_MODE_LS ? BL_Q_ESCAPE
-                 : isatty (STDOUT_FILENO) ? BL_Q_SHELL_ESCAPE : BL_Q_LITERAL;
-        o.quoting_style = qs;
-
-        o.align_variable_outer_quotes =
-            ((o.format == BL_FMT_LONG
-              || ((o.format == BL_FMT_MANY_PER_LINE
-                   || o.format == BL_FMT_HORIZONTAL)
-                  && o.line_length))
-             && (qs == BL_Q_SHELL || qs == BL_Q_SHELL_ESCAPE
-                 || qs == BL_Q_C_MAYBE));
-    }
-
-    memset (o.filename_quote_map, 0, sizeof o.filename_quote_map);
-    if (o.quoting_style == BL_Q_ESCAPE)
-        BL_QMAP_SET (o.filename_quote_map, ' ');
-    if (BL_IND_FILE_TYPE <= o.indicator_style)
-        for (const char *p = &"*=>@|"[o.indicator_style - BL_IND_FILE_TYPE];
-             *p; p++)
-            BL_QMAP_SET (o.filename_quote_map, *p);
-
-    memset (o.dirname_quote_map, 0, sizeof o.dirname_quote_map);
-    BL_QMAP_SET (o.dirname_quote_map, ':');
-
-    /* --dired implies long format sans --hyperlink.  */
-    o.dired &= (o.format == BL_FMT_LONG) & !o.print_hyperlink;
-
-    if (o.eolbyte == 0 && o.dired)
-    {
-        fprintf (stderr, "%s: --dired and --zero are incompatible\n", bl_prog);
-        bl_free_all (&o);
-        free (argv);
+    ls->tab = given->tab >= 0 ? given->tab : ls->tab;
+    ls->dired = ls->dired && ls->layout == LONG && !ls->hyperlinks;
+    if (ls->zero && ls->dired) {
+        builtin_error("--dired and --zero are incompatible");
         return 2;
     }
-
-    o.sort_type = (0 <= sort_opt ? sort_opt
-                   : (o.format != BL_FMT_LONG && o.explicit_time)
-                   ? BL_SORT_TIME : BL_SORT_NAME);
-    o.fflag = (o.sort_type == BL_SORT_NONE);
-    o.Sflag = (o.sort_type == BL_SORT_SIZE);
-
-    if (o.format == BL_FMT_LONG)
-    {
-        const char *style = time_style_option;
-        if (!style)
-            style = getenv ("TIME_STYLE");
-        if (!style)
-            style = "locale";
-
-        int use_defaults = 0;
-        /* posix-STYLE means STYLE, except that the POSIX format is kept
-           when LC_TIME is the C/POSIX locale (gnulib hard_locale).  */
-        while (strncmp (style, "posix-", 6) == 0)
-        {
-            if (!bl_hard_time_locale ())
-            {
-                use_defaults = 1;
-                break;
-            }
-            style += 6;
-        }
-        if (!use_defaults)
-        {
-            if (*style == '+')
-            {
-                char *heap = bl_xstrdup (style + 1);
-                if (heap)
-                {
-                    o.time_fmt_heap = heap;
-                    char *nl = strchr (heap, '\n');
-                    if (nl)
-                    {
-                        if (strchr (nl + 1, '\n'))
-                        {
-                            fprintf (stderr,
-                                     "%s: invalid time style format %s\n", bl_prog,
-                                     bos_q (style + 1));
-                            bl_free_all (&o);
-                            free (argv);
-                            return 2;
-                        }
-                        *nl = '\0';
-                        o.long_time_fmt[0] = heap;
-                        o.long_time_fmt[1] = nl + 1;
-                    }
-                    else
-                        o.long_time_fmt[0] = o.long_time_fmt[1] = heap;
-                }
-            }
-            else
-            {
-                static const char *const ts_args[] =
-                { "full-iso", "long-iso", "iso", "locale", NULL };
-                static const int ts_vals[] = { 0, 1, 2, 3 };
-                int t = bl_argmatch ("time style", style, ts_args, ts_vals, 1);
-                if (t < 0)
-                {
-                    int ambig = 0;
-                    size_t sl = strlen (style);
-                    int nm = 0;
-                    for (int i = 0; ts_args[i]; i++)
-                        if (strncmp (ts_args[i], style, sl) == 0)
-                            nm++;
-                    ambig = nm > 1;
-                    fprintf (stderr, "%s: %s argument %s for %s\n", bl_prog,
-                             ambig ? "ambiguous" : "invalid", bos_q (style), bos_q ("time style"));
-                    fputs ("Valid arguments are:\n"
-                           "  - [posix-]full-iso\n"
-                           "  - [posix-]long-iso\n"
-                           "  - [posix-]iso\n"
-                           "  - [posix-]locale\n"
-                           "  - +FORMAT (e.g., +%H:%M) for a 'date'-style"
-                           " format\n", stderr);
-                    bl_try_help ();
-                    bl_free_all (&o);
-                    free (argv);
-                    return 2;
-                }
-                switch (t)
-                {
-                    case 0:
-                        o.long_time_fmt[0] = o.long_time_fmt[1] =
-                            "%Y-%m-%d %H:%M:%S.%N %z";
-                        break;
-                    case 1:
-                        o.long_time_fmt[0] = o.long_time_fmt[1] =
-                            "%Y-%m-%d %H:%M";
-                        break;
-                    case 2:
-                        o.long_time_fmt[0] = "%Y-%m-%d ";
-                        o.long_time_fmt[1] = "%m-%d %H:%M";
-                        break;
-                    default:
-                        /* locale: C-locale defaults already set */
-                        break;
-                }
-            }
-        }
+    block_units(ls, given->block_size ? given->block_size : NULL);
+    if (given->kibibytes && !given->block_size)
+        ls->unit = (struct bos_block_size){ .size = 1024 };
+    if (ls->links == LINK_UNSET)
+        ls->links = ls->as_files || ls->marks == CLASSIFY || ls->layout == LONG ? LINK_STAYS : LINK_TO_DIR;
+    if (ls->colors)
+        start_colors(ls);
+    if (ls->colors)
+        ls->tab = 0; /* a tab after a color would not have it */
+    if (ls->layout == LONG) {
+        const char *times = given->time_style ? given->time_style : getenv("TIME_STYLE");
+        if (!time_formats(ls, times ? times : "locale", called(as)))
+            return 2;
+        read_months(ls);
     }
-
-    /* ---- main()-stage setup ---- */
-
-    if (o.print_with_color)
-        bl_parse_ls_color (&o);
-
-    if (o.print_with_color)
-        o.tabsize = 0;
-
-    if (o.group_directories_first)
-        o.check_symlink_mode = 1;
-    else if (o.print_with_color)
-    {
-        if (bl_is_colored (&o, BLC_ORPHAN)
-            || (bl_is_colored (&o, BLC_EXEC) && o.color_symlink_as_referent)
-            || (bl_is_colored (&o, BLC_MISSING) && o.format == BL_FMT_LONG))
-            o.check_symlink_mode = 1;
+    if (ls->hyperlinks) {
+        char host[256] = "";
+        gethostname(host, sizeof host - 1);
+        ls->host = savestring(host);
     }
-
-    if (o.deref == BL_DEREF_UNDEFINED)
-        o.deref = ((o.dflag
-                    || o.indicator_style == BL_IND_CLASSIFY
-                    || o.format == BL_FMT_LONG)
-                   ? BL_DEREF_NEVER
-                   : BL_DEREF_COMMAND_LINE_SYMLINK_TO_DIR);
-    o.Lflag = (o.deref == BL_DEREF_ALWAYS);
-
-    o.format_needs_stat = ((o.sort_type == BL_SORT_TIME)
-                           | (o.sort_type == BL_SORT_SIZE)
-                           | (o.format == BL_FMT_LONG)
-                           | o.print_block_size | o.print_hyperlink
-                           | o.print_scontext);
-    o.format_needs_type = (!o.format_needs_stat
-                           & (o.Rflag | o.print_with_color | o.print_scontext
-                              | o.group_directories_first
-                              | (o.indicator_style != BL_IND_NONE)));
-
-    if (o.print_hyperlink)
-    {
-        char hostbuf[256];
-        if (gethostname (hostbuf, sizeof hostbuf) == 0)
-        {
-            hostbuf[sizeof hostbuf - 1] = '\0';
-            o.hostname = bl_xstrdup (hostbuf);
-        }
-    }
-
-    /* ---- run ---- */
-
-    bl_clear_files (&o);
-
-    int n_files = argc - first_operand;
-
-    if (n_files <= 0)
-    {
-        if (o.dflag)
-            bl_gobble_file (&o, ".", BL_T_DIRECTORY, 1, NULL);
-        else
-            bl_queue_directory (&o, ".", NULL, 1);
-    }
-    else
-        for (int i = first_operand; i < argc; i++)
-            bl_gobble_file (&o, argv[i], BL_T_UNKNOWN, 1, NULL);
-
-    if (o.n_used)
-    {
-        bl_sort_entries (&o);
-        if (!o.dflag)
-            bl_extract_dirs_from_files (&o, NULL, 1);
-    }
-
-    if (o.n_used)
-    {
-        bl_print_current_files (&o);
-        if (o.pending_dirs)
-            bl_outbyte (&o, '\n');
-    }
-    else if (n_files <= 1 && o.pending_dirs && !o.pending_dirs->next)
-        o.print_dir_name = 0;
-
-    while (o.pending_dirs && !bos_program_is_dead ())
-    {
-        bl_pending *t = o.pending_dirs;
-        o.pending_dirs = t->next;
-
-        if (o.Rflag && t->name == NULL)
-        {
-            /* marker: this subtree is done; pop the loop-detect set */
-            bl_seen_dir_pop (&o.active_dir_set);
-            free (t->realname);
-            free (t);
-            continue;
-        }
-
-        bl_print_dir (&o, t->name, t->realname, t->command_line_arg);
-        free (t->name);
-        free (t->realname);
-        free (t);
-        o.print_dir_name = 1;
-    }
-
-    if (o.print_with_color && o.used_color)
-    {
-        if (!(o.color_indicator[BLC_LEFT].len == 2
-              && memcmp (o.color_indicator[BLC_LEFT].string, "\033[", 2) == 0
-              && o.color_indicator[BLC_RIGHT].len == 1
-              && o.color_indicator[BLC_RIGHT].string[0] == 'm'))
-        {
-            bl_put_indicator (&o, &o.color_indicator[BLC_LEFT]);
-            bl_put_indicator (&o, &o.color_indicator[BLC_RIGHT]);
-        }
-    }
-
-    if (o.dired)
-    {
-        bl_dired_dump ("//DIRED//", &o.dired_obstack);
-        bl_dired_dump ("//SUBDIRED//", &o.subdired_obstack);
-        printf ("//DIRED-OPTIONS// --quoting-style=%s\n",
-                bl_quoting_args[o.quoting_style]);
-    }
-
-    fflush (stdout);
-
-    int rc = o.exit_status;
-    bl_free_all (&o);
-    free (argv);
-    return rc;
+    return -1;
 }
 
-int
-ls_builtin (WORD_LIST *list)
+static void put_offsets(Ls *ls, const char *title, const bl_buf *offsets)
 {
-    return bl_run (list, "ls", BL_MODE_LS);
+    if (!offsets->n)
+        return;
+    puts_(ls, title);
+    puts_(ls, offsets->p);
+    end_line(ls);
 }
 
-/* For the builtins dir and vdir, see dir.c and vdir.c. */
-int
-bashos_ls_as_dir (WORD_LIST *list, int longer)
+static void forget(Ls *ls)
 {
-    return longer ? bl_run (list, "vdir", BL_MODE_VDIR) : bl_run (list, "dir", BL_MODE_DIR);
+    forget_files(ls);
+    free(ls->files.list);
+    for (Dir *d; (d = ls->dirs); free(d)) {
+        ls->dirs = d->next;
+        free(d->name);
+    }
+    for (Place *p; (p = ls->places); free(p))
+        ls->places = p->outer;
+    for (Name *n; (n = ls->users); free(n))
+        ls->users = n->next;
+    for (Name *n; (n = ls->groups); free(n))
+        ls->groups = n->next;
+    for (Pattern *p; (p = ls->ignored); free(p))
+        ls->ignored = p->next;
+    for (Pattern *p; (p = ls->hidden); free(p))
+        ls->hidden = p->next;
+    for (Suffix *s; (s = ls->suffixes); free(s)) {
+        ls->suffixes = s->next;
+        free(s->name.text);
+        free(s->value.text);
+    }
+    for (int i = 0; i < COLORS; i++)
+        free(ls->color[i].text);
+    for (int i = 0; i < 12; i++)
+        free(ls->months[i]), free(ls->dated[0][i]), free(ls->dated[1][i]);
+    free(ls->old_time);
+    free(ls->new_time);
+    free(ls->host);
+    free(ls->real);
+    free(ls->out.p);
+    free(ls->dired_names.p);
+    free(ls->dired_dirs.p);
 }
 
-/* ls --help. The option names and the synopsis line follow GNU ls; the
- * descriptions are bash-os's own. `ls --help` prints these lines and
- * `help bashls` renders the same array, so the two always agree.  */
+static int list_files(WORD_LIST *words, int as)
+{
+    Ls ls = { 0 };
+    Given given = { -1, -1, -1, -1, -1, -1, -1, -1, -1, false, NULL, NULL };
+    bos_getopt g;
+    int option, status = -1;
+    bos_getopt_init(&g, called(as), "abcdfghiklmnopqrstuvw:xABCDFGHI:LNQRST:UXZ1", options, words);
+    while (status == -1 && (option = bos_getopt_next(&g)) != -1) {
+        status = take_option(&ls, &given, g.prog, option, g.optarg);
+        if (status == -2) {
+            forget(&ls);
+            status = own_other(&g, option, OWN_VERSION, 2);
+            return sh_chkwrite(-1) == -1 ? status : 2;
+        }
+    }
+    if (status == -1)
+        status = settle(&ls, &given, as);
+    if (status == -1) {
+        show_operands(&ls, g.operands, g.noperands);
+        bool heading = g.noperands > 1 || ls.recursive;
+        while (ls.dirs && !interrupt_state) {
+            Dir *d = ls.dirs;
+            ls.dirs = d->next;
+            show_folder(&ls, d, heading);
+            free(d->name);
+            free(d);
+        }
+        /* Those of LS_COLORS can have another meaning than that of a terminal. */
+        if (ls.any_color && !(is_text(&ls.color[C_LEFT], "\033[") && is_text(&ls.color[C_RIGHT], "m"))) {
+            put_value(&ls, &ls.color[C_LEFT]);
+            put_value(&ls, &ls.color[C_RIGHT]);
+        }
+        if (ls.dired) {
+            put_offsets(&ls, "//DIRED//", &ls.dired_names);
+            put_offsets(&ls, "//SUBDIRED//", &ls.dired_dirs);
+            puts_(&ls, "//DIRED-OPTIONS// --quoting-style=");
+            puts_(&ls, style_names[ls.style]);
+            end_line(&ls);
+        }
+        flush(&ls);
+        status = sh_chkwrite(-1) == -1 ? ls.status : 2;
+    }
+    forget(&ls);
+    bos_getopt_free(&g);
+    QUIT;
+    return status;
+}
+
+/* For dir.c and vdir.c of Bash OS */
+int bashos_ls_as_dir(WORD_LIST *list, int longer);
+int bashos_ls_as_dir(WORD_LIST *list, int longer) { return list_files(list, longer ? 'v' : 'd'); }
+
+int ls_builtin(WORD_LIST *list);
+int ls_builtin(WORD_LIST *list) { return list_files(list, 'l'); }
 
 char *ls_doc[] = {
-    "Usage: ls [OPTION]... [FILE]...",
-    "Show the entries of each FILE, or of the current directory when none is",
-    "given. Entries are sorted by name unless a sort option (-c, -f, -S, -t, -u,",
-    "-U, -v, -X or --sort) says otherwise.",
+    "Show the files of folders, or files by their names.",
     "",
-    "An argument a long option requires is required by its short form as well.",
-    "  -a, --all                  include names that start with a dot",
-    "  -A, --almost-all           like -a, but leave out . and ..",
-    "      --author               with -l, add the file's author (its owner here)",
-    "  -b, --escape               write unprintable bytes as C-style escapes",
-    "      --block-size=SIZE      with -l, count sizes in units of SIZE (such",
-    "                             as --block-size=M); SIZE is described below",
+    "Without a FILE it is the folder one is in. Names are sorted unless an option says",
+    "otherwise. On a terminal they are in columns, elsewhere each has a line.",
     "",
-    "  -B, --ignore-backups       leave out names ending in ~",
-    "  -c                         use the status-change time (ctime): with -lt",
-    "                             sort by it and show it, with -l show it and",
-    "                             sort by name, otherwise sort by it, newest first",
-    "",
-    "  -C                         arrange entries in columns, filled downwards",
-    "      --color[=WHEN]         colour names by file type; WHEN is below",
-    "  -d, --directory            show directories as entries, not their contents",
-    "  -D, --dired                add the offsets Emacs dired mode reads",
-    "  -f                         do not sort, and include dot names (-a -U)",
-    "  -F, --classify[=WHEN]      mark each name with its type: / * @ | = >",
-    "      --file-type            as -F, but without the * for executables",
-    "      --format=WORD          layout: across or horizontal (-x), commas (-m),",
-    "                             long or verbose (-l), single-column (-1),",
-    "                             vertical (-C)",
-    "",
-    "      --full-time            -l with complete ISO timestamps",
-    "  -g                         -l without the owner column",
-    "      --group-directories-first",
-    "                             list directories ahead of other files",
-    "  -G, --no-group             leave the group column out of -l",
-    "  -h, --human-readable       with -l and -s, sizes such as 4.0K, 12M, 3G",
-    "      --si                   as -h, in powers of 1000 rather than 1024",
+    "Which files:",
+    "  -a, --all                    also names that begin with a dot",
+    "  -A, --almost-all             the same without . and ..",
+    "  -B, --ignore-backups         none that end with ~",
+    "      --hide=PATTERN           none that match, unless there is -a or -A",
+    "  -I, --ignore=PATTERN         none that match",
+    "  -d, --directory              folders themselves and not what is in them",
+    "  -R, --recursive              also all folders in the folders",
     "  -H, --dereference-command-line",
-    "                             follow symbolic links named as arguments",
+    "                               follow links given as FILE",
     "      --dereference-command-line-symlink-to-dir",
-    "                             follow an argument that is a symbolic link",
-    "                             to a directory",
+    "                               only those to folders, which is the default without -d, -F, -l",
+    "  -L, --dereference            follow all links",
     "",
-    "      --hide=PATTERN         leave out names matching the shell PATTERN,",
-    "                             unless -a or -A is given",
+    "Order:",
+    "      --sort=WORD              none (-U), size (-S), time (-t), version (-v),",
+    "                               extension (-X), width or name",
+    "  -r, --reverse                the other way round",
+    "      --group-directories-first",
+    "                               folders before files, but not with -U",
+    "  -f                           as they come, all of them: -a -U",
     "",
-    "      --hyperlink[=WHEN]     make names terminal hyperlinks (file:// URLs)",
-    "      --indicator-style=WORD",
-    "                             mark names in style WORD: none (the default),",
-    "                             slash (-p), file-type (--file-type) or",
-    "                             classify (-F)",
+    "Layout:",
+    "      --format=WORD            long or verbose (-l), commas (-m), across or horizontal",
+    "                               (-x), vertical (-C), single-column (-1)",
+    "  -w, --width=COLS             how wide lines are, 0 for no limit",
+    "  -T, --tabsize=COLS           where tabs are, 0 for none",
+    "      --zero                   end each line with a null byte",
+    "  -D, --dired                  say where the names are, for the dired of Emacs",
     "",
-    "  -i, --inode                show each file's inode number",
-    "  -I, --ignore=PATTERN       leave out names matching the shell PATTERN",
-    "  -k, --kibibytes            count -s sizes and directory totals in KiB",
+    "What to show:",
+    "  -i, --inode                  the number of the inode",
+    "  -s, --size                   the space on the disk, in blocks",
+    "  -Z, --context                the security context",
+    "  -g, -o, -G, --no-group       with -l: no owner (-g), no group (-o, -G)",
+    "  -n, --numeric-uid-gid        with -l: numbers of the owner and group",
+    "      --author                 with -l: the author, who is the owner",
+    "  -h, --human-readable         sizes as 1K 234M 2G; --si counts in powers of 1000",
+    "      --block-size=SIZE        the unit of sizes, such as K, MB, 512",
+    "  -k, --kibibytes              blocks of 1024 bytes in spite of the environment",
+    "  -c, -u, --time=WORD          the time of: status or ctime (-c), access, atime or use",
+    "                               (-u), birth or creation, modification or mtime. It is",
+    "                               shown with -l, and sorted by without -l or with -t.",
+    "      --time-style=STYLE       full-iso, long-iso, iso, locale or +FORMAT as in date;",
+    "                               also TIME_STYLE",
+    "      --full-time              -l --time-style=full-iso",
     "",
-    "  -l                         long format: type and mode, links, owner,",
-    "                             group, size, time and name",
-    "  -L, --dereference          show what a symbolic link points to rather",
-    "                             than the link itself",
+    "Names:",
+    "  -F, --classify[=WHEN]        with a mark: * program, / folder, @ link, | pipe, = socket",
+    "      --file-type              the same without *",
+    "  -p                           only /",
+    "      --indicator-style=WORD   none, slash, file-type or classify",
+    "      --color[=WHEN]           in colors, by LS_COLORS (see dircolors)",
+    "      --hyperlink[=WHEN]       as links for the terminal",
+    "  -N, --literal; -b, --escape; -Q, --quote-name",
+    "                               as they are; with escapes as in C; in double quotes",
+    "      --quoting-style=WORD     literal, locale, shell, shell-always, shell-escape,",
+    "                               shell-escape-always, c, c-maybe, clocale or escape;",
+    "                               also QUOTING_STYLE",
+    "  -q, --hide-control-chars     ? for what does not print",
+    "      --show-control-chars     as it is, which is the default but on a terminal",
     "",
-    "  -m                         list names across, separated by commas",
-    "  -n, --numeric-uid-gid      -l with numeric owner and group",
-    "  -N, --literal              print names as they are, without quoting",
-    "  -o                         -l without the group column",
-    "  -p, --indicator-style=slash",
-    "                             add / after directory names",
-    "  -q, --hide-control-chars   show unprintable bytes as ?",
-    "      --show-control-chars   pass unprintable bytes through (the default,",
-    "                             except for ls writing to a terminal)",
+    "      --help                   show this help",
+    "      --version                show the version",
     "",
-    "  -Q, --quote-name           put names in double quotes",
-    "      --quoting-style=WORD   quote names in style WORD: literal, locale,",
-    "                             shell, shell-always, shell-escape,",
-    "                             shell-escape-always, c or escape (this wins",
-    "                             over the QUOTING_STYLE variable)",
+    "WHEN is always, auto for only on a terminal, or never. Without =WHEN it is always.",
     "",
-    "  -r, --reverse              reverse the sort order",
-    "  -R, --recursive            descend into each subdirectory",
-    "  -s, --size                 show each file's allocated size in blocks",
-    "  -S                         sort by size, largest first",
-    "      --sort=WORD            sort by WORD instead of name: none (-U),",
-    "                               size (-S), time (-t), version (-v),",
-    "                               extension (-X), name or width",
-    "",
-    "      --time=WORD            which time -l shows and --sort=time uses:",
-    "                               atime, access or use (-u);",
-    "                               ctime or status (-c);",
-    "                               mtime or modification (the default);",
-    "                               birth or creation",
-    "",
-    "      --time-style=TIME_STYLE",
-    "                             timestamp layout for -l; see TIME_STYLE below",
-    "  -t                         sort by time, newest first (see --time)",
-    "  -T, --tabsize=COLS         take tab stops to be COLS apart, not 8",
-    "  -u                         use the last access time (atime): with -lt",
-    "                             sort by it and show it, with -l show it and",
-    "                             sort by name, otherwise sort by it, newest first",
-    "",
-    "  -U                         list entries in directory order, unsorted",
-    "  -v                         sort numbers inside names by value (version sort)",
-    "  -w, --width=COLS           assume COLS columns of output; 0 is unlimited",
-    "  -x                         arrange entries in rows rather than columns",
-    "  -X                         sort by extension, then name",
-    "  -Z, --context              show a security context column (? here)",
-    "      --zero                 end each line with a NUL byte",
-    "  -1                         one name per line",
-    "      --help                 show this help and exit",
-    "      --version              show version information and exit",
-    "",
-    "SIZE is a whole number with an optional unit: K, M, G, T, P, E, Z, Y, R or",
-    "Q count in powers of 1024 (KiB, MiB, ... mean the same), and KB, MB, ...",
-    "in powers of 1000. 10K is 10240.",
-    "",
-    "TIME_STYLE is full-iso, long-iso, iso, locale or +FORMAT, where FORMAT is",
-    "a date(1) format. A FORMAT with a newline gives two formats: the first for",
-    "older files, the second for recent ones. A style that starts with posix-",
-    "applies only outside the C/POSIX locale. The TIME_STYLE environment",
-    "variable sets the default.",
-    "",
-    "WHEN is always (the default when no WHEN is given), auto or never.",
-    "",
-    "Names are not coloured unless --color asks for it. With --color=auto,",
-    "colour is used only when standard output is a terminal. LS_COLORS chooses",
-    "the colours; dircolors(1) prints a setting for it.",
-    "",
-    "Exit status: 0 on success, 1 for a minor problem (such as a subdirectory",
-    "that cannot be read), 2 for a serious one (such as an argument that",
-    "cannot be accessed).",
-    "",
-    "More: /docs/bash/ls.txt, or run 'help bashls'.",
-    (char *)NULL
+    "Exit status: 0, 1 if something in a folder could not be read, 2 if a FILE could not be",
+    "or an option is wrong.",
+    NULL
 };
 
-struct builtin bashls_struct = {
-    "bashls",
-    ls_builtin,
-    BUILTIN_ENABLED,
-    ls_doc,
-    "ls [OPTION]... [FILE]...",
-    0
-};
+struct builtin ls_struct = { "ls", ls_builtin, BUILTIN_ENABLED, ls_doc, "ls [OPTION]... [FILE]...", 0 };

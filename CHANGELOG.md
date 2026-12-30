@@ -164,9 +164,14 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Licences
 
-- `ls.c`, `bc.c`, `prlimit.c`, `common/gnu-quotearg.h` (which `stat` and `paste` use
-  too), `pidof.c`, `git.c`, `sed.c`, `fstrim.c` and `bsdgames.c` were marked as MIT
-  although parts of them follow GNU coreutils, GNU bc, sysvinit, the GNU C Library,
+- `ls` with `dir` and `vdir`, and the quoting that `stat` and `paste` use too, are
+  written anew under the MIT licence. In earlier releases `ls.c` and
+  `common/gnu-quotearg.h` were marked as MIT although parts of them follow GNU
+  coreutils and are under GPL-3.0-or-later.
+- `ls --hyperlink` prints no hyperlink for links that lead in a circle or over more
+  than 40 links; Debian's prints one.
+- `bc.c`, `prlimit.c`, `pidof.c`, `git.c`, `sed.c`, `fstrim.c` and `bsdgames.c` were
+  marked as MIT although parts of them follow GNU bc, sysvinit, the GNU C Library,
   util-linux or the BSD games. They now name those parts, their authors and their
   licence, which is the GPL, the LGPL or the BSD licence. The program as a whole was
   and is under GPL-3.0-or-later. If you took one of these files alone from an earlier

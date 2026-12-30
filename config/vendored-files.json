@@ -616,20 +616,6 @@
       "notice_sha256": "ac3e2f96154116b0c121b65cf612ca810cc4dcedfe6fdc3b0e370689ace45dd3"
     },
     {
-      "path": "loadables/ls.c",
-      "licence": "MIT AND GPL-3.0-or-later",
-      "notice": "loadables/common/COPYING.GPL-3.0.txt",
-      "source": "GNU coreutils 9.7 (src/ls.c, lib/human.c, lib/filevercmp.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "7d77e4ddba796c63ee406eddc0e069a436f8b1a948fa230c2b7fd5d1bb1e65cb"
-    },
-    {
-      "path": "loadables/common/gnu-quotearg.h",
-      "licence": "MIT AND GPL-3.0-or-later",
-      "notice": "loadables/common/COPYING.GPL-3.0.txt",
-      "source": "GNU coreutils 9.7 (lib/quotearg.c from gnulib) (parts followed; notice at the start of the file)",
-      "notice_sha256": "e05cb3a63a71aca5a55698ee82384bb781e6c9172f6e24409934b94470cbd00e"
-    },
-    {
       "path": "loadables/bc.c",
       "licence": "MIT AND GPL-3.0-or-later",
       "notice": "loadables/common/COPYING.GPL-3.0.txt",
