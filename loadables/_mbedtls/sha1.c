@@ -73,7 +73,7 @@ BMI2_BODY sha1_blocks(mbedtls_sha1_context *ctx,
 
         {
             uint32_t K = 0x5A827999;
-#define F(x, y, z) (((x) & (y)) | ((~(x)) & (z)))   /* Ch */
+#define F(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))      /* Ch */
             P(A, B, C, D, E, W[ 0]); P(E, A, B, C, D, W[ 1]); P(D, E, A, B, C, W[ 2]); P(C, D, E, A, B, W[ 3]);
             P(B, C, D, E, A, W[ 4]); P(A, B, C, D, E, W[ 5]); P(E, A, B, C, D, W[ 6]); P(D, E, A, B, C, W[ 7]);
             P(C, D, E, A, B, W[ 8]); P(B, C, D, E, A, W[ 9]); P(A, B, C, D, E, W[10]); P(E, A, B, C, D, W[11]);
@@ -93,7 +93,7 @@ BMI2_BODY sha1_blocks(mbedtls_sha1_context *ctx,
         }
         {
             uint32_t K = 0x8F1BBCDC;
-#define F(x, y, z) (((x) & (y)) | ((x) & (z)) | ((y) & (z)))  /* Maj */
+#define F(x, y, z) (((x) & (y)) | ((z) & ((x) | (y))))  /* Maj */
             P(A, B, C, D, E, R_W(40)); P(E, A, B, C, D, R_W(41)); P(D, E, A, B, C, R_W(42)); P(C, D, E, A, B, R_W(43));
             P(B, C, D, E, A, R_W(44)); P(A, B, C, D, E, R_W(45)); P(E, A, B, C, D, R_W(46)); P(D, E, A, B, C, R_W(47));
             P(C, D, E, A, B, R_W(48)); P(B, C, D, E, A, R_W(49)); P(A, B, C, D, E, R_W(50)); P(E, A, B, C, D, R_W(51));
@@ -118,7 +118,57 @@ BMI2_BODY sha1_blocks(mbedtls_sha1_context *ctx,
     explicit_bzero(W, sizeof W);
 }
 
-BMI2_CHOICE(sha1_process_blocks, sha1_blocks, mbedtls_sha1_context)
+#ifdef AVX2_BODY
+/* Twenty rounds with the function F; the words have the constant in them. */
+#define TWENTY(start) for (i = (start); i < (start) + 20; i += 5) {  \
+    P(A, B, C, D, E, w.of[i][b]);     P(E, A, B, C, D, w.of[i + 1][b]); \
+    P(D, E, A, B, C, w.of[i + 2][b]); P(C, D, E, A, B, w.of[i + 3][b]); \
+    P(B, C, D, E, A, w.of[i + 4][b]);                                \
+}
+
+AVX2_BODY sha1_wide(mbedtls_sha1_context *ctx,
+                    const unsigned char *data, size_t blocks)
+{
+    static const uint32_t constants[4] = { 0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6 };
+    typedef uint32_t lanes __attribute__((vector_size(32)));
+    union { lanes all[80]; uint32_t of[80][8]; } w;
+    size_t left = blocks;
+    const uint32_t K = 0;
+    int i, b;
+
+    for (; left >= 8; left -= 8, data += 8 * SHA1_BLOCK_SIZE) {
+        for (i = 0; i < 16; i++)
+            for (b = 0; b < 8; b++)
+                w.of[i][b] = MBEDTLS_GET_UINT32_BE(data, SHA1_BLOCK_SIZE * b + 4 * i);
+        for (; i < 80; i++)
+            w.all[i] = ROL(w.all[i - 3] ^ w.all[i - 8] ^ w.all[i - 14] ^ w.all[i - 16], 1);
+        for (i = 0; i < 80; i++) w.all[i] += constants[i / 20];
+        for (b = 0; b < 8; b++) {
+            uint32_t A = ctx->state[0], B = ctx->state[1], C = ctx->state[2];
+            uint32_t D = ctx->state[3], E = ctx->state[4];
+#define F(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))      /* Ch */
+            TWENTY(0)
+#undef F
+#define F(x, y, z) ((x) ^ (y) ^ (z))                /* Parity */
+            TWENTY(20)
+#undef F
+#define F(x, y, z) (((x) & (y)) | ((z) & ((x) | (y))))  /* Maj */
+            TWENTY(40)
+#undef F
+#define F(x, y, z) ((x) ^ (y) ^ (z))                /* Parity */
+            TWENTY(60)
+#undef F
+            ctx->state[0] += A; ctx->state[1] += B; ctx->state[2] += C;
+            ctx->state[3] += D; ctx->state[4] += E;
+        }
+    }
+    explicit_bzero(&w, sizeof w);
+    return blocks - left;
+}
+#endif
+
+AVX2_CHOICE(sha1_process_blocks, sha1_wide, 8, SHA1_BLOCK_SIZE,
+            sha1_blocks, mbedtls_sha1_context)
 
 int mbedtls_sha1_update(mbedtls_sha1_context *ctx,
                         const unsigned char *input, size_t ilen)

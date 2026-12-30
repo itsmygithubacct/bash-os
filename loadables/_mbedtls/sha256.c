@@ -129,7 +129,8 @@ static const uint32_t K[64] = {
 #define S1(x)  (ROTR(x, 17) ^ ROTR(x, 19) ^  SHR(x, 10))
 #define S2(x)  (ROTR(x, 2)  ^ ROTR(x, 13) ^ ROTR(x, 22))
 #define S3(x)  (ROTR(x, 6)  ^ ROTR(x, 11) ^ ROTR(x, 25))
-#define F0(x, y, z) (((x) & (y)) | ((z) & ((x) | (y))))
+/* The first half is the second half of the round before. */
+#define F0(x, y, z) ((((x) ^ (y)) & ((y) ^ (z))) ^ (y))
 #define F1(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
 
 /* The message schedule depends on the preceding sixteen words. A ring
@@ -239,7 +240,51 @@ BMI2_BODY sha256_blocks(mbedtls_sha256_context *ctx,
     explicit_bzero(&local, sizeof(local));
 }
 
-BMI2_CHOICE(sha256_process_blocks, sha256_blocks, mbedtls_sha256_context)
+#ifdef AVX2_BODY
+#define ROUND(a, b, c, d, e, f, g, h, x) do {                         \
+    uint32_t t = (h) + S3(e) + F1(e, f, g) + (x);                     \
+    (d) += t; (h) = t + S2(a) + F0(a, b, c);                          \
+} while (0)
+
+AVX2_BODY sha256_wide(mbedtls_sha256_context *ctx,
+                      const unsigned char *data, size_t blocks)
+{
+    typedef uint32_t lanes __attribute__((vector_size(32)));
+    union { lanes all[64]; uint32_t of[64][8]; } w;
+    size_t left = blocks;
+    int i, b;
+
+    for (; left >= 8; left -= 8, data += 8 * SHA256_BLOCK_SIZE) {
+        for (i = 0; i < 16; i++)
+            for (b = 0; b < 8; b++)
+                w.of[i][b] = MBEDTLS_GET_UINT32_BE(data, SHA256_BLOCK_SIZE * b + 4 * i);
+        for (; i < 64; i++)
+            w.all[i] = S1(w.all[i - 2]) + w.all[i - 7] + S0(w.all[i - 15]) + w.all[i - 16];
+        for (i = 0; i < 64; i++) w.all[i] += K[i];
+        for (b = 0; b < 8; b++) {
+            uint32_t A = ctx->state[0], B = ctx->state[1], C = ctx->state[2], D = ctx->state[3];
+            uint32_t E = ctx->state[4], F = ctx->state[5], G = ctx->state[6], H = ctx->state[7];
+            for (i = 0; i < 64; i += 8) {
+                ROUND(A, B, C, D, E, F, G, H, w.of[i][b]);
+                ROUND(H, A, B, C, D, E, F, G, w.of[i + 1][b]);
+                ROUND(G, H, A, B, C, D, E, F, w.of[i + 2][b]);
+                ROUND(F, G, H, A, B, C, D, E, w.of[i + 3][b]);
+                ROUND(E, F, G, H, A, B, C, D, w.of[i + 4][b]);
+                ROUND(D, E, F, G, H, A, B, C, w.of[i + 5][b]);
+                ROUND(C, D, E, F, G, H, A, B, w.of[i + 6][b]);
+                ROUND(B, C, D, E, F, G, H, A, w.of[i + 7][b]);
+            }
+            ctx->state[0] += A; ctx->state[1] += B; ctx->state[2] += C; ctx->state[3] += D;
+            ctx->state[4] += E; ctx->state[5] += F; ctx->state[6] += G; ctx->state[7] += H;
+        }
+    }
+    explicit_bzero(&w, sizeof w);
+    return blocks - left;
+}
+#endif
+
+AVX2_CHOICE(sha256_process_blocks, sha256_wide, 8, SHA256_BLOCK_SIZE,
+            sha256_blocks, mbedtls_sha256_context)
 
 int mbedtls_sha256_update(mbedtls_sha256_context *ctx,
                           const unsigned char *input, size_t ilen)

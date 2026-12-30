@@ -10,6 +10,7 @@
  * Copyright The Mbed TLS Contributors
  */
 #include "sha512.h"
+#include "bmi2.h"
 #include <string.h>
 #include <stdint.h>
 
@@ -135,87 +136,114 @@ static const uint64_t K[80] = {
 #define S2(x)  (ROTR(x, 28) ^ ROTR(x, 34) ^ ROTR(x, 39))
 #define S3(x)  (ROTR(x, 14) ^ ROTR(x, 18) ^ ROTR(x, 41))
 
-#define F0(x, y, z) (((x) & (y)) | ((z) & ((x) | (y))))
+/* The first half is the second half of the round before. */
+#define F0(x, y, z) ((((x) ^ (y)) & ((y) ^ (z))) ^ (y))
 #define F1(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
 
+/* The schedule needs the sixteen words before it, so a ring holds it. */
+#define FIRST(n) (K[i + (n)] + W[n])
+#define NEXT(n) (K[i + (n)] + (W[n] += S1(W[((n) + 14) & 15]) + W[((n) + 9) & 15] + S0(W[((n) + 1) & 15])))
+/* The words of a block that sha512_wide has made ready. */
+#define READY(n) w.of[i + (n)][b]
+
 /* One round; the names of the state words move on instead of the words. */
-#define ROUND(a, b, c, d, e, f, g, h, i) do {                            \
-    uint64_t t = (h) + S3(e) + F1(e, f, g) + K[i] + W[i];                \
+#define ROUND(a, b, c, d, e, f, g, h, n, word) do {                      \
+    uint64_t t = (h) + S3(e) + F1(e, f, g) + word(n);                    \
     (d) += t;                                                            \
     (h) = t + S2(a) + F0(a, b, c);                                       \
 } while (0)
+#define EIGHT(n, word) do {                                              \
+    ROUND(A, B, C, D, E, F, G, H, n, word);                              \
+    ROUND(H, A, B, C, D, E, F, G, (n) + 1, word);                        \
+    ROUND(G, H, A, B, C, D, E, F, (n) + 2, word);                        \
+    ROUND(F, G, H, A, B, C, D, E, (n) + 3, word);                        \
+    ROUND(E, F, G, H, A, B, C, D, (n) + 4, word);                        \
+    ROUND(D, E, F, G, H, A, B, C, (n) + 5, word);                        \
+    ROUND(C, D, E, F, G, H, A, B, (n) + 6, word);                        \
+    ROUND(B, C, D, E, F, G, H, A, (n) + 7, word);                        \
+} while (0)
 
-/* W is room for the message schedule. The caller wipes it when it is done
-   with all of its blocks. */
-static int sha512_process_block(mbedtls_sha512_context *ctx,
-                                const unsigned char data[SHA512_BLOCK_SIZE],
-                                uint64_t W[80])
+BMI2_BODY sha512_blocks(mbedtls_sha512_context *ctx,
+                        const unsigned char *data, size_t blocks)
 {
-    uint64_t A, B, C, D, E, F, G, H;
-    int i;
-
-    for (i = 0; i < 16; i++) W[i] = MBEDTLS_GET_UINT64_BE(data, 8 * i);
-    for (i = 16; i < 80; i++) {
-        W[i] = S1(W[i - 2]) + W[i - 7] + S0(W[i - 15]) + W[i - 16];
+    uint64_t W[16];
+    for (; blocks--; data += SHA512_BLOCK_SIZE) {
+        uint64_t A = ctx->state[0], B = ctx->state[1], C = ctx->state[2], D = ctx->state[3];
+        uint64_t E = ctx->state[4], F = ctx->state[5], G = ctx->state[6], H = ctx->state[7];
+        int i;
+        for (i = 0; i < 16; i++) W[i] = MBEDTLS_GET_UINT64_BE(data, 8 * i);
+        i = 0;
+        EIGHT(0, FIRST);
+        EIGHT(8, FIRST);
+        for (i = 16; i < 80; i += 16) {
+            EIGHT(0, NEXT);
+            EIGHT(8, NEXT);
+        }
+        ctx->state[0] += A; ctx->state[1] += B; ctx->state[2] += C; ctx->state[3] += D;
+        ctx->state[4] += E; ctx->state[5] += F; ctx->state[6] += G; ctx->state[7] += H;
     }
-
-    A = ctx->state[0]; B = ctx->state[1]; C = ctx->state[2]; D = ctx->state[3];
-    E = ctx->state[4]; F = ctx->state[5]; G = ctx->state[6]; H = ctx->state[7];
-
-    for (i = 0; i < 80; i += 8) {
-        ROUND(A, B, C, D, E, F, G, H, i);
-        ROUND(H, A, B, C, D, E, F, G, i + 1);
-        ROUND(G, H, A, B, C, D, E, F, i + 2);
-        ROUND(F, G, H, A, B, C, D, E, i + 3);
-        ROUND(E, F, G, H, A, B, C, D, i + 4);
-        ROUND(D, E, F, G, H, A, B, C, i + 5);
-        ROUND(C, D, E, F, G, H, A, B, i + 6);
-        ROUND(B, C, D, E, F, G, H, A, i + 7);
-    }
-
-    ctx->state[0] += A; ctx->state[1] += B; ctx->state[2] += C; ctx->state[3] += D;
-    ctx->state[4] += E; ctx->state[5] += F; ctx->state[6] += G; ctx->state[7] += H;
-    return 0;
+    explicit_bzero(W, sizeof W);
 }
+
+#ifdef AVX2_BODY
+AVX2_BODY sha512_wide(mbedtls_sha512_context *ctx,
+                      const unsigned char *data, size_t blocks)
+{
+    typedef uint64_t lanes __attribute__((vector_size(32)));
+    union { lanes all[80]; uint64_t of[80][4]; } w;
+    size_t left = blocks;
+    int i, b;
+
+    for (; left >= 4; left -= 4, data += 4 * SHA512_BLOCK_SIZE) {
+        for (i = 0; i < 16; i++)
+            for (b = 0; b < 4; b++)
+                w.of[i][b] = MBEDTLS_GET_UINT64_BE(data, SHA512_BLOCK_SIZE * b + 8 * i);
+        for (; i < 80; i++)
+            w.all[i] = S1(w.all[i - 2]) + w.all[i - 7] + S0(w.all[i - 15]) + w.all[i - 16];
+        for (i = 0; i < 80; i++) w.all[i] += K[i];
+        for (b = 0; b < 4; b++) {
+            uint64_t A = ctx->state[0], B = ctx->state[1], C = ctx->state[2], D = ctx->state[3];
+            uint64_t E = ctx->state[4], F = ctx->state[5], G = ctx->state[6], H = ctx->state[7];
+            for (i = 0; i < 80; i += 8) EIGHT(0, READY);
+            ctx->state[0] += A; ctx->state[1] += B; ctx->state[2] += C; ctx->state[3] += D;
+            ctx->state[4] += E; ctx->state[5] += F; ctx->state[6] += G; ctx->state[7] += H;
+        }
+    }
+    explicit_bzero(&w, sizeof w);
+    return blocks - left;
+}
+#endif
+
+AVX2_CHOICE(sha512_process_blocks, sha512_wide, 4, SHA512_BLOCK_SIZE,
+            sha512_blocks, mbedtls_sha512_context)
 
 int mbedtls_sha512_update(mbedtls_sha512_context *ctx,
                           const unsigned char *input, size_t ilen)
 {
-    int ret = 0;
-    size_t fill;
-    unsigned int left;
-    uint64_t W[80];
-
-    if (ilen == 0) return 0;
-
-    left = (unsigned int) (ctx->total[0] & 0x7F);
-    fill = SHA512_BLOCK_SIZE - left;
+    size_t left = ctx->total[0] & 0x7F, fill = SHA512_BLOCK_SIZE - left, blocks;
 
     ctx->total[0] += (uint64_t) ilen;
     if (ctx->total[0] < (uint64_t) ilen) ctx->total[1]++;
 
     if (left && ilen >= fill) {
         memcpy(ctx->buffer + left, input, fill);
-        ret = sha512_process_block(ctx, ctx->buffer, W);
+        sha512_process_blocks(ctx, ctx->buffer, 1);
         input += fill; ilen -= fill; left = 0;
-        if (ilen < SHA512_BLOCK_SIZE) explicit_bzero(W, sizeof W);
     }
-    if (ilen >= SHA512_BLOCK_SIZE) {
-        for (; ilen >= SHA512_BLOCK_SIZE; input += SHA512_BLOCK_SIZE, ilen -= SHA512_BLOCK_SIZE)
-            ret = sha512_process_block(ctx, input, W);
-        explicit_bzero(W, sizeof W);
+    if ((blocks = ilen / SHA512_BLOCK_SIZE)) {
+        sha512_process_blocks(ctx, input, blocks);
+        input += blocks * SHA512_BLOCK_SIZE; ilen -= blocks * SHA512_BLOCK_SIZE;
     }
     if (ilen > 0) memcpy(ctx->buffer + left, input, ilen);
-    return ret;
+    return 0;
 }
 
 int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *output,
                                 unsigned int tail, unsigned int bits)
 {
     if (bits > 7) return -1;
-    int ret;
     unsigned int used = (unsigned int) (ctx->total[0] & 0x7F);
-    uint64_t high, low, W[80];
+    uint64_t high, low;
 
     /* Bit count BEFORE padding — encoded in the final 16 bytes. */
     high = (ctx->total[0] >> 61) | (ctx->total[1] << 3);
@@ -228,15 +256,14 @@ int mbedtls_sha512_finish_bits(mbedtls_sha512_context *ctx, unsigned char *outpu
         memset(ctx->buffer + used, 0, 112 - used);
     } else {
         memset(ctx->buffer + used, 0, SHA512_BLOCK_SIZE - used);
-        if ((ret = sha512_process_block(ctx, ctx->buffer, W)) != 0) return ret;
+        sha512_process_blocks(ctx, ctx->buffer, 1);
         memset(ctx->buffer, 0, 112);
     }
 
     MBEDTLS_PUT_UINT64_BE(high, ctx->buffer, 112);
     MBEDTLS_PUT_UINT64_BE(low,  ctx->buffer, 120);
 
-    if ((ret = sha512_process_block(ctx, ctx->buffer, W)) != 0) return ret;
-    explicit_bzero(W, sizeof W);
+    sha512_process_blocks(ctx, ctx->buffer, 1);
 
     /* 0: SHA-512 (64). 1: SHA-384 (48). 2: SHA-512/256 (32). 3: SHA-512/224 (28). */
     int nbytes = ctx->is384 == 0 ? 64 : ctx->is384 == 2 ? 32 : ctx->is384 == 3 ? 28 : 48;
