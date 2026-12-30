@@ -312,6 +312,7 @@ RESULTS = {
     '--create-mbr i 2048,2048 ,,swap': 'a3bd19104338',
     '--create-mbr-extended i 4096,20000 4097,100 4200,100,82,boot': '17a1b63b7f82',
     '--create-gpt i 2048,2048 ,,,rest': 'a55294d32699',
+    '--set-part i 1 ,-5': '2ac66e3af88a',
 }
 
 

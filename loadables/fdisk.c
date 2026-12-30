@@ -540,11 +540,12 @@ struct bfd_spec {
     struct dl_part part;
 };
 
-/* strtoull with full-string check; returns 0 ok, -1 bad. */
+/* strtoull with full-string check; returns 0 ok, -1 bad. No minus sign: it
+   would take -5 for 2^64 - 5. */
 static int
 bfd_parse_u64 (const char *s, uint64_t *out)
 {
-    if (!s || !*s) return -1;
+    if (!s || !*s || strchr (s, '-')) return -1;
     if (!strcmp (s, "+")) return 1; /* sentinel: "default" */
     char *end = NULL;
     errno = 0;
@@ -957,7 +958,7 @@ bfd_apply_size_tok (const char *tok, uint32_t secsize,
     if (!tok || !tok[0] || !strcmp (tok, "+")) { *remaining = 1; return 0; }
     const char *s = tok;
     if (s[0] == '+') s++;
-    if (!*s) return -1;
+    if (!*s || strchr (s, '-')) return -1;
 
     char *end = NULL;
     errno = 0;
