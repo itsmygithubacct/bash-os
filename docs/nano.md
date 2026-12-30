@@ -33,7 +33,7 @@ out/bash-nano -c 'PATH=; nano +12 notes.txt'
 
 `loadables/nano.c` has the text itself, a piece table with a cache of the
 lines, undo and redo, justification, spelling, completion, the terminal and
-the rescue of the text. The parts around it are headers in `loadables/common`:
+the rescue of the text. The parts around it are headers in `loadables/common/nano`:
 
 | File | What it has |
 |---|---|

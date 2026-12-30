@@ -2225,9 +2225,9 @@ bn_justify (int whole)
 static char *bn_speller = NULL;
 static int bn_speller_edits_file;
 
-#include "nano-conf.h"
-#include "nano-view.h"
-#include "nano-ask.h"
+#include "nano/nano-conf.h"
+#include "nano/nano-view.h"
+#include "nano/nano-ask.h"
 
 /* ---- spell check (^T) ----
 
@@ -2842,11 +2842,11 @@ bn_complete (void)
     bn_comp.cursor = bn_abs_from_lc (bn_cy, bn_cx);
 }
 
-#include "nano-file.h"
-#include "nano-edit.h"
-#include "nano-list.h"
+#include "nano/nano-file.h"
+#include "nano/nano-edit.h"
+#include "nano/nano-list.h"
 
-#include "nano-tests.h"
+#include "nano/nano-tests.h"
 /* ---- the command ---- */
 
 static void
