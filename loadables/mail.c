@@ -74,6 +74,7 @@
 #include <arpa/inet.h>
 
 #include "loadables.h"
+#include "hex.h"
 #include "free-list.h"
 #include "make-dirs.h"
 #include "read-all.h"
@@ -1608,16 +1609,13 @@ bm_sha256 (const void *in, size_t n, unsigned char out[32])
 }
 
 static int
-bm_hexval (int c) { if (c >= '0' && c <= '9') return c - '0'; c |= 0x20; if (c >= 'a' && c <= 'f') return c - 'a' + 10; return -1; }
-
-static int
 bm_unhex (const char *hex, unsigned char *out, size_t max)
 {
   size_t n = 0; const char *p = hex;
   while (*p && isxdigit ((unsigned char) *p))
     {
-      int hi = bm_hexval (*p++); if (!*p) return -1;
-      int lo = bm_hexval (*p++);
+      int hi = bos_hex_value (*p++); if (!*p) return -1;
+      int lo = bos_hex_value (*p++);
       if (hi < 0 || lo < 0 || n >= max) return -1;
       out[n++] = (unsigned char) ((hi << 4) | lo);
     }

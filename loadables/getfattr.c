@@ -3,6 +3,7 @@
    the manual page and the observed behaviour of attr 2.5.2. */
 #include <config.h>
 #include "loadables.h"
+#include "hex.h"
 #include "order.h"
 #include <dirent.h>
 #include <regex.h>
@@ -89,7 +90,7 @@ gfa_value (const gfa_state *s, const char *v, size_t len)
     }
     if (form == GFA_HEX) {
         fputs ("0x", stdout);
-        for (size_t i = 0; i < len; i++) printf ("%02x", (unsigned char) v[i]);
+        bos_hex_print (stdout, v, len);
     } else if (form == GFA_BASE64) {
         fputs ("0s", stdout);
         for (size_t i = 0; i < len; i += 3) {

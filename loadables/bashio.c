@@ -71,45 +71,6 @@
 #include "loadables.h"
 #include "hex.h"
 
-/* Decode hex string to bytes. Returns # bytes decoded, or -1 on error.
-   Caller-provided buffer; caller ensures size >= strlen(hex)/2. */
-static ssize_t
-bio_unhex (const char *hex, unsigned char *out)
-{
-  size_t n = 0;
-  while (*hex)
-    {
-      while (*hex == ' ' || *hex == '\t' || *hex == '\n' || *hex == '\r') hex++;
-      if (*hex == '\0') break;
-      int hi = bos_hex_value (*hex++);
-      if (hi < 0) return -1;
-      if (*hex == '\0') return -1;  /* odd-length hex */
-      int lo = bos_hex_value (*hex++);
-      if (lo < 0) return -1;
-      out[n++] = (unsigned char) ((hi << 4) | lo);
-    }
-  return (ssize_t) n;
-}
-
-static void
-bio_print_hex (const unsigned char *buf, size_t n)
-{
-  static const char digits[16] = "0123456789abcdef";
-  /* Build into a 4KB chunk (= 2KB input bytes) and fwrite — keeps stdio
-     locking out of the per-byte path on multi-MB pread -x calls. */
-  char chunk[4096];
-  size_t cp = 0;
-  for (size_t i = 0; i < n; i++)
-    {
-      if (cp + 2 > sizeof chunk) { fwrite (chunk, 1, cp, stdout); cp = 0; }
-      chunk[cp++] = digits[buf[i] >> 4];
-      chunk[cp++] = digits[buf[i] & 0xf];
-    }
-  if (cp + 1 <= sizeof chunk) chunk[cp++] = '\n';
-  else { fwrite (chunk, 1, cp, stdout); cp = 0; chunk[cp++] = '\n'; }
-  fwrite (chunk, 1, cp, stdout);
-}
-
 static int
 bio_parse_mode (const char *mode)
 {
@@ -207,7 +168,10 @@ bio_pread (WORD_LIST *args)
   while (n < 0 && errno == EINTR);
   if (n < 0) { builtin_error ("pread: %s", strerror (errno)); free (buf); return EXECUTION_FAILURE; }
   if (hex_out)
-    bio_print_hex (buf, (size_t) n);
+    {
+      bos_hex_print (stdout, buf, (size_t) n);
+      putchar ('\n');
+    }
   else
     {
       ssize_t w = 0;
@@ -252,7 +216,7 @@ bio_pwrite (WORD_LIST *args)
   size_t hexlen = strlen (hex);
   unsigned char *buf = malloc (hexlen / 2 + 1);
   if (!buf) { builtin_error ("pwrite: out of memory"); return EXECUTION_FAILURE; }
-  ssize_t n = bio_unhex (hex, buf);
+  ssize_t n = bos_hex_decode (hex, buf, hexlen / 2);
   if (n < 0) { builtin_error ("pwrite: bad hex"); free (buf); return EX_USAGE; }
   ssize_t total = 0;
   while (total < n)

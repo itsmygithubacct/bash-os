@@ -862,13 +862,6 @@ bd_build_query (uint16_t id, const char *qname, uint16_t qtype,
 /* Read 16-bit big-endian. */
 
 static void
-bd_hex (const unsigned char *p, size_t n)
-{
-  for (size_t i = 0; i < n; i++)
-    printf ("%02x", p[i]);
-}
-
-static void
 bd_rstrip (char *s)
 {
   size_t n = strlen (s);
@@ -1040,24 +1033,13 @@ bd_valid_hostname (const char *s)
 
 /* ---- hex / base64 decoders + name canonicalisation ---------------- */
 
+/* 0 and the number of bytes in *OUT_LEN, or -1. */
 static int
 bd_unhex (const char *s, unsigned char *out, size_t out_sz, size_t *out_len)
 {
-  size_t n = 0;
-  while (*s)
-    {
-      /* Skip every flavour of whitespace, including the trailing
-         newline that most hex-emitters append. */
-      while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
-      if (!*s) break;
-      int hi = bos_hex_value ((unsigned char) s[0]);
-      int lo = s[1] ? bos_hex_value ((unsigned char) s[1]) : -1;
-      if (hi < 0 || lo < 0) return -1;
-      if (n >= out_sz) return -1;
-      out[n++] = (unsigned char) ((hi << 4) | lo);
-      s += 2;
-    }
-  *out_len = n;
+  int n = bos_hex_decode (s, out, out_sz);
+  if (n < 0) return -1;
+  *out_len = (size_t) n;
   return 0;
 }
 
@@ -3212,7 +3194,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             unsigned alg = reply[off + 2];
             unsigned digest_type = reply[off + 3];
             printf ("%u %u %u ", keytag, alg, digest_type);
-            bd_hex (reply + off + 4, rdlen - 4);
+            bos_hex_print (stdout, reply + off + 4, rdlen - 4);
             putchar ('\n');
             break;
           }
@@ -3223,7 +3205,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             unsigned proto = reply[off + 2];
             unsigned alg = reply[off + 3];
             printf ("%u %u %u ", flags, proto, alg);
-            bd_hex (reply + off + 4, rdlen - 4);
+            bos_hex_print (stdout, reply + off + 4, rdlen - 4);
             putchar ('\n');
             break;
           }
@@ -3243,7 +3225,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             if (toff > off + rdlen) return -1;
             printf ("%s %u %u %u %u %u %u %s ", bd_type_name (covered), alg,
                     labels, orig_ttl, exp, inc, keytag, signer);
-            bd_hex (reply + toff, (off + rdlen) - toff);
+            bos_hex_print (stdout, reply + toff, (off + rdlen) - toff);
             putchar ('\n');
             break;
           }
@@ -3254,7 +3236,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             if (bd_decode_name (reply, rlen, &toff, target, sizeof target, 0) < 0) return -1;
             if (toff > off + rdlen) return -1;
             printf ("%s ", target);
-            bd_hex (reply + toff, (off + rdlen) - toff);
+            bos_hex_print (stdout, reply + toff, (off + rdlen) - toff);
             putchar ('\n');
             break;
           }
@@ -3268,15 +3250,15 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
             size_t toff = off + 5;
             if (toff + salt_len + 1 > off + rdlen) return -1;
             printf ("%u %u %u ", alg, flags, iter);
-            bd_hex (reply + toff, salt_len);
+            bos_hex_print (stdout, reply + toff, salt_len);
             toff += salt_len;
             unsigned hash_len = reply[toff++];
             if (toff + hash_len > off + rdlen) return -1;
             putchar (' ');
-            bd_hex (reply + toff, hash_len);
+            bos_hex_print (stdout, reply + toff, hash_len);
             toff += hash_len;
             putchar (' ');
-            bd_hex (reply + toff, (off + rdlen) - toff);
+            bos_hex_print (stdout, reply + toff, (off + rdlen) - toff);
             putchar ('\n');
             break;
           }
@@ -3360,7 +3342,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
                     }
                   case BD_SVCB_ECH:
                     printf (" ech=");
-                    bd_hex (v, vlen);
+                    bos_hex_print (stdout, v, vlen);
                     break;
                   case BD_SVCB_MANDATORY:
                     {
@@ -3390,7 +3372,7 @@ bd_emit_answers (const unsigned char *reply, size_t rlen, uint16_t qtype, int re
                   default:
                     /* Unknown SvcParamKey — emit key=hex(value) form. */
                     printf (" key%u=", (unsigned) key);
-                    bd_hex (v, vlen);
+                    bos_hex_print (stdout, v, vlen);
                     break;
                   }
                 toff += vlen;
@@ -16257,7 +16239,7 @@ bd_doh_codec_cmd (WORD_LIST *args)
         {
           printf ("len=%zu\n", wire_len);
           printf ("hex=");
-          bd_hex (wire, wire_len);
+          bos_hex_print (stdout, wire, wire_len);
           putchar ('\n');
         }
       return EXECUTION_SUCCESS;
@@ -16292,7 +16274,7 @@ bd_doh_codec_cmd (WORD_LIST *args)
       printf ("content_length=%zu\n", wire_len);
       printf ("http_len=%zu\n", http_len);
       printf ("body_hex=");
-      bd_hex (wire, wire_len);
+      bos_hex_print (stdout, wire, wire_len);
       putchar ('\n');
       return EXECUTION_SUCCESS;
     }
@@ -16347,7 +16329,7 @@ bd_tsig_debug_digest_cmd (WORD_LIST *args)
                             out, sizeof out, &out_len) < 0)
     return EXECUTION_FAILURE;
   printf ("hex=");
-  bd_hex (out, out_len);
+  bos_hex_print (stdout, out, out_len);
   putchar ('\n');
   printf ("len=%zu\n", out_len);
   return EXECUTION_SUCCESS;
@@ -16387,7 +16369,7 @@ bd_tsig_debug_rr_cmd (WORD_LIST *args)
   int fr = bd_tsig_find (msg, msg_len, &rr);
   printf ("status=%s\n", bd_tsig_status_name (fr));
   printf ("rr_hex=");
-  bd_hex (msg + 12, msg_len - 12);
+  bos_hex_print (stdout, msg + 12, msg_len - 12);
   putchar ('\n');
   if (fr == BD_TSIG_OK)
     {
@@ -16430,10 +16412,10 @@ bd_tsig_debug_sign_cmd (WORD_LIST *args)
                     mac, &mac_len) < 0)
     return EXECUTION_FAILURE;
   printf ("wire_hex=");
-  bd_hex (msg, msg_len);
+  bos_hex_print (stdout, msg, msg_len);
   putchar ('\n');
   printf ("mac_hex=");
-  bd_hex (mac, mac_len);
+  bos_hex_print (stdout, mac, mac_len);
   putchar ('\n');
   return EXECUTION_SUCCESS;
 }
@@ -16473,12 +16455,12 @@ bd_tsig_debug_verify_cmd (WORD_LIST *args)
   if (rc == BD_TSIG_OK)
     {
       printf ("stripped_hex=");
-      bd_hex (msg, msg_len);
+      bos_hex_print (stdout, msg, msg_len);
       putchar ('\n');
       if (mac_len)
         {
           printf ("mac_hex=");
-          bd_hex (mac, mac_len);
+          bos_hex_print (stdout, mac, mac_len);
           putchar ('\n');
         }
     }
@@ -17188,7 +17170,7 @@ bd_doq_stream_cmd (WORD_LIST *args)
       printf ("rcode=%u\n", resp_len >= 4 ? (unsigned) (resp[3] & 0x0f) : 0U);
       printf ("ancount=%u\n", resp_len >= 8 ? (unsigned) bos_be16 (resp + 6) : 0U);
       printf ("response_hex=");
-      bd_hex (resp, resp_len);
+      bos_hex_print (stdout, resp, resp_len);
       putchar ('\n');
     }
   else
@@ -17615,7 +17597,7 @@ bd_doq_query_cmd (WORD_LIST *args)
       printf ("rcode=%u\n", resp_len >= 4 ? (unsigned) (resp[3] & 0x0f) : 0U);
       printf ("ancount=%u\n", resp_len >= 8 ? (unsigned) bos_be16 (resp + 6) : 0U);
       printf ("response_hex=");
-      bd_hex (resp, resp_len);
+      bos_hex_print (stdout, resp, resp_len);
       putchar ('\n');
     }
   else
@@ -17659,10 +17641,10 @@ bd_dot_accept_frame_cmd (WORD_LIST *args)
   printf ("status=200\n");
   printf ("len=%u\n", msg_len);
   printf ("wire_hex=");
-  bd_hex (out + 2, msg_len);
+  bos_hex_print (stdout, out + 2, msg_len);
   putchar ('\n');
   printf ("frame_hex=");
-  bd_hex (out, out_len);
+  bos_hex_print (stdout, out, out_len);
   putchar ('\n');
   return EXECUTION_SUCCESS;
 }

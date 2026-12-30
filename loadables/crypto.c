@@ -4352,7 +4352,7 @@ bc_x509_parse_mbedtls_cmd (WORD_LIST *args)
     /* Print key fields. */
     printf ("version: v%d\n", crt.version);
     printf ("serial: ");
-    for (size_t i = 0; i < crt.serial.len; i++) printf ("%02x", crt.serial.p[i]);
+    bos_hex_print (stdout, crt.serial.p, crt.serial.len);
     printf ("\n");
     printf ("not_before: %.*s\n", (int) crt.not_before_raw.len, crt.not_before_raw.p);
     printf ("not_after:  %.*s\n", (int) crt.not_after_raw.len, crt.not_after_raw.p);
@@ -4363,11 +4363,11 @@ bc_x509_parse_mbedtls_cmd (WORD_LIST *args)
     if (crt.pk_type == MBEDTLS_PK_RSA) {
         printf ("rsa_modulus_bits: %zu\n", crt.rsa_n.len * 8);
         printf ("rsa_e: ");
-        for (size_t i = 0; i < crt.rsa_e.len; i++) printf ("%02x", crt.rsa_e.p[i]);
+        bos_hex_print (stdout, crt.rsa_e.p, crt.rsa_e.len);
         printf ("\n");
     } else if (crt.pk_type == MBEDTLS_PK_ECDSA) {
         printf ("ec_curve_oid: ");
-        for (size_t i = 0; i < crt.ec_curve_oid.len; i++) printf ("%02x", crt.ec_curve_oid.p[i]);
+        bos_hex_print (stdout, crt.ec_curve_oid.p, crt.ec_curve_oid.len);
         printf ("\n");
         printf ("ec_pub_bytes: %zu\n", crt.ec_pub.len);
     }

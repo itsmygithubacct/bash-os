@@ -5,6 +5,7 @@
 
 #include "runtime.h"
 #include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,6 +45,8 @@ BOS_SHARED int bos_hex_decode (const char *hex, unsigned char *out, size_t room)
 BOS_SHARED int bos_hex_strict (const char *hex, unsigned char *out, size_t room);
 /* The bytes of HEX, which has nothing else in it, with a NUL behind them, or NULL. */
 BOS_SHARED unsigned char *bos_hex_bytes (const char *hex, size_t *n);
+/* Write the N bytes at DATA as digits. */
+BOS_SHARED void bos_hex_print (FILE *out, const void *data, size_t n);
 
 #ifdef BOS_BODIES
 static int
@@ -89,6 +92,19 @@ bos_hex_bytes (const char *hex, size_t *n)
     out[digits / 2] = '\0';
     *n = digits / 2;
     return out;
+}
+
+BOS_SHARED void
+bos_hex_print (FILE *out, const void *data, size_t n)
+{
+    char text[4096];
+    for (const unsigned char *p = data; n;) {
+        size_t part = n < sizeof text / 2 ? n : sizeof text / 2;
+        bos_hex_digits (p, part, text);
+        fwrite (text, 1, 2 * part, out);
+        p += part;
+        n -= part;
+    }
 }
 #endif
 
