@@ -548,7 +548,7 @@ vn_ins_copy (vn_ins *i, int below)
     return 0;
 }
 
-#include "vi-complete.h"
+#include "vi/vi-complete.h"
 
 static void
 vn_typed_keys (vn_ins *i)

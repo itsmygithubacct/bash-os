@@ -31,8 +31,8 @@
 #include "trap.h"
 #include "free-list.h"
 #include "child-wait.h"
-#include "vi-options.h"
-#include "vi-regex.h"
+#include "vi/vi-options.h"
+#include "vi/vi-regex.h"
 
 #define VE_OWNED 1u             /* the bytes were allocated for this line */
 #define VE_MARKED 2u            /* selected by :global */
@@ -1402,7 +1402,7 @@ ve_file_bytes (size_t a, size_t b, int whole_end, const ve_fileopts *fo,
     return 0;
 }
 
-#include "vi-write.h"
+#include "vi/vi-write.h"
 
 static int ve_modified (void) { return ve->state != ve->saved; }
 
@@ -1462,7 +1462,7 @@ ve_set_path (char **slot, const char *s)
     *slot = new;
 }
 
-#include "vi-buffers.h"
+#include "vi/vi-buffers.h"
 
 /* Expand % # ~ $VAR and wildcards of a file argument. NULL after an error. */
 static char *
@@ -4276,7 +4276,7 @@ ve_align (ve_cmd *c, int how)
     return 0;
 }
 
-#include "vi-maps.h"
+#include "vi/vi-maps.h"
 
 /* The strings and numbers of :execute, joined with a space, or directly
    after a dot. NULL when there is anything else. */
@@ -5225,8 +5225,8 @@ out:
 
 /* ---- starting ----------------------------------------------------- */
 
-#include "vi-normal.h"
-#include "vi-screen.h"
+#include "vi/vi-normal.h"
+#include "vi/vi-screen.h"
 
 static void
 ve_free (void)

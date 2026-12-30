@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /* vi.c: the editors vi, view and ex as builtins.
  *
- * common/vi-ex.h has the text, undo, files, buffers, registers and the ex
- * commands, common/vi-regex.h the regular expressions, common/vi-options.h the
- * options, common/vi-normal.h and common/vi-insert.h the commands of Normal,
- * Visual, Insert and Replace mode, and common/vi-screen.h the terminal. The
+ * common/vi/vi-ex.h has the text, undo, files, buffers, registers and the ex
+ * commands, common/vi/vi-regex.h the regular expressions, common/vi/vi-options.h the
+ * options, common/vi/vi-normal.h and common/vi/vi-insert.h the commands of Normal,
+ * Visual, Insert and Replace mode, and common/vi/vi-screen.h the terminal. The
  * commands take their keys from a string or, on the terminal, ask for the next
  * one, so scripts and the screen know the same commands.
  *
@@ -43,7 +43,7 @@
 #include <signal.h>
 
 #include "loadables.h"
-#include "vi-ex.h"
+#include "vi/vi-ex.h"
 
 /* Scan a file for the first NUL byte (binary-content tripwire used by
  * vi to refuse opening binary files unless -b is given).

@@ -1400,7 +1400,7 @@ vn_blank (size_t l)
     return 1;
 }
 
-#include "vi-objects.h"
+#include "vi/vi-objects.h"
 
 /* A text object: the range it stands for, both ends included. EMPTY: there is
    nothing between the brackets. */
@@ -1601,7 +1601,7 @@ vn_count (size_t l, size_t a, size_t b)
     return n;
 }
 
-#include "vi-insert.h"
+#include "vi/vi-insert.h"
 
 static void
 vn_case_range (ve_pos a, ve_pos b, int how)
@@ -1886,7 +1886,7 @@ vn_keep (vn_keys *k, size_t start, int visual, ve_pos a, ve_pos b)
     ve->dot_col = b.c;
 }
 
-#include "vi-block.h"
+#include "vi/vi-block.h"
 
 /* One command. */
 static void
