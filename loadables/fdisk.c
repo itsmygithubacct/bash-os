@@ -259,12 +259,15 @@ bfd_load (struct dl_disk *d, const char *path)
         return DL_NONE;
     while (ee < 4 && d->mbr[450 + 16 * ee] != 0xee)
         ee++;
+    errno = 0;
     if (ee < 4 && !bfd_read_gpt (d)) {
         if (bfd.recovered)
             builtin_warning ("primary GPT header corrupt; recovered from backup "
                              "(rerun with --repair to rewrite both headers)");
         return DL_GPT;
     }
+    if (errno == ENOMEM)                /* whether there is a GPT is not known */
+        return bfd_refuse (d, "malloc: %s", strerror (errno));
     if (!ee)
         return bfd_refuse (d, "GPT primary header is corrupt and the backup header could not be used either");
     dl_clear (d);                       /* a hybrid MBR without its GPT */
