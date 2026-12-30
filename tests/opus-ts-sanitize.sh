@@ -15,6 +15,7 @@ python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" "${names[@]}"
 sources=("$d/helpers/builtins/"*.c)
 for name in "${names[@]}"; do sources+=("loadables/$name.c"); done
 flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -DHAVE_CONFIG_H
+       -DBASHOS_SELFTESTS=1
        -I"$BT" -I"$BT/include" -I"$d/helpers/builtins" -Iloadables/common
        -I"$BT/builtins")
 for source in "${sources[@]}"; do
@@ -29,7 +30,7 @@ for name in "${names[@]}"; do printf 'enable -f %q %q || exit 99\n' "$d/ts.so" "
 # Only allocations made by the instrumented objects can be attributed; the
 # uninstrumented shell's own process-lifetime allocations are not ours.
 printf 'leak:^xmalloc$\nleak:^sh_xmalloc$\nleak:^xrealloc$\nleak:^sh_xrealloc$\n' > "$d/lsan.supp"
-TS_LOAD_ENV="$d/load.sh" TS_ASAN_LIB=$("$CC" -print-file-name=libasan.so) TS_LSAN_SUPP="$d/lsan.supp" \
+BASH_OS_SELFTESTS=1 TS_LOAD_ENV="$d/load.sh" TS_ASAN_LIB=$("$CC" -print-file-name=libasan.so) TS_LSAN_SUPP="$d/lsan.supp" \
   python3 tests/opus-ts-highlight.py "$target"
 FINAL_LOAD_ENV="$d/load.sh" FINAL_ASAN_LIB=$("$CC" -print-file-name=libasan.so) \
   python3 tests/final-smoke.py "$target" parsing

@@ -11,6 +11,7 @@ names=(nano ts)
 mkdir -p "$d/helpers/builtins" "$d/objects"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" "${names[@]}"
 flags=(-O1 -g -fPIC -fno-omit-frame-pointer -fsanitize=address,undefined -DHAVE_CONFIG_H
+       -DBASHOS_SELFTESTS=1
        -I"$BT" -I"$BT/include" -I"$d/helpers/builtins" -Iloadables/common
        -I"$BT/builtins")
 for src in "$d/helpers/builtins/"*.c loadables/nano.c loadables/ts.c; do

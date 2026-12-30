@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* nano-tests.h: "nano selftest" and its parts, run without a terminal.
+   Only a build for the tests has them (tests/selftests.sh).
    Part of nano.c, which includes it. */
 #ifndef BASHOS_NANO_TESTS_H
 #define BASHOS_NANO_TESTS_H

@@ -575,15 +575,6 @@ def cases():
              '1,250 buffer edits (1,000 `x` character deletes, 200 `dd` line '
              'deletes, 50 `p` line pastes, each pushing a piece-array undo '
              'snapshot), one regex search and one 117 KB save')
-    add('nano', ['selftest'], fixture='empty', reference='self',
-        work='17 engine assertions on 16-, 24-, 200- and 8-byte buffers: '
-             'UTF-8 grapheme cluster walks with the per-line cluster cache, '
-             'screen-column arithmetic, cluster insert and backspace, forward '
-             'and backward search with wraparound, hscroll and soft-wrap '
-             'viewport math, then one bn_render after '
-             "bn_detect_language('cache-test.sh'), which reaches "
-             'bashts_compute_sgr_map; the tree-sitter bash highlight query is '
-             'cached once per language per shell, amortized across batch calls')
     add('screen', ['remote-frame', 'decode'], fixture='screenframe',
         reference='self',
         work='one 423,010-byte relay frame read from stdin (10-byte header '

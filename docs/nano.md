@@ -43,7 +43,7 @@ the rescue of the text. The parts around it are headers in `loadables/common`:
 | `nano-edit.h` | what the keys do |
 | `nano-file.h` | reading, writing, backups, locks, history and several files |
 | `nano-list.h` | the help and the file browser |
-| `nano-tests.h` | `nano selftest` and its parts, which need no terminal |
+| `nano-tests.h` | the tests of these parts that need no terminal; not in a normal build |
 
 The justification, the first terminal tests and the measurements of their time
 are described in [opus-nano.md](opus-nano.md) and [sol-nano.md](sol-nano.md).
@@ -52,7 +52,7 @@ are described in [opus-nano.md](opus-nano.md) and [sol-nano.md](sol-nano.md).
 
 | Test | What it checks |
 |---|---|
-| `nano selftest`, `nano selftest-NAME` | the parts of the editor, without a terminal |
+| `tests/selftests.sh` | the parts of the editor, without a terminal: `nano selftest` and `nano selftest-NAME`, which only a build with `CPPFLAGS=-DBASHOS_SELFTESTS=1` has |
 | `tests/opus-nano-pty.py` | justify, spell, completion, saving and options on a terminal; random paragraphs against GNU nano |
 | `tests/sol-nano-pty.py` | bursts of keys, escape sequences, movement, signals, colours; random keys against GNU nano |
 | `tests/nano-save.py` | what saving does to the file and its folder |

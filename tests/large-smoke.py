@@ -251,8 +251,10 @@ vec free "$v"; vec free "$w"; vec free "$n"
             run(name,'mknod','-m','invalid',d/'badfifo','p',rc=1)
             assert not (d/'badfifo').exists()
         elif name == 'bsdgames':
-            run(name,'selftest')
-            for game in ['trek','snake','tetris','worm','worms','wump','sail']:
+            # The games check themselves only in a build for the tests: tests/selftests.sh.
+            selftests = os.environ.get('BASH_OS_SELFTESTS')
+            run(name,'selftest',rc=0 if selftests else 2)
+            for game in ['trek','snake','tetris','worm','worms','wump','sail'] if selftests else []:
                 run(name,game,'--selftest',env={'BASH_BSDGAMES_STATE_ROOT':str(d/'games')})
             assert run(name,'rot13',data=b'Hello World\n') == b'Uryyb Jbeyq\n'
             assert run(name,'primes','2','20').split()==[b'2',b'3',b'5',b'7',b'11',b'13',b'17',b'19']

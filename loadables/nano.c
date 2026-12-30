@@ -3270,6 +3270,11 @@ nk_edit (bos_getopt *g)
     return rescued || trouble ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
+/* "nano selftest" is a file, except in a build for the tests (tests/selftests.sh);
+   elsewhere the compiler leaves the tests out. */
+#ifndef BASHOS_SELFTESTS
+#define BASHOS_SELFTESTS 0
+#endif
 static const struct { const char *name; int (*run) (void); } nk_selftests[] = {
     { "", bn_selftest },
     { "-piecetable", bn_selftest_piecetable },
@@ -3298,7 +3303,7 @@ nano_builtin (WORD_LIST *list)
     char letters[128];
     struct bos_longopt longs[sizeof nc_options / sizeof nc_options[0]];
     int n = 0, k = 0;
-    if (list && !strncmp (list->word->word, "selftest", 8))
+    if (BASHOS_SELFTESTS && list && !strncmp (list->word->word, "selftest", 8))
         for (int i = 0; nk_selftests[i].name; i++)
             if (!strcmp (list->word->word + 8, nk_selftests[i].name)) {
                 nk_forget ();

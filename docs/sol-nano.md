@@ -232,6 +232,9 @@ each at the defect described above (logs `base-sol-pty-*.log`).
 
 ## Tests
 
+The `nano selftest` rows need a build with `CPPFLAGS=-DBASHOS_SELFTESTS=1`; `tests/selftests.sh`
+makes one. In a normal build `nano selftest` opens a file of that name.
+
 | command | covers |
 |---|---|
 | `nano selftest-input` | key framing through a pipe on stdin (the production poll/read path): a mixed burst of CSI, SS3, Alt, ESC ESC, UTF-8, a broken lead and an over-long CSI; dispatch of a burst equals GNU nano's result |

@@ -30,6 +30,13 @@
 #include "loadables.h"
 #include "read-all.h"
 
+/* The games check themselves only in a build for the tests (tests/selftests.sh);
+   elsewhere the compiler leaves that code out. */
+#ifndef BASHOS_SELFTESTS
+#define BASHOS_SELFTESTS 0
+#endif
+#define bg_selftest_p(a) (BASHOS_SELFTESTS && !strcmp (a, "--selftest"))
+
 #define BSDG_DATA_ROOT  "/usr/share/games/bsdgames"
 #define BSDG_DOCS_ROOT  "/docs/bash-os/games"
 #define BSDG_STATE_DFL  "/var/games/bsdgames"
@@ -1105,7 +1112,7 @@ static void bg_adv_instructions (void) {
 /* ---- usage --------------------------------------------------------------- */
 static int bg_adv_usage (FILE *out, int rc) {
     fputs (
-"usage: adventure [--seed N] [--no-save] [--selftest] [--version] [--help]\n"
+"usage: adventure [--seed N] [--no-save] [--version] [--help]\n"
 "stdin (headless): one command (1 or 2 words) per line; stops at EOF.\n"
 "  movement: a direction or place name (e.g. east, building, downstream),\n"
 "            or \"go <dir>\"; the magic word xyzzy.\n"
@@ -1227,7 +1234,7 @@ static int bsdg_adventure (int argc, char **argv) {
             puts ("adventure (bsdgames) -- Colossal Cave, bounded subset");
             return 0;
         }
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_adv_selftest ();
         if (strcmp (a, "--no-save") == 0)
             continue;                   /* this adapter never saves anyway */
@@ -2438,9 +2445,9 @@ static int bsdg_atc(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             fputs("usage: atc [--game NAME] [--list-games] [--seed N] "
-                  "[--ticks N] [--quiet] [--no-score] [--selftest]\n", stdout);
+                  "[--ticks N] [--quiet] [--no-score]\n", stdout);
             return 0;
-        } else if (strcmp(a, "--selftest") == 0) {
+        } else if (bg_selftest_p (a)) {
             do_selftest = 1;
         } else if (strcmp(a, "--list-games") == 0 || strcmp(a, "-l") == 0) {
             do_list = 1;
@@ -3525,7 +3532,6 @@ static int bg_backgammon_selftest (void) {
 /* ------------------------------------------------------------------------- */
 static int bg_backgammon_usage (FILE *out, int rc) {
     fputs ("usage: backgammon [-r|-w|-b] [--seed N] [--maxturns N]\n"
-           "       backgammon --selftest\n"
            "moves on stdin: s-f or s/roll, comma-separated; bar/home keywords;\n"
            "  q to resign, b to reprint the board\n",
            out);
@@ -3647,7 +3653,7 @@ static int bsdg_backgammon (int argc, char **argv) {
 
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_backgammon_usage (stdout, 0);
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_backgammon_selftest ();
         if (strcmp (a, "-r") == 0) { human = BG_BACKGAMMON_RED;   continue; }
         if (strcmp (a, "-w") == 0) { human = BG_BACKGAMMON_WHITE; continue; }
@@ -3699,7 +3705,7 @@ static int bsdg_teachgammon (int argc, char **argv) {
             bg_backgammon_print_lines (bg_backgammon_tut_list);
             return 0;
         }
-        if (strcmp (a, "--selftest") == 0) {
+        if (bg_selftest_p (a)) {
             /* the tutorial is static text; the check is simply that both
              * tables are well-formed and nonempty */
             int ok = (bg_backgammon_tut_list[0] != NULL) &&
@@ -5662,7 +5668,7 @@ static int bg_battlestar_play (bg_battlestar_game *g) {
 /* ---- usage ---------------------------------------------------------------- */
 static int bg_battlestar_usage (FILE *out, int rc) {
     fputs (
-"usage: battlestar [--look] [--rooms] [--seed N] [--selftest] [--help]\n"
+"usage: battlestar [--look] [--rooms] [--seed N] [--help]\n"
 "A bounded port of the BSD `battlestar` adventure (battlestar interior,\n"
 "rooms 1-27). Commands (one per line): n s e w u d, look, take/get OBJ,\n"
 "drop OBJ, inven (i), kill/fight OBJ, score, quit (q). Headless: reads\n"
@@ -5793,7 +5799,7 @@ static int bsdg_battlestar (int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_battlestar_usage (stdout, 0);
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_battlestar_selftest ();
         if (strcmp (a, "--rooms") == 0)
             return bg_battlestar_dump_rooms ();
@@ -6187,7 +6193,7 @@ static int bg_bog_set_board (const char *spec) {
 static int bg_bog_usage (FILE *out, int rc) {
     fputs ("usage: boggle [--board SPEC | +SPEC | SPEC] [--seed N] "
            "[--dictionary PATH]\n"
-           "              [-w minlen] [--show-board] [--no-score] [--selftest]\n",
+           "              [-w minlen] [--show-board] [--no-score]\n",
            out);
     return rc;
 }
@@ -6430,7 +6436,7 @@ static int bsdg_boggle (int argc, char **argv) {
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_bog_usage (stdout, 0);
 
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_bog_selftest ();
 
         if (strcmp (a, "--no-score") == 0) { no_score = 1; continue; }
@@ -7300,7 +7306,6 @@ static int bg_canfield_selftest(void) {
 /* ---- usage -------------------------------------------------------------- */
 static int bg_canfield_usage(FILE *out, int rc) {
     fputs("usage: canfield [--seed N] [--quiet]\n"
-          "       canfield --selftest\n"
           "moves (one per line, on stdin or tty): s# sf t# tf ## #f ht q\n"
           "  s#/t# stock|talon -> tableau #   sf/tf -> foundation\n"
           "  ##/#f tableau -> tableau|foundation   ht deal 3   q quit\n", out);
@@ -7318,7 +7323,7 @@ static int bsdg_canfield(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_canfield_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_canfield_selftest();
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--no-score") == 0) { continue; }   /* accepted; we never write scores */
@@ -7458,7 +7463,6 @@ static int bg_cfscores_selftest(void) {
 
 static int bg_cfscores_usage(FILE *out, int rc) {
     fputs("usage: cfscores [user]\n"
-          "       cfscores --selftest\n"
           "Reads $BASH_BSDGAMES_STATE_ROOT/cfscores (default "
           "/var/games/bsdgames/cfscores).\n"
           "With no scorefile, reports that the user has never played.\n", out);
@@ -7487,7 +7491,7 @@ static int bsdg_cfscores(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_cfscores_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_cfscores_selftest();
         if (a[0] == '-' && a[1] != '\0') {
             fprintf(stderr, "cfscores: unknown option: %s\n", a);
@@ -8461,7 +8465,6 @@ static void bg_crib_instructions (void) {
 
 static int bg_crib_usage (FILE *out, int rc) {
     fputs ("usage: cribbage [--short] [--seed N] [--instructions]\n"
-           "       cribbage --selftest\n"
            "stdin (headless): discard = two 0-based indices; play = one index\n",
            out);
     return rc;
@@ -8615,7 +8618,7 @@ static int bsdg_cribbage (int argc, char **argv) {
             bg_crib_instructions ();
             return 0;
         }
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_crib_selftest ();
         if (strcmp (a, "--no-score") == 0)
             continue;                   /* default; accepted no-op */
@@ -9227,7 +9230,6 @@ static int bg_dab_selftest (void) {
 /* ---- usage --------------------------------------------------------------- */
 static int bg_dab_usage (FILE *out, int rc) {
     fputs ("usage: dab [-p <c|h><c|h>] [--seed N] [xdim [ydim]]\n"
-           "       dab --selftest\n"
            "moves on stdin: \"ROW COL DIR\"  (DIR = t|b|l|r), q to quit\n",
            out);
     return rc;
@@ -9251,7 +9253,7 @@ static int bsdg_dab (int argc, char **argv) {
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_dab_usage (stdout, 0);
 
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_dab_selftest ();
 
         if (strcmp (a, "--seed") == 0) {
@@ -10258,7 +10260,6 @@ static void bg_fish_instructions (void) {
 
 static int bg_fish_usage (FILE *out, int rc) {
     fputs ("usage: fish [-p] [--seed N] [--instructions]\n"
-           "       fish --selftest\n"
            "stdin (headless): one rank per line (A 2..10 J Q K), p, or quit\n",
            out);
     return rc;
@@ -10341,7 +10342,7 @@ static int bsdg_fish (int argc, char **argv) {
             bg_fish_instructions ();
             return 0;
         }
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_fish_selftest ();
         if (strcmp (a, "--no-score") == 0)
             continue;                   /* default; accepted no-op */
@@ -11435,7 +11436,6 @@ static int bg_gomoku_selftest (void) {
 /* ---- usage --------------------------------------------------------------- */
 static int bg_gomoku_usage (FILE *out, int rc) {
     fputs ("usage: gomoku [-p <b|w>] [--cc] [--seed N] [-s SIZE]\n"
-           "       gomoku --selftest\n"
            "moves on stdin: a column letter + row, e.g. \"K10\"; q to resign\n",
            out);
     return rc;
@@ -11458,7 +11458,7 @@ static int bsdg_gomoku (int argc, char **argv) {
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_gomoku_usage (stdout, 0);
 
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_gomoku_selftest ();
 
         if (strcmp (a, "--cc") == 0) {
@@ -11699,7 +11699,7 @@ static void bg_hang_draw_man (int errors) {
 }
 
 static int bg_hang_usage (FILE *out, int rc) {
-    fputs ("usage: hangman [--words PATH] [--seed N] [--rounds N] [-m minlen] [--selftest]\n",
+    fputs ("usage: hangman [--words PATH] [--seed N] [--rounds N] [-m minlen]\n",
            out);
     return rc;
 }
@@ -11953,7 +11953,7 @@ static int bsdg_hangman (int argc, char **argv) {
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_hang_usage (stdout, 0);
 
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_hang_selftest ();
 
         if (strcmp (a, "--seed") == 0) {
@@ -12906,7 +12906,6 @@ static int bg_hunt_selftest(void) {
 /* ---- usage -------------------------------------------------------------- */
 static int bg_hunt_usage(FILE *out, int rc) {
     fputs("usage: hunt [--seed N] [--bots N] [--arena] [--quiet]\n"
-          "       hunt --selftest\n"
           "single-player offline maze combat (no network/multiplayer).\n"
           "--arena uses a fixed open practice field with deterministic spawns.\n"
           "keys (stdin or tty): h/j/k/l move, H/J/K/L turn, f fire, space wait, "
@@ -12925,7 +12924,7 @@ static int bsdg_hunt(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_hunt_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_hunt_selftest();
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--arena") == 0) { arena = 1; continue; }
@@ -13955,7 +13954,7 @@ static int bg_mille_selftest (void) {
 
 /* ---- usage --------------------------------------------------------------- */
 static int bg_mille_usage (FILE *out, int rc) {
-    fputs ("usage: mille [--seed N] [--end 700|1000] [--cards] [--selftest]\n",
+    fputs ("usage: mille [--seed N] [--end 700|1000] [--cards]\n",
            out);
     return rc;
 }
@@ -13972,7 +13971,7 @@ static int bsdg_mille (int argc, char **argv) {
 
         if (!strcmp (a, "--help") || !strcmp (a, "-h"))
             return bg_mille_usage (stdout, 0);
-        if (!strcmp (a, "--selftest"))
+        if (bg_selftest_p (a))
             return bg_mille_selftest ();
         if (!strcmp (a, "--cards"))
             return bg_mille_cards ();
@@ -14863,7 +14862,6 @@ static int bg_monop_play (bg_monop_game *g, FILE *in) {
 /* ---- usage / selftest ---------------------------------------------------- */
 static int bg_monop_usage (FILE *fp, int rc) {
     fputs ("usage: monop [--seed N] [--no-score]\n"
-           "       monop --selftest\n"
            "stdin (headless): one command per line --\n"
            "  roll (or <RETURN>), print, where, holdings, pay, card, quit, ?\n",
            fp);
@@ -14948,7 +14946,7 @@ static int bsdg_monop (int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_monop_usage (stdout, 0);
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_monop_selftest ();
         if (strcmp (a, "--no-score") == 0)
             continue;                       /* default; accepted no-op */
@@ -15577,13 +15575,12 @@ static void bg_phantasia_move (bg_phantasia_player *p, int dir, FILE *in) {
 /* ---- usage / selftest ---------------------------------------------------- */
 static int bg_phantasia_usage (FILE *out, int rc) {
     fputs (
-"usage: phantasia [--char N] [--seed N] [--no-score] [--stats] [--selftest]\n"
+"usage: phantasia [--char N] [--seed N] [--no-score] [--stats]\n"
 "  --char N   character type 1..7 (1=Magic 2=Fighter 3=Elf 4=Dwarf\n"
 "             5=Halfling 6=Experimento 7=Super); default 2 (Fighter).\n"
 "  --seed N   pin the PRNG for a reproducible roll/encounters.\n"
 "  --no-score accepted no-op (this build writes no score/state files).\n"
 "  --stats    roll the character, print its stat block, exit.\n"
-"  --selftest run internal checks, print one line, exit.\n"
 "stdin (headless): one command per line -- n/s/e/w (or h/j/k/l) move,\n"
 "  r rest, x examine, m [N] force a monster, 1..5 fight action, q quit;\n"
 "  stops at EOF.\n", out);
@@ -15655,7 +15652,7 @@ static int bsdg_phantasia (int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_phantasia_usage (stdout, 0);
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_phantasia_selftest ();
         if (strcmp (a, "--no-score") == 0)
             continue;                       /* accepted no-op */
@@ -16868,7 +16865,7 @@ static int bg_quiz_match_cats (const char *names_csv, const char *cat1,
 static int bg_quiz_usage (FILE *out, int rc) {
     fputs ("usage: quiz [--seed N] [--rounds N] [-i file] "
            "[category1 category2]\n"
-           "       quiz --list | --selftest | --help\n", out);
+           "       quiz --list | --help\n", out);
     return rc;
 }
 
@@ -16952,7 +16949,7 @@ static int bsdg_quiz (int argc, char **argv) {
 
         if (strcmp (a, "--help") == 0 || strcmp (a, "-h") == 0)
             return bg_quiz_usage (stdout, 0);
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_quiz_selftest ();
         if (strcmp (a, "--list") == 0) {
             do_list = 1;
@@ -17267,9 +17264,9 @@ static int bsdg_rain(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             fputs("usage: rain [-d delay_ms] [--frames N] [--seed N] "
-                  "[--cols C] [--lines L] [--selftest]\n", stdout);
+                  "[--cols C] [--lines L]\n", stdout);
             return 0;
-        } else if (strcmp(a, "--selftest") == 0) {
+        } else if (bg_selftest_p (a)) {
             selftest = 1;
         } else if (strcmp(a, "--frames") == 0) {
             long v;
@@ -18168,7 +18165,6 @@ static int bg_robots_selftest(void) {
 /* ---- usage -------------------------------------------------------------- */
 static int bg_robots_usage(FILE *out, int rc) {
     fputs("usage: robots [--seed N] [--level N] [--quiet]\n"
-          "       robots --selftest\n"
           "keys (stdin or tty): y k u / h l / b j n move, . wait, "
           "w wait-out, t teleport, q quit\n", out);
     return rc;
@@ -18185,7 +18181,7 @@ static int bsdg_robots(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_robots_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_robots_selftest();
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
@@ -19392,7 +19388,6 @@ static int bg_sail_selftest(void) {
 /* ---- usage -------------------------------------------------------------- */
 static int bg_sail_usage(FILE *out, int rc) {
     fputs("usage: sail [--seed N] [--quiet] [--load TYPE]\n"
-          "       sail --selftest\n"
           "scenario: Ranger (you) vs. Drake.  Orders per line (stdin or tty):\n"
           "  move like 'l3' (turn left, sail 3); 'f' fire; 'F'/'b' full/battle "
           "sails;\n"
@@ -19415,7 +19410,7 @@ static int bsdg_sail(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_sail_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_sail_selftest();
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
@@ -20089,7 +20084,6 @@ static int bg_snake_selftest(void) {
 static int bg_snake_usage(FILE *out, int rc) {
     fputs("usage: snake [--seed N] [-w cols|--cols C] [-l lines|--lines L] "
           "[--quiet] [--no-score]\n"
-          "       snake --selftest\n"
           "keys (stdin or tty): h/j/k/l move, arrows move, NN<key> repeats, "
           "'.' repeats, x quits\n", out);
     return rc;
@@ -20108,7 +20102,7 @@ static int bsdg_snake(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_snake_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_snake_selftest();
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--no-score") == 0) { continue; }   /* default no-op */
@@ -20200,7 +20194,7 @@ static int bsdg_snscore(int argc, char **argv) {
                   "Print the snake high-score table (empty by default).\n", stdout);
             return 0;
         }
-        if (strcmp(a, "--selftest") == 0) {
+        if (bg_selftest_p (a)) {
             printf("snscore: selftest ok\n");
             return 0;
         }
@@ -20738,7 +20732,7 @@ static int bg_tetris_selftest(void) {
 static void bg_tetris_usage(void) {
     fputs(
 "usage: tetris-bsd [-ps] [-k keys] [-l level]\n"
-"       tetris-bsd --selftest | --seed N | --frames N | --print | --help\n"
+"       tetris-bsd --seed N | --frames N | --print | --help\n"
 "Fit the seven falling tetrominoes into the well; full rows clear. Keys default\n"
 "to jkl<space>pq = left rotate right drop pause quit (override with -k).\n"
 "Interactive on a TTY; otherwise reads move keys from stdin ('.'/newline = one\n"
@@ -20776,7 +20770,7 @@ static int bsdg_tetris(int argc, char **argv) {
             bg_tetris_usage();
             return 0;
         }
-        if (strcmp(a, "--selftest") == 0) {
+        if (bg_selftest_p (a)) {
             /* selftest reseeds internally; run it standalone */
             return bg_tetris_selftest();
         }
@@ -21733,7 +21727,7 @@ static int bg_trek_play (bg_trek_game *g, FILE *in) {
 /* ---- usage --------------------------------------------------------------- */
 static int bg_trek_usage (FILE *out, int rc) {
     fputs (
-"usage: trek [--seed N] [--selftest] [--help]\n"
+"usage: trek [--seed N] [--help]\n"
 "stdin (headless): one order per line; verbs may be abbreviated to one letter:\n"
 "  s(rscan) | l(rscan) | m(ove) QX QY | i(mpulse) SX SY | p(hasers) N |\n"
 "  t(orpedo) SX SY | d(ock) | st(atus) | h(elp) | q(uit); stops at EOF.\n",
@@ -21823,7 +21817,7 @@ static int bsdg_trek (int argc, char **argv) {
         const char *a = argv[i];
         if (!strcmp (a, "--help") || !strcmp (a, "-h"))
             return bg_trek_usage (stdout, 0);
-        if (!strcmp (a, "--selftest"))
+        if (bg_selftest_p (a))
             return bg_trek_selftest ();
         if (!strcmp (a, "--seed")) {
             if (i + 1 >= argc) {
@@ -22496,7 +22490,6 @@ static int bg_worm_selftest(void) {
 /* ---- usage -------------------------------------------------------------- */
 static int bg_worm_usage(FILE *out, int rc) {
     fputs("usage: worm [--seed N] [--cols C] [--lines L] [--quiet] [size]\n"
-          "       worm --selftest\n"
           "keys (stdin or tty): h/j/k/l move, H/J/K/L run, arrows move, "
           "q quits\n", out);
     return rc;
@@ -22514,7 +22507,7 @@ static int bsdg_worm(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0)
             return bg_worm_usage(stdout, 0);
-        if (strcmp(a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_worm_selftest();
         if (strcmp(a, "--quiet") == 0) { quiet = 1; continue; }
         if (strcmp(a, "--seed") == 0) {
@@ -22755,10 +22748,9 @@ static int bsdg_worms(int argc, char **argv) {
         const char *a = argv[i];
         if (strcmp(a, "--help") == 0 || strcmp(a, "-h") == 0) {
             fputs("usage: worms [-ft] [-d delay_ms] [-l length] [-n number] "
-                  "[--frames N] [--seed N] [--cols C] [--lines L] "
-                  "[--selftest]\n", stdout);
+                  "[--frames N] [--seed N] [--cols C] [--lines L]\n", stdout);
             return 0;
-        } else if (strcmp(a, "--selftest") == 0) {
+        } else if (bg_selftest_p (a)) {
             selftest = 1;
         } else if (strcmp(a, "--frames") == 0) {
             long v;
@@ -23824,7 +23816,7 @@ static void bg_wump_instructions (void) {
 static int bg_wump_usage (FILE *out, int rc) {
     fputs (
 "usage: wump [-h] [-a arrows] [-b bats] [-p pits] [-r rooms] [-t tunnels]\n"
-"            [--seed N] [--instructions] [--selftest]\n"
+"            [--seed N] [--instructions]\n"
 "stdin (headless): one command per line -- m N (move), s N [N..] (shoot),\n"
 "                  q or x (quit); stops at EOF.\n", out);
     return rc;
@@ -23949,7 +23941,7 @@ static int bsdg_wump (int argc, char **argv) {
             bg_wump_instructions ();
             return 0;
         }
-        if (strcmp (a, "--selftest") == 0)
+        if (bg_selftest_p (a))
             return bg_wump_selftest ();
         if (strcmp (a, "-h") == 0) {
             g.level = BG_WUMP_HARD;
@@ -24189,7 +24181,7 @@ bsdgames_builtin (WORD_LIST *list)
         printf ("%s - %s\n", g->name, g->desc);
         return EXECUTION_SUCCESS;
     }
-    if (!strcmp (cmd, "selftest")) return bsdg_selftest ();
+    if (BASHOS_SELFTESTS && !strcmp (cmd, "selftest")) return bsdg_selftest ();
 
     /* otherwise: dispatch cmd as a game with the remaining args */
     const game_ent *g = find_game (cmd);
@@ -24220,7 +24212,6 @@ char *bsdgames_doc[] = {
     "    bsdgames list            list available games",
     "    bsdgames info GAME       describe a game",
     "    bsdgames paths           data/docs/state roots",
-    "    bsdgames selftest        internal checks, exit 0 on success",
     "    bsdgames GAME [ARGS...]  run a game adapter",
     "",
     "Per-game .sh stubs run `builtin bsdgames GAME \"$@\"`. This slice ships",
@@ -24234,6 +24225,6 @@ struct builtin bsdgames_struct = {
     bsdgames_builtin,
     BUILTIN_ENABLED,
     bsdgames_doc,
-    "bsdgames list|info GAME|paths|selftest|GAME [ARGS...]",
+    "bsdgames list|info GAME|paths|GAME [ARGS...]",
     0
 };

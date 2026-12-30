@@ -475,7 +475,8 @@ def parsing(d):
     assert b'ERROR' in run('ts','parse','-L','json',data=b'{bad')
 
 def terminal(d):
-    for suffix in ['', '-piecetable', '-keybindings', '-saveprompt', '-replace', '-search',
+    # The editor checks itself only in a build for the tests: tests/selftests.sh.
+    for suffix in [] if not os.environ.get('BASH_OS_SELFTESTS') else ['', '-piecetable', '-keybindings', '-saveprompt', '-replace', '-search',
                    '-resize', '-statusbar', '-atomic-save', '-undo-redo',
                    '-justify', '-spell', '-complete', '-selection', '-linecache',
                    '-input', '-display', '-highlight']:

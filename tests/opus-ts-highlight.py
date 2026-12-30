@@ -354,9 +354,12 @@ for script in ['ts highlight -L json', 'ts highlight -L json -S', 'ts highlight 
     assert sh(script + ' <<<"$1" >/dev/full; ' + script + ' <<<"$1"', '[1,"a"]') != b''
 # nano's renderer uses the same resolver through bashts_compute_sgr_map;
 # its plain selftest ends in a bn_render of shell text that reaches it.
-assert b'not ok ' not in sh('nano selftest')
+# Only a build for the tests has it: tests/selftests.sh.
+selftests = os.environ.get('BASH_OS_SELFTESTS')
+if selftests:
+    assert b'not ok ' not in sh('nano selftest')
 # Enable on the combined corrected nano build, including its LSan cleanup fix.
-if os.environ.get('TS_REQUIRE_NANO_STATUSBAR') == '1':
+if selftests and os.environ.get('TS_REQUIRE_NANO_STATUSBAR') == '1':
     assert b'not ok ' not in sh('nano selftest-statusbar')
 
 print(f'opus-ts-highlight: {checks} checks passed')

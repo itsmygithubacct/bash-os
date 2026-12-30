@@ -14,7 +14,7 @@ mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" "${names[@]}"
 sources=("$d/helpers/builtins/"*.c)
 for name in "${names[@]}"; do sources+=("loadables/$name.c"); done
-flags=(-O1 -g -fPIC -fsanitize=address,undefined -DHAVE_CONFIG_H
+flags=(-O1 -g -fPIC -fsanitize=address,undefined -DHAVE_CONFIG_H -DBASHOS_SELFTESTS=1
        -I"$BT" -I"$BT/include" -I"$d/helpers/builtins" -Iloadables/common
        -I"$BT/builtins")
 python3 - "$CC" "$d" "${flags[@]}" -- "${sources[@]}" <<'PY'
@@ -43,5 +43,5 @@ printf '[[ $BASH == %q ]] || return 0\nset -e\n' "$target" > "$d/load.sh"
 for name in "${names[@]}"; do printf 'enable -f %q %q\n' "$d/final.so" "$name" >> "$d/load.sh"; done
 # The nano highlight selftest exceeds 30s under ASan. A scale of 4 makes that 120s.
 export BASH_OS_TIMEOUT_SCALE=${BASH_OS_TIMEOUT_SCALE:-4}
-FINAL_LOAD_ENV="$d/load.sh" FINAL_ASAN_LIB=$("$CC" -print-file-name=libasan.so) \
+BASH_OS_SELFTESTS=1 FINAL_LOAD_ENV="$d/load.sh" FINAL_ASAN_LIB=$("$CC" -print-file-name=libasan.so) \
   python3 tests/final-smoke.py "${1:-out/bash}"
