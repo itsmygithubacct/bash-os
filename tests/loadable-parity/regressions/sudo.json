@@ -79,7 +79,7 @@
       "id": "close-bound",
       "kind": "contract",
       "purpose": "Close bound.",
-      "script": "exec 2>&1\nsudo -C1",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudo -C1",
       "expected_status": 1,
       "stdout": "sudo: the argument to -C must be a number greater than or equal to 3\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
       "stderr": "empty"
@@ -88,7 +88,7 @@
       "id": "prompt-conflict",
       "kind": "contract",
       "purpose": "Prompt conflict.",
-      "script": "exec 2>&1\nsudo -AS",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudo -AS",
       "expected_status": 1,
       "stdout": "sudo: the -A and -S options may not be used together\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
       "stderr": "empty"
@@ -97,7 +97,7 @@
       "id": "ticket-conflict",
       "kind": "contract",
       "purpose": "Ticket conflict.",
-      "script": "exec 2>&1\nsudo -Nk",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudo -Nk",
       "expected_status": 1,
       "stdout": "sudo: Only one of the -K, -k or -N options may be specified\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
       "stderr": "empty"
@@ -106,7 +106,7 @@
       "id": "version-with-flags",
       "kind": "contract",
       "purpose": "Version with flags.",
-      "script": "exec 2>&1\nsudo -nV",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudo -nV",
       "expected_status": 1,
       "stdout": "usage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
       "stderr": "empty"
@@ -115,7 +115,7 @@
       "id": "duplicate-group",
       "kind": "contract",
       "purpose": "Duplicate group.",
-      "script": "exec 2>&1\nsudo -g0 -g0",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudo -g0 -g0",
       "expected_status": 1,
       "stdout": "usage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
       "stderr": "empty"
@@ -124,9 +124,18 @@
       "id": "edit-assignment",
       "kind": "contract",
       "purpose": "Edit assignment.",
-      "script": "exec 2>&1\nsudo -e X=1",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudo -e X=1",
       "expected_status": 1,
       "stdout": "sudo: you may not specify environment variables in edit mode\nusage: sudo -h | -K | -k | -V\nusage: sudo -v [-ABkNnS] [-g group] [-h host] [-p prompt] [-u user]\nusage: sudo -l [-ABkNnS] [-g group] [-h host] [-p prompt] [-U user]\n            [-u user] [command [arg ...]]\nusage: sudo [-ABbEHkNnPS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] [VAR=value] [-i | -s] [command [arg ...]]\nusage: sudo -e [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n            [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n            [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-new-privileges",
+      "kind": "contract",
+      "purpose": "The flag is reported before the options are read.",
+      "script": "exec 2>&1\nunset BASHSUDO_EXTERNAL BASHDOAS_EXTERNAL\ngrep NoNewPrivs /proc/self/status\nsudo -C1",
+      "expected_status": 1,
+      "stdout": "NoNewPrivs:\t1\nsudo: The \"no new privileges\" flag is set, which prevents sudo from running as root.\nsudo: If sudo is running in a container, you may need to adjust the container configuration to disable the flag.\n",
       "stderr": "empty"
     }
   ]

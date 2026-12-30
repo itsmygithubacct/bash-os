@@ -10,7 +10,7 @@
       "id": "version",
       "kind": "contract",
       "purpose": "Compare version behavior with Debian.",
-      "script": "exec 2>&1\nsudoedit -V",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -V",
       "expected_status": 0,
       "stdout": "Sudo version 1.9.16p2\nSudoers policy plugin version 1.9.16p2\nSudoers file grammar version 50\nSudoers I/O plugin version 1.9.16p2\nSudoers audit plugin version 1.9.16p2\n",
       "stderr": "empty"
@@ -19,7 +19,7 @@
       "id": "no-files",
       "kind": "contract",
       "purpose": "Compare no files behavior with Debian.",
-      "script": "exec 2>&1\nsudoedit -n",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -n",
       "expected_status": 1,
       "stdout": "usage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -28,7 +28,7 @@
       "id": "bad-option",
       "kind": "contract",
       "purpose": "Compare bad option behavior with Debian.",
-      "script": "exec 2>&1\nsudoedit -Z",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -Z",
       "expected_status": 1,
       "stdout": "sudoedit: invalid option -- 'Z'\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -37,7 +37,7 @@
       "id": "edit-option",
       "kind": "contract",
       "purpose": "Compare edit option behavior with Debian.",
-      "script": "exec 2>&1\nsudoedit -e",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -e",
       "expected_status": 1,
       "stdout": "sudoedit: invalid option -- 'e'\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -46,7 +46,7 @@
       "id": "close-bound",
       "kind": "contract",
       "purpose": "Close bound.",
-      "script": "exec 2>&1\nsudoedit -C1",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -C1",
       "expected_status": 1,
       "stdout": "sudoedit: the argument to -C must be a number greater than or equal to 3\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -55,7 +55,7 @@
       "id": "prompt-conflict",
       "kind": "contract",
       "purpose": "Prompt conflict.",
-      "script": "exec 2>&1\nsudoedit -AS",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -AS",
       "expected_status": 1,
       "stdout": "sudoedit: the -A and -S options may not be used together\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -64,7 +64,7 @@
       "id": "ticket-conflict",
       "kind": "contract",
       "purpose": "Ticket conflict.",
-      "script": "exec 2>&1\nsudoedit -Nk",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -Nk",
       "expected_status": 1,
       "stdout": "sudoedit: Only one of the -K, -k or -N options may be specified\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -73,7 +73,7 @@
       "id": "version-with-flags",
       "kind": "contract",
       "purpose": "Version with flags.",
-      "script": "exec 2>&1\nsudoedit -nV",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -nV",
       "expected_status": 1,
       "stdout": "usage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
       "stderr": "empty"
@@ -82,9 +82,18 @@
       "id": "edit-assignment",
       "kind": "contract",
       "purpose": "Edit assignment.",
-      "script": "exec 2>&1\nsudoedit -n X=1 file",
+      "script": "exec 2>&1\nexport BASHSUDO_EXTERNAL=/nonexistent\nsudoedit -n X=1 file",
       "expected_status": 1,
       "stdout": "sudoedit: you may not specify environment variables in edit mode\nusage: sudoedit -h | -V\nusage: sudoedit [-ABkNnS] [-r role] [-t type] [-C num] [-D directory]\n                [-g group] [-h host] [-p prompt] [-R directory] [-T timeout]\n                [-u user] file ...\n",
+      "stderr": "empty"
+    },
+    {
+      "id": "no-new-privileges",
+      "kind": "contract",
+      "purpose": "The flag is reported before the options are read.",
+      "script": "exec 2>&1\nunset BASHSUDO_EXTERNAL BASHDOAS_EXTERNAL\ngrep NoNewPrivs /proc/self/status\nsudoedit -C1",
+      "expected_status": 1,
+      "stdout": "NoNewPrivs:\t1\nsudoedit: The \"no new privileges\" flag is set, which prevents sudo from running as root.\nsudoedit: If sudo is running in a container, you may need to adjust the container configuration to disable the flag.\n",
       "stderr": "empty"
     }
   ]
