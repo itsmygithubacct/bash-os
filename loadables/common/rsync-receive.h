@@ -235,7 +235,7 @@ rs_take_content (int basis, int64_t basis_size, const rs_sums *s, int out, const
         if (basis < 0 || from + (int64_t) n > basis_size) {
             missing = 1;                /* it was there when the other half looked */
             x.at += (int64_t) n;
-            static const unsigned char none[RS_BLOCK_MAX];
+            static unsigned char none[RS_BLOCK_MAX];    /* not const: not stored in the program */
             rs_receive_seen (none, n);
             continue;
         }

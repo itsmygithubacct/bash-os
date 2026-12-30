@@ -55,7 +55,7 @@ static struct {
     ZSTD_CCtx *zstd;
     unsigned char out[RS_ZBLOCK + 2 + 1024];
     size_t out_n;
-} rs_tx = { .last = -1 };
+} rs_tx;                                /* rs_main sets last to -1 */
 
 static void
 rs_tx_data (const unsigned char *p, size_t n)
@@ -206,9 +206,8 @@ static struct {
     unsigned char in[RS_ZBLOCK + 1], out[RS_CHUNK * 4];
     size_t in_n, in_at;
     int more;                           /* the decompressor has output left */
-    int saved;                          /* a byte read ahead, or -1 */
     int fed;                            /* data came since the last block */
-} rs_rx = { .saved = -1 };
+} rs_rx;
 
 static void
 rs_bad_data (const char *what)

@@ -477,7 +477,7 @@ bh_puts (struct bh_out *out, const char *s)
 static intmax_t
 bh_zeros (struct bh_out *out, intmax_t n)
 {
-  static const char zero[BH_OUTSZ];
+  static char zero[BH_OUTSZ];   /* not const, which would store them in the program */
   intmax_t done = 0;
 
   while (done < n && !out->err)

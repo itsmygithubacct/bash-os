@@ -32,7 +32,7 @@
 /* All session state lives in the process provided by bos_run_apart. */
 static FILE *control, *out;
 static struct sockaddr_storage peer, local;
-static char values[9][CAP]={"anonymous@","","","","","more","ftp> ","",""};
+static char values[9][CAP]; /* ftp_main fills in what is not empty at first */
 static char hostname[CAP], response[CAP], line[CAP], *port="ftp", *output, *source, *netrc;
 static int family, reload, anon, autologin=1, retry, timeout_sec, resume, logged, binary,
     wire_binary, passive=2, debug, mark=1024, hash, snd, rcv, restok, features;
@@ -1493,6 +1493,7 @@ static void ftp_main(int argc,char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     setvbuf(stdin,NULL,_IONBF,0);
     out=stdout;
+    strcpy(values[0],"anonymous@"); strcpy(values[5],"more"); strcpy(values[6],"ftp> ");
     int dumb=!getenv("TERM") || EQ(getenv("TERM"),"dumb");
     verbose=isatty(1);
     progress=verbose && !dumb;

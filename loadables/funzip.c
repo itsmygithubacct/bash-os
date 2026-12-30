@@ -16,8 +16,9 @@
 
 enum { FZ_NO_FILE = 2, FZ_BAD = 3, FZ_WRONG = 4, FZ_FULL = 9 };
 
-static struct zip_file fz_in = { .stream = 1 };
-static struct zip_source fz_data = { .file = &fz_in, .left = UINT64_MAX };
+/* Large and zero until fz_main, so that they take no room in the program. */
+static struct zip_file fz_in;
+static struct zip_source fz_data;
 static uint32_t fz_crc;
 static uint64_t fz_size;
 
@@ -174,6 +175,9 @@ fz_main (int argc, char **argv)
     const char *password = NULL;
     unsigned char h[2];
     int at = 1;
+    fz_in.stream = 1;
+    fz_data.file = &fz_in;
+    fz_data.left = UINT64_MAX;
     fz_data.next = fz_data.space;
     if (at < argc && *argv[at] == '-') password = argv[at++] + 1;
     if (at < argc) {

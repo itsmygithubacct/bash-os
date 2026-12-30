@@ -622,7 +622,7 @@ mk_scan (fat_byte *table)
 static void
 mk_zero (uint64_t pos, uint64_t size)
 {
-    static const fat_byte zero[65536];
+    static fat_byte zero[65536];    /* not const, which would store them in the program */
     while (size) {
         unsigned chunk = size < sizeof zero ? size : sizeof zero;
         fat_write (mk.fd,pos,zero,chunk);

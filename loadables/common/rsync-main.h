@@ -1267,6 +1267,7 @@ static void
 rs_main (char **argv, int argc, char *const *env)
 {
     rs_words args = { 0 };
+    rs_tx.last = -1;                    /* no block is waiting to be sent */
     rs_start = time (NULL);
     rs_last_io = rs_start;
     rs_uid = geteuid ();
