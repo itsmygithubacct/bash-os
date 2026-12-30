@@ -445,9 +445,6 @@ check 'curl --interface keeps to the interface' python3 tests/curl-interface.py 
 check 'wget keeps what came before a connection broke' python3 tests/wget-retry.py out/bash
 check 'httpd refuses header names that are none' python3 tests/httpd-headers.py out/bash
 check 'answers over TLS that are cut off' python3 tests/tls-cut-off.py out/bash
-check 'first answers of TLS servers' python3 tests/tls-server-hello.py out/bash out/bash-static
-check 'names in certificates of TLS servers' python3 tests/tls-names.py out/bash out/bash-static
-check 'forged certificates in crypto x509-chain-verify-mbedtls' python3 tests/x509-chain.py out/bash out/bash-static
 check misc-smoke python3 tests/misc-smoke.py out/bash
 check 'bashlogger private datagrams' python3 tests/sol-bashlogger-socket.py out/bash
 check 'bashsyslogd private routing' python3 tests/sol-bashsyslogd-check.py out/bash
@@ -487,6 +484,9 @@ check 'static PCRE capture and error contracts' python3 tests/sol-pcre-check.py 
 check 'static wc locale and boundary contracts' python3 tests/sol-wc-check.py out/bash-static
 check 'static unexpand tab and stream contracts' python3 tests/sol-unexpand-parity.py out/bash-static
 check 'static crypto independent byte contracts' python3 tests/sol-crypto-check.py out/bash-static
+check 'first answers of TLS servers' python3 tests/tls-server-hello.py out/bash out/bash-static
+check 'names in certificates of TLS servers' python3 tests/tls-names.py out/bash out/bash-static
+check 'forged certificates in crypto x509-chain-verify-mbedtls' python3 tests/x509-chain.py out/bash out/bash-static
 check 'static P-256 and ACME independent interoperability' python3 tests/p256-check.py out/bash-static --report out/p256-static.json
 check 'static more paging contracts' python3 tests/sol-more-check.py out/bash-static
 check 'static vi deletion and UTF-8 endpoints' env OPUS_VI_REQUIRE_NVIM=1 python3 tests/opus-vi-dd.py out/bash-static
