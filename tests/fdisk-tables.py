@@ -122,7 +122,7 @@ def cut(disk, end):
 def images():
     three = [(4096, 4100, 1000), (5120, 5200, 1000), (6400, 6401, 2048)]
     gap = [three[0], (5120, 0, 0), three[2]]
-    late = gpt(sector0=mbr([entry(2048, 2048), entry(4096, 2048, 0x82), None, entry(1, 2047, 0xee)]))
+    late, elsewhere = (gpt(sector0=mbr([entry(2048, 2048), entry(4096, 2048, 0x82), None, entry(at, 2047, 0xee)])) for at in (1, 10240))
     yield from {
         'empty': Disk(), 'empty 1 MiB': Disk(2047), 'empty 2 TiB': Disk(1 << 32), 'empty 3 TiB, 7 bytes more': Disk((3 << 31) - 1, 7),
         'small': Disk(62), 'mbr': mbr([entry(2048, 2048, 0x83, 0x80), None, entry(8192, 4096, 7)]), 'mbr without partitions': mbr([]),
@@ -140,6 +140,7 @@ def images():
         'chain no signature': chain(three).write(5120, b'\0\0', 510), 'chain 126': chain([(4096 + 20 * i, 4097 + 20 * i, 19) for i in range(126)]),
         'chain 128': chain([(4096 + 20 * i, 4097 + 20 * i, 19) for i in range(128)]), 'gpt': gpt(), 'gpt without partitions': gpt({}),
         'gpt boot code, hybrid': gpt(sector0=mbr([entry(1, 2047, 0xee), entry(2048, 2048, 0x83, 0x80)])), 'gpt late 0xee': late,
+        'mbr late 0xee elsewhere, with a GPT': elsewhere,
         'gpt full': gpt({n: (2048 + 100 * n, 2147 + 100 * n) for n in range(128)}),
         'gpt 5 entries': gpt({0: (2048, 4095), 4: (4096, 4096)}, 5).write(3, b'\xaa' * 256, 256),
         'gpt 256 entries': gpt({0: (2048, 4095), 255: (9000, 9999)}, 256), 'gpt entries of 256': gpt(each=256), 'gpt entries of 132': gpt(each=132),
@@ -192,8 +193,11 @@ def read_mbr(disk):
 
 
 def is_gpt(disk):
-    kinds = [disk.read(0, 1, 450 + 16 * i) for i in range(4)] if disk.read(0, 2, 510) == b'\x55\xaa' else []
-    return kinds[:1] == [b'\xee'] or b'\xee' in kinds and bool(read_gpt(disk, 1) or read_gpt(disk, disk.end))
+    """By the first entry, or by a later one that starts at sector 1 when there is a sound GPT."""
+    if disk.read(0, 2, 510) != b'\x55\xaa':
+        return False
+    starts = [struct.unpack('<4xB3xI4x', disk.read(0, 16, 446 + 16 * i)) for i in range(4)]
+    return starts[0][0] == 0xee or (0xee, 1) in starts and bool(read_gpt(disk, 1) or read_gpt(disk, disk.end))
 
 
 def faults(old, new, words):
@@ -268,45 +272,46 @@ def faults(old, new, words):
 
 NUMBERED = ('--delete', '--delete-compact', '--part-label', '--part-uuid', '--part-type', '--set-attrs', '--set-part', '--activate')
 RESULTS = {
-    '-l i': 'eaa85c6aa3f3',
-    '--verify i': 'eb1286b97bcd',
-    '--list-free i': '069e5ff38f1e',
-    '--disk-id i': '21aed1247d3b',
-    '--list-types': '3cb985ffa5c4',
-    '--no-act --delete i 1': 'f0164266c39e',
-    '--repair i': '79541842794a',
-    '--debug-roundtrip i': '7436611a1c6d',
-    '--reorder i': 'be2870546894',
-    '--delete i 1': '98ecd727b1fc',
-    '--delete i 2': '687910af50e5',
-    '--delete i 5': 'a7e07145adf1',
-    '--delete i 6': 'fc9be6c00844',
-    '--delete i 256': 'e4ec23b0a7ab',
-    '--delete-compact i 5': '12ebefa74f91',
-    '--delete-compact i 6': 'c5e5fe9442d6',
-    '--activate i 1 on': '7c45f44bd1da',
-    '--part-type i 1 swap': 'db653422e82e',
-    '--part-type i 6 7': '9c8561760742',
-    '--part-label i 1 0123456789_bcdefghijklmnopqrstuvwxyz': '87ea15de97e1',
-    '--part-uuid i 2 deadbeef-0123-4567-89ab-cdef01234567': '76f2fa9dc1a1',
-    '--set-attrs i 1 RequiredPartition|GUID:60': '59581ca3649d',
-    '--set-part i 1 ,1000': 'bcae7924efc2',
-    '--set-part i 1 2047,+1M': '6ac9ba78e10a',
-    '--set-part i 2 20000': '02c568afb98b',
-    '--set-part i 2 18446744073709551611,2048': 'f9fce0a8c758',
-    '--set-part i 5 ,99,82,boot': '095299e78967',
-    '--disk-id i 0xdeadbeef': '47330b6f101b',
-    '--disk-id i deadbeef-0123-4567-89ab-cdef01234567': '91cbbb76e0c7',
-    '--insert-logical i 20000,100,82': '9decfd033687',
-    '--insert-logical i 4099,1': '020c9c5c28ec',
-    '--append --apply i mbr p:+,64': 'c54b96ba2f60',
-    '--append --apply i mbr l:+,64 l:+,1M,82': '2dbb642e952b',
-    '--append --apply i gpt g:+,64 g:+,+,swap,last,4': 'c034472bd6a7',
-    '--apply i mbr p:2048,2048,83,boot e:8192,16384 l:+,1M l:+,+ p:+,+': '895a9acd206b',
-    '--apply i gpt g:+,1M,linux,a g:5:+,2M,swap,b,4 g:+,+': 'c47fccb42a8d',
-    '--create-mbr i 2048,2048 ,,swap': 'dfa7b1202124',
-    '--create-mbr-extended i 4096,20000 4097,100 4200,100,82,boot': '4c8d0aedbaa1',
-    '--create-gpt i 2048,2048 ,,,rest': 'af56b7163818',
+    '-l i': 'd3d63b8612ef',
+    '--verify i': '4e4f79706977',
+    '--list-free i': '90d25ecea5a7',
+    '--disk-id i': '7333c11df52a',
+    '--list-types': 'e128c734db35',
+    '--no-act --delete i 1': 'a5a9bbea4094',
+    '--repair i': 'd5df238655f7',
+    '--debug-roundtrip i': '92666fbfd2f7',
+    '--reorder i': '86cc1f092314',
+    '--delete i 1': 'fd5a52ec870c',
+    '--delete i 2': '2aa59913f51a',
+    '--delete i 5': 'e6375e44cafe',
+    '--delete i 6': '0f656344ed6f',
+    '--delete i 256': '0628be3cb5e7',
+    '--delete-compact i 5': '07646d95fff8',
+    '--delete-compact i 6': 'e22e531bf22b',
+    '--activate i 1 on': '393fab12e193',
+    '--part-type i 1 swap': '4ac23a36821e',
+    '--part-type i 6 7': '7832112f58ee',
+    '--part-label i 1 0123456789_bcdefghijklmnopqrstuvwxyz': '3d90042e8d8a',
+    '--part-uuid i 2 deadbeef-0123-4567-89ab-cdef01234567': '7ccc9e82f289',
+    '--set-attrs i 1 RequiredPartition|GUID:60': 'd0e510caf7a2',
+    '--set-part i 1 ,1000': '9d82bc471501',
+    '--set-part i 1 2047,+1M': 'b266663a4e63',
+    '--set-part i 2 20000': '93d6fc0049e9',
+    '--set-part i 2 18446744073709551611,2048': '6f645fc9a12b',
+    '--set-part i 5 ,99,82,boot': '32e7b17535fd',
+    '--set-part i 256 ,8': '759640ba8b33',
+    '--disk-id i 0xdeadbeef': '41eebc885c86',
+    '--disk-id i deadbeef-0123-4567-89ab-cdef01234567': '0a149dd798b8',
+    '--insert-logical i 20000,100,82': 'dbf73e912e4b',
+    '--insert-logical i 4099,1': 'dd342f8d7ed2',
+    '--append --apply i mbr p:+,64': '45075644046f',
+    '--append --apply i mbr l:+,64 l:+,1M,82': '9e3734fe63a0',
+    '--append --apply i gpt g:+,64 g:+,+,swap,last,4': '73b2ae7e4b5b',
+    '--apply i mbr p:2048,2048,83,boot e:8192,16384 l:+,1M l:+,+ p:+,+': '0d5aa5cf692b',
+    '--apply i gpt g:+,1M,linux,a g:5:+,2M,swap,b,4 g:+,+': '3a0a9c265bc9',
+    '--create-mbr i 2048,2048 ,,swap': 'a3bd19104338',
+    '--create-mbr-extended i 4096,20000 4097,100 4200,100,82,boot': '17a1b63b7f82',
+    '--create-gpt i 2048,2048 ,,,rest': 'a55294d32699',
 }
 
 
