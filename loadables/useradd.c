@@ -23,12 +23,12 @@
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
-#include "accounts-db.h"
-#include "accounts-users.h"
-#include "accounts-groups.h"
-#include "accounts-check.h"
-#include "accounts-adduser.h"
-#include "accounts-own.h"
+#include "useradd/accounts-db.h"
+#include "useradd/accounts-users.h"
+#include "useradd/accounts-groups.h"
+#include "useradd/accounts-check.h"
+#include "useradd/accounts-adduser.h"
+#include "useradd/accounts-own.h"
 
 static WORD_LIST *ac_words;
 
