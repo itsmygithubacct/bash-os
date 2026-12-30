@@ -29,7 +29,7 @@
 #include "date-parse.h"
 #include "child-wait.h"
 #include "trap.h"
-#include "tar-meter.h"
+#include "tar/tar-meter.h"
 
 extern char *this_command_name;
 
@@ -907,7 +907,7 @@ typedef off64_t tar_cookie_off;
 #else
 typedef off_t tar_cookie_off;
 #endif
-#include "tar-volume.h"
+#include "tar/tar-volume.h"
 /* Reads never go past the end of a record, as what follows the archive in the
    pipe may be for another program. */
 struct tar_source { int fd; tar_cookie_off pos; size_t record; };
