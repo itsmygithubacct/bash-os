@@ -633,15 +633,6 @@ lb_read_devices (void)
 
 /* ---- properties and mounts ---- */
 
-static const char *
-lb_prop (const node *v, const char *key)
-{
-    for (size_t i = 0; i < v->nprops; i++)
-        if (!strcmp (v->props[i].key, key))
-            return v->props[i].value;
-    return NULL;
-}
-
 static void
 lb_add_prop (node *v, const char *key, const char *value)
 {
@@ -778,6 +769,17 @@ lb_look (node *v)
     } else if (!blb_root && !lb.no_probe) {
         lb_probe (v, elsewhere);
     }
+}
+
+/* The device is opened only when a property counts: a disk may be asleep. */
+static const char *
+lb_prop (node *v, const char *key)
+{
+    lb_look (v);
+    for (size_t i = 0; i < v->nprops; i++)
+        if (!strcmp (v->props[i].key, key))
+            return v->props[i].value;
+    return NULL;
 }
 
 static int
@@ -1005,12 +1007,12 @@ lb_hotplug (const node *v)
 
 /* From udev under one of three names, or from sysfs; only for a disk. */
 static char *
-lb_identity (const node *v, const char *encoded, const char *key, const char *other, const char *file)
+lb_identity (node *v, const char *encoded, const char *key, const char *other, const char *file)
 {
-    const char *value = encoded && !blb_root ? lb_prop (v, encoded) : NULL;
+    const char *value;
     if (v->disk)
         return NULL;
-    if (value)
+    if (encoded && !blb_root && (value = lb_prop (v, encoded)))
         return lb_tidy (lb_plain (value));
     if ((value = lb_prop (v, key)) || (other && (value = lb_prop (v, other))))
         return lb_copy (value);
@@ -1024,7 +1026,7 @@ lb_identity (const node *v, const char *encoded, const char *key, const char *ot
 
 /* A property of the file system or partition: udev's, else what was read. */
 static char *
-lb_tag (const node *v, const char *encoded, const char *key, const char *read)
+lb_tag (node *v, const char *encoded, const char *key, const char *read)
 {
     const char *value = encoded ? lb_prop (v, encoded) : NULL;
     if (value)
@@ -1065,7 +1067,6 @@ lb_value (node *v, node *up, int column)
     char path[BLB_PATH_MAX], text[64], *s;
     const char *p;
     struct stat st;
-    lb_look (v);
     switch (column) {
     case LB_NAME:
     case LB_PATH:
