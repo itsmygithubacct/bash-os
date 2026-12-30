@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
+/* MIT, but for this: the functions s, c, a, l, e and j are ported from bc/libmath.b of GNU bc 1.07.1.
+   Copyright (C) 1991-1994, 1997, 2006, 2008, 2012-2017 Free Software Foundation, Inc.
+   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
 /* bc.c — arbitrary-precision bc(1) as a bash builtin.
  *
  * GNU bc language: arbitrary-precision arithmetic, functions and local

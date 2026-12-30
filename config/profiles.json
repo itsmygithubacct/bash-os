@@ -284,7 +284,6 @@
       "procstat",
       "vmstat",
       "fsck",
-      "mkfs",
       "fdisk"
     ]
   },

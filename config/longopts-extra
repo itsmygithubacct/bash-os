@@ -126,7 +126,6 @@ nl: help
 halt: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 hwclock: adjust help localtime show hctosys utc version systohc verbose set param-get param-set param-index vl-read vl-clear noadjfile directisa test date delay rtc adjfile systz predict get update-drift
 losetup: all set-capacity detach detach-all find nooverlap help associated json list sector-size noheadings offset output output-all sizelimit partscan read-only direct-io raw loop-ref show verbose version
-mkfs: help type verbose version
 mkswap: check force quiet pagesize label swapversion uuid endianness offset size file version help lock verbose
 poweroff: force halt help no-wall no-wtmp poweroff reboot wtmp-only
 reboot: force halt help no-wall no-wtmp poweroff reboot wtmp-only

@@ -27,7 +27,7 @@ Three uses drive it:
 
 ## Build
 
-The `full` profile in the 0.1.12 source tree adds **670 builtins** to Bash.
+The `full` profile adds **669 builtins** to Bash.
 The [profile guide](docs/build-profiles.md#commands-added-in-0112) lists the
 100 names added since 0.1.11, including `dpkg`, `logrotate`, `modprobe`, `unzip`
 and `zip`. See the [changelog](CHANGELOG.md) for the change to
@@ -370,11 +370,15 @@ Names in a list that have no `loadables/NAME.c` here are bash's own
 
 ## Licence
 
-The project sources are MIT (`LICENSE`). Vendored helpers retain their own
-licences, including MIT, ISC, BSD, Apache-2.0, LGPL-2.1, LGPL-2.1-or-later,
+The project sources are MIT (`LICENSE`), except that some files have parts from
+GNU coreutils, GNU bc, the GNU C Library, util-linux, sysvinit or the BSD games
+under the GPL, LGPL or BSD licence; their first lines and
+`config/vendored-files.json` say which. Vendored helpers
+retain their own licences, including MIT, ISC, BSD, Apache-2.0, LGPL-2.1, LGPL-2.1-or-later,
 Unicode terms, and public-domain dedications. The inventory in
 `config/helpers.json` names each helper’s licence and notice file, and
-`config/vendored-files.json` names each other vendored file the same way; see
+`config/vendored-files.json` names each such file and each other vendored file
+the same way; see
 [provenance](docs/PROVENANCE.md) for versions and adaptations.
 `tests/licence-check.sh` holds the tree to that.
 

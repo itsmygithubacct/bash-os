@@ -25,7 +25,8 @@ bash-os is assembled from these sources:
   `--printf`, `-L`, birth time via statx) plus a small `-A NAME` array load.
   `tests/stat-parity.sh` holds it to byte-identical output with coreutils 9.7.
   It replaces bash's own GPL stat loadable in every variant, including the
-  pure list.
+  pure list. Its quoting comes from `common/gnu-quotearg.h`, which has parts under
+  GPL-3.0-or-later, as does that of `ls` and `paste`.
 - **Written for bash-os** (MIT): `cut`, the coreutils cut(1) surface — `-b`,
   `-c` (bytes, as GNU's), `-f`, `-d`, `-s`, `-z`, `--complement`,
   `--output-delimiter` (empty means NUL), the long options and their
@@ -102,8 +103,21 @@ configuration. See [Perl inside Bash](perl.md).
 
 | Files | Licence |
 |---|---|
-| command sources and `loadables/common/` except `sed-regex.h` and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
+| command sources and `loadables/common/` except the files of the next rows and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
 | `loadables/common/sed-regex.h` | LGPL-2.1-or-later, GNU sed 4.9 gnulib regex; notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/ls.c` | MIT AND GPL-3.0-or-later: parts follow GNU coreutils 9.7 (src/ls.c, lib/human.c, lib/filevercmp.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/common/gnu-quotearg.h` | MIT AND GPL-3.0-or-later: parts follow GNU coreutils 9.7 (lib/quotearg.c from gnulib); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/bc.c` | MIT AND GPL-3.0-or-later: parts follow GNU bc 1.07.1 (bc/libmath.b); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/coreutils.c` | MIT AND GPL-3.0-or-later: parts follow GNU coreutils 9.7 (src/shred.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/common/numfmt-core.h` | MIT AND GPL-3.0-or-later: parts follow GNU coreutils 9.7 (src/numfmt.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/tac.c` | MIT AND GPL-3.0-or-later: parts follow GNU coreutils 9.7 (src/tac.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/opt.c` | MIT AND GPL-2.0-or-later: parts follow util-linux 2.41 (misc-utils/getopt.c); notice `loadables/common/COPYING.GPL-2.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/prlimit.c` | MIT AND GPL-2.0-or-later: parts follow util-linux 2.41 (sys-utils/prlimit.c); notice `loadables/common/COPYING.GPL-2.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/git.c` | MIT AND LGPL-2.1-or-later: parts follow GNU C Library (string/strverscmp.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/sed.c` | MIT AND LGPL-2.1-or-later: parts follow GNU C Library (string/strverscmp.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/fstrim.c` | MIT AND LGPL-2.1-or-later: parts follow util-linux 2.41 (lib/match.c); notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
+| `loadables/pidof.c` | MIT AND GPL-2.0-or-later: parts follow sysvinit 3.14 (src/killall5.c); notice `loadables/common/COPYING.GPL-2.0.txt`; registered in `config/vendored-files.json` |
+| `loadables/bsdgames.c` | MIT AND BSD-3-Clause: parts follow bsd-games 2.17; notice `loadables/common/COPYING.bsd-games.txt`; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |
@@ -425,9 +439,11 @@ successful allocation returning null; both paths were reviewed.
 
 ## Small utilities and file identification
 
-A further 22 MIT collection sources supply `totp scrub bignum tz locale scm
-notify cluster at batch crontab payload fsck mkfs lpr opt cal ncal man apropos
-whatis file`; `asort` comes from Bash's stock examples at build time.
+A further 21 MIT collection sources supply `totp scrub bignum tz locale scm
+notify cluster at batch crontab payload fsck lpr opt cal ncal man apropos
+whatis file`; `asort` comes from Bash's stock examples at build time. Another one,
+`mkfs`, was taken out in 0.1.12.3: parts of it followed `mkfs_ext2.c` of BusyBox,
+which is under GPL-2.0-only. `mke2fs` and `mkfs.ext2` do not come from it.
 `fsck` was written anew later. `tests/misc-smoke.py` compares arbitrary-precision arithmetic with Python,
 checks option quoting against getopt, exercises descriptor passing and Unix
 notifications, and uses private temporary scheduling and filesystem fixtures.
@@ -442,8 +458,7 @@ uses are not of this project; words are divided where the page says how.
 The file identifier's private-key magic prefixes are adjacent C literals on
 separate lines. Their compiled bytes are unchanged; marker-only fixtures test
 all five signatures. No key material is included. The sources retain the
-collection's scope: mkfs writes minimal
-ext2, lpr simulates spool processing, and timezone support uses a curated
+collection's scope: lpr simulates spool processing, and timezone support uses a curated
 zone table. TOTP delegates HMAC to the crypto builtin. Payload installation
 expects the appliance's installer, with explicit environment overrides.
 

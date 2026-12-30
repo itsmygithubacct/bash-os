@@ -100,7 +100,6 @@ make -C
 make -Z
 man
 man --bogus
-mkfs --bogus
 nc -q
 nm --bogus
 passwd --bogus

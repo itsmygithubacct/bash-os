@@ -1,4 +1,8 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND BSD-3-Clause */
+/* MIT, but for this: the rules and drawings of many games follow bsd-games 2.17 (NetBSD).
+   Copyright (c) 1980, 1982, 1983, 1985-1994 The Regents of the University of California.
+   Copyright (c) 1987 by Ed James, UC Berkeley.
+   Licence of those parts: BSD-3-Clause, text in loadables/common/COPYING.bsd-games.txt. */
 /* bsdgames — shared runtime boundary + per-game adapters for the BSD games
  * set (C loadable). One loadable owns dispatch, data/state/score policy, and
  * the per-game implementations. Per-game .sh stubs run `builtin bsdgames

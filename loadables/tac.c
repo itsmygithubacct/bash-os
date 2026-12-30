@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
+/* MIT, but for this: the search for separators follows src/tac.c of GNU coreutils 9.7.
+   Copyright (C) 1988-2025 Free Software Foundation, Inc.
+   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
 /* tac.c — GNU-style tac(1): concatenate and print files in reverse.
  *
  *   tac [OPTION]... [FILE]...

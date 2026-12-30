@@ -1,3 +1,7 @@
+/* SPDX-License-Identifier: MIT AND GPL-2.0-or-later */
+/* MIT, but for this: the reading of /proc and the search follow src/killall5.c of sysvinit 3.14.
+   Copyright (C) 1991-2004 Miquel van Smoorenburg
+   Licence of those parts: GPL-2.0-or-later, text in loadables/common/COPYING.GPL-2.0.txt. */
 /* pidof.c — find process IDs by name, as a bash builtin.
  *
  * Behavior follows sysvinit-utils 3.14 pidof (killall5.c main_pidof,

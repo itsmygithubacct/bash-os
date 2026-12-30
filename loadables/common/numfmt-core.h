@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
+/* MIT, but for this: the reading, rounding and writing of numbers follows src/numfmt.c of GNU coreutils 9.7.
+   Copyright (C) 2012-2025 Free Software Foundation, Inc.
+   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
 /* numfmt-core.h: the numfmt command, shared by coreutils.c ("coreutils
    numfmt") and numfmt.c (the numfmt builtin). The including file supplies
    bcu_err, bcu_argmatch, bcu_calloc, bcu_strdup and bcu_free_nodes, and the

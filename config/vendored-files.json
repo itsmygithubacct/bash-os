@@ -5,6 +5,84 @@
       "licence": "LGPL-2.1-or-later",
       "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
       "source": "GNU sed 4.9 (gnulib regex)"
+    },
+    {
+      "path": "loadables/ls.c",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU coreutils 9.7 (src/ls.c, lib/human.c, lib/filevercmp.c)"
+    },
+    {
+      "path": "loadables/common/gnu-quotearg.h",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU coreutils 9.7 (lib/quotearg.c from gnulib)"
+    },
+    {
+      "path": "loadables/bc.c",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU bc 1.07.1 (bc/libmath.b)"
+    },
+    {
+      "path": "loadables/coreutils.c",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU coreutils 9.7 (src/shred.c)"
+    },
+    {
+      "path": "loadables/git.c",
+      "licence": "MIT AND LGPL-2.1-or-later",
+      "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
+      "source": "GNU C Library (string/strverscmp.c)"
+    },
+    {
+      "path": "loadables/sed.c",
+      "licence": "MIT AND LGPL-2.1-or-later",
+      "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
+      "source": "GNU C Library (string/strverscmp.c)"
+    },
+    {
+      "path": "loadables/fstrim.c",
+      "licence": "MIT AND LGPL-2.1-or-later",
+      "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
+      "source": "util-linux 2.41 (lib/match.c)"
+    },
+    {
+      "path": "loadables/opt.c",
+      "licence": "MIT AND GPL-2.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-2.0.txt",
+      "source": "util-linux 2.41 (misc-utils/getopt.c)"
+    },
+    {
+      "path": "loadables/prlimit.c",
+      "licence": "MIT AND GPL-2.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-2.0.txt",
+      "source": "util-linux 2.41 (sys-utils/prlimit.c)"
+    },
+    {
+      "path": "loadables/common/numfmt-core.h",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU coreutils 9.7 (src/numfmt.c)"
+    },
+    {
+      "path": "loadables/tac.c",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU coreutils 9.7 (src/tac.c)"
+    },
+    {
+      "path": "loadables/pidof.c",
+      "licence": "MIT AND GPL-2.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-2.0.txt",
+      "source": "sysvinit 3.14 (src/killall5.c)"
+    },
+    {
+      "path": "loadables/bsdgames.c",
+      "licence": "MIT AND BSD-3-Clause",
+      "notice": "loadables/common/COPYING.bsd-games.txt",
+      "source": "bsd-games 2.17"
     }
   ]
 }

@@ -50,21 +50,21 @@ review and timing dataset as the other rows.
 <!-- BEGIN SUMMARY -->
 Inventory and coverage references reviewed **2026-10-19** at `7f2a2416d6a4993c6738aaab322a1cdf0448881e`.
 
-Full catalog: **670 loadables** (647 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 670 full-catalog entries.
+Full catalog: **669 loadables** (646 local sources, 23 stock Bash sources), plus **2 [optional integrations](#optional-integrations)** selected explicitly. The CSV contains the 669 full-catalog entries.
 
-Historical command benchmark, **2026-09-12**: **296 cases covering 247 loadables**; 247 passed the selected output checks and 0 failed on that measured binary. The other 423 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
+Historical command benchmark, **2026-09-12**: **296 cases covering 247 loadables**; 247 passed the selected output checks and 0 failed on that measured binary. The other 422 full-catalog entries have no individual command timings here; GPU transport measurements are reported separately.
 
-Metric kinds: **155 compared** against an external program or a BusyBox applet, **92 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **423 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
+Metric kinds: **155 compared** against an external program or a BusyBox applet, **92 self-timed** where no counterpart implements the command and the repeated batch is a determinism check instead, **422 with no metric**. A self-timed figure is comparable with another run of the same case, never presented as a ratio.
 
 | Profile | Included loadables |
 | --- | --- |
 | shell | 0 |
 | pure | 28 |
 | core | 205 |
-| device | 293 |
-| server | 568 |
+| device | 292 |
+| server | 567 |
 | desktop | 310 |
-| full | 670 |
+| full | 669 |
 
 Historical command measurement source: `63cb23df1c3012dde4b07657cc27e4f1e5015b2f`. At measurement time, the full catalog contained 279 entries: 248 had individual command timings and 31 did not. The batch used seven samples per case, pinned to one CPU under the shared benchmark lock. The measured binary includes repeated-input fixes for more, less, uuencode, xargs, obj and bsdgames, affinity-aware coreutils nproc, and col output termination. The full test harness was not rerun for that measurement batch.
 
@@ -512,7 +512,6 @@ separate package. Fixture tests use a stand-in
 | [`mkdir`](../loadables/mkdir.c) | P C D S T F | [Parity](../tests/loadable-parity/regressions/mkdir.json) | mkdir; mkdir | 5.097 / 125.204 / 138.417; [mkdir](#case-mkdir), 144 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
 | [`mke2fs`](../loadables/mke2fs.c) | S F | [Parity](../tests/loadable-parity/regressions/mke2fs.json) | mke2fs; mke2fs (missing) | N/M | P3 | Add a matched workload and timing. |
 | `mkfifo`* | P C D S T F | [Parity](../tests/loadable-parity/regressions/mkfifo.json) | mkfifo; mkfifo | 5.558 / 100.869 / 102.612; [mkfifo](#case-mkfifo), 133 passes | P4 | No historical selected-case priority; remeasure current sizes/options. |
-| [`mkfs`](../loadables/mkfs.c) | D S F | [Contract](../tests/misc-smoke.py); [limited](#scope-notes); [S](../tests/sol-mkfs-build.sh) | —; mkfs | N/M | P3 | Historical measurements retain their original source provenance; corrected-code timing and broader platform or hardware qualification are not claimed. |
 | [`mkfs.ext2`](../loadables/mkfs.ext2.c) | S F | [Parity](../tests/loadable-parity/regressions/mkfs.ext2.json) | —; mkfs.ext2 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mkfs.ext3`](../loadables/mkfs.ext3.c) | S F | [Parity](../tests/loadable-parity/regressions/mkfs.ext3.json) | —; mkfs.ext3 (missing) | N/M | P3 | Add a matched workload and timing. |
 | [`mkfs.ext4`](../loadables/mkfs.ext4.c) | S F | [Parity](../tests/loadable-parity/regressions/mkfs.ext4.json) | —; mkfs.ext4 (missing) | N/M | P3 | Add a matched workload and timing. |
@@ -968,7 +967,6 @@ Source comments alone were not treated as proof of an unimplemented feature.
 | `lpr` | Submit copies a job into a spool opened with O_NOFOLLOW that must be owned by the caller and not writable by group or other (a new spool is created 0700), and runs BASHLPR_BACKEND as an absolute path with a literal argv. The job counts only when the backend exits 0 and stdin reached the job size. A missing or relative backend fails before spooling. Cancel writes one byte to the control FIFO and does not signal a pid from a sidecar file; tests/secreview-lpr-cancel-identity.py checks that such a pid stays live. Listing refuses a symlink, a directory owned by another user, or a group or other writable directory. A readdir error closes the directory and fails the list, so unread jobs are not reported as an empty spool. tests/secreview-shell-fds.py runs 40 list cycles with /proc/$$/fd unchanged. SIGPIPE is ignored only around the cancel write and the caller disposition is restored. [source](../tests/sol-lpr-list-readdir.py) |
 | `lsattr` | The short-form interface compares all 22 flag columns, selected directory traversal and symlink outcomes, and invalid-option status against e2fsprogs. Active attribute-bit rendering and mutation remain unqualified. [source](../tests/loadable-parity/regressions/lsattr.json) |
 | `mail` | Private queue and local SMTP fixtures qualify response classes, same-shell recovery and SIGPIPE-safe socket writes. tests/sol-mail-check.py covers aliases, submission, delivery, framing and lifecycle against a private queue and a loopback SMTP listener the test binds. serve and smtpd save SIGINT, SIGTERM and SIGPIPE around the accept loop and restore them; tests/secreview-shell-sigpipe.py ends each with SIGTERM under default, trapped and ignored SIGPIPE and finds status 0 and the caller's PIPE trap and ignored and caught signal sets unchanged. No host spool, sendmail or external SMTP server is contacted. No live delivery, credential or TLS-deployment qualification. [source](../docs/sol-mail.md) |
-| `mkfs` | Ext2 layout checked by independent decoders and filesystem tools using private regular images, including write faults and cleanup. Block devices, mounting, crash recovery and real storage behavior remain unqualified. [source](../docs/sol-mkfs.md) |
 | `mktemp` | The former -u create-then-unlink defect is fixed: name-only generation leaves the filesystem untouched. The regression also covers ordinary file and directory creation. [source](../tests/mktemp-u-check.sh) |
 | `more` | Forward pager software paths and checked key helper are qualified. Original historical throughput slowdown was not reproduced; separate worker large-pipe measurements include producer/sink and shell costs. [source](../docs/sol-more.md) |
 | `mv` | Self-moves fail without changing bytes. Additional fixtures cover long paths, cross-filesystem moves, modes and injected close/metadata failures. [source](../tests/mv-safety.py) |

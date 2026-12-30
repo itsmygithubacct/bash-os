@@ -1769,23 +1769,6 @@
     },
     {
       "loadables": [
-        "mkfs"
-      ],
-      "kind": "adapter",
-      "packages": [
-        "e2fsprogs"
-      ],
-      "notes": "Match the ext filesystem version, features and regular-file image; bash-os implements a smaller custom interface.",
-      "programs": [
-        "e2fsck",
-        "mkfs",
-        "mke2fs",
-        "dumpe2fs",
-        "debugfs"
-      ]
-    },
-    {
-      "loadables": [
         "lpr"
       ],
       "kind": "adapter",

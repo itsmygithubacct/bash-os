@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-2.0-or-later */
+/* MIT, but for this: parts follow misc-utils/getopt.c of util-linux 2.41.
+   Copyright (C) 1997-2014 Frodo Looijaard
+   Licence of those parts: GPL-2.0-or-later, text in loadables/common/COPYING.GPL-2.0.txt. */
 /* opt.c — POSIX / GNU-enhanced getopt(1) parser as a bash loadable.
  *
  * Doc 82 / Round 1778961001 / ML-T2-08 spec calls this loadable

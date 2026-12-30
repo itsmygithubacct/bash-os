@@ -22,7 +22,7 @@ def run(*args, data=None, rc=0, env=None):
 
 with tempfile.TemporaryDirectory() as tmp:
     d = Path(tmp)
-    names = "asort totp scrub bignum tz locale scm notify cluster at batch crontab payload fsck mkfs lpr opt cal man apropos whatis file"
+    names = "asort totp scrub bignum tz locale scm notify cluster at batch crontab payload fsck lpr opt cal man apropos whatis file"
     for name in names.split(): assert run("type", "-t", name) == b"builtin\n"
     run("eval", 'a=(three one two); asort a; [[ ${a[*]} == "one three two" ]]')
     rng = random.Random(196)
@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as tmp:
     run("crontab", "-r", env=env)
     image = d / "disk.img"
     with image.open("wb") as f: f.truncate(8*1024*1024)
-    run("mkfs", image, "-L", "fixture")
+    run("mkfs.ext2", "-q", "-L", "fixture", image)
     run("fsck", "-n", image)
     assert image.read_bytes()[1080:1082] == b"\x53\xef"
     run("lpr", "list", env={**os.environ, "BASHLPR_SPOOL": str(d / "print")})

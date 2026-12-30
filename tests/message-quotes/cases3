@@ -995,8 +995,6 @@ savelog
 savelog nosuch
 which -x
 ischroot --bogus
-mkfs --bogus
-mkfs -t nosuch f
 fsck --bogus
 fsck.ext4 nosuch
 start-stop-daemon

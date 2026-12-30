@@ -29,6 +29,25 @@ A fourth number is for a release with nothing but an urgent repair.
 - `openssl enc -chacha20` counts on in the next 4 bytes of the IV when the first 4
   are used up, as OpenSSL does.
 
+### Removed
+
+- `mkfs`, which wrote a small ext2 file system. Parts of it followed a source of
+  BusyBox that is under version 2 of the GPL only, and that does not go together
+  with the licence of Bash. Use `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4` or `mke2fs`:
+  the label is given with `-L`, the block size with `-b` and the reserved part with
+  `-m`, as before.
+
+### Licences
+
+- Some files were marked as MIT although parts of them follow GNU coreutils, GNU bc,
+  the GNU C Library, util-linux, sysvinit or the BSD games. They now name those
+  parts, their authors and their licence: GPL-3.0-or-later in `ls.c`, `bc.c`,
+  `tac.c`, `coreutils.c`, `common/gnu-quotearg.h` (which `stat` and `paste` use too)
+  and `common/numfmt-core.h`; GPL-2.0-or-later in `opt.c`, `pidof.c` and
+  `prlimit.c`; LGPL-2.1-or-later in `git.c`, `sed.c` and `fstrim.c`; BSD-3-Clause in
+  `bsdgames.c`. The program as a whole was and is under GPL-3.0-or-later. If you
+  took one of these files alone from an earlier release, these terms hold for it too.
+
 ## 0.1.12.2 — 2026-12-29
 
 ### Security

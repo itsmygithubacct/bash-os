@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND LGPL-2.1-or-later */
+/* MIT, but for this: git_version_cmp follows string/strverscmp.c of the GNU C Library.
+   Copyright (C) 1997-2025 Free Software Foundation, Inc.
+   Licence of those parts: LGPL-2.1-or-later, text in docs/sol-sed-regex-LGPL-2.1.txt. */
 /* git.c — git, as a bash-os builtin.
  *
  * The commands, their options and messages. The formats live in _git/: objects

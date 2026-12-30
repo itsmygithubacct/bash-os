@@ -1,4 +1,7 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-2.0-or-later */
+/* MIT, but for this: the reading and setting of limits follows sys-utils/prlimit.c of util-linux 2.41.
+   Copyright (C) 2011 Davidlohr Bueso
+   Licence of those parts: GPL-2.0-or-later, text in loadables/common/COPYING.GPL-2.0.txt. */
 /* prlimit.c — prlimit(8) subset over prlimit(2).
  *
  *   prlimit [--resource RES]                 (no --pid: the calling process)
