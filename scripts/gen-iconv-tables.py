@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate or check the iconv loadable's charset tables.
 
-The tables in loadables/common/iconv-sbcs.h and iconv-cjk.h hold glibc's
+The tables in loadables/common/iconv/iconv-sbcs.h and iconv-cjk.h hold glibc's
 character mappings for charsets the C library (musl) lacks or reads
 differently. They are produced by running the host's glibc converters
 through iconv(3) with ctypes; no glibc source is read or copied.
@@ -32,7 +32,7 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HEADERS = [os.path.join(ROOT, 'loadables', 'common', h) for h in ('iconv-sbcs.h', 'iconv-cjk.h')]
+HEADERS = [os.path.join(ROOT, 'loadables', 'common', h) for h in ('iconv/iconv-sbcs.h', 'iconv/iconv-cjk.h')]
 TRANSLIT_H = os.path.join(ROOT, 'loadables', 'common', 'iconv-translit.h')
 SBCS = {'bic_mac': 'MACINTOSH', 'bic_ibm037': 'IBM037', 'bic_ibm500': 'IBM500',
         'bic_ibm1047': 'IBM1047', 'bic_ebcdic_us': 'EBCDIC-US', 'bic_cp852': 'IBM852',
