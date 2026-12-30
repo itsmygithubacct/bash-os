@@ -66,6 +66,7 @@ case "$phase" in
   *) echo "Unknown BASHOS_TEST_PHASE: $phase" >&2; exit 2 ;;
 esac
 check licence-check bash tests/licence-check.sh
+check 'no new copies of functions' python3 tests/copies.py
 check 'parts of this suite' bash tests/run-shards.sh
 check 'atomic executable publication' python3 tests/publish-binary.py
 check 'complete build cache entries' python3 tests/build-cache.py
@@ -438,6 +439,8 @@ check 'git signing against ssh-keygen' python3 tests/git-signing.py out/bash
 check 'ssh tools beside those of Debian' python3 tests/ssh-tools-smoke.py out/bash
 check 'DNS tools beside those of Debian' python3 tests/dns-tools-smoke.py out/bash
 check 'keys stay out of process arguments' python3 tests/key-arguments.py out/bash
+check 'passwords are not shown' python3 tests/hidden-password.py out/bash
+check 'variables set for one command' python3 tests/temporary-variables.py out/bash
 check 'questions of dig, host and nslookup at a local server' python3 tests/dig-queries.py out/bash
 check 'bashkmod modprobe with modules that are loaded or in use' python3 tests/bashkmod-loaded.py out/bash
 check 'kernel module tools beside those of Debian' python3 tests/kmod-tools-smoke.py out/bash

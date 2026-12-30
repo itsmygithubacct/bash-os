@@ -12,8 +12,10 @@ A fourth number is for a release with nothing but an urgent repair.
   second process as an argument, where every user of the machine could read it
   in the list of processes while that process ran. They now compute in a process
   of their own and pass the key to no other program. All releases from 0.1.0 to
-  0.1.12.1 are affected. If you used them on a machine with other users, replace
-  those TOTP secrets and zone keys.
+  0.1.12.1 are affected; 0.1.12.2 has this repair. If you used them on a machine
+  with other users, replace those TOTP secrets and zone keys.
+- `ldap -W` showed the password on the terminal while it was typed. It no longer
+  does. All releases from 0.1.0 to 0.1.12.2 are affected.
 
 ### New
 
@@ -147,6 +149,21 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- A command with several variables set for it alone, such as `A=1 B=2 command`,
+  could take the value of one for that of another: `HOME=... WGETRC= wget` did
+  not read `.wgetrc`, and `GNUMAKEFLAGS=-n MAKEFLAGS=-k make` ran the commands
+  that it should only show. `git`, `iostat`, `top`, `debconf`, `ssh-agent` and
+  others were affected, too. Exported variables were not.
+- `bashkmod` no longer reads freed memory for two of its messages.
+- `setfacl` carries out all its options in their order. Before, of several `-m`
+  or `-x` options only the last one counted, and options after a file were
+  refused. `--restore` also sets the owner, the group and the flags, `--test`
+  shows what would be set, and entries, masks, messages and the status follow
+  Debian.
+- `gzexe` takes only `-d`, `--help` and `--version` as options, `update-locale`
+  and `locale` read theirs as Debian does, `fsfreeze` and `who` give the same
+  messages for wrong ones, and `update-shells` ends with status 2 when it cannot
+  write its files.
 - Packages such as `useradd` and `mkpasswd` now link with the private
   `libcrypt.a` built by `./build-deps.sh`. Building the archive no longer
   adds symbol versions that belong to the shared library.
@@ -654,6 +671,24 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Changed
 
+- The shell is about 3.5 MB smaller: tables and helpers that several commands
+  use are in it once, the addresses that the loader has to set are packed, and
+  blocks of zeros are no longer stored.
+- `awk` splits fields, prints and looks for plain text with up to 43 % fewer
+  instructions.
+- `cksum` needs a fifth of the instructions and a third of the time, `split -l`
+  two fifths of the instructions, and `diff` three fifths for files with few
+  changes.
+- `iconv` needs a tenth to two thirds of the instructions for UTF-8, UTF-16 and
+  UTF-32. From and to KOI8-R, GBK and other character sets with tables it took
+  time that grew with the square of the length: 2 MB took 16 seconds and take
+  0.02 now.
+- `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum` and `sha512sum` use AVX2 where
+  the processor has it.
+- `dns signzone`, `ds-from-dnskey` and the checks of answers compute hashes and
+  signatures without starting other processes.
+- `lsblk` opens a device only for columns that need it, so that it no longer
+  wakes sleeping disks, and names all known partition types.
 - Mount and swap table readers share one decoder for octal escapes. Each
   command still accepts the same range of digits in hand-written tables.
 - Every loadable now has a project source. The last 22 commands that used
@@ -691,6 +726,22 @@ A fourth number is for a release with nothing but an urgent repair.
   is a tenth faster.
 - The random numbers, terminal handling and word lists of the games are written once;
   a game with `--seed` is the same as before.
+
+## 0.1.12.2 — 2026-12-29
+
+### Security
+
+- `totp generate`, `totp verify` and `dns signzone` handed the secret key to a
+  second process as an argument, where every user of the machine could read it
+  in the list of processes while that process ran. They now compute in a process
+  of their own and pass the key to no other program. All releases from 0.1.0 to
+  0.1.12.1 are affected. If you used them on a machine with other users, replace
+  those TOTP secrets and zone keys.
+
+### Removed
+
+- The test settings `BASHDNS_SIGNER_CMD` and `BASHDNS_TSIG_HMAC_CMD`, which
+  passed a key to a command of the environment, are gone.
 
 ## 0.1.12.1 — 2026-12-29
 
