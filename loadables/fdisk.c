@@ -135,26 +135,29 @@
 #define BFD_MBR_BOOT_SIG       0xAA55u
 #define BFD_FIRST_USABLE_LBA   2048u   /* 1 MiB alignment */
 
-/* --no-act / -n: when set, mutating verbs validate and report what they
- * would do but skip the actual disk write (sfdisk --no-act semantics).
- * File-scope because the table-model serialize path is the single choke
- * point; reset to 0 at the top of every fdisk_builtin invocation
- * (loadable builtins persist state across calls within one bash). */
-static int bfd_no_act = 0;
+/* ---- the commands that util-linux has not ----------------------------- */
 
-/* --repair: allow serializing a GPT table that was recovered from its
- * backup header (gpt_recovered). Set only by the --repair verb; reset per
- * invocation. Without it, a recovered table refuses to serialize. */
-static int bfd_repair = 0;
+enum {
+    BFD_FIRST = 2048,                   /* where the first partition of a new table starts */
+    BFD_SPECS = 128,                    /* what one command takes, and the entries of a new GPT */
+    BFD_LOGICALS = 127                  /* places in a chain of logical partitions */
+};
 
-/* Per-verb "what happened" confirmation to stderr. Suppressed under
- * --no-act, where bfd_table_serialize has already emitted the single
- * authoritative "would write ... (not written)" dry-run notice — a
- * trailing "wrote/set/deleted ..." would contradict it. */
+/* The state of one command; a builtin finds that of the last one here. */
+static struct {
+    int no_act;                         /* --no-act: check, and say what would be written */
+    int repair;                         /* a GPT read from its second copy may be written */
+    int recovered;                      /* and this one was */
+    int extended;                       /* how many of the four entries were extended partitions */
+    int links;                          /* the sectors of the chain as it was read: */
+    uint64_t link[BFD_LOGICALS];        /* those that a new one leaves are cleared */
+} bfd;
+
+/* What was done. Under --no-act the writer has said that it was not. */
 static void
 bfd_report (const char *fmt, ...)
 {
-    if (bfd_no_act) return;
+    if (bfd.no_act) return;
     va_list ap;
     va_start (ap, fmt);
     vfprintf (stderr, fmt, ap);
@@ -173,18 +176,10 @@ static void bfd_put_le64 (void *p, uint64_t v)
 { uint8_t *b = p;
   for (int i = 0; i < 8; i++) b[i] = (v >> (i * 8)) & 0xFF; }
 
-static uint16_t bfd_get_le16 (const void *p)
-{ const uint8_t *b = p; return (uint16_t) b[0] | ((uint16_t) b[1] << 8); }
-
 static uint32_t bfd_get_le32 (const void *p)
 { const uint8_t *b = p;
   return (uint32_t) b[0]      | ((uint32_t) b[1] << 8)
        | ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24); }
-
-static uint64_t bfd_get_le64 (const void *p)
-{ const uint8_t *b = p; uint64_t v = 0;
-  for (int i = 0; i < 8; i++) v |= ((uint64_t) b[i]) << (i * 8);
-  return v; }
 
 /* ---- Geometry helpers ------------------------------------------------- */
 
@@ -231,23 +226,6 @@ bfd_probe_geom (int fd, struct bfd_geom *g)
         builtin_error ("target too small (%llu sectors)",
                        (unsigned long long) g->total_sectors);
         return -1;
-    }
-    return 0;
-}
-
-static int
-bfd_pread_full (int fd, void *buf, size_t len, uint64_t off)
-{
-    uint8_t *p = (uint8_t *) buf;
-    size_t n = 0;
-    while (n < len) {
-        ssize_t r = pread (fd, p + n, len - n, (off_t) (off + n));
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (r == 0) { errno = EIO; return -1; }
-        n += (size_t) r;
     }
     return 0;
 }
@@ -409,314 +387,196 @@ bfd_table_grow_logicals (struct bfd_table *tbl)
     return 0;
 }
 
-/* --- table load: MBR --- */
+/* Give up the work on D, with a message. */
+#define bfd_refuse(d, ...) (builtin_error (__VA_ARGS__), dl_close (d), -1)
 
+/* ---- reading ---- */
+
+/* Open PATH, which has to be able to hold a table. */
 static int
-bfd_table_load_ebr_chain (int fd, struct bfd_table *tbl,
-                          uint64_t ext_base, uint64_t ext_sectors)
+bfd_open (struct dl_disk *d, const char *path, int writable)
 {
-    uint64_t ext_end;
-    uint64_t ebr_lba = ext_base;
-    uint64_t seen[128];
-    size_t nseen = 0;
+    int error = dl_start (d, path, writable, 0);
+    /* A directory cannot even be opened for writing. */
+    if (error == EINVAL || (error == EISDIR && !writable))
+        builtin_error ("unsupported target type (not block dev / regular file)");
+    else if (error)
+        builtin_error ("%s: %s", path, strerror (error));
+    else if (!d->bytes)
+        return bfd_refuse (d, "target size is zero");
+    else if (d->sectors < 64)
+        return bfd_refuse (d, "target too small (%llu sectors)", (unsigned long long) d->sectors);
+    return error ? -1 : 0;
+}
 
-    if (ext_sectors == 0 || ext_base >= tbl->geom.total_sectors
-        || ext_base + ext_sectors < ext_base)
-        return 0;
-    ext_end = ext_base + ext_sectors;
-    if (ext_end > tbl->geom.total_sectors)
-        ext_end = tbl->geom.total_sectors;
-
-    while (ebr_lba > 0 && ebr_lba < ext_end) {
-        for (size_t i = 0; i < nseen; i++) {
-            if (seen[i] == ebr_lba) {
-                builtin_error ("EBR loop detected at LBA %llu",
-                               (unsigned long long) ebr_lba);
-                return -1;
-            }
-        }
-        if (nseen >= sizeof seen / sizeof seen[0]) {
-            builtin_error ("too many EBR links");
-            return -1;
-        }
-        seen[nseen++] = ebr_lba;
-
-        uint8_t ebr[512];
-        if (bfd_pread_full (fd, ebr, sizeof ebr,
-                            ebr_lba * tbl->geom.sector_size) < 0) {
-            builtin_error ("read EBR at LBA %llu: %s",
-                           (unsigned long long) ebr_lba, strerror (errno));
-            return -1;
-        }
-        if (ebr[510] != 0x55 || ebr[511] != 0xAA)
+/* The chain of logical partitions, which is to be sound. A sector without a
+   partition counts: what --delete has emptied keeps its number. */
+static int
+bfd_read_chain (struct dl_disk *d)
+{
+    uint64_t base = d->part[d->ext].start, end = base + d->part[d->ext].size, next;
+    if (end > d->sectors)
+        end = d->sectors;
+    for (uint64_t at = base; at && at < end; at = next) {
+        unsigned char s[512], *link = s + 462;
+        for (int i = 0; i < bfd.links; i++)
+            if (bfd.link[i] == at)
+                return bfd_refuse (d, "EBR loop detected at LBA %llu", (unsigned long long) at);
+        if (dl_read (d, at, s, sizeof s))
+            return bfd_refuse (d, "read EBR at LBA %llu: %s", (unsigned long long) at, strerror (errno ? errno : EIO));
+        if (s[510] != 0x55 || s[511] != 0xaa)
             break;
-
-        /* Record this EBR sector so a later rewrite can zero it if the
-         * new chain no longer uses it. */
-        if (tbl->n_loaded_ebr
-            < sizeof tbl->loaded_ebr_lba / sizeof tbl->loaded_ebr_lba[0])
-            tbl->loaded_ebr_lba[tbl->n_loaded_ebr++] = ebr_lba;
-
-        const uint8_t *lo = ebr + 446;
-        uint8_t l_boot = lo[0];
-        uint8_t l_type = lo[4];
-        uint32_t l_rel_start = bfd_get_le32 (lo + 8);
-        uint32_t l_sectors = bfd_get_le32 (lo + 12);
-        /* Append one node per chain EBR. A node with a populated data slot
-         * is a live logical (used=1); an empty data slot is a TOMBSTONE
-         * (used=0) — an emptied-but-still-numbered slot left by a prior
-         * non-compact --delete. Loading tombstones preserves the chain's
-         * by-position numbering so the spine delete verbs match the v1
-         * in-place semantics. */
-        {
-            int has_data = (l_type != 0 && l_sectors != 0);
-            uint64_t abs_start = ebr_lba + l_rel_start;
-            if (has_data
-                && (abs_start < ext_base || abs_start >= ext_end
-                    || abs_start + l_sectors < abs_start
-                    || abs_start + l_sectors > ext_end)) {
-                builtin_error ("logical partition extends outside extended");
-                return -1;
-            }
-            if (tbl->nlogicals == tbl->nlogicals_cap
-                && bfd_table_grow_logicals (tbl) < 0) {
-                builtin_error ("too many logicals or out of memory");
-                return -1;
-            }
-            struct bfd_part *p = &tbl->logicals[tbl->nlogicals++];
-            memset (p, 0, sizeof *p);
-            p->is_logical = 1;
-            p->ebr_lba = ebr_lba;
-            if (has_data) {
-                p->used = 1;
-                p->start_lba = abs_start;
-                p->sectors = l_sectors;
-                p->mbr_type = l_type;
-                p->boot = (l_boot == 0x80) ? 1 : 0;
-                memcpy (p->mbr_chs_first, lo + 1, 3);
-                memcpy (p->mbr_chs_last, lo + 5, 3);
-            }
-            /* else: tombstone — used stays 0, start/sectors/type 0. */
-        }
-
-        const uint8_t *nx = ebr + 446 + 16;
-        uint8_t n_type = nx[4];
-        uint32_t n_rel_start = bfd_get_le32 (nx + 8);
-        uint32_t n_sectors = bfd_get_le32 (nx + 12);
-        if (!bfd_mbr_type_is_extended (n_type) || n_rel_start == 0
-            || n_sectors == 0)
+        struct dl_part p = { 0 };
+        if (s[450] && dl_le32 (s + 458))
+            dl_dos_entry (&p, s + 446, at);
+        if (p.start + p.size > end)
+            return bfd_refuse (d, "logical partition extends outside extended");
+        if (d->logicals == BFD_LOGICALS)
+            return bfd_refuse (d, "too many logicals or out of memory");
+        p.ebr = bfd.link[bfd.links++] = at;
+        d->part[4 + d->logicals++] = p;
+        next = base + dl_le32 (link + 8);
+        if (!dl_is_extended (link[4]) || next == base || !dl_le32 (link + 12))
             break;
-        uint64_t next_lba = ext_base + n_rel_start;
-        if (next_lba < ext_base || next_lba >= ext_end
-            || next_lba + n_sectors < next_lba
-            || next_lba + n_sectors > ext_end) {
-            builtin_error ("next EBR link extends outside extended");
+        if (next + dl_le32 (link + 12) > end)
+            return bfd_refuse (d, "next EBR link extends outside extended");
+    }
+    return 0;
+}
+
+/* A GPT, from its second copy when the first one is corrupt: 0 or -1. */
+static int
+bfd_read_gpt (struct dl_disk *d)
+{
+    d->exact = 1;
+    dl_quiet = 2;
+    int bad = dl_read_gpt (d, 0);
+    dl_quiet = 0;
+    if (bad || d->slots > 4096)         /* the writer cannot do more */
+        return -1;
+    /* The second copy stays where it is, or goes to the end of the disk when
+       the header names a sector that partitions may use. If the disk was cut
+       off there can be data now: the usable sectors then end before the copy.
+       Where it stays they are what the header says, even if that is wrong. */
+    int second = dl_le64 (d->header + 24) != 1;
+    uint64_t span = dl_gpt_span (d), was = dl_le64 (d->header + (second ? 24 : 32));
+    if (d->backup <= d->last)
+        d->backup = d->sectors - 1;
+    if (d->backup < 2 * span + 2)
+        return -1;                      /* two lists have no room */
+    if (d->backup != was && d->last > d->backup - span - 1)
+        d->last = d->backup - span - 1;
+    if (d->last < d->first)
+        return -1;
+    if (d->slots > BFD_SPECS)            /* and it clears the entries behind them */
+        d->slots = BFD_SPECS;
+    for (struct dl_part *p = d->part; p < d->part + d->slots; p++)
+        if (p->start + p->size - 1 < p->start)
+            p->size = 0;                /* it ends before it starts */
+    bfd.recovered = second;
+    return 0;
+}
+
+/* Read the table of PATH: its kind, or -1. */
+static int
+bfd_load (struct dl_disk *d, const char *path)
+{
+    if (bfd_open (d, path, 0) < 0)
+        return -1;
+    if (dl_read (d, 0, d->mbr, d->sector))
+        return bfd_refuse (d, "read MBR: %s", strerror (errno ? errno : EIO));
+    if (d->mbr[510] != 0x55 || d->mbr[511] != 0xaa)
+        return DL_NONE;
+    if (d->mbr[450] == 0xee) {
+        if (bfd_read_gpt (d))
+            return bfd_refuse (d, "GPT primary header is corrupt and the backup header could not be used either");
+        if (bfd.recovered)
+            builtin_warning ("primary GPT header corrupt; recovered from backup "
+                             "(rerun with --repair to rewrite both headers)");
+        return DL_GPT;
+    }
+    if (dl_slots (d, 4 + BFD_LOGICALS))
+        return bfd_refuse (d, "malloc: %s", strerror (errno));
+    d->label = DL_DOS;
+    for (int i = 0; i < 4; i++) {
+        struct dl_part *p = &d->part[i];
+        dl_dos_entry (p, d->mbr + 446 + 16 * i, 0);
+        p->used = p->type || p->start || p->size;
+        if (dl_is_extended (p->type) && !bfd.extended++)
+            d->ext = i;
+    }
+    return d->ext < 0 || !bfd_read_chain (d) ? DL_DOS : -1;
+}
+
+/* The table of D in the older form, which some commands and the writers
+   still use. */
+static int
+bfd_old_table (struct bfd_table *tbl, const struct dl_disk *d)
+{
+    tbl->label = d->label == DL_DOS ? BFD_LABEL_MBR : d->label == DL_GPT ? BFD_LABEL_GPT : BFD_LABEL_NONE;
+    tbl->geom = (struct bfd_geom) { d->sector, d->bytes, d->sectors, !d->regular };
+    memcpy (tbl->raw_mbr, d->mbr, 512);
+    for (int i = 0; d->label == DL_DOS && i < 4 + d->logicals; i++) {
+        const struct dl_part *p = &d->part[i];
+        if (i > 3 && tbl->nlogicals == tbl->nlogicals_cap && bfd_table_grow_logicals (tbl) < 0) {
+            builtin_error ("too many logicals or out of memory");
             return -1;
         }
-        ebr_lba = next_lba;
+        struct bfd_part *q = i < 4 ? &tbl->primary[i] : &tbl->logicals[tbl->nlogicals++];
+        q->used = p->used;
+        q->start_lba = p->start;
+        q->sectors = p->size;
+        q->mbr_type = p->type;
+        q->boot = p->boot == 0x80;
+        q->is_extended = i < 4 && dl_is_extended (p->type);
+        q->is_logical = i > 3;
+        q->ebr_lba = p->ebr;
+        memcpy (q->mbr_chs_first, p->chs, 3);
+        memcpy (q->mbr_chs_last, p->chs + 3, 3);
     }
-    return 0;
-}
-
-static int
-bfd_table_load_mbr (int fd, struct bfd_table *tbl)
-{
-    /* raw_mbr already populated in bfd_table_load */
-    const uint8_t *mbr = tbl->raw_mbr;
-    int next_ext = -1;
-    for (int i = 0; i < BFD_MBR_PARTS; i++) {
-        const uint8_t *p = mbr + 446 + i * 16;
-        uint8_t boot = p[0];
-        uint8_t type = p[4];
-        uint32_t start = bfd_get_le32 (p + 8);
-        uint32_t sectors = bfd_get_le32 (p + 12);
-        struct bfd_part *out = &tbl->primary[i];
-        memset (out, 0, sizeof *out);
-        if (type == 0 && start == 0 && sectors == 0) {
-            out->used = 0;
-            continue;
-        }
-        out->used = 1;
-        out->mbr_type = type;
-        out->boot = (boot == 0x80) ? 1 : 0;
-        out->start_lba = start;
-        out->sectors = sectors;
-        memcpy (out->mbr_chs_first, p + 1, 3);
-        memcpy (out->mbr_chs_last, p + 5, 3);
-        if (bfd_mbr_type_is_extended (type)) {
-            out->is_extended = 1;
-            if (next_ext < 0) {
-                next_ext = i;
-                tbl->ext_index = i;
-                if (bfd_table_load_ebr_chain (fd, tbl, start, sectors) < 0)
-                    return -1;
-            }
-        }
-    }
-    return 0;
-}
-
-/* --- table load: GPT --- */
-
-/* Parse one GPT header (primary or backup) + its partition array into
- * tbl. Validates the GPT signature, header CRC, and array CRC. Returns 0
- * on success, -1 if anything is bad — WITHOUT emitting a diagnostic, so
- * the caller can silently fall back to the other header (Q6 recovery). */
-static int
-bfd_gpt_load_from_header (int fd, struct bfd_table *tbl, const uint8_t *hdr)
-{
-    uint32_t hdr_size       = bfd_get_le32 (hdr + 12);
-    uint32_t stored_crc     = bfd_get_le32 (hdr + 16);
-    uint64_t backup_lba     = bfd_get_le64 (hdr + 32);
-    uint64_t first_usable   = bfd_get_le64 (hdr + 40);
-    uint64_t last_usable    = bfd_get_le64 (hdr + 48);
-    uint64_t first_part_lba = bfd_get_le64 (hdr + 72);
-    uint32_t n_parts        = bfd_get_le32 (hdr + 80);
-    uint32_t part_entry_len = bfd_get_le32 (hdr + 84);
-    uint32_t pa_crc         = bfd_get_le32 (hdr + 88);
-
-    if (bfd_get_le64 (hdr) != BFD_GPT_SIG) return -1;
-    if (hdr_size < BFD_GPT_HDR_SIZE || hdr_size > 512) return -1;
-    uint8_t tmp[512];
-    memcpy (tmp, hdr, hdr_size);
-    memset (tmp + 16, 0, 4);
-    if (bos_crc32 (0, tmp, hdr_size) != stored_crc) return -1;
-    if (part_entry_len < BFD_GPT_ENTRY_SZ || part_entry_len > BFD_GPT_ENTRY_SZ * 4
-        || (part_entry_len % 8) != 0
-        || n_parts == 0 || n_parts > 4096) return -1;
-
-    uint64_t pa_bytes = (uint64_t) n_parts * part_entry_len;
-    uint64_t pa_sectors = (pa_bytes + tbl->geom.sector_size - 1)
-                          / tbl->geom.sector_size;
-    size_t pa_len = (size_t) n_parts * (size_t) part_entry_len;
-    uint8_t *pa = (uint8_t *) calloc (1, pa_len);
-    if (!pa) { builtin_error ("malloc: %s", strerror (errno)); return -1; }
-    if (bfd_pread_full (fd, pa, pa_len,
-                        first_part_lba * tbl->geom.sector_size) < 0
-        || bos_crc32 (0, pa, pa_len) != pa_crc) {
-        free (pa);
-        return -1;
-    }
-
-    tbl->label = BFD_LABEL_GPT;
-    tbl->gpt_revision = bfd_get_le32 (hdr + 8);
-    tbl->gpt_n_parts = n_parts;
-    tbl->gpt_entry_size = part_entry_len;
-    tbl->gpt_first_usable = first_usable;
-    tbl->gpt_last_usable = last_usable;
-    tbl->gpt_primary_array_lba = first_part_lba;
-    tbl->gpt_backup_header_lba = backup_lba;
-    tbl->gpt_backup_array_lba = (backup_lba >= pa_sectors)
-                              ? backup_lba - pa_sectors : 0;
-    memcpy (tbl->disk_guid, hdr + 56, 16);
-
-    uint32_t cap_parts = n_parts > BFD_GPT_PARTS ? BFD_GPT_PARTS : n_parts;
-    for (uint32_t i = 0; i < cap_parts; i++) {
-        const uint8_t *e = pa + (size_t) i * (size_t) part_entry_len;
-        int empty = 1;
-        for (int k = 0; k < 16; k++) if (e[k]) { empty = 0; break; }
-        struct bfd_part *out = &tbl->gpt[i];
-        memset (out, 0, sizeof *out);
-        if (empty) { out->used = 0; continue; }
-        out->used = 1;
-        memcpy (out->type_guid, e, 16);
-        memcpy (out->part_guid, e + 16, 16);
-        uint64_t s = bfd_get_le64 (e + 32);
-        uint64_t en = bfd_get_le64 (e + 40);
-        out->start_lba = s;
-        out->sectors = (en >= s) ? (en - s + 1) : 0;
-        out->attrs = bfd_get_le64 (e + 48);
-        for (int k = 0; k < 36; k++)
-            out->name[k] = bfd_get_le16 (e + 56 + k * 2);
-    }
-    free (pa);
-    return 0;
-}
-
-static int
-bfd_table_load_gpt (int fd, struct bfd_table *tbl, const uint8_t *hdr)
-{
-    if (bfd_gpt_load_from_header (fd, tbl, hdr) == 0)
+    tbl->ext_index = d->ext;
+    tbl->n_loaded_ebr = (size_t) bfd.links;
+    memcpy (tbl->loaded_ebr_lba, bfd.link, sizeof bfd.link);
+    if (d->label != DL_GPT)
         return 0;
-
-    /* Primary header or array is bad — recover from the backup GPT header
-     * at the device tail (LBA total_sectors - 1), per Q6. */
-    uint8_t bhdr[512];
-    if (tbl->geom.total_sectors < 2
-        || bfd_pread_full (fd, bhdr, sizeof bhdr,
-                           (tbl->geom.total_sectors - 1)
-                           * tbl->geom.sector_size) < 0
-        || bfd_gpt_load_from_header (fd, tbl, bhdr) != 0) {
-        builtin_error ("GPT primary header is corrupt and the backup header "
-                       "could not be used either");
-        return -1;
+    uint64_t array = dl_le64 (d->header + 72);
+    memcpy (tbl->gpt_pmbr, d->mbr, 512);
+    memcpy (tbl->disk_guid, d->gpt_id, 16);
+    tbl->gpt_revision = dl_le32 (d->header + 8);
+    tbl->gpt_n_parts = d->slots < BFD_GPT_PARTS ? (uint32_t) d->slots : dl_le32 (d->header + 80) ? dl_le32 (d->header + 80) : BFD_GPT_PARTS;
+    tbl->gpt_entry_size = dl_le32 (d->header + 84);
+    tbl->gpt_first_usable = d->first;
+    tbl->gpt_last_usable = d->last;
+    tbl->gpt_primary_array_lba = array < 2 || dl_le64 (d->header + 24) > 1 ? 2 : array;
+    tbl->gpt_backup_header_lba = d->backup;
+    tbl->gpt_backup_array_lba = d->backup - ((uint64_t) tbl->gpt_n_parts * tbl->gpt_entry_size + d->sector - 1) / d->sector;
+    tbl->gpt_recovered = bfd.recovered;
+    for (int i = 0; i < d->slots; i++) {
+        const struct dl_part *p = &d->part[i];
+        struct bfd_part *q = &tbl->gpt[i];
+        q->used = p->used;
+        q->start_lba = p->start;
+        q->sectors = p->size;
+        q->attrs = p->attrs;
+        memcpy (q->type_guid, p->kind, 16);
+        memcpy (q->part_guid, p->uuid, 16);
+        memcpy (q->name, p->name, sizeof q->name);
     }
-
-    /* Recovered. The backup header describes the BACKUP locations; reset to
-     * the canonical primary layout so a later serialize writes a standard
-     * primary array at LBA 2 and a fresh backup at the tail. The entry
-     * data, disk GUID, usable range, and entry geometry are already
-     * correct (identical in both headers). */
-    uint64_t pa_bytes = (uint64_t) tbl->gpt_n_parts * tbl->gpt_entry_size;
-    uint64_t pa_sectors = (pa_bytes + tbl->geom.sector_size - 1)
-                          / tbl->geom.sector_size;
-    tbl->gpt_primary_array_lba = BFD_GPT_PRIMARY_LBA + 1;   /* = 2 */
-    tbl->gpt_backup_header_lba = tbl->geom.total_sectors - 1;
-    tbl->gpt_backup_array_lba  = tbl->gpt_backup_header_lba - pa_sectors;
-    tbl->gpt_recovered = 1;
-    builtin_warning ("primary GPT header corrupt; recovered from backup "
-                     "(rerun with --repair to rewrite both headers)");
     return 0;
 }
-
-/* --- table load: entry point --- */
 
 static int
 bfd_table_load (const char *path, struct bfd_table *tbl)
 {
+    struct dl_disk d;
     bfd_table_init (tbl);
-    int fd = open (path, O_RDONLY);
-    if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
+    if (bfd_load (&d, path) < 0)
         return -1;
-    }
-    if (bfd_probe_geom (fd, &tbl->geom) < 0) { close (fd); return -1; }
-
-    if (bfd_pread_full (fd, tbl->raw_mbr, sizeof tbl->raw_mbr, 0) < 0) {
-        builtin_error ("read MBR: %s", strerror (errno));
-        close (fd); return -1;
-    }
-    int has_mbr_sig = (tbl->raw_mbr[510] == 0x55 && tbl->raw_mbr[511] == 0xAA);
-    int has_protective = has_mbr_sig && (tbl->raw_mbr[446 + 4] == 0xEE);
-
-    int rc = 0;
-    if (has_protective) {
-        uint8_t hdr[512];
-        if (bfd_pread_full (fd, hdr, sizeof hdr,
-                            (uint64_t) BFD_GPT_PRIMARY_LBA
-                            * tbl->geom.sector_size) < 0) {
-            builtin_error ("read GPT header: %s", strerror (errno));
-            close (fd); return -1;
-        }
-        /* Don't hard-fail on a bad primary signature/CRC here — a
-         * protective MBR is present, so this is a GPT disk; let
-         * bfd_table_load_gpt try the primary header and, failing that,
-         * recover from the backup header at the tail (Q6). */
-        /* preserve protective MBR verbatim for round-trip */
-        memcpy (tbl->gpt_pmbr, tbl->raw_mbr, 512);
-        rc = bfd_table_load_gpt (fd, tbl, hdr);
-    } else if (has_mbr_sig) {
-        tbl->label = BFD_LABEL_MBR;
-        rc = bfd_table_load_mbr (fd, tbl);
-    } else {
-        tbl->label = BFD_LABEL_NONE;
-    }
-    close (fd);
-    if (rc < 0) {
+    int bad = bfd_old_table (tbl, &d);
+    dl_close (&d);
+    if (bad)
         bfd_table_release (tbl);
-        return -1;
-    }
-    return 0;
+    return bad;
 }
 
 /* --- table validate --- */
@@ -1120,12 +980,12 @@ bfd_table_serialize (const char *path, struct bfd_table *tbl)
     /* Q6: a GPT table recovered from its backup header reflects a corrupt
      * primary. Refuse to write it (which would paper over the underlying
      * storage corruption) unless the operator opted in with --repair. */
-    if (tbl->label == BFD_LABEL_GPT && tbl->gpt_recovered && !bfd_repair) {
+    if (tbl->label == BFD_LABEL_GPT && tbl->gpt_recovered && !bfd.repair) {
         builtin_error ("%s: GPT primary was recovered from backup; rerun "
                        "with --repair to rewrite both headers", path);
         return -1;
     }
-    if (bfd_no_act) {
+    if (bfd.no_act) {
         fprintf (stderr, "fdisk: --no-act: would write %s table to %s "
                  "(not written)\n",
                  tbl->label == BFD_LABEL_MBR ? "MBR" : "GPT", path);
@@ -2504,7 +2364,7 @@ bfd_partx_visit (int fd, int op, unsigned int nr, const struct bfd_part *part,
         return 0;
     if (part != NULL && (!part->used || part->sectors == 0))
         return 0;
-    if (bfd_no_act) {
+    if (bfd.no_act) {
         bfd_report ("fdisk: --no-act: would BLKPG partition %u\n", nr);
         (*count)++;
         return 0;
@@ -3227,12 +3087,12 @@ bad:
 /* --repair DEV — rewrite both GPT headers + arrays fresh from the
  * in-memory table (Q6). Purpose: recover a disk whose primary GPT header
  * is corrupt but whose backup is intact — bfd_table_load recovers from
- * the backup, and serialize (with bfd_repair set) writes a clean primary
+ * the backup, and serialize (with bfd.repair set) writes a clean primary
  * + backup pair. Idempotent on an already-valid GPT. */
 static int
 bfd_repair_gpt (const char *path)
 {
-    bfd_repair = 1;
+    bfd.repair = 1;
     struct bfd_table tbl;
     if (bfd_table_load (path, &tbl) < 0)
         return -1;
@@ -4821,7 +4681,7 @@ fd_legacy_dialog (int argc, char **argv)
     (void) argc;
     memset (&edit, 0, sizeof edit);
     memset (&ds, 0, sizeof ds);
-    edit.dry = bfd_no_act;
+    edit.dry = bfd.no_act;
     ds_color (NULL);
     if (bfd_interactive (argv[1])) {
         bos_finish_output (0);
@@ -4863,10 +4723,7 @@ fdisk_builtin (WORD_LIST *list)
         return bos_run_apart_output (list, fd_main);
     }
 
-    /* --no-act / -n is a leading global flag; reset per invocation since
-     * loadable-builtin file-scope state persists across calls. */
-    bfd_no_act = 0;
-    bfd_repair = 0;
+    memset (&bfd, 0, sizeof bfd);
 
     /* Collect argv-shape. */
     int argc = 0;
@@ -4879,7 +4736,7 @@ fdisk_builtin (WORD_LIST *list)
     const char *mode = list->word->word;
     for (;;) {
         if (!strcmp (mode, "--no-act") || !strcmp (mode, "-n"))
-            bfd_no_act = 1;
+            bfd.no_act = 1;
         else if (!strcmp (mode, "--append") || !strcmp (mode, "-a"))
             append = 1;
         else
@@ -5073,7 +4930,7 @@ fdisk_builtin (WORD_LIST *list)
         l = l->next->next;
         int nspecs = 0;
         for (WORD_LIST *q = l; q; q = q->next) nspecs++;
-        if (nspecs > BFD_GPT_PARTS) {
+        if (nspecs > BFD_SPECS) {
             builtin_error ("--apply: too many SPECs (%d)", nspecs);
             return EX_USAGE;
         }
@@ -5105,7 +4962,7 @@ fdisk_builtin (WORD_LIST *list)
         char **specs = NULL;
         int nspecs = 0;
         for (WORD_LIST *q = l; q; q = q->next) nspecs++;
-        if (nspecs > BFD_GPT_PARTS) {
+        if (nspecs > BFD_SPECS) {
             builtin_error ("%s: too many SPECs (%d)", mode, nspecs);
             return EX_USAGE;
         }
