@@ -5,7 +5,7 @@
 #ifndef OPENSSL_VERIFY_H
 #define OPENSSL_VERIFY_H
 
-#include "openssl-crl-data.h"
+#include "openssl/openssl-crl-data.h"
 
 /* ---- hosts, mail and IP addresses ---- */
 
@@ -860,7 +860,7 @@ ov_signature_strength (const struct ox_cert *c)
     return !d ? 0 : d->size == 16 ? 39 : d->size == 20 ? 63 : d->size * 4;
 }
 
-#include "openssl-revoked.h"
+#include "openssl/openssl-revoked.h"
 
 /* Verify C. Returns 0 when it is good. */
 static int

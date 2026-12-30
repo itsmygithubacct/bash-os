@@ -6,7 +6,7 @@
 #ifndef OPENSSL_PBE_H
 #define OPENSSL_PBE_H
 
-#include "openssl-scrypt.h"
+#include "openssl/openssl-scrypt.h"
 
 #define OK_OID_PBES2 "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0d"
 #define OK_OID_PBKDF2 "\x2a\x86\x48\x86\xf7\x0d\x01\x05\x0c"

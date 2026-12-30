@@ -6,7 +6,7 @@
 
 #include <glob.h>
 #include <sys/stat.h>
-#include "openssl-names.h"
+#include "openssl/openssl-names.h"
 #include "own-stdin.h"
 
 enum { OA_BOOLEAN = 0x01, OA_ENUMERATED = 0x0a, OA_UTF8 = 0x0c, OA_NUMERIC = 0x12, OA_PRINTABLE = 0x13, OA_T61 = 0x14,

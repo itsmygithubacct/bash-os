@@ -784,7 +784,7 @@ ok_take_private (struct ok_der body, struct ok_key *k)
     return ok_derive_public (k);
 }
 
-#include "openssl-pbe.h"
+#include "openssl/openssl-pbe.h"
 
 /* ---- PEM ---- */
 
