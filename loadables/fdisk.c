@@ -132,7 +132,6 @@
 /* "EFI PART" little-endian -> 0x5452415020494645 */
 #define BFD_GPT_SIG            0x5452415020494645ULL
 #define BFD_MBR_BOOT_SIG       0xAA55u
-#define BFD_FIRST_USABLE_LBA   2048u   /* 1 MiB alignment */
 
 /* ---- the commands that util-linux has not ----------------------------- */
 
@@ -184,8 +183,6 @@ struct bfd_geom {
     int      is_block;        /* 1 if S_ISBLK, 0 if S_ISREG */
 };
 
-static void bfd_reread_partitions_if_needed (int fd, const struct bfd_geom *g);
-
 static int
 bfd_pwrite_full (int fd, const void *buf, size_t len, uint64_t off)
 {
@@ -201,12 +198,6 @@ bfd_pwrite_full (int fd, const void *buf, size_t len, uint64_t off)
         n += (size_t) w;
     }
     return 0;
-}
-
-static int
-bfd_mbr_type_is_extended (uint8_t type)
-{
-    return type == 0x05 || type == 0x0f || type == 0x85;
 }
 
 /* =====================================================================
@@ -502,117 +493,6 @@ bfd_old_table (struct bfd_table *tbl, const struct dl_disk *d)
         memcpy (q->type_guid, p->kind, 16);
         memcpy (q->part_guid, p->uuid, 16);
         memcpy (q->name, p->name, sizeof q->name);
-    }
-    return 0;
-}
-
-static int
-bfd_table_load (const char *path, struct bfd_table *tbl)
-{
-    struct dl_disk d;
-    bfd_table_init (tbl);
-    if (bfd_load (&d, path) < 0)
-        return -1;
-    int bad = bfd_old_table (tbl, &d);
-    dl_close (&d);
-    if (bad)
-        bfd_table_release (tbl);
-    return bad;
-}
-
-/* --- table validate --- */
-
-static int
-bfd_table_validate (const struct bfd_table *tbl)
-{
-    if (tbl->label == BFD_LABEL_NONE) {
-        builtin_error ("table validate: empty/unknown label");
-        return -1;
-    }
-    if (tbl->label == BFD_LABEL_MBR) {
-        int n_ext = 0;
-        for (int i = 0; i < BFD_MBR_PARTS; i++) {
-            const struct bfd_part *p = &tbl->primary[i];
-            if (!p->used) continue;
-            if (p->sectors == 0) {
-                builtin_error ("MBR primary %d: zero sectors", i + 1);
-                return -1;
-            }
-            if (p->start_lba + p->sectors < p->start_lba
-                || p->start_lba + p->sectors > tbl->geom.total_sectors) {
-                builtin_error ("MBR primary %d: extends past end", i + 1);
-                return -1;
-            }
-            if (p->is_extended) n_ext++;
-        }
-        if (n_ext > 1) {
-            builtin_error ("MBR has >1 extended container");
-            return -1;
-        }
-        /* primary overlap */
-        for (int i = 0; i < BFD_MBR_PARTS; i++) {
-            if (!tbl->primary[i].used) continue;
-            uint64_t ai = tbl->primary[i].start_lba;
-            uint64_t bi = ai + tbl->primary[i].sectors;
-            for (int j = i + 1; j < BFD_MBR_PARTS; j++) {
-                if (!tbl->primary[j].used) continue;
-                uint64_t aj = tbl->primary[j].start_lba;
-                uint64_t bj = aj + tbl->primary[j].sectors;
-                if (ai < bj && aj < bi) {
-                    builtin_error ("MBR primary %d/%d overlap", i + 1, j + 1);
-                    return -1;
-                }
-            }
-        }
-        /* logicals inside extended, sorted, non-overlap, EBR sector reserved */
-        if (tbl->nlogicals > 0) {
-            if (tbl->ext_index < 0) {
-                builtin_error ("logicals present but no extended container");
-                return -1;
-            }
-            uint64_t ext_base = tbl->primary[tbl->ext_index].start_lba;
-            uint64_t ext_end = ext_base
-                             + tbl->primary[tbl->ext_index].sectors;
-            uint64_t prev_end = ext_base;  /* allow logical 1 EBR at ext_base */
-            for (size_t k = 0; k < tbl->nlogicals; k++) {
-                const struct bfd_part *l = &tbl->logicals[k];
-                if (!l->used) continue;
-                if (l->start_lba <= ext_base || l->start_lba >= ext_end
-                    || l->start_lba + l->sectors > ext_end
-                    || l->start_lba + l->sectors < l->start_lba) {
-                    builtin_error ("logical %zu outside extended container",
-                                   k + 1);
-                    return -1;
-                }
-                if (l->start_lba < prev_end + 1) {
-                    builtin_error ("logical %zu overlaps prior or lacks EBR",
-                                   k + 1);
-                    return -1;
-                }
-                prev_end = l->start_lba + l->sectors;
-            }
-        }
-    } else if (tbl->label == BFD_LABEL_GPT) {
-        for (uint32_t i = 0; i < BFD_GPT_PARTS; i++) {
-            const struct bfd_part *p = &tbl->gpt[i];
-            if (!p->used) continue;
-            if (p->start_lba < tbl->gpt_first_usable
-                || p->start_lba + p->sectors - 1 > tbl->gpt_last_usable) {
-                builtin_error ("GPT %u: outside usable LBA range", i + 1);
-                return -1;
-            }
-            for (uint32_t j = i + 1; j < BFD_GPT_PARTS; j++) {
-                if (!tbl->gpt[j].used) continue;
-                uint64_t ai = p->start_lba;
-                uint64_t bi = ai + p->sectors;
-                uint64_t aj = tbl->gpt[j].start_lba;
-                uint64_t bj = aj + tbl->gpt[j].sectors;
-                if (ai < bj && aj < bi) {
-                    builtin_error ("GPT %u/%u overlap", i + 1, j + 1);
-                    return -1;
-                }
-            }
-        }
     }
     return 0;
 }
@@ -979,44 +859,6 @@ bfd_table_serialize_gpt (int fd, struct bfd_table *tbl)
     }
     free (pa);
     return 0;
-}
-
-static int
-bfd_table_serialize (const char *path, struct bfd_table *tbl)
-{
-    if (bfd_table_validate (tbl) < 0) return -1;
-    /* Q6: a GPT table recovered from its backup header reflects a corrupt
-     * primary. Refuse to write it (which would paper over the underlying
-     * storage corruption) unless the operator opted in with --repair. */
-    if (tbl->label == BFD_LABEL_GPT && tbl->gpt_recovered && !bfd.repair) {
-        builtin_error ("%s: GPT primary was recovered from backup; rerun "
-                       "with --repair to rewrite both headers", path);
-        return -1;
-    }
-    if (bfd.no_act) {
-        fprintf (stderr, "fdisk: --no-act: would write %s table to %s "
-                 "(not written)\n",
-                 tbl->label == BFD_LABEL_MBR ? "MBR" : "GPT", path);
-        return 0;
-    }
-    int fd = open (path, O_RDWR);
-    if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
-        return -1;
-    }
-    int rc;
-    if (tbl->label == BFD_LABEL_MBR)
-        rc = bfd_table_serialize_mbr (fd, tbl);
-    else if (tbl->label == BFD_LABEL_GPT)
-        rc = bfd_table_serialize_gpt (fd, tbl);
-    else {
-        builtin_error ("serialize: empty/unknown label");
-        rc = -1;
-    }
-    if (rc == 0 && tbl->geom.is_block)
-        bfd_reread_partitions_if_needed (fd, &tbl->geom);
-    close (fd);
-    return rc;
 }
 
 /* Write D with the older code. */
@@ -1500,25 +1342,6 @@ bfd_create_gpt (const char *path, char **specs, int nspecs)
 
 /* ---- --apply composite verb ------------------------------------------ */
 
-/* Resolve a START token:
- *   "" or "+"  -> auto (sets *is_auto = 1; caller fills from the cursor)
- *   "<n>"      -> absolute LBA (decimal, 0x.. hex, etc. via strtoull base 0)
- * Returns 0 ok, -1 on a malformed token. */
-static int
-bfd_apply_start_tok (const char *tok, uint64_t *out_lba, int *is_auto)
-{
-    *is_auto = 0;
-    if (!tok || !tok[0] || !strcmp (tok, "+")) { *is_auto = 1; return 0; }
-    char *end = NULL;
-    errno = 0;
-    unsigned long long v = strtoull (tok, &end, 0);
-    if (errno || end == tok || *end) return -1;
-    *out_lba = (uint64_t) v;
-    return 0;
-}
-
-/* ---- --apply composite verb ------------------------------------------ */
-
 /* Resolve a SIZE token into a sector count:
  *   "" or "+"           -> "remaining" (sets *remaining = 1)
  *   "<n>" / "+<n>"      -> n sectors (leading '+' optional)
@@ -1550,437 +1373,182 @@ bfd_apply_size_tok (const char *tok, uint32_t secsize,
     return bytes % secsize ? -1 : 0;     /* whole number of sectors */
 }
 
-/* Find the next unused primary slot (0..3), or -1 if none free. */
 static int
-bfd_apply_free_primary (const struct bfd_table *tbl)
+bfd_bad_spec (int n, const char *why, const char *what)
 {
-    for (int i = 0; i < BFD_MBR_PARTS; i++)
-        if (!tbl->primary[i].used) return i;
+    builtin_error ("--apply: spec %d: %s%s", n, why, what);
     return -1;
 }
 
-/* Find the next unused GPT slot (0..n_parts-1), or -1 if none free. */
+/* Add the partition of SPEC number N: KIND is its prefix, SLOT the number it
+   asks for or 0, F its fields. AT[0] is where the next one can start, AT[1] the
+   same inside the extended partition. */
 static int
-bfd_apply_free_gpt (const struct bfd_table *tbl)
+bfd_apply_spec (struct dl_disk *d, int n, int kind, unsigned long slot, char **f, uint64_t at[2])
 {
-    uint32_t cap = tbl->gpt_n_parts < BFD_GPT_PARTS
-                 ? tbl->gpt_n_parts : BFD_GPT_PARTS;
-    for (uint32_t i = 0; i < cap; i++)
-        if (!tbl->gpt[i].used) return (int) i;
-    return -1;
+    struct dl_part new = { .used = 1 };
+    int logical = kind == 'l', given = f[0][0] && strcmp (f[0], "+"), rest;
+    if (given && bfd_parse_u64 (f[0], &new.start))
+        return bfd_bad_spec (n, "bad START: ", f[0]);
+    if (bfd_apply_size_tok (f[1], d->sector, &new.size, &rest) < 0)
+        return bfd_bad_spec (n, "bad SIZE: ", f[1]);
+    if (logical && d->ext < 0)
+        return bfd_bad_spec (n, "l: requires a preceding e: extended container", "");
+    if (!given)
+        new.start = at[logical] + logical;      /* a link goes before a logical one */
+
+    uint64_t end = d->sectors;                  /* where the room ends */
+    if (kind == 'g') {
+        end = d->last + 1;
+        if (given && new.start < d->first) {
+            builtin_error ("--apply: spec %d: start %llu below first usable LBA %llu", n,
+                           (unsigned long long) new.start, (unsigned long long) d->first);
+            return -1;
+        }
+    } else {
+        if (kind == 'e' && !f[2][0])
+            new.type = 0x05;
+        else if (bfd_parse_mbr_type (f[2], &new.type) < 0)
+            return bfd_bad_spec (n, "bad MBR type: ", f[2]);
+        if (kind == 'e' && !dl_is_extended (new.type))
+            return bfd_bad_spec (n, "e: type must be extended (05/0f/85)", "");
+        if (kind == 'e' && d->ext >= 0)
+            return bfd_bad_spec (n, "more than one extended container", "");
+        if (kind != 'e' && dl_is_extended (new.type))
+            return bfd_bad_spec (n, logical ? "logical cannot use an extended type"
+                                            : "p: cannot use an extended type (use e:)", "");
+        int boot = bfd_parse_boot (f[3]);
+        if (boot < 0)
+            return bfd_bad_spec (n, "bad BOOT: ", f[3]);
+        if (kind == 'e' && boot)
+            return bfd_bad_spec (n, "extended container cannot be bootable", "");
+        new.boot = (uint8_t) boot;
+        if (logical)
+            end = d->part[d->ext].start + d->part[d->ext].size;
+    }
+    if (rest && new.start >= end)
+        return bfd_bad_spec (n, logical ? "no room in extended container" : "no room", "");
+    if (rest)
+        new.size = end - new.start;
+    if (kind == 'g') {
+        if (bfd_parse_gpt_type (f[2], new.kind) < 0)
+            return bfd_bad_spec (n, "bad GPT type: ", f[2]);
+        if (bfd_parse_gpt_attrs (f[4], &new.attrs) < 0)
+            return bfd_bad_spec (n, "bad attrs: ", f[4]);
+        bfd_set_name (&new, f[3]);
+    }
+
+    if (logical) {
+        if (d->logicals == BFD_LOGICALS) {
+            builtin_error ("--apply: out of memory");
+            return -1;
+        }
+        d->part[4 + d->logicals++] = new;
+        at[1] = new.start + new.size;
+        return 0;
+    }
+    int i = 0, slots = kind == 'g' ? d->slots : 4;
+    if (slot) {
+        const char *label = kind == 'g' ? "GPT" : "MBR";
+        if (slot > (unsigned long) slots || d->part[slot - 1].used) {
+            builtin_error ("--apply: spec %d: %s slot %lu %s", n, label, slot, slot <= (unsigned long) slots ? "already assigned"
+                           : kind == 'g' ? "out of range" : "out of range (1..4)");
+            return -1;
+        }
+        i = (int) slot - 1;
+    } else
+        while (i < slots && d->part[i].used)
+            i++;
+    if (i == slots)
+        return bfd_bad_spec (n, kind == 'g' ? "no free GPT slot" : "no free MBR primary slot", "");
+    if (kind == 'g')
+        bfd_add_gpt (d, i, &new);
+    else
+        d->part[i] = new;
+    if (kind == 'e') {
+        d->ext = i;
+        at[1] = new.start;                      /* its first link is there */
+    }
+    if (kind != 'e' || at[0] < new.start + new.size)
+        at[0] = new.start + new.size;
+    return 0;
 }
 
 /* --apply DEV LABEL SPEC ... — compose a whole partition table from a
- * prefixed spec list and serialize it in one transaction. LABEL is
+ * prefixed spec list and write it in one transaction. LABEL is
  * 'mbr' (alias 'dos') or 'gpt'. SPEC grammar:
  *   p:[N:]START,SIZE[,TYPE[,BOOT]]       MBR primary  (N = 1..4)
  *   e:[N:]START,SIZE[,TYPE]              MBR extended container (unique)
  *   l:START,SIZE[,TYPE[,BOOT]]           MBR logical  (must follow an e:)
- *   g:[N:]START,SIZE[,TYPE-GUID[,NAME[,ATTRS]]]  GPT entry (N = 1..128)
+ *   g:[N:]START,SIZE[,TYPE-GUID[,NAME[,ATTRS]]]  GPT entry
  * START: absolute LBA or '+' (next free). SIZE: absolute sectors,
  * '+<n>{K,M,G,T,P}' human size, or '+' (remaining). N: pins an exact
- * slot; otherwise the next free slot is auto-filled. This is the only
- * verb that can place primaries + an extended container + logicals in a
- * single MBR write. Validation (overlap, range, EBR-chain coherence,
- * GPT bounds) is the spine's bfd_table_validate, run by serialize. */
+ * slot; otherwise the next free slot is auto-filled. */
 static int
 bfd_apply (const char *path, const char *label_s, char **specs, int nspecs,
            int append)
 {
-    int want_mbr = !strcmp (label_s, "mbr") || !strcmp (label_s, "dos");
-    int want_gpt = !strcmp (label_s, "gpt");
-    if (!want_mbr && !want_gpt) {
-        builtin_error ("--apply: LABEL must be 'mbr' or 'gpt' (got %s)",
-                       label_s);
+    int dos = !strcmp (label_s, "mbr") || !strcmp (label_s, "dos");
+    struct dl_disk d;
+    if (!dos && strcmp (label_s, "gpt")) {
+        builtin_error ("--apply: LABEL must be 'mbr' or 'gpt' (got %s)", label_s);
         return -1;
     }
-    if (nspecs < 1 || nspecs > BFD_GPT_PARTS) {
-        builtin_error ("--apply requires 1..%d SPEC(s)", BFD_GPT_PARTS);
+    if (nspecs < 1 || nspecs > BFD_SPECS) {
+        builtin_error ("--apply requires 1..%d SPEC(s)", BFD_SPECS);
         return -1;
     }
-
-    /* Load the device first — this always gives geometry, and the
-     * existing table when --append is in effect. */
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    int label = bfd_load (&d, path);
+    if (label < 0)
         return -1;
-    struct bfd_geom g = tbl.geom;
-    enum bfd_label label;
+    if (append && label && (label == DL_DOS) != dos)
+        return bfd_refuse (&d, "--apply --append: existing %s table does not match requested label %s",
+                           label == DL_DOS ? "mbr" : "gpt", label_s);
+    if ((!append || !label) && bfd_new (&d, dos ? DL_DOS : DL_GPT))
+        return bfd_refuse (&d, "--apply: target too small for GPT");
+    if (dos && d.sectors > UINT32_MAX)
+        return bfd_refuse (&d, "--apply: target too large for MBR (>2^32 sectors); use gpt");
 
-    if (append && tbl.label != BFD_LABEL_NONE) {
-        /* Append to the existing table: keep its partitions, GPT layout,
-         * and MBR bootloader bytes; add the new specs to free slots. */
-        label = tbl.label;
-        if ((label == BFD_LABEL_MBR && !want_mbr)
-            || (label == BFD_LABEL_GPT && !want_gpt)) {
-            builtin_error ("--apply --append: existing %s table does not "
-                           "match requested label %s",
-                           label == BFD_LABEL_MBR ? "mbr" : "gpt", label_s);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-    } else {
-        /* Fresh table (also --append onto a blank device): discard any
-         * existing content but keep the probed geometry. */
-        bfd_table_release (&tbl);
-        bfd_table_init (&tbl);
-        tbl.geom  = g;
-        label     = want_mbr ? BFD_LABEL_MBR : BFD_LABEL_GPT;
-        tbl.label = label;
-        if (label == BFD_LABEL_GPT) {
-            uint64_t pa_sectors =
-                ((uint64_t) BFD_GPT_PARTS * BFD_GPT_ENTRY_SZ
-                 + g.sector_size - 1) / g.sector_size;
-            if (g.total_sectors < 2 + 2 * pa_sectors + 2) {
-                builtin_error ("--apply: target too small for GPT");
-                bfd_table_release (&tbl);
-                return -1;
-            }
-            uint64_t first = 2 + pa_sectors;
-            if (first < BFD_FIRST_USABLE_LBA) first = BFD_FIRST_USABLE_LBA;
-            tbl.gpt_first_usable      = first;
-            tbl.gpt_last_usable       = g.total_sectors - pa_sectors - 2;
-            tbl.gpt_primary_array_lba = 2;
-            tbl.gpt_backup_array_lba  = g.total_sectors - 1 - pa_sectors;
-            tbl.gpt_backup_header_lba = g.total_sectors - 1;
-            bfd_make_guid (tbl.disk_guid, (uint64_t) g.size_bytes,
-                           (uint64_t) g.total_sectors ^ 0x5A5A5A5A5A5A5A5AULL);
-        }
+    /* New partitions go behind those that are there. */
+    uint64_t at[2] = { dos ? BFD_FIRST : d.first, d.ext < 0 ? 0 : d.part[d.ext].start };
+    for (int i = 0; i < (dos ? 4 + d.logicals : d.slots); i++) {
+        int inside = dos && i > 3;
+        if (d.part[i].used && bfd_end (&d.part[i]) > at[inside])
+            at[inside] = bfd_end (&d.part[i]);
     }
-
-    if (label == BFD_LABEL_MBR && g.total_sectors > UINT32_MAX) {
-        builtin_error ("--apply: target too large for MBR (>2^32 sectors); "
-                       "use gpt");
-        bfd_table_release (&tbl);
-        return -1;
-    }
-
-    /* Initialise the placement cursors from whatever is already present
-     * (all loops are empty for a fresh table). */
-    uint64_t gpt_first = 0, gpt_last = 0;
-    uint64_t cursor, ext_base = 0, ext_end = 0, log_cursor = 0;
-    int      have_ext = 0;
-    if (label == BFD_LABEL_GPT) {
-        gpt_first = tbl.gpt_first_usable;
-        gpt_last  = tbl.gpt_last_usable;
-        cursor = gpt_first;
-        for (uint32_t k = 0; k < BFD_GPT_PARTS; k++)
-            if (tbl.gpt[k].used) {
-                uint64_t end = tbl.gpt[k].start_lba + tbl.gpt[k].sectors;
-                if (end > cursor) cursor = end;
-            }
-    } else {
-        cursor = BFD_FIRST_USABLE_LBA;
-        for (int k = 0; k < BFD_MBR_PARTS; k++)
-            if (tbl.primary[k].used) {
-                uint64_t end = tbl.primary[k].start_lba
-                             + tbl.primary[k].sectors;
-                if (end > cursor) cursor = end;
-            }
-        if (tbl.ext_index >= 0) {
-            have_ext   = 1;
-            ext_base   = tbl.primary[tbl.ext_index].start_lba;
-            ext_end    = ext_base + tbl.primary[tbl.ext_index].sectors;
-            log_cursor = ext_base;
-            for (size_t k = 0; k < tbl.nlogicals; k++) {
-                uint64_t end = tbl.logicals[k].start_lba
-                             + tbl.logicals[k].sectors;
-                if (end > log_cursor) log_cursor = end;
-            }
-        }
-    }
-    int rc = -1;
-
     for (int i = 0; i < nspecs; i++) {
-        const char *tok = specs[i];
-        if (strlen (tok) < 2 || tok[1] != ':') {
-            builtin_error ("--apply: spec %d missing p:/e:/l:/g: prefix: %s",
-                           i + 1, tok);
-            goto done;
-        }
-        char        kind = tok[0];
-        const char *rest = tok + 2;
-
-        if (label == BFD_LABEL_MBR
-            && !(kind == 'p' || kind == 'e' || kind == 'l')) {
-            builtin_error ("--apply: spec %d: '%c:' invalid for mbr "
-                           "(use p:/e:/l:)", i + 1, kind);
-            goto done;
-        }
-        if (label == BFD_LABEL_GPT && kind != 'g') {
-            builtin_error ("--apply: spec %d: '%c:' invalid for gpt (use g:)",
-                           i + 1, kind);
-            goto done;
-        }
+        char kind = specs[i][0], *buf = NULL, *f[5];
+        if (!kind || specs[i][1] != ':')
+            return bfd_refuse (&d, "--apply: spec %d missing p:/e:/l:/g: prefix: %s", i + 1, specs[i]);
+        if (dos && !strchr ("pel", kind))
+            return bfd_refuse (&d, "--apply: spec %d: '%c:' invalid for mbr (use p:/e:/l:)", i + 1, kind);
+        if (!dos && kind != 'g')
+            return bfd_refuse (&d, "--apply: spec %d: '%c:' invalid for gpt (use g:)", i + 1, kind);
 
         /* Optional pinned slot "N:" before the comma fields. */
-        int           have_slot = 0;
+        const char *fields = specs[i] + 2;
+        size_t n = strcspn (fields, ",:");
         unsigned long slot = 0;
-        const char   *fields = rest;
-        const char   *comma = strchr (rest, ',');
-        const char   *colon = NULL;
-        for (const char *q = rest; *q && (!comma || q < comma); q++)
-            if (*q == ':') { colon = q; break; }
-        if (colon) {
-            char *e2 = NULL;
+        if (fields[n] == ':') {
+            char *end = NULL;
             errno = 0;
-            slot = strtoul (rest, &e2, 10);
-            if (errno || e2 != colon || e2 == rest || slot == 0) {
-                builtin_error ("--apply: spec %d: bad slot prefix: %s",
-                               i + 1, tok);
-                goto done;
-            }
-            have_slot = 1;
-            fields = colon + 1;
+            slot = strtoul (fields, &end, 10);
+            if (errno || end != fields + n || !n || !slot)
+                return bfd_refuse (&d, "--apply: spec %d: bad slot prefix: %s", i + 1, specs[i]);
+            fields += n + 1;
         }
-
-        char *buf = NULL, *f[5];
-        if (bfd_split_spec (fields, &buf, f, 5) < 0) {
-            builtin_error ("--apply: out of memory");
-            goto done;
-        }
-
-        uint64_t start = 0, size = 0;
-        int      sauto = 0, srem = 0;
-        if (bfd_apply_start_tok (f[0], &start, &sauto) < 0) {
-            builtin_error ("--apply: spec %d: bad START: %s", i + 1, f[0]);
-            free (buf);
-            goto done;
-        }
-        if (bfd_apply_size_tok (f[1], g.sector_size, &size, &srem) < 0) {
-            builtin_error ("--apply: spec %d: bad SIZE: %s", i + 1, f[1]);
-            free (buf);
-            goto done;
-        }
-
-        if (kind == 'g') {
-            if (sauto) start = cursor;
-            else if (start < gpt_first) {
-                builtin_error ("--apply: spec %d: start %llu below first "
-                               "usable LBA %llu", i + 1,
-                               (unsigned long long) start,
-                               (unsigned long long) gpt_first);
-                free (buf);
-                goto done;
-            }
-            if (srem) {
-                if (start > gpt_last) {
-                    builtin_error ("--apply: spec %d: no room", i + 1);
-                    free (buf);
-                    goto done;
-                }
-                size = gpt_last - start + 1;
-            }
-            uint8_t type_guid[16];
-            if (bfd_parse_gpt_type (f[2], type_guid) < 0) {
-                builtin_error ("--apply: spec %d: bad GPT type: %s",
-                               i + 1, f[2]);
-                free (buf);
-                goto done;
-            }
-            uint64_t attrs = 0;
-            if (bfd_parse_gpt_attrs (f[4], &attrs) < 0) {
-                builtin_error ("--apply: spec %d: bad attrs: %s", i + 1, f[4]);
-                free (buf);
-                goto done;
-            }
-            int idx;
-            if (have_slot) {
-                if (slot > tbl.gpt_n_parts || slot > BFD_GPT_PARTS) {
-                    builtin_error ("--apply: spec %d: GPT slot %lu out of "
-                                   "range", i + 1, slot);
-                    free (buf);
-                    goto done;
-                }
-                idx = (int) slot - 1;
-                if (tbl.gpt[idx].used) {
-                    builtin_error ("--apply: spec %d: GPT slot %lu already "
-                                   "assigned", i + 1, slot);
-                    free (buf);
-                    goto done;
-                }
-            } else if ((idx = bfd_apply_free_gpt (&tbl)) < 0) {
-                builtin_error ("--apply: spec %d: no free GPT slot", i + 1);
-                free (buf);
-                goto done;
-            }
-            struct bfd_part *e = &tbl.gpt[idx];
-            e->used = 1;
-            memcpy (e->type_guid, type_guid, 16);
-            bfd_make_guid (e->part_guid,
-                           start ^ (uint64_t) idx,
-                           size ^ 0xA5A5A5A5A5A5A5A5ULL);
-            e->start_lba = start;
-            e->sectors   = size;
-            e->attrs     = attrs;
-            for (int k = 0; k < 36 && f[3][k]; k++)
-                e->name[k] = (uint16_t) (unsigned char) f[3][k];
-            cursor = start + size;
-
-        } else if (kind == 'p' || kind == 'e') {
-            uint8_t type;
-            if (bfd_parse_mbr_type (f[2], &type) < 0) {
-                builtin_error ("--apply: spec %d: bad MBR type: %s",
-                               i + 1, f[2]);
-                free (buf);
-                goto done;
-            }
-            if (kind == 'e') {
-                if (!f[2][0]) type = 0x05;       /* default extended type */
-                if (!bfd_mbr_type_is_extended (type)) {
-                    builtin_error ("--apply: spec %d: e: type must be "
-                                   "extended (05/0f/85)", i + 1);
-                    free (buf);
-                    goto done;
-                }
-                if (have_ext) {
-                    builtin_error ("--apply: spec %d: more than one extended "
-                                   "container", i + 1);
-                    free (buf);
-                    goto done;
-                }
-            } else if (bfd_mbr_type_is_extended (type)) {
-                builtin_error ("--apply: spec %d: p: cannot use an extended "
-                               "type (use e:)", i + 1);
-                free (buf);
-                goto done;
-            }
-            int boot = 0;
-            if (f[3][0]) {
-                if (!strcmp (f[3], "boot") || !strcmp (f[3], "*")) boot = 1;
-                else if (strcmp (f[3], "noboot") && strcmp (f[3], "-")) {
-                    builtin_error ("--apply: spec %d: bad BOOT: %s",
-                                   i + 1, f[3]);
-                    free (buf);
-                    goto done;
-                }
-            }
-            if (kind == 'e' && boot) {
-                builtin_error ("--apply: spec %d: extended container cannot "
-                               "be bootable", i + 1);
-                free (buf);
-                goto done;
-            }
-            if (sauto) start = cursor;
-            if (srem) {
-                if (start >= g.total_sectors) {
-                    builtin_error ("--apply: spec %d: no room", i + 1);
-                    free (buf);
-                    goto done;
-                }
-                size = g.total_sectors - start;
-            }
-            int idx;
-            if (have_slot) {
-                if (slot > BFD_MBR_PARTS) {
-                    builtin_error ("--apply: spec %d: MBR slot %lu out of "
-                                   "range (1..4)", i + 1, slot);
-                    free (buf);
-                    goto done;
-                }
-                idx = (int) slot - 1;
-                if (tbl.primary[idx].used) {
-                    builtin_error ("--apply: spec %d: MBR slot %lu already "
-                                   "assigned", i + 1, slot);
-                    free (buf);
-                    goto done;
-                }
-            } else if ((idx = bfd_apply_free_primary (&tbl)) < 0) {
-                builtin_error ("--apply: spec %d: no free MBR primary slot",
-                               i + 1);
-                free (buf);
-                goto done;
-            }
-            struct bfd_part *p = &tbl.primary[idx];
-            p->used      = 1;
-            p->start_lba = start;
-            p->sectors   = size;
-            p->mbr_type  = type;
-            p->boot      = boot;
-            if (kind == 'e') {
-                p->is_extended = 1;
-                tbl.ext_index  = idx;
-                have_ext   = 1;
-                ext_base   = start;
-                ext_end    = start + size;
-                log_cursor = ext_base;        /* first EBR sits at ext_base */
-                if (cursor < ext_end) cursor = ext_end;
-            } else {
-                cursor = start + size;
-            }
-
-        } else { /* kind == 'l' */
-            if (!have_ext) {
-                builtin_error ("--apply: spec %d: l: requires a preceding e: "
-                               "extended container", i + 1);
-                free (buf);
-                goto done;
-            }
-            uint8_t type;
-            if (bfd_parse_mbr_type (f[2], &type) < 0) {
-                builtin_error ("--apply: spec %d: bad MBR type: %s",
-                               i + 1, f[2]);
-                free (buf);
-                goto done;
-            }
-            if (bfd_mbr_type_is_extended (type)) {
-                builtin_error ("--apply: spec %d: logical cannot use an "
-                               "extended type", i + 1);
-                free (buf);
-                goto done;
-            }
-            int boot = 0;
-            if (f[3][0]) {
-                if (!strcmp (f[3], "boot") || !strcmp (f[3], "*")) boot = 1;
-                else if (strcmp (f[3], "noboot") && strcmp (f[3], "-")) {
-                    builtin_error ("--apply: spec %d: bad BOOT: %s",
-                                   i + 1, f[3]);
-                    free (buf);
-                    goto done;
-                }
-            }
-            /* Data start: auto packs one sector past the running logical
-             * cursor (leaving log_cursor for this logical's EBR sector);
-             * absolute uses the given LBA. */
-            if (sauto) start = log_cursor + 1;
-            if (srem) {
-                if (start >= ext_end) {
-                    builtin_error ("--apply: spec %d: no room in extended "
-                                   "container", i + 1);
-                    free (buf);
-                    goto done;
-                }
-                size = ext_end - start;
-            }
-            if (tbl.nlogicals == tbl.nlogicals_cap
-                && bfd_table_grow_logicals (&tbl) < 0) {
-                builtin_error ("--apply: out of memory");
-                free (buf);
-                goto done;
-            }
-            struct bfd_part *p = &tbl.logicals[tbl.nlogicals++];
-            memset (p, 0, sizeof *p);
-            p->used       = 1;
-            p->is_logical = 1;
-            p->start_lba  = start;
-            p->sectors    = size;
-            p->mbr_type   = type;
-            p->boot       = boot;
-            p->ebr_lba    = (tbl.nlogicals == 1) ? ext_base : start - 1;
-            log_cursor    = start + size;
-        }
-
+        if (bfd_split_spec (fields, &buf, f, 5) < 0)
+            return bfd_refuse (&d, "--apply: out of memory");
+        int bad = bfd_apply_spec (&d, i + 1, kind, slot, f, at);
         free (buf);
+        if (bad) {
+            dl_close (&d);
+            return -1;
+        }
     }
-
-    rc = bfd_table_serialize (path, &tbl);
-
-done:
-    bfd_table_release (&tbl);
-    if (rc < 0)
+    if (bfd_save (&d) < 0)
         return -1;
-    bfd_report ("fdisk: applied %d spec(s) to %s as %s\n",
-                nspecs, path, label == BFD_LABEL_MBR ? "mbr" : "gpt");
+    bfd_report ("fdisk: applied %d spec(s) to %s as %s\n", nspecs, path, dos ? "mbr" : "gpt");
     return 0;
 }
 
@@ -2061,18 +1629,6 @@ bfd_reorder (const char *path)
         return -1;
     bfd_report (some ? "fdisk: reordered logical chain on %s\n" : "fdisk: %s logical chain already ordered\n", path);
     return 0;
-}
-
-/* ---- In-place mutation helpers --------------------------------------- */
-
-static void
-bfd_reread_partitions_if_needed (int fd, const struct bfd_geom *g)
-{
-    if (!g->is_block)
-        return;
-    if (ioctl (fd, BLKRRPART) < 0 && errno != EINVAL && errno != ENOTTY)
-        fprintf (stderr, "fdisk: BLKRRPART warning: %s\n",
-                 strerror (errno));
 }
 
 /* ---- telling the kernel ---- */
