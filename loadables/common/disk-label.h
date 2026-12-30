@@ -154,18 +154,15 @@ dl_is_extended (int type)
 static const char *
 dl_type_name (const struct dl_disk *d, const struct dl_part *p)
 {
-    if (d->label == DL_DOS) {
-        for (size_t i = 0; i < sizeof dl_dos_types / sizeof *dl_dos_types; i++)
-            if (dl_dos_types[i].code == p->type)
-                return dl_dos_types[i].name;
-    } else {
+    const char *name;
+    if (d->label == DL_DOS)
+        name = dl_dos_name (p->type);
+    else {
         char text[37];
         dl_guid_text (p->kind, text);
-        for (size_t i = 0; i < sizeof dl_gpt_types / sizeof *dl_gpt_types; i++)
-            if (!strcmp (dl_gpt_types[i].guid, text))
-                return dl_gpt_types[i].name;
+        name = dl_gpt_name (text);
     }
-    return d->label == DL_DOS ? "Unknown" : "unknown";
+    return name ? name : d->label == DL_DOS ? "Unknown" : "unknown";
 }
 
 static int

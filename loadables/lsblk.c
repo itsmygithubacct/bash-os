@@ -34,6 +34,7 @@
 #include "loadables.h"
 #include "blkid-tags.h"
 #include "bos-gnu-help.h"
+#include "disk-types.h"
 #include "file-mode-string.h"
 #include "gnu-longopt.h"
 #include "human-size.h"
@@ -1068,31 +1069,9 @@ lb_lines (const node *v, int roots)
 static const char *
 lb_part_type (const char *code)
 {
-    static const struct { const char *code, *name; } names[] = {
-        { "0fc63daf-8483-4772-8e79-3d69d8477de4", "Linux filesystem" },
-        { "c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "EFI System" },
-        { "0657fd6d-a4ab-43c4-84e5-0933c84b4f4f", "Linux swap" },
-        { "21686148-6449-6e6f-744e-656564454649", "BIOS boot" },
-        { "a19d880f-05fc-4d3b-a006-743f0f84911e", "Linux RAID" },
-        { "e6d6d379-f507-44c2-a23c-238f2a3df928", "Linux LVM" },
-        { "933ac7e1-2eb4-4f13-b844-0e14e2aef915", "Linux home" },
-        { "3b8f8425-20e0-4f3b-907f-1a25a76f98e8", "Linux server data" },
-        { "bc13c2ff-59e6-4262-a352-b275fd6f7172", "Linux extended boot" },
-        { "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "Linux root (x86-64)" },
-        { "44479540-f297-41b2-9af7-d131d5f0458a", "Linux root (x86)" },
-        { "b921b045-1df0-41c3-af44-4c6f280d3fae", "Linux root (ARM-64)" },
-        { "e3c9e316-0b5c-4db8-817d-f92df00215ae", "Microsoft reserved" },
-        { "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7", "Microsoft basic data" },
-        { "de94bba4-06d1-4d40-a16a-bfd50179d6ac", "Windows recovery environment" },
-        { "0x5", "Extended" }, { "0x7", "HPFS/NTFS/exFAT" }, { "0xb", "W95 FAT32" },
-        { "0xc", "W95 FAT32 (LBA)" }, { "0xe", "W95 FAT16 (LBA)" }, { "0xf", "W95 Ext'd (LBA)" },
-        { "0x82", "Linux swap / Solaris" }, { "0x83", "Linux" }, { "0x8e", "Linux LVM" },
-        { "0xef", "EFI (FAT-12/16/32)" }, { "0xfd", "Linux raid autodetect" }, { "0xee", "GPT" },
-    };
-    for (size_t i = 0; code && i < sizeof names / sizeof *names; i++)
-        if (!strcasecmp (names[i].code, code))
-            return names[i].name;
-    return NULL;
+    unsigned number;
+    char end;
+    return !code ? NULL : sscanf (code, "0x%2x%c", &number, &end) == 1 ? dl_dos_name (number) : dl_gpt_name (code);
 }
 
 /* The cell of COLUMN for V, which is shown below UP; NULL when empty. */

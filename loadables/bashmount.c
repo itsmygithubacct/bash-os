@@ -53,12 +53,9 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "mount-flags.h"
 #include "mount-table.h"
 #include "kernel-root.h"
-
-#ifndef MS_LAZYTIME
-#  define MS_LAZYTIME (1<<25)
-#endif
 
 #define BM_OPTS_MAX  4096
 
@@ -71,53 +68,22 @@ typedef struct {
     size_t data_len;
 } bm_opts;
 
-typedef struct {
-    const char *name;
-    unsigned long bit;
-    int clears;                /* if 1, this flag clears `bit` instead      */
-} bm_flag_row;
-
-static const bm_flag_row bm_flag_table[] = {
-    { "ro",          MS_RDONLY,      0 },
-    { "rw",          MS_RDONLY,      1 },
-    { "nosuid",      MS_NOSUID,      0 },
-    { "suid",        MS_NOSUID,      1 },
-    { "nodev",       MS_NODEV,       0 },
-    { "dev",         MS_NODEV,       1 },
-    { "noexec",      MS_NOEXEC,      0 },
-    { "exec",        MS_NOEXEC,      1 },
-    { "noatime",     MS_NOATIME,     0 },
-    { "atime",       MS_NOATIME,     1 },
-    { "nodiratime",  MS_NODIRATIME,  0 },
-    { "diratime",    MS_NODIRATIME,  1 },
-    { "relatime",    MS_RELATIME,    0 },
-    { "norelatime",  MS_RELATIME,    1 },
-    { "strictatime", MS_STRICTATIME, 0 },
-    { "lazytime",    MS_LAZYTIME,    0 },
-    { "sync",        MS_SYNCHRONOUS, 0 },
-    { "async",       MS_SYNCHRONOUS, 1 },
-    { "dirsync",     MS_DIRSYNC,     0 },
-    { "mand",        MS_MANDLOCK,    0 },
-    { "bind",        MS_BIND,        0 },
-    { "remount",     MS_REMOUNT,     0 },
-    { "shared",      MS_SHARED,      0 },
-    { "private",     MS_PRIVATE,     0 },
-    { "slave",       MS_SLAVE,       0 },
-    { "unbindable",  MS_UNBINDABLE,  0 },
-    { "rec",         MS_REC,         0 },
-    { NULL, 0, 0 }
-};
-
 static int
 bm_parse_opt_token (bm_opts *o, const char *tok)
 {
     if (!*tok) return 0;
-    for (const bm_flag_row *r = bm_flag_table; r->name; r++) {
-        if (strcmp (tok, r->name) == 0) {
-            if (r->clears) o->clear |= r->bit;
-            else           o->flags |= r->bit;
-            return 0;
-        }
+    static const struct { const char *name; unsigned long flag; } calls[] = {
+        { "mand", MS_MANDLOCK }, { "bind", MS_BIND }, { "remount", MS_REMOUNT }, { "shared", MS_SHARED },
+        { "private", MS_PRIVATE }, { "slave", MS_SLAVE }, { "unbindable", MS_UNBINDABLE }, { "rec", MS_REC }
+    };
+    int clears = 0;
+    unsigned long flag = bos_mount_flag (tok, &clears);
+    for (size_t i = 0; !flag && i < sizeof calls / sizeof *calls; i++)
+        if (!strcmp (tok, calls[i].name))
+            flag = calls[i].flag;
+    if (flag) {
+        *(clears ? &o->clear : &o->flags) |= flag;
+        return 0;
     }
     /* Unknown — append to fs-specific data, comma-separated. */
     size_t add = strlen (tok);

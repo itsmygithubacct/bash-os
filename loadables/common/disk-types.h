@@ -3,7 +3,21 @@
 #ifndef BASHOS_DISK_TYPES_H
 #define BASHOS_DISK_TYPES_H
 
-static const struct { unsigned char code; const char *name; } dl_dos_types[] = {
+#include <strings.h>
+#include "runtime.h"
+
+/* The compiler refuses another number of types than the one declared here. */
+struct dl_dos_type { unsigned char code; const char *name; };
+struct dl_gpt_type { const char *guid, *name; };
+BOS_STATE const struct dl_dos_type dl_dos_types[101];
+BOS_STATE const struct dl_gpt_type dl_gpt_types[222];
+/* The name of a type, or NULL. */
+BOS_SHARED const char *dl_dos_name (unsigned code);
+BOS_SHARED const char *dl_gpt_name (const char *guid);
+
+/* In the shell only _runtime/disk-types.c compiles what follows. */
+#if defined (BOS_BODIES) || defined (BOS_DISK_TYPES_HERE)
+BOS_SHARED const struct dl_dos_type dl_dos_types[] = {
     { 0x00, "Empty" },
     { 0x01, "FAT12" },
     { 0x02, "XENIX root" },
@@ -107,7 +121,7 @@ static const struct { unsigned char code; const char *name; } dl_dos_types[] = {
     { 0xff, "BBT" },
 };
 
-static const struct { const char *guid, *name; } dl_gpt_types[] = {
+BOS_SHARED const struct dl_gpt_type dl_gpt_types[] = {
     { "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "EFI System" },
     { "024DEE41-33E7-11D3-9D69-0008C781F39F", "MBR partition scheme" },
     { "D3BFE2DE-3DAF-11DF-BA40-E3A556D89593", "Intel Fast Flash" },
@@ -332,4 +346,22 @@ static const struct { const char *guid, *name; } dl_gpt_types[] = {
     { "481B2A38-0561-420B-B72A-F1C4988EFC16", "Minix filesystem" },
 };
 
+BOS_SHARED const char *
+dl_dos_name (unsigned code)
+{
+    for (size_t i = 0; i < sizeof dl_dos_types / sizeof *dl_dos_types; i++)
+        if (dl_dos_types[i].code == code)
+            return dl_dos_types[i].name;
+    return NULL;
+}
+
+BOS_SHARED const char *
+dl_gpt_name (const char *guid)
+{
+    for (size_t i = 0; i < sizeof dl_gpt_types / sizeof *dl_gpt_types; i++)
+        if (!strcasecmp (dl_gpt_types[i].guid, guid))
+            return dl_gpt_types[i].name;
+    return NULL;
+}
+#endif
 #endif

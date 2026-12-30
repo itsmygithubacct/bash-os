@@ -19,7 +19,6 @@
 #include "loadables.h"
 #include "bos-gnu-help.h"
 #include "terminfo-entry.h"
-#include "terminfo-names.h"
 #define BOS_TERMINFO_SOURCE_BODY
 #include "terminfo-source.h"
 

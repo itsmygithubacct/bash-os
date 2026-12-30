@@ -53,6 +53,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "mount-flags.h"
 #include "gnu-longopt.h"
 #include "mount-table.h"
 
@@ -60,9 +61,6 @@
 #define RD_VERSION  "ramdisk (bash-os) 0.1.5"
 #define RD_DATA_MAX 1024
 
-#ifndef MS_LAZYTIME
-#  define MS_LAZYTIME (1<<25)
-#endif
 #ifndef MNT_DETACH
 #  define MNT_DETACH 2
 #endif
@@ -376,26 +374,6 @@ rd_inside_root (const char *path, const char *root)
 
 /* ---------------- -o flags ---------------------------------------------- */
 
-typedef struct {
-    const char *name;
-    unsigned long bit;
-    int clears;
-} rd_flag_row;
-
-static const rd_flag_row rd_flag_table[] = {
-    { "ro",          MS_RDONLY,      0 }, { "rw",          MS_RDONLY,      1 },
-    { "nosuid",      MS_NOSUID,      0 }, { "suid",        MS_NOSUID,      1 },
-    { "nodev",       MS_NODEV,       0 }, { "dev",         MS_NODEV,       1 },
-    { "noexec",      MS_NOEXEC,      0 }, { "exec",        MS_NOEXEC,      1 },
-    { "noatime",     MS_NOATIME,     0 }, { "atime",       MS_NOATIME,     1 },
-    { "nodiratime",  MS_NODIRATIME,  0 }, { "diratime",    MS_NODIRATIME,  1 },
-    { "relatime",    MS_RELATIME,    0 }, { "norelatime",  MS_RELATIME,    1 },
-    { "strictatime", MS_STRICTATIME, 0 }, { "lazytime",    MS_LAZYTIME,    0 },
-    { "sync",        MS_SYNCHRONOUS, 0 }, { "async",       MS_SYNCHRONOUS, 1 },
-    { "dirsync",     MS_DIRSYNC,     0 },
-    { NULL, 0, 0 }
-};
-
 /* Append "TOKEN" to the comma-separated DATA. */
 static int
 rd_data_add (char *data, const char *fmt, const char *value)
@@ -424,14 +402,11 @@ rd_parse_opts (const char *opts, unsigned long *flags, char *data)
         return -1;
     }
     for (char *tok = strtok_r (buf, ",", &save); tok && rc == 0; tok = strtok_r (NULL, ",", &save)) {
-        const rd_flag_row *r;
-        for (r = rd_flag_table; r->name; r++)
-            if (strcmp (tok, r->name) == 0)
-                break;
-        if (r->name) {
-            if (r->clears) *flags &= ~r->bit;
-            else           *flags |= r->bit;
-        } else if (rd_data_add (data, "%s", tok) < 0) {
+        int clears;
+        unsigned long flag = bos_mount_flag (tok, &clears);
+        if (flag)
+            *flags = clears ? *flags & ~flag : *flags | flag;
+        else if (rd_data_add (data, "%s", tok) < 0) {
             builtin_error ("-o: options too long");
             rc = -1;
         }

@@ -110,6 +110,7 @@
 #include <linux/seccomp.h>
 
 #include "loadables.h"
+#include "ns-names.h"
 #include "env.h"
 #include "make-dirs.h"
 #include "child-wait.h"
@@ -126,49 +127,6 @@ extern int execvpe (const char *, char *const [], char *const []);
    external `--no-new-privs` flag still works the same way. */
 #include "bashcred_privdrop.h"
 
-/* CLONE_NEW* are in <sched.h> on glibc; musl too with _GNU_SOURCE. */
-#ifndef CLONE_NEWNS
-#  define CLONE_NEWNS     0x00020000
-#endif
-#ifndef CLONE_NEWUTS
-#  define CLONE_NEWUTS    0x04000000
-#endif
-#ifndef CLONE_NEWIPC
-#  define CLONE_NEWIPC    0x08000000
-#endif
-#ifndef CLONE_NEWUSER
-#  define CLONE_NEWUSER   0x10000000
-#endif
-#ifndef CLONE_NEWPID
-#  define CLONE_NEWPID    0x20000000
-#endif
-#ifndef CLONE_NEWNET
-#  define CLONE_NEWNET    0x40000000
-#endif
-#ifndef CLONE_NEWCGROUP
-#  define CLONE_NEWCGROUP 0x02000000
-#endif
-#ifndef CLONE_NEWTIME
-#  define CLONE_NEWTIME   0x00000080
-#endif
-
-static const struct { const char *name; int flag; } bn_ns_flags[] = {
-    { "mount",  CLONE_NEWNS     },
-    { "uts",    CLONE_NEWUTS    },
-    { "ipc",    CLONE_NEWIPC    },
-    { "user",   CLONE_NEWUSER   },
-    { "pid",    CLONE_NEWPID    },
-    { "net",    CLONE_NEWNET    },
-    { "cgroup", CLONE_NEWCGROUP },
-    /* time namespace (CLONE_NEWTIME, Linux >= 5.6 / util-linux `unshare
-       --time`). Like pid, it is a "for_children" namespace: unshare(2)
-       sets up time_for_children and the caller stays put. Where the guest
-       kernel lacks CONFIG_TIME_NS, unshare(2) returns EINVAL, matching
-       unshare(1)'s behavior on the same kernel. */
-    { "time",   CLONE_NEWTIME   },
-};
-#define BN_NS_COUNT (sizeof (bn_ns_flags) / sizeof (bn_ns_flags[0]))
-
 /* Comma-separated list → CLONE_NEW* OR-mask. -1 on unknown name. */
 static int
 bn_parse_flags (const char *flags, int *out)
@@ -180,19 +138,13 @@ bn_parse_flags (const char *flags, int *out)
     if (strlen (flags) >= sizeof (buf)) return -1;
     strcpy (buf, flags);
     for (char *p = buf, *tok; (tok = strtok (p, ",")); p = NULL) {
-        int hit = 0;
-        for (size_t i = 0; i < BN_NS_COUNT; i++) {
-            if (strcmp (tok, bn_ns_flags[i].name) == 0) {
-                *out |= bn_ns_flags[i].flag;
-                hit = 1;
-                break;
-            }
-        }
-        if (!hit) {
+        int flag = bos_ns_flag (tok);
+        if (!flag) {
             builtin_error ("unknown namespace: %s "
                            "(try mount/uts/ipc/user/pid/net/cgroup/time)", tok);
             return -1;
         }
+        *out |= flag;
     }
     return 0;
 }

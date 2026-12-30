@@ -24,6 +24,7 @@
     "ngettext": { "requires": ["gettext"] },
     "ncal": { "requires": ["cal"] },
     "tput": { "requires": ["tinfo"] },
+    "infocmp": { "requires": ["tinfo"] },
     "ul": { "requires": ["tinfo"] },
     "setterm": { "requires": ["tinfo"] },
     "hd": { "requires": ["hexdump"] },

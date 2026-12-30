@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* Descriptions of terminals in memory, shared by infocmp, tic and toe. The functions and the tables of names are in infocmp.c. */
+/* Descriptions of terminals in memory, shared by infocmp, tic and toe. The functions are in infocmp.c, the tables of names in tinfo.c. */
 #ifndef BOS_TERMINFO_ENTRY_H
 #define BOS_TERMINFO_ENTRY_H
 
