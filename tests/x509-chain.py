@@ -98,6 +98,23 @@ def signature_lengths(folder, binaries):
     return failed
 
 
+def damaged_times(folder, binaries):
+    """x509-parse-mbedtls prints the times of validity: no control characters of a damaged certificate, and a
+    certificate that ends at an empty validity is refused (one byte behind it was read; AddressSanitizer shows that)."""
+    whole = (folder / 'root').read_bytes()
+    start = whole.index(b'\x17\x0d') + 2
+    ends = bytes.fromhex('3018 3016 020105 300d06092a864886f70d01010b0500 3000 3000')
+    failed = 0
+    for name, der in ('escape in a time', whole[:start] + b'\x1b[31m' + whole[start + 5:]), ('no times', ends):
+        for binary in binaries:
+            run = subprocess.run([binary, '--noprofile', '--norc', '-c', 'PATH=; crypto x509-parse-mbedtls'],
+                                 input=der, capture_output=True, timeout=60)
+            good = run.returncode == 1 and not run.stdout and b'parse failed' in run.stderr
+            failed += not good
+            print(f'{"ok  " if good else "FAIL"} {name}: status {run.returncode}, {len(run.stdout)} bytes')
+    return failed
+
+
 def no_numbers(folder, binaries):
     """--time 0 leaves the times out: a word that is no number must not do the same."""
     failed = 0
@@ -138,7 +155,7 @@ def main():
                     if (run.returncode == 0) != valid:
                         failed += 1
                         print(f'FAIL {kind}: {name} by {trusted}: openssl says {run.stdout}{run.stderr}')
-        failed += signature_lengths(folder, binaries) + no_numbers(folder, binaries)
+        failed += signature_lengths(folder, binaries) + no_numbers(folder, binaries) + damaged_times(folder, binaries)
     if failed:
         print(f'{failed} answers are wrong')
     return bool(failed)

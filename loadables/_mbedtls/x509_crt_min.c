@@ -191,6 +191,7 @@ static int parse_tbs(unsigned char **p, const unsigned char *end,
         /* Each Time is UTCTime or GeneralizedTime. We just keep the raw
          * value bytes (caller does the parse). */
         for (int i = 0; i < 2; i++) {
+            if (*p >= v_end) return MBEDTLS_ERR_X509_INVALID_FORMAT;
             int tag = **p;
             if (tag != MBEDTLS_ASN1_UTC_TIME &&
                 tag != MBEDTLS_ASN1_GENERALIZED_TIME)
@@ -201,6 +202,9 @@ static int parse_tbs(unsigned char **p, const unsigned char *end,
             mbedtls_asn1_buf *slot = (i == 0) ? &crt->not_before_raw : &crt->not_after_raw;
             slot->p   = *p;
             slot->len = t_len;
+            /* They are printed as they are: no control characters. */
+            for (size_t j = 0; j < t_len; j++)
+                if ((*p)[j] < ' ' || (*p)[j] > '~') return MBEDTLS_ERR_X509_INVALID_FORMAT;
             *p += t_len;
         }
     }
