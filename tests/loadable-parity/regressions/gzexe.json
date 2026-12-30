@@ -43,6 +43,20 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "export LC_ALL=C HOME=$PWD\nset +e +o pipefail\numask 022\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e \"s/[\\`']\\([a-z]*\\) --help'/'\\1 --help'/\"; }\nt () { echo \"## $*\"; \"$@\" < /dev/null > out.txt 2> err.txt; echo \"rc=$?\"; f < out.txt; f < err.txt; rm -f out.txt err.txt; s; }\nmk () { printf '#!/bin/sh\\necho \"$# ${0##*/}\"; for x; do echo \"<$x>\"; done; if read -r x; then echo \"$x\"; fi; exit 3\\n' > \"$1\"; chmod \"$2\" \"$1\"; }\ns () { rm -f gz[0-9]*; for x in *; do printf '   %s %s\\n' \"$x\" \"$(stat -c '%a %h %F' \"$x\")\"; done; }\nTMPDIR=$PWD/tmp; export TMPDIR; mkdir tmp\nf () { sed -e 's/[^ ]*: line [0-9]*: //' -e 's#/usr/bin/##g' -e 's/unchanged\\.$/unchanged/' -e 's/would depend/might depend/' -e '/^$/d' -e '/^gzip: stdin/d'; }\nmk u 4755; mk g 2755; mk sed 755; mk m 644; mkdir dir\nt gzexe u; t gzexe g; t gzexe sed; t gzexe nosuch dir u; t gzexe -d m; t gzexe -d nosuch\nrm -r tmp dir\nrm -f *; :\n"
+    },
+    {
+      "id": "words-that-are-no-options",
+      "kind": "parity",
+      "purpose": "Only -d, --, --h* and --v* are options; any other word is the name of a file, which is left out with a message and status 0.",
+      "requires": [
+        "gzexe",
+        "gzip",
+        "stat"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C HOME=$PWD\nset +e +o pipefail\numask 022\nfor w in -h -V -dx - --x --decompress; do\n  printf '#!/bin/sh\\necho one\\n' >a; chmod 755 a; rm -f a~\n  gzexe $w a 2>err; echo \"$w rc=$?\"; grep -o -e \"$w is not a readable regular file\" err\n  stat -c '%n %a' a a~\ndone\ngzexe --hx >out 2>err; echo \"rc=$? $(sed 's,/usr/bin/,,' out | head -c 13)\"\ngzexe --verb >out 2>err; echo \"rc=$? $(head -c 6 out)\"\ngzexe 2>err; echo \"rc=$?\"; sed 's/.*gzexe: //; s,/usr/bin/,,' err\nrm -f a a~ out err\n"
     }
   ]
 }

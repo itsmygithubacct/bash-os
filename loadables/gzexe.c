@@ -249,25 +249,23 @@ bashos_gzexe (WORD_LIST *list, const char *self, char *tool, char **doc)
             list = list->next;
             break;
         }
+        /* Of the others only these are options; the rest are names of files. */
         if (!strcmp (w, "-d"))
             unpack = 1;
-        else if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
+        else if (!strncmp (w, "--h", 3)) {
             printf ("Usage: %s [OPTION] FILE...\n", self);
             for (int i = 0; doc[i]; i++)
                 puts (doc[i]);
             return sh_chkwrite (EXECUTION_SUCCESS);
-        } else if (!strcmp (w, "--version")) {
+        } else if (!strncmp (w, "--v", 3)) {
             printf ("%s (bash-os) %s\n", self, dist_version ? dist_version : "");
             return sh_chkwrite (EXECUTION_SUCCESS);
-        } else {
-            builtin_error ("invalid option -- '%s'", w);
-            fprintf (stderr, "Try '%s --help' for more information.\n", self);
-            return EXECUTION_FAILURE;
-        }
+        } else
+            break;
     }
     if (!list) {
         builtin_error ("missing operand");
-        fprintf (stderr, "Try '%s --help' for more information.\n", self);
+        fprintf (stderr, "Try `%s --help' for more information.\n", self);
         return EXECUTION_FAILURE;
     }
     for (; list; list = list->next) {
