@@ -257,7 +257,9 @@ bfd_load (struct dl_disk *d, const char *path)
         return bfd_refuse (d, "read MBR: %s", strerror (errno ? errno : EIO));
     if (d->mbr[510] != 0x55 || d->mbr[511] != 0xaa)
         return DL_NONE;
-    while (ee < 4 && d->mbr[450 + 16 * ee] != 0xee)
+    /* In another place than the first it has to start at sector 1, as for -l:
+       else that would show the MBR and a change would go into the GPT. */
+    while (ee < 4 && (d->mbr[450 + 16 * ee] != 0xee || (ee && dl_le32 (d->mbr + 454 + 16 * ee) != 1)))
         ee++;
     errno = 0;
     if (ee < 4 && !bfd_read_gpt (d)) {
