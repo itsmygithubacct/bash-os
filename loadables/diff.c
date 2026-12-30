@@ -86,6 +86,7 @@ enum { BD_F_OLD_LINE, BD_F_NEW_LINE, BD_F_UNCHANGED_LINE, BD_F_OLD_GROUP,
 typedef struct {
     int style;               /* BD_NORMAL, -u/-U, -c/-C, -y, -e */
     int qflag, iflag, rflag, wflag, bflag, zflag;
+    unsigned char fold[256]; /* each byte, or with -i its lower case */
     int nflag, sflag, blank, aflag, minimal;
     int suppress_common;     /* --suppress-common-lines */
     int ignore_tabs, unidir, paginate;
@@ -321,7 +322,7 @@ bd_lineq (const bd_line *a, const bd_line *b, const bd_opts *o)
             }
             if (i == a->len || j == b->len) return i == a->len && j == b->len;
             int x = a->data[i++], y = b->data[j++];
-            if ((o->iflag ? tolower (x) != tolower (y) : x != y)) return 0;
+            if (o->fold[x] != o->fold[y]) return 0;
         }
     }
     if (o->ignore_tabs && !o->wflag) {
@@ -337,7 +338,7 @@ bd_lineq (const bd_line *a, const bd_line *b, const bd_opts *o)
             if (bd_tab_run (b->data, lb, &j, &cb) != stops || cb != col) return 0;
             if (i == la || j == lb) return i == la && j == lb;
             int x = a->data[i++], y = b->data[j++];
-            if (o->iflag ? tolower (x) != tolower (y) : x != y) return 0;
+            if (o->fold[x] != o->fold[y]) return 0;
             if (++col == bd_out.tabsize) col = 0;
         }
     }
@@ -348,7 +349,7 @@ bd_lineq (const bd_line *a, const bd_line *b, const bd_opts *o)
         if (la != lb) return 0;
         if (!o->iflag) return memcmp (a->data, b->data, la) == 0;
         for (size_t i = 0; i < la; i++)
-            if (tolower (a->data[i]) != tolower (b->data[i])) return 0;
+            if (o->fold[a->data[i]] != o->fold[b->data[i]]) return 0;
         return 1;
     }
     if (o->wflag) {
@@ -358,13 +359,13 @@ bd_lineq (const bd_line *a, const bd_line *b, const bd_opts *o)
             while (j < b->len && isspace (b->data[j])) j++;
             if (i == a->len || j == b->len) return i == a->len && j == b->len;
             int x = a->data[i++], y = b->data[j++];
-            if ((o->iflag ? tolower (x) != tolower (y) : x != y)) return 0;
+            if (o->fold[x] != o->fold[y]) return 0;
         }
     }
     if (a->len != b->len) return 0;
     if (!o->iflag) return memcmp (a->data, b->data, a->len) == 0;
     for (size_t i = 0; i < a->len; i++)
-        if (tolower (a->data[i]) != tolower (b->data[i])) return 0;
+        if (o->fold[a->data[i]] != o->fold[b->data[i]]) return 0;
     return 1;
 }
 
@@ -558,7 +559,20 @@ bd_line_key (const bd_line *l, const bd_opts *o)
     unsigned long h = 5381;
     size_t len = l->len;
     const unsigned char *p = l->data;
-#define BD_MIX(c) (h = h * 33u ^ (unsigned char) (o->iflag ? tolower (c) : (c)))
+    if (!o->ignore_tabs && !bd_ws_mode (o)) {
+        uint64_t all = len, word = 0;
+#define BD_MIX_WORD (all = (all ^ word) * 0x9e3779b97f4a7c15u, all ^= all >> 32)
+        for (; len >= sizeof word; p += sizeof word, len -= sizeof word) {
+            if (!o->iflag) memcpy (&word, p, sizeof word);
+            else for (size_t i = 0; i < sizeof word; i++) word = word << 8 | o->fold[p[i]];
+            BD_MIX_WORD;
+        }
+        for (word = 0; len; len--) word = word << 8 | o->fold[*p++];
+        BD_MIX_WORD;
+#undef BD_MIX_WORD
+        return (unsigned long) all;
+    }
+#define BD_MIX(c) (h = h * 33u ^ o->fold[(unsigned char) (c)])
     if (o->wflag) {
         for (size_t i = 0; i < len; i++)
             if (!isspace (p[i])) BD_MIX (p[i]);
@@ -2831,6 +2845,7 @@ diff_builtin (WORD_LIST *list)
         if (refused == BD_NO_HINT) goto done;
         if (refused < 0) goto usage;
     }
+    for (int i = 0; i < 256; i++) o.fold[i] = (unsigned char) (o.iflag ? tolower (i) : i);
     const char *const *paths = (const char *const *) g.operands;
     int npos = g.noperands;
     if (ps.from_file && ps.to_file) {

@@ -862,7 +862,7 @@ bs_split (bos_getopt *g)
         return EXECUTION_FAILURE;
     }
     long idx = start;
-    int rc = EXECUTION_SUCCESS;
+    int rc = EXECUTION_SUCCESS, input_error = 0;
 
     if (chunk_n) {
         if (bs_split_chunks (fin, chunk_mode, chunk_k, chunk_n, namebuf, namecap, prefix,
@@ -956,46 +956,43 @@ bs_split (bos_getopt *g)
         if (fout && bs_close_output (fout, namebuf) < 0) rc = EXECUTION_FAILURE;
         free (line);
     } else {
-        /* Line-based splitting. */
-        char *line = NULL;
-        size_t cap = 0;
-        ssize_t n;
-        uintmax_t lines_in_chunk = 0;
+        /* Line-based splitting: what is there of a piece goes out in one go. */
+        unsigned char buf[65536];
+        ssize_t got = 0;
+        uintmax_t lines_left = 0;
         FILE *fout = NULL;
-        while ((n = getdelim (&line, &cap, bs_sep, fin)) != -1) {
-            if (lines_in_chunk == 0) {
-                if (bs_make_name (namebuf, namecap, prefix, suflen, idx, numeric) < 0) {
-                    builtin_error ("output file suffixes exhausted");
-                    rc = EXECUTION_FAILURE;
-                    break;
-                }
-                fout = bs_open_output (namebuf, &input_stat);
+        while (rc == EXECUTION_SUCCESS && (got = bos_read (fileno (fin), buf, sizeof buf)) > 0) {
+            for (unsigned char *p = buf, *end = buf + got, *q; p < end; p = q) {
                 if (!fout) {
+                    if (bs_make_name (namebuf, namecap, prefix, suflen, idx, numeric) < 0)
+                        builtin_error ("output file suffixes exhausted");
+                    else
+                        fout = bs_open_output (namebuf, &input_stat);
+                    if (!fout) { rc = EXECUTION_FAILURE; break; }
+                    lines_left = line_chunk;
+                }
+                for (q = p; lines_left && (q = memchr (q, bs_sep, (size_t) (end - q))) != NULL; q++) lines_left--;
+                if (!q) q = end;
+                if (fwrite (p, 1, (size_t) (q - p), fout) != (size_t) (q - p) && !bs_ignorable ()) {
+                    builtin_error ("%s: %s", bos_qf (namebuf), strerror (errno ? errno : EIO));
                     rc = EXECUTION_FAILURE;
                     break;
                 }
-            }
-            if (fwrite (line, 1, (size_t) n, fout) != (size_t) n && !bs_ignorable ()) {
-                builtin_error ("%s: %s", bos_qf (namebuf), strerror (errno ? errno : EIO));
-                rc = EXECUTION_FAILURE;
-                break;
-            }
-            lines_in_chunk++;
-            if (lines_in_chunk >= line_chunk) {
-                int failed = bs_close_output (fout, namebuf);
-                fout = NULL;
-                if (failed) { rc = EXECUTION_FAILURE; break; }
-                lines_in_chunk = 0;
-                idx++;
+                if (!lines_left) {
+                    if (bs_close_output (fout, namebuf) < 0) rc = EXECUTION_FAILURE;
+                    fout = NULL;
+                    if (rc != EXECUTION_SUCCESS) break;
+                    idx++;
+                }
             }
         }
+        if (got < 0) input_error = errno;
         if (fout && bs_close_output (fout, namebuf) < 0) rc = EXECUTION_FAILURE;
-        free (line);
     }
 
-    if (ferror (fin)) {
+    if (input_error || ferror (fin)) {
         /* GNU names the input ("-" for standard input): split: DIR: Is a directory */
-        int error = errno ? errno : EIO;
+        int error = input_error ? input_error : errno ? errno : EIO;
         const char *name = from_stdin ? "-" : input;
         /* Equal pieces need the size of the input. */
         if (chunk_n && chunk_mode != 'r') {
