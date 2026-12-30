@@ -1731,7 +1731,7 @@ ms_new_letter (void)
     ms.body = ms_temp ();
 }
 
-#include "mail-read.h"
+#include "mail/mail-read.h"
 
 static void
 ms_main (int argc, char **argv)

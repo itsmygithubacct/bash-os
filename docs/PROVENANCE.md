@@ -145,7 +145,7 @@ describes the binary and text copies.
 | `loadables/xz.c` | MIT, project code with 0BSD parts adapted from XZ Utils 5.8.1 (src/xz); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/xzdec.c` | MIT, project code with 0BSD parts adapted from XZ Utils 5.8.1 (src/xzdec/xzdec.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/cal.c` | MIT, project code with BSD-2-Clause parts adapted from ncal 12.1.8 of Debian (ncal.c, calendar.c); notice at the start of the file; registered in `config/vendored-files.json` |
-| `loadables/common/mail-read.h` | MIT, project code with BSD-3-Clause parts adapted from bsd-mailx (list.c, OpenBSD 1.20); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/mail/mail-read.h` | MIT, project code with BSD-3-Clause parts adapted from bsd-mailx (list.c, OpenBSD 1.20); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/common/script-log.h` | MIT, project code with BSD-3-Clause parts adapted from FreeBSD script.c; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/logger.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD logger.c 1.19; notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/mesg.c` | MIT, project code with BSD-3-Clause parts adapted from OpenBSD mesg.c 1.18; notice at the start of the file; registered in `config/vendored-files.json` |

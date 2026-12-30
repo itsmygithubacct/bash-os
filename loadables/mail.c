@@ -9,7 +9,7 @@
  * to the caller; deliver-fd preserves the queued entry on every outcome.
  *
  * Without one of these subcommands it is Debian's mail command, see
- * common/mail-send.h.
+ * common/mail/mail-send.h.
  *
  * Subcommands:
  *     mail submit [-f SENDER] [--socket PATH] [--queue DIR] [--direct] [--] RCPT...
@@ -2352,7 +2352,7 @@ usage:
 }
 
 #include "exported-env.h"
-#include "mail-send.h"
+#include "mail/mail-send.h"
 
 /* ---- dispatch ------------------------------------------------------ */
 

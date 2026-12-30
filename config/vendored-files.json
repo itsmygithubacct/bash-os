@@ -232,9 +232,9 @@
       "notice_sha256": "8227968e08cf70f5709743d97dd1b9c6d2adcf142da11a863d7faacfa66c1618"
     },
     {
-      "path": "loadables/common/mail-read.h",
+      "path": "loadables/common/mail/mail-read.h",
       "licence": "MIT AND BSD-3-Clause",
-      "notice": "loadables/common/mail-read.h",
+      "notice": "loadables/common/mail/mail-read.h",
       "source": "bsd-mailx (list.c, OpenBSD 1.20) (parts adapted; notice at the start of the file)",
       "notice_lines": 30,
       "notice_sha256": "0cabd34610958d01f02165abd0c26c6f80ef6b1ff6a495bafdee1172368545ae"
