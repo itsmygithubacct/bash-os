@@ -330,6 +330,35 @@
       "stderr": "empty"
     },
     {
+      "id": "xz-list-names-and-pipes",
+      "kind": "parity",
+      "requires": [
+        "xz",
+        "seq",
+        "cat",
+        "cp",
+        "mkfifo"
+      ],
+      "purpose": "zlib -l -f xz lists as xz -l does: a named pipe is skipped and not opened to wait, control characters in names are masked, and -q takes back one -v.",
+      "script": "xzl() {\n  if [[ $(type -t zlib) == builtin ]]; then\n    local a z=()\n    for a in \"$@\"; do case $a in --robot) z+=(-M) ;; -?*) z+=(\"$a\") ;; *) break ;; esac; shift; done\n    local BASHOS_SHIM_COMMAND=zlib=xz\n    zlib \"${z[@]}\" -f xz \"$@\"\n  else\n    xz \"$@\"\n  fi\n}\n/usr/bin/seq 1 30 > s\n/usr/bin/xz -k s\n/usr/bin/cp s.xz $'a\\tb.xz'\n/usr/bin/cp s.xz $'a\\nb.xz'\n/usr/bin/mkfifo p.xz\nfor o in '' -v '--robot -v' -q; do\n  xzl -l $o *.xz 2>err || echo rc=$?\n  /usr/bin/cat err\ndone\nfor o in '-v -q' '-v -v -q' '-v -v -q -q' '-v -q -q'; do\n  xzl -l $o s.xz p.xz 2>err || echo rc=$?\n  /usr/bin/cat err\ndone\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "xz-list-order-and-disabled-xz",
+      "kind": "parity",
+      "requires": [
+        "xz",
+        "seq",
+        "cat",
+        "mkdir"
+      ],
+      "purpose": "zlib -l -f xz counts -v and -q one after the other between -q -q and -v -v, as xz does, and still lists when the shell's xz is disabled or a function has its name.",
+      "script": "xzl() {\n  if [[ $(type -t zlib) == builtin ]]; then\n    local a z=()\n    for a in \"$@\"; do case $a in --robot) z+=(-M) ;; -?*) z+=(\"$a\") ;; *) break ;; esac; shift; done\n    local BASHOS_SHIM_COMMAND=zlib=xz\n    zlib \"${z[@]}\" -f xz \"$@\"\n  else\n    xz \"$@\"\n  fi\n}\n/usr/bin/seq 1 30 > s\n/usr/bin/xz -k s\n/usr/bin/mkdir d.xz\nfor o in '-q -v -v -v' '-v -v -v -q' '-v -v -v -q -q -q' '-q -q -q -v' '-q -q -q -v -v -v -v'; do\n  xzl -l $o s.xz d.xz none.xz 2>err || echo rc=$?\n  /usr/bin/cat err\ndone\nif [[ $(type -t zlib) == builtin ]]; then\n  xz() { echo a function; }\n  xzl -l s.xz\n  enable -n xz\n  xzl -l s.xz\nelse\n  xzl -l s.xz\n  xzl -l s.xz\nfi\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
       "id": "bzip2-verbose-figures",
       "kind": "parity",
       "requires": [

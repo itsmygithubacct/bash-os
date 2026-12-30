@@ -7,7 +7,7 @@ BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
 mkdir -p "$d/helpers/builtins"
 python3 config/stage-helpers.py --stage "$HERE" "$d/helpers" \
-  pcre netids pcap zlib zcat more less top slabtop ncdu tui vmstat vi dialog toml vt utf8 sqlite
+  pcre netids pcap zlib xz zcat more less top slabtop ncdu tui vmstat vi dialog toml vt utf8 sqlite
 HB="$d/helpers/builtins"
 flags=(-O1 -g -fPIC -shared -Wl,-Bsymbolic -fsanitize=address,undefined
        -DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$HB" -Iloadables/common

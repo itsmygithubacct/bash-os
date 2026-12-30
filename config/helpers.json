@@ -280,6 +280,9 @@
         "-llzma",
         "-lzstd",
         "-lbz2"
+      ],
+      "requires": [
+        "xz"
       ]
     },
     "dpkg-deb": {
