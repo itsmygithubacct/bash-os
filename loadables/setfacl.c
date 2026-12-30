@@ -7,8 +7,12 @@
  *   setfacl --set ACL file...   replace the ACL entirely
  *   setfacl -d/-k/-R, --restore=FILE   default ACLs, recursion, restore
  *
- * ACL spec is a comma list of:  u:user:perms  g:group:perms  u::perms
+ * ACL is a comma list of:  u:user:perms  g:group:perms  u::perms
  * g::perms  o::perms  m::perms  (perms = rwx letters or an octal digit).
+ *
+ * As observed of Debian's setfacl: the options are steps, carried out in
+ * their order on each file that follows them; an option after a file begins
+ * a new list of steps.
  *
  * Reads/writes the system.posix_acl_access xattr; the kernel keeps the file
  * mode in sync. Requires write access (usually ownership) to the file.
@@ -25,7 +29,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <ctype.h>
 #include <pwd.h>
 #include <grp.h>
 #include <sys/stat.h>
@@ -35,640 +38,676 @@
 
 #include "loadables.h"
 #include "byte-order.h"
+#include "gnu-longopt.h"
 
-#define ACL_USER_OBJ  0x01
-#define ACL_USER      0x02
-#define ACL_GROUP_OBJ 0x04
-#define ACL_GROUP     0x08
-#define ACL_MASK      0x10
-#define ACL_OTHER     0x20
+/* The tags in the order that the kernel wants them. */
+enum { ACL_USER_OBJ = 0x01, ACL_USER = 0x02, ACL_GROUP_OBJ = 0x04, ACL_GROUP = 0x08, ACL_MASK = 0x10, ACL_OTHER = 0x20 };
 #define ACL_UNDEFINED_ID  ((uint32_t) -1)
-#define XACCESS "system.posix_acl_access"
-#define XDEFAULT "system.posix_acl_default"
+#define ACL_BASE (ACL_USER_OBJ | ACL_GROUP_OBJ | ACL_OTHER)
+#define ACL_NAMED (ACL_USER | ACL_GROUP)
+#define SF_MAX 1024
+#define SF_X 8                  /* of a step: x if anyone may already execute it */
 
-typedef struct { uint16_t tag; uint16_t perm; uint32_t id; } aclent;
+static const char *const sf_xattr[2] = { "system.posix_acl_access", "system.posix_acl_default" };
 
-#define MAXENT 256
-static aclent ents[MAXENT];
-static int nent;
+typedef struct { uint16_t tag, perm; uint32_t id; } aclent;
+typedef struct { int n; aclent e[SF_MAX]; } sf_acl;
 
-static int add_or_replace (uint16_t tag, uint32_t id, uint16_t perm) {
-    for (int i = 0; i < nent; i++)
-        if (ents[i].tag == tag && (tag != ACL_USER && tag != ACL_GROUP ? 1 : ents[i].id == id)) {
-            ents[i].perm = perm; return 0;
-        }
-    if (nent >= MAXENT) { builtin_error ("too many ACL entries"); return -1; }
-    ents[nent].tag = tag; ents[nent].id = id; ents[nent].perm = perm; nent++;
-    return 0;
-}
-/* Like GNU setfacl, removing an entry the ACL does not have is no error. */
-static int remove_ent (uint16_t tag, uint32_t id, int has_id) {
-    int w = 0;
-    for (int i = 0; i < nent; i++) {
-        int match = (ents[i].tag == tag) && (!has_id || ents[i].id == id);
-        if (!match) ents[w++] = ents[i];
-    }
-    nent = w;
-    return 0;
-}
-
-/* Load the current ACL into ents[]: from the xattr if present, else the three
-   base entries from the mode. */
-static int load_current (const char *path) {
-    nent = 0;
-    unsigned char buf[8192];
-    ssize_t n = getxattr (path, XACCESS, buf, sizeof buf);
-    if (n >= 8 && bos_le32 (buf) == 2) {
-        if ((n - 4) % 8 || (n - 4) / 8 > MAXENT) { errno = E2BIG; return -1; }
-        for (ssize_t off = 4; off + 8 <= n; off += 8) {
-            ents[nent].tag = bos_le16 (buf+off); ents[nent].perm = bos_le16 (buf+off+2); ents[nent].id = bos_le32 (buf+off+4); nent++;
-        }
-        return 0;
-    }
-    if (n < 0 && errno != ENODATA) return -1;
-    if (n >= 0) { errno = EINVAL; return -1; }
-    struct stat st;
-    if (stat (path, &st) < 0) return -1;
-    add_or_replace (ACL_USER_OBJ,  ACL_UNDEFINED_ID, (st.st_mode>>6)&7);
-    add_or_replace (ACL_GROUP_OBJ, ACL_UNDEFINED_ID, (st.st_mode>>3)&7);
-    add_or_replace (ACL_OTHER,     ACL_UNDEFINED_ID,  st.st_mode    &7);
-    return 0;
-}
-
-/* The file X is applied to. Capital X is execute only for a directory or
-   a file that already has some execute bit. */
-static mode_t sf_file_mode;
-static int sf_have_mode;
-
-/* Parse a perm string ("rwx", "r-x", "rwX", or an octal digit) → bits, or -1. */
-static int parse_perm (const char *s) {
-    if (s[0] >= '0' && s[0] <= '7' && s[1] == '\0') return s[0]-'0';
-    int p = 0, cond = 0;
-    for (const char *c = s; *c; c++) {
-        switch (*c) {
-            case 'r': p |= 4; break; case 'w': p |= 2; break;
-            case 'x': p |= 1; break; case '-': break;
-            case 'X': cond = 1; break;
-            default: return -1;
-        }
-    }
-    if (cond && sf_have_mode && (S_ISDIR (sf_file_mode) || (sf_file_mode & 0111)))
-        p |= 1;
-    return p;
-}
-
-/* Parse one ACL entry token. removing=1 means perms may be omitted. */
-static int explicit_mask;
-static int parse_one (char *tok, int removing) {
-    /* split on ':' into up to 3 fields */
-    char *f[3] = {0,0,0}; int nf = 0;
-    char *p = tok;
-    f[nf++] = p;
-    while (*p && nf < 3) { if (*p == ':') { *p = '\0'; f[nf++] = p+1; } p++; }
-    /* also handle the case of trailing ':' giving empty perms */
-    const char *type = f[0];
-    const char *name = (nf >= 2) ? f[1] : "";
-    const char *perms = (nf >= 3) ? f[2] : "";
-
-    if (nf < 2 || (removing ? nf != 2 : nf != 3 || !*perms) ||
-        (nf == 3 && strchr (perms, ':'))) {
-        builtin_error ("invalid ACL entry"); return -1;
-    }
-    uint16_t tag; uint32_t id = ACL_UNDEFINED_ID;
-    int named = (name && *name);
-
-    if (!strcmp (type, "u") || !strcmp (type, "user"))       tag = named ? ACL_USER : ACL_USER_OBJ;
-    else if (!strcmp (type, "g") || !strcmp (type, "group")) tag = named ? ACL_GROUP : ACL_GROUP_OBJ;
-    else if (!strcmp (type, "o") || !strcmp (type, "other")) tag = ACL_OTHER;
-    else if (!strcmp (type, "m") || !strcmp (type, "mask"))  tag = ACL_MASK;
-    else { builtin_error ("invalid ACL type: %s", type); return -1; }
-
-    if (named && tag != ACL_USER && tag != ACL_GROUP) {
-        builtin_error ("invalid ACL qualifier: %s", name); return -1;
-    }
-    if (named) {
-        if (tag == ACL_USER) {
-            if (name[0] >= '0' && name[0] <= '9') {
-                char *end; unsigned long value;
-                errno = 0; value = strtoul (name, &end, 10);
-                if (errno || *end || value >= ACL_UNDEFINED_ID) { builtin_error ("invalid ACL id: %s", name); return -1; }
-                id = (uint32_t) value;
-            }
-            else { struct passwd *pw = getpwnam (name); if (!pw) { builtin_error ("unknown user: %s", name); return -1; } id = pw->pw_uid; }
-        } else if (tag == ACL_GROUP) {
-            if (name[0] >= '0' && name[0] <= '9') {
-                char *end; unsigned long value;
-                errno = 0; value = strtoul (name, &end, 10);
-                if (errno || *end || value >= ACL_UNDEFINED_ID) { builtin_error ("invalid ACL id: %s", name); return -1; }
-                id = (uint32_t) value;
-            }
-            else { struct group *gr = getgrnam (name); if (!gr) { builtin_error ("unknown group: %s", name); return -1; } id = gr->gr_gid; }
-        }
-    }
-
-    if (removing) return remove_ent (tag, id, named);
-
-    int perm = parse_perm (perms);
-    if (perm < 0) { builtin_error ("invalid permissions: %s", perms); return -1; }
-    if (tag == ACL_MASK) explicit_mask = 1;
-    return add_or_replace (tag, id, (uint16_t) perm);
-}
-
-static int parse_spec (const char *spec, int removing) {
-    if (!*spec || *spec == ',' || spec[strlen (spec)-1] == ',' || strstr (spec, ",,")) {
-        builtin_error ("invalid ACL specification"); return -1;
-    }
-    char *dup = strdup (spec); if (!dup) return -1;
-    int rc = 0;
-    char *save = NULL, *tok = strtok_r (dup, ",", &save);
-    while (tok) { rc = parse_one (tok, removing); if (rc < 0) break; tok = strtok_r (NULL, ",", &save); }
-    free (dup);
-    return rc;
-}
-
-/* Recompute an existing or required mask unless this operation specifies one. */
-static int fix_mask (void) {
-    int has_named = 0, has_mask = 0; unsigned u = 0;
-    for (int i = 0; i < nent; i++) {
-        if (ents[i].tag == ACL_USER || ents[i].tag == ACL_GROUP) has_named = 1;
-        if (ents[i].tag == ACL_USER || ents[i].tag == ACL_GROUP || ents[i].tag == ACL_GROUP_OBJ) u |= ents[i].perm;
-        if (ents[i].tag == ACL_MASK) has_mask = 1;
-    }
-    if (!explicit_mask && (has_named || has_mask)) return add_or_replace (ACL_MASK, ACL_UNDEFINED_ID, (uint16_t) u);
-    return 0;
-}
-
-static int tag_order (uint16_t t) {
-    switch (t) { case ACL_USER_OBJ: return 0; case ACL_USER: return 1; case ACL_GROUP_OBJ: return 2;
-                 case ACL_GROUP: return 3; case ACL_MASK: return 4; case ACL_OTHER: return 5; } return 6;
-}
-
-static int encode_and_set (const char *path, const char *xname) {
-    /* canonical order: USER_OBJ, USER(by id), GROUP_OBJ, GROUP(by id), MASK, OTHER */
-    for (int i = 0; i < nent; i++)
-        for (int j = i+1; j < nent; j++) {
-            int oi = tag_order (ents[i].tag), oj = tag_order (ents[j].tag);
-            if (oj < oi || (oj == oi && ents[j].id < ents[i].id)) { aclent t = ents[i]; ents[i] = ents[j]; ents[j] = t; }
-        }
-    unsigned char buf[4 + MAXENT*8];
-    bos_put_le32 (buf, 2);
-    int off = 4;
-    for (int i = 0; i < nent; i++) {
-        bos_put_le16 (buf+off, ents[i].tag); bos_put_le16 (buf+off+2, ents[i].perm); bos_put_le32 (buf+off+4, ents[i].id); off += 8;
-    }
-    if (setxattr (path, xname, buf, off, 0) < 0) {
-        /* A minimal ACL is just the mode: GNU setfacl falls back to chmod
-           where the file system has no ACL support. */
-        struct stat st;
-        if (!strcmp (xname, XACCESS) && (errno == EOPNOTSUPP || errno == ENOSYS) && nent == 3 && stat (path, &st) == 0) {
-            mode_t mode = st.st_mode & 07000;
-            for (int i = 0; i < nent; i++)
-                mode |= ents[i].tag == ACL_USER_OBJ ? (mode_t) ents[i].perm << 6
-                      : ents[i].tag == ACL_GROUP_OBJ ? (mode_t) ents[i].perm << 3
-                      : (mode_t) ents[i].perm;
-            if (chmod (path, mode) == 0)
-                return 0;
-        }
-        builtin_error ("%s: %s", path, strerror (errno));
-        return -1;
-    }
-    return 0;
-}
-
-/* Default ACL: the xattr, or (GNU) the access ACL's base entries when the
-   directory has none yet. */
-static int load_default (const char *path) {
-    unsigned char buf[8192];
-    ssize_t n = getxattr (path, XDEFAULT, buf, sizeof buf);
-    if (n >= 8 && bos_le32 (buf) == 2) {
-        if ((n - 4) % 8 || (n - 4) / 8 > MAXENT) { errno = E2BIG; return -1; }
-        nent = 0;
-        for (ssize_t off = 4; off + 8 <= n; off += 8) {
-            ents[nent].tag = bos_le16 (buf+off); ents[nent].perm = bos_le16 (buf+off+2); ents[nent].id = bos_le32 (buf+off+4); nent++;
-        }
-        return 0;
-    }
-    if (n < 0 && errno != ENODATA) return -1;
-    if (load_current (path) < 0) return -1;
-    int w = 0;
-    for (int i = 0; i < nent; i++)
-        if (ents[i].tag == ACL_USER_OBJ || ents[i].tag == ACL_GROUP_OBJ || ents[i].tag == ACL_OTHER) ents[w++] = ents[i];
-    nent = w;
-    return 0;
-}
-
-/* Split SPEC into access and default parts: "d:"/"default:" entries (or
-   every entry under -d) go to the default ACL. Both results are malloc'd
-   comma lists, possibly empty. */
-static int split_spec (const char *spec, int all_default, char **acc, char **def) {
-    size_t n = strlen (spec) + 1;
-    *acc = calloc (1, n); *def = calloc (1, n);
-    char *dup = strdup (spec);
-    if (!*acc || !*def || !dup) { free (*acc); free (*def); free (dup); builtin_error ("out of memory"); return -1; }
-    if (!*spec || *spec == ',' || spec[strlen (spec)-1] == ',' || strstr (spec, ",,")) {
-        free (dup); builtin_error ("invalid ACL specification"); return -1;
-    }
-    char *save = NULL;
-    for (char *tok = strtok_r (dup, ",", &save); tok; tok = strtok_r (NULL, ",", &save)) {
-        int d = all_default;
-        while (*tok == ' ' || *tok == '\t' || *tok == '\n') tok++;
-        if (!strncmp (tok, "d:", 2)) { d = 1; tok += 2; }
-        else if (!strncmp (tok, "default:", 8)) { d = 1; tok += 8; }
-        char *dst = d ? *def : *acc;
-        if (*dst) strcat (dst, ",");
-        strcat (dst, tok);
-    }
-    free (dup);
-    return 0;
-}
+/* OP: 'm' set the entry, 'x' remove it, 'b' only the base entries stay, 'k'
+   no default ACL, 's' no entries at all. DEF: in the default ACL. */
+typedef struct { char op; unsigned char def; aclent e; } sf_step;
 
 typedef struct {
-    const char *mod, *del, *setspec;
-    int do_b, do_k, dflag, recursive, no_mask, force_mask, logical, test;
+    sf_step *step;
+    size_t n, cap;
+    int def, recursive, mask, test;     /* MASK: 1 always computed, -1 never */
+    int walk;                           /* 'L' and 'P' as the options */
 } sf_ops;
 
-static int sf_apply_acl (const char *path, int is_default, const char *setspec,
-                         const char *del, const char *mod, int strip, const sf_ops *o) {
-    struct stat mode_st;
-    sf_have_mode = stat (path, &mode_st) == 0;
-    if (sf_have_mode) sf_file_mode = mode_st.st_mode;
-    explicit_mask = 0;
-    if (setspec) {
-        nent = 0;
-        if (parse_spec (setspec, 0) < 0) return 2;
+static void
+sf_add (sf_ops *o, char op, int def, aclent e)
+{
+    if (o->n == o->cap)
+        o->step = xrealloc (o->step, (o->cap = 2 * o->cap + 16) * sizeof *o->step);
+    o->step[o->n++] = (sf_step) { op, (unsigned char) def, e };
+}
+
+/* ---- the text of entries ---- */
+
+static const char *
+sf_blank (const char *p)
+{
+    return p + strspn (p, " \t\r\n\v\f");
+}
+
+/* The length of the word at P, without the blanks at its end; *NEXT is
+   behind it and its colon. */
+static size_t
+sf_word (const char *p, const char **next)
+{
+    size_t n = strcspn (p, ":,");
+    *next = p + n + (p[n] == ':');
+    while (n && strchr (" \t\r\n\v\f", p[n - 1])) n--;
+    return n;
+}
+
+static int
+sf_is (const char *p, size_t n, const char *word)
+{
+    return n == strlen (word) && !strncmp (p, word, n);
+}
+
+/* Octal escapes, as getfacl writes them in names, in place. */
+static char *
+sf_unquote (char *name)
+{
+    char *to = name;
+    for (const char *p = name; *p; )
+        if (p[0] == '\\' && p[1] >= '0' && p[1] <= '3' && p[2] >= '0' && p[2] <= '7' && p[3] >= '0' && p[3] <= '7') {
+            *to++ = (char) ((p[1] - '0') << 6 | (p[2] - '0') << 3 | (p[3] - '0'));
+            p += 4;
+        } else
+            *to++ = *p++;
+    *to = '\0';
+    return name;
+}
+
+/* The number of the user or group NAME, which can be a number itself, in C's
+   notations. */
+static int
+sf_id (const char *name, int group, uint32_t *id)
+{
+    char *end;
+    unsigned long n = strtoul (name, &end, 0);
+    if (end != name && !*end) {
+        *id = (uint32_t) (strchr (name, '-') ? n & 0xFFFF : n);
+        return 1;
+    }
+    struct passwd *pw = group ? NULL : getpwnam (name);
+    struct group *gr = group ? getgrnam (name) : NULL;
+    if (pw) *id = pw->pw_uid;
+    if (gr) *id = gr->gr_gid;
+    return pw || gr;
+}
+
+/* Read the entry at *AT, with permissions unless OP is 'x', and add it. *AT
+   is behind it then. Returns -1 with *AT where it is wrong. */
+static int
+sf_entry (sf_ops *o, char op, const char **at)
+{
+    static const struct { char name[8]; uint16_t tag; } types[8] = {
+        { "u", ACL_USER_OBJ }, { "user", ACL_USER_OBJ }, { "g", ACL_GROUP_OBJ }, { "group", ACL_GROUP_OBJ },
+        { "m", ACL_MASK }, { "mask", ACL_MASK }, { "o", ACL_OTHER }, { "other", ACL_OTHER }
+    };
+    const char *p = *at, *next;
+    size_t n = sf_word (p, &next);
+    int def = o->def, type = -1;
+    aclent e = { 0, 0, ACL_UNDEFINED_ID };
+
+    /* Blanks may come before this word and before a name, not before a type. */
+    const char *first = sf_blank (p);
+    size_t rest = first < p + n ? (size_t) (p + n - first) : 0;
+    if (!def && (sf_is (first, rest, "d") || sf_is (first, rest, "default"))) {
+        def = 1;
+        p = next;
+        n = sf_word (p, &next);
+    }
+    for (int i = 0; i < 8; i++)
+        if (sf_is (p, n, types[i].name)) type = types[i].tag;
+    e.tag = type < 0 ? ACL_USER_OBJ : (uint16_t) type;
+    if (e.tag == ACL_MASK || e.tag == ACL_OTHER) {
+        p = sf_blank (next);
+        if (*p == ':') p++;
     } else {
-        if ((is_default ? load_default (path) : load_current (path)) < 0) {
-            builtin_error ("%s: %s", path, strerror (errno)); return 1;
+        /* Without a type it is the name of a user. */
+        if (type >= 0) {
+            p = next;
+            n = sf_word (p, &next);
         }
-        if (strip) {
-            int w = 0;
-            for (int i = 0; i < nent; i++)
-                if (ents[i].tag == ACL_USER_OBJ || ents[i].tag == ACL_GROUP_OBJ || ents[i].tag == ACL_OTHER) ents[w++] = ents[i];
-            nent = w;
+        const char *name = sf_blank (p);
+        if (name < p + n) {
+            char *text = savestring (name);
+            text[p + n - name] = '\0';
+            int known = sf_id (sf_unquote (text), e.tag == ACL_GROUP_OBJ, &e.id);
+            free (text);
+            if (!known) { *at = p; return -1; }
+            e.tag <<= 1;        /* ACL_USER, ACL_GROUP */
         }
-        if (del && *del && parse_spec (del, 1) < 0) return 2;
-        if (mod && *mod && parse_spec (mod, 0) < 0) return 2;
+        p = next;
     }
-    if (o->no_mask && !o->force_mask) explicit_mask = 1;
-    if (o->force_mask) explicit_mask = 0;
-    if (fix_mask () < 0) return 1;
-    if (o->test) return 0;
-    return encode_and_set (path, is_default ? XDEFAULT : XACCESS) < 0 ? 1 : 0;
-}
-
-/* --test: one line, access entries then a default ACL or "*". */
-static void sf_perm_txt (unsigned p, char out[4]) {
-    out[0] = (p & 4) ? 'r' : '-';
-    out[1] = (p & 2) ? 'w' : '-';
-    out[2] = (p & 1) ? 'x' : '-';
-    out[3] = 0;
-}
-
-static void sf_append_acl (const aclent *e, int n, int def) {
-    int idx[MAXENT];
-    for (int i = 0; i < n; i++) idx[i] = i;
-    for (int i = 1; i < n; i++) {
-        int v = idx[i], j = i;
-        while (j > 0 && (tag_order (e[v].tag) < tag_order (e[idx[j - 1]].tag)
-                         || (e[v].tag == e[idx[j - 1]].tag && e[v].id < e[idx[j - 1]].id))) {
-            idx[j] = idx[j - 1];
-            j--;
-        }
-        idx[j] = v;
-    }
-    for (int i = 0; i < n; i++) {
-        const aclent *a = &e[idx[i]];
-        char ps[4];
-        const char *tag = "u", *who = "";
-        char idbuf[32];
-        sf_perm_txt (a->perm, ps);
-        if (a->tag == ACL_GROUP_OBJ || a->tag == ACL_GROUP) tag = "g";
-        else if (a->tag == ACL_MASK) tag = "m";
-        else if (a->tag == ACL_OTHER) tag = "o";
-        if ((a->tag == ACL_USER || a->tag == ACL_GROUP) && a->id != ACL_UNDEFINED_ID) {
-            if (a->tag == ACL_USER) {
-                struct passwd *pw = getpwuid ((uid_t) a->id);
-                if (pw) who = pw->pw_name;
-                else { snprintf (idbuf, sizeof idbuf, "%u", a->id); who = idbuf; }
-            } else {
-                struct group *gr = getgrgid ((gid_t) a->id);
-                if (gr) who = gr->gr_name;
-                else { snprintf (idbuf, sizeof idbuf, "%u", a->id); who = idbuf; }
+    p = sf_blank (p);
+    if (op != 'x') {
+        const char *start = p;
+        if (*p >= '0' && *p <= '7') {
+            while (*p == '0') p++;
+            if (*p >= '1' && *p <= '7') e.perm = (uint16_t) (*p++ - '0');
+        } else
+            for (;; p++) {
+                uint16_t bit = *p == 'r' ? 4 : *p == 'w' ? 2 : *p == 'x' ? 1 : *p == 'X' ? SF_X : 0;
+                if (*p != '-' && (!bit || e.perm & bit)) break;
+                e.perm |= bit;
             }
+        if (p == start) { *at = p; return -1; }
+    }
+    *at = p = sf_blank (p);
+    if (*p && *p != ',') return -1;
+    sf_add (o, op, def, e);
+    return 0;
+}
+
+/* Of the steps behind the first FROM, which --set and --restore gave, those
+   that empty an ACL count only when an entry of this ACL follows. */
+static void
+sf_replace (sf_ops *o, size_t from)
+{
+    for (int def = 0; def < 2; def++) {
+        size_t i = from + 2;
+        while (i < o->n && o->step[i].def != def) i++;
+        if (i == o->n) o->step[from + def].op = 0;
+    }
+}
+
+/* The entries of TEXT, the argument of the option OP ('s' for --set). */
+static int
+sf_list (sf_ops *o, char op, const char *text)
+{
+    const char *p = text;
+    size_t from = o->n;
+    aclent none = { 0, 0, 0 };
+    if (op == 's')
+        for (int def = 0; def < 2; def++) sf_add (o, 's', def, none);
+    while (*p) {
+        if (sf_entry (o, op == 's' ? 'm' : op, &p) < 0) {
+            if (*p) builtin_error ("Option -%c: Invalid argument near character %ld", op, (long) (p - text) + 1);
+            else builtin_error ("Option -%c incomplete", op);
+            return -1;
         }
-        if (i) putchar (',');
-        if (def) fputs ("d:", stdout);
-        printf ("%s:%s:%s", tag, who, ps);
+        if (*p) p++;
+    }
+    if (op == 's') sf_replace (o, from);
+    if (!*text) o->n = from;
+    return 0;
+}
+
+/* The same from FILE: an entry in each line, and comments. */
+static int
+sf_file (sf_ops *o, char op, const char *file)
+{
+    FILE *in = strcmp (file, "-") ? fopen (file, "r") : stdin;
+    if (!in) { builtin_error ("%s: %s", file, strerror (errno)); return -1; }
+    char *line = NULL;
+    size_t cap = 0, from = o->n;
+    int number = 0, rc = 0;
+    aclent none = { 0, 0, 0 };
+    if (op == 's')
+        for (int def = 0; def < 2; def++) sf_add (o, 's', def, none);
+    errno = 0;
+    while (!rc && getline (&line, &cap, in) > 0) {
+        const char *p = sf_blank (line);
+        line[strcspn (line, "#")] = '\0';
+        number++;
+        if (*p && (sf_entry (o, op == 's' ? 'm' : op, &p) < 0 || *p)) {
+            errno = EINVAL;
+            rc = -1;
+        }
+    }
+    if (rc || ferror (in)) {
+        rc = -1;
+        if (in == stdin) builtin_error ("%s in line %d of standard input", strerror (errno), number);
+        else builtin_error ("%s in line %d of file %s", strerror (errno), number, file);
+    }
+    if (op == 's') {
+        sf_replace (o, from);
+        if (o->n == from + 2) o->n = from;
+    }
+    free (line);
+    if (in == stdin) clearerr (stdin);
+    else fclose (in);
+    return rc;
+}
+
+/* ---- ACLs ---- */
+
+static aclent *
+sf_find (sf_acl *a, unsigned tags, uint32_t id)
+{
+    for (int i = 0; i < a->n; i++)
+        if (a->e[i].tag & tags && (!(tags & ACL_NAMED) || id == ACL_UNDEFINED_ID || a->e[i].id == id)) return &a->e[i];
+    return NULL;
+}
+
+/* Set E, at its place: by tag, and by number for the same one. */
+static int
+sf_set (sf_acl *a, aclent e)
+{
+    int i = 0;
+    /* The number that stands for none has no place; it is found to be wrong. */
+    if (e.tag & ACL_NAMED && e.id == ACL_UNDEFINED_ID) i = a->n;
+    while (i < a->n && (a->e[i].tag < e.tag || (a->e[i].tag == e.tag && e.tag & ACL_NAMED && a->e[i].id < e.id))) i++;
+    if (i == a->n || a->e[i].tag != e.tag || (e.tag & ACL_NAMED && a->e[i].id != e.id)) {
+        if (a->n == SF_MAX) { errno = E2BIG; return -1; }
+        memmove (a->e + i + 1, a->e + i, (size_t) (a->n++ - i) * sizeof e);
+    }
+    a->e[i] = e;
+    return 0;
+}
+
+/* Keep the entries with TAGS, less that of ID. */
+static void
+sf_keep (sf_acl *a, unsigned tags, const aclent *less)
+{
+    int n = 0;
+    for (int i = 0; i < a->n; i++)
+        if (a->e[i].tag & tags && !(less && a->e[i].tag == less->tag && (!(less->tag & ACL_NAMED) || a->e[i].id == less->id)))
+            a->e[n++] = a->e[i];
+    a->n = n;
+}
+
+static int
+sf_load (const char *path, const struct stat *st, int def, sf_acl *a)
+{
+    unsigned char buf[4 + 8 * SF_MAX];
+    ssize_t n = getxattr (path, sf_xattr[def], buf, sizeof buf);
+    a->n = 0;
+    if (n >= 4 && bos_le32 (buf) == 2 && (n - 4) % 8 == 0) {
+        for (const unsigned char *b = buf + 4; b < buf + n; b += 8)
+            a->e[a->n++] = (aclent) { bos_le16 (b), bos_le16 (b + 2), bos_le32 (b + 4) };
+        return 0;
+    }
+    if (n >= 0) { errno = EINVAL; return -1; }
+    if (errno != ENODATA && errno != EOPNOTSUPP) return -1;
+    if (!def) {
+        a->n = 3;
+        a->e[0] = (aclent) { ACL_USER_OBJ, st->st_mode >> 6 & 7, ACL_UNDEFINED_ID };
+        a->e[1] = (aclent) { ACL_GROUP_OBJ, st->st_mode >> 3 & 7, ACL_UNDEFINED_ID };
+        a->e[2] = (aclent) { ACL_OTHER, st->st_mode & 7, ACL_UNDEFINED_ID };
+    }
+    return 0;
+}
+
+static int
+sf_store (const char *path, const struct stat *st, int def, const sf_acl *a)
+{
+    unsigned char buf[4 + 8 * SF_MAX], *b = buf + 4;
+    if (!a->n)
+        return removexattr (path, sf_xattr[def]) < 0 && errno != ENODATA && errno != EOPNOTSUPP ? -1 : 0;
+    bos_put_le32 (buf, 2);
+    for (int i = 0; i < a->n; i++, b += 8) {
+        bos_put_le16 (b, a->e[i].tag);
+        bos_put_le16 (b + 2, a->e[i].perm);
+        bos_put_le32 (b + 4, a->e[i].id);
+    }
+    if (setxattr (path, sf_xattr[def], buf, (size_t) (b - buf), 0) == 0) return 0;
+    /* A minimal ACL is just the mode, where the file system has no ACLs. */
+    if (def || a->n != 3 || (errno != EOPNOTSUPP && errno != ENOSYS)) return -1;
+    return chmod (path, (st->st_mode & 07000) | a->e[0].perm << 6 | a->e[1].perm << 3 | a->e[2].perm);
+}
+
+/* The number of the first entry that has no place in a valid ACL, or of a
+   missing one; 0 when A is valid. */
+static int
+sf_wrong (const sf_acl *a)
+{
+    int i = 0, named = 0;
+    if (i == a->n || a->e[i].tag != ACL_USER_OBJ) return i + 1;
+    for (i++; i < a->n && a->e[i].tag == ACL_USER && a->e[i].id != ACL_UNDEFINED_ID; i++) named = 1;
+    if (i == a->n || a->e[i].tag != ACL_GROUP_OBJ) return i + 1;
+    for (i++; i < a->n && a->e[i].tag == ACL_GROUP && a->e[i].id != ACL_UNDEFINED_ID; i++) named = 1;
+    if (i < a->n && a->e[i].tag == ACL_MASK) i++;
+    else if (named) return i + 1;
+    if (i == a->n || a->e[i].tag != ACL_OTHER) return i + 1;
+    return i + 1 == a->n ? 0 : i + 2;
+}
+
+/* Print A with BEFORE each entry: long names in messages, letters for
+   --test. */
+static void
+sf_print (FILE *out, const sf_acl *a, const char *before, int letters)
+{
+    for (int i = 0; i < a->n; i++) {
+        const aclent *e = &a->e[i];
+        int user = e->tag & (ACL_USER_OBJ | ACL_USER), group = e->tag & (ACL_GROUP_OBJ | ACL_GROUP);
+        const char *type = user ? "user" : group ? "group" : e->tag == ACL_MASK ? "mask" : "other";
+        struct passwd *pw = e->tag == ACL_USER ? getpwuid (e->id) : NULL;
+        struct group *gr = e->tag == ACL_GROUP ? getgrgid (e->id) : NULL;
+        fprintf (out, "%s%s%.*s:", i ? "," : "", before, letters ? 1 : 5, type);
+        if (pw || gr) fputs (pw ? pw->pw_name : gr->gr_name, out);
+        else if (e->tag & ACL_NAMED) fprintf (out, "%lu", (unsigned long) e->id);
+        fprintf (out, ":%c%c%c", e->perm & 4 ? 'r' : '-', e->perm & 2 ? 'w' : '-', e->perm & 1 ? 'x' : '-');
     }
 }
 
-static void sf_print_test (const char *path, const aclent *acc, int acc_n,
-                           const aclent *def, int def_n) {
-    fputs (path, stdout);
-    fputs (": ", stdout);
-    if (acc_n) sf_append_acl (acc, acc_n, 0);
-    else putchar ('*');
-    putchar (',');
-    if (def_n > 0) sf_append_acl (def, def_n, 1);
-    else if (def_n == 0) putchar ('*');
-    putchar ('\n');
+static int
+sf_same (const sf_acl *a, const sf_acl *b)
+{
+    return a->n == b->n && !memcmp (a->e, b->e, (size_t) a->n * sizeof *a->e);
 }
 
-static int sf_one (const char *path, const sf_ops *o, const char *am, const char *dm,
-                   const char *ax, const char *dx, const char *as, const char *ds, int top) {
-    struct stat st;
-    if ((top || o->logical ? stat (path, &st) : lstat (path, &st)) < 0) {
-        builtin_error ("%s: %s", path, strerror (errno)); return 1;
+/* Carry out the steps of O on PATH. */
+static int
+sf_apply (const char *path, const struct stat *st, const sf_ops *o)
+{
+    static sf_acl old[2], now[2];
+    int touched[2] = { 0, 0 }, masked[2] = { 0, 0 }, dir = S_ISDIR (st->st_mode);
+
+    if (sf_load (path, st, 0, &old[0]) < 0) goto fail;
+    old[1].n = 0;
+    if (dir && sf_load (path, st, 1, &old[1]) < 0) goto fail;
+    memcpy (now, old, sizeof now);
+    for (const sf_step *s = o->step; s < o->step + o->n; s++) {
+        aclent e = s->e;
+        sf_acl *a = &now[s->def];
+        switch (s->op) {
+        case 'b': {
+            const aclent *mask = sf_find (&now[0], ACL_MASK, 0);
+            aclent *group = sf_find (&now[0], ACL_GROUP_OBJ, 0);
+            if (mask && group) group->perm &= mask->perm;   /* what it really had */
+            sf_keep (&now[0], ACL_BASE, NULL);
+        }   /* fall through */
+        case 'k': now[1].n = 0; break;
+        case 's': a->n = 0; break;
+        case 'x': sf_keep (a, ~0u, &e); break;
+        case 'm':
+            if (e.perm & SF_X) {
+                int x = dir;
+                for (int i = 0; i < a->n; i++) x |= a->e[i].perm & 1;
+                e.perm = (uint16_t) ((e.perm & 7) | x);
+            }
+            if (sf_set (a, e) < 0) goto fail;
+        }
+        if (s->op == 'm' || s->op == 'x') {
+            touched[s->def] = 1;
+            if (e.tag == ACL_MASK) masked[s->def] = 1;
+        }
     }
-    int isdir = S_ISDIR (st.st_mode), rc = 0;
-    aclent acc_copy[MAXENT], def_copy[MAXENT];
-    int acc_n = 0, def_n = 0;
-    if (S_ISLNK (st.st_mode)) return 0;     /* -R skips symlinks below the top */
-    int want_default = (dm && *dm) || (dx && *dx) || (ds && *ds);
-    if (want_default && !isdir) {
-        if (top && !o->recursive) {
+    /* A default ACL takes the base entries that it lacks from the other. */
+    if (o->recursive && !dir) now[1].n = 0;
+    if (now[1].n)
+        for (int i = 0; i < now[0].n; i++)
+            if (now[0].e[i].tag & ACL_BASE && !sf_find (&now[1], now[0].e[i].tag, 0) && sf_set (&now[1], now[0].e[i]) < 0) goto fail;
+    for (int def = 0; def < 2; def++) {
+        sf_acl *a = &now[def];
+        aclent *mask = sf_find (a, ACL_MASK, 0), *group = sf_find (a, ACL_GROUP_OBJ, 0);
+        int named = sf_find (a, ACL_NAMED, ACL_UNDEFINED_ID) != NULL, wrong;
+        aclent e = { ACL_MASK, 0, ACL_UNDEFINED_ID };
+        if (o->mask > 0 || (!o->mask && !masked[def])) {
+            for (int i = 0; i < a->n; i++)
+                if (a->e[i].tag & (ACL_NAMED | ACL_GROUP_OBJ)) e.perm |= a->e[i].perm;
+        } else {
+            if (group) e.perm = group->perm;
+            named = named && group && !mask && !masked[def];
+            mask = NULL;
+        }
+        if (touched[def] && (named || mask) && sf_set (a, e) < 0) goto fail;
+        if (a->n + !def && (wrong = sf_wrong (a)) != 0) {
             fflush (stdout);
-            fprintf (stderr, "setfacl: %s: Only directories can have default ACLs\n", path);
+            fprintf (stderr, "setfacl: %s: Malformed %s ACL `", path, def ? "default" : "access");
+            sf_print (stderr, a, "", 0);
+            fprintf (stderr, "': Missing or wrong entry at entry %d\n", wrong);
             return 1;
         }
-        want_default = 0;
     }
-    int want_access = o->do_b || (am && *am) || (ax && *ax) || (as && *as);
-    if (want_access) {
-        int r = sf_apply_acl (path, 0, as && *as ? as : NULL, ax, am, o->do_b, o);
-        if (r == 2) return 2;
-        rc |= r;
-        if (o->test) { memcpy (acc_copy, ents, (size_t) nent * sizeof *ents); acc_n = nent; }
+    if (o->test) {
+        printf ("%s: ", path);
+        for (int def = 0; def < 2; def++) {
+            if (sf_same (&now[def], &old[def])) putchar ('*');
+            else sf_print (stdout, &now[def], def ? "d:" : "", 1);
+            putchar (def ? '\n' : ',');
+        }
+        return 0;
     }
-    if (!o->test && isdir && (o->do_b || o->do_k) && !want_default) {
-        if (removexattr (path, XDEFAULT) < 0 && errno != ENODATA && errno != EOPNOTSUPP) {
-            builtin_error ("%s: %s", path, strerror (errno)); rc = 1;
+    if (!sf_same (&now[0], &old[0]) && sf_store (path, st, 0, &now[0]) < 0) goto fail;
+    if (now[1].n && !dir) {
+        builtin_error ("%s: Only directories can have default ACLs", path);
+        return 1;
+    }
+    if (!sf_same (&now[1], &old[1]) && sf_store (path, st, 1, &now[1]) < 0) goto fail;
+    return 0;
+fail:
+    builtin_error ("%s: %s", path, strerror (errno));
+    return 1;
+}
+
+struct sf_above { dev_t dev; ino_t ino; const struct sf_above *above; };
+
+/* The same on PATH and, with -R, on what is below it, in the folders ABOVE. */
+static int
+sf_walk (const char *path, const sf_ops *o, const struct sf_above *above)
+{
+    struct stat st;
+    if (lstat (path, &st) < 0) goto fail;
+    int link = S_ISLNK (st.st_mode), rc;
+    if (link) {
+        if (o->walk != 'L' && (above || o->walk == 'P')) return 0;
+        if (stat (path, &st) < 0) goto fail;
+    }
+    rc = sf_apply (path, &st, o);
+    if (!o->recursive || !S_ISDIR (st.st_mode) || (link && o->walk != 'L')) return rc;
+    /* A link can lead back up. */
+    for (const struct sf_above *a = above; a; a = a->above)
+        if (a->dev == st.st_dev && a->ino == st.st_ino) return rc;
+    struct sf_above here = { st.st_dev, st.st_ino, above };
+    DIR *d = opendir (path);
+    if (!d) goto fail;
+    for (struct dirent *de; !interrupt_state && (de = readdir (d)) != NULL; ) {
+        if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
+        char *child = xmalloc (strlen (path) + strlen (de->d_name) + 2);
+        sprintf (child, "%s/%s", path, de->d_name);
+        rc |= sf_walk (child, o, &here);
+        free (child);
+    }
+    closedir (d);
+    return rc;
+fail:
+    builtin_error ("%s: %s", path, strerror (errno));
+    return 1;
+}
+
+/* ---- --restore ---- */
+
+/* The value of the comment "# KEY: value" in LINE, else NULL. */
+static char *
+sf_comment (char *line, const char *key)
+{
+    size_t n = strlen (key);
+    line = (char *) sf_blank (line + 1);
+    if (strncmp (line, key, n) || line[n] != ':') return NULL;
+    line += n + 1;
+    return (char *) sf_blank (line);
+}
+
+/* Apply what getfacl wrote: comments with the name of a file, its owner,
+   group and flags, then its entries up to an empty line. */
+static int
+sf_restore (const char *file, const sf_ops *base)
+{
+    FILE *in = strcmp (file, "-") ? fopen (file, "r") : stdin;
+    if (!in) { builtin_error ("%s: %s", file, strerror (errno)); return 2; }
+    char *line = NULL, *name = NULL;
+    size_t cap = 0;
+    int number = 0, rc = 0, more = 1;
+    sf_ops o = *base;
+    aclent none = { 0, 0, 0 };
+    o.step = NULL;
+    o.cap = 0;
+    o.def = o.recursive = o.mask = o.walk = 0;
+#define NEXT() (more = getline (&line, &cap, in) > 0 && (number++, line[strcspn (line, "\r\n")] = '\0', 1))
+    for (NEXT (); more; ) {
+        uint32_t id;
+        long uid = -1, gid = -1;
+        int start = number - 1, comments = 0, seen = 0;
+        mode_t flags = 0;
+        free (name);
+        name = NULL;
+        for (; more && (!*sf_blank (line) || *sf_blank (line) == '#'); NEXT ()) {
+            static const char *const keys[] = { "file", "owner", "group", "flags" };
+            char *comment = (char *) sf_blank (line), *v = NULL;
+            int key = 0;
+            if (!*comment) continue;
+            if (!comments++) start = number - 1;
+            while (key < 4 && !(v = sf_comment (comment, keys[key]))) key++;
+            if (!v) continue;
+            if (seen & 1 << key) goto invalid;
+            seen |= 1 << key;
+            if (key < 3) sf_unquote (v);
+            if (key == 0) name = savestring (v);
+            else if (key == 1) { if (sf_id (v, 0, &id)) uid = id; }
+            else if (key == 2) { if (sf_id (v, 1, &id)) gid = id; }
+            else {
+                if (strlen (v) != 3 || !strchr ("s-", v[0]) || !strchr ("s-", v[1]) || !strchr ("t-", v[2])) goto invalid;
+                flags = (v[0] == 's' ? S_ISUID : 0) | (v[1] == 's' ? S_ISGID : 0) | (v[2] == 't' ? S_ISVTX : 0);
+            }
+        }
+        if (!comments) break;
+        if (!name) {
+            builtin_error ("%s: No filename found in line %d, aborting", file, start);
+            rc = 1;
+            break;
+        }
+        o.n = 0;
+        for (int def = 0; def < 2; def++) sf_add (&o, 's', def, none);
+        for (; more && *sf_blank (line); NEXT ()) {
+            const char *p = sf_blank (line);
+            line[strcspn (line, "#")] = '\0';
+            if (*p && (sf_entry (&o, 'm', &p) < 0 || *p)) {
+                builtin_error ("%s: Invalid argument in line %d", file, number);
+                rc = 1;
+                goto out;
+            }
+        }
+        struct stat st;
+        if (stat (name, &st) < 0) {
+            builtin_error ("%s: %s", name, strerror (errno));
+            rc = 1;
+            continue;
+        }
+        if (sf_apply (name, &st, &o)) {
+            rc = 1;
+            continue;
+        }
+        if (o.test) continue;
+        if (((uid != -1 && (uid_t) uid != st.st_uid) || (gid != -1 && (gid_t) gid != st.st_gid))
+            && chown (name, (uid_t) uid, (gid_t) gid) < 0) {
+            builtin_error ("%s: Cannot change owner/group: %s", name, strerror (errno));
+            rc = 1;
+        }
+        if (stat (name, &st) < 0 || ((st.st_mode & 07000) != flags && chmod (name, (st.st_mode & 0777) | flags) < 0)) {
+            builtin_error ("%s: %s", name, strerror (errno));
+            rc = 1;
         }
     }
-    if (want_default) {
-        int r = sf_apply_acl (path, 1, ds && *ds ? ds : NULL, dx, dm, o->do_k, o);
-        if (r == 2) return 2;
-        rc |= r;
-        if (o->test) { memcpy (def_copy, ents, (size_t) nent * sizeof *ents); def_n = nent; }
+    if (ferror (in)) {
+        builtin_error ("%s: %s", file, strerror (errno));
+        rc = 1;
     }
-    if (o->test && !want_default && isdir && (o->do_b || o->do_k)
-        && getxattr (path, XDEFAULT, NULL, 0) > 4) def_n = -1;
-    if (o->test && !rc)
-        sf_print_test (path, acc_copy, acc_n, def_copy, def_n);
-    if (o->recursive && isdir) {
-        DIR *d = opendir (path);
-        if (!d) { builtin_error ("%s: %s", path, strerror (errno)); return 1; }
-        struct dirent *de;
-        while ((de = readdir (d)) != NULL) {
-            if (!strcmp (de->d_name, ".") || !strcmp (de->d_name, "..")) continue;
-            size_t len = strlen (path) + strlen (de->d_name) + 2;
-            char *child = malloc (len);
-            if (!child) { closedir (d); builtin_error ("out of memory"); return 1; }
-            snprintf (child, len, "%s%s%s", path, path[strlen (path) - 1] == '/' ? "" : "/", de->d_name);
-            int r = sf_one (child, o, am, dm, ax, dx, as, ds, 0);
-            free (child);
-            if (r == 2) { closedir (d); return 2; }
-            rc |= r;
-        }
-        closedir (d);
+    if (0) {
+invalid:
+        builtin_error ("%s: %s", file, strerror (EINVAL));
+        rc = 1;
     }
+#undef NEXT
+out:
+    free (line);
+    free (name);
+    free (o.step);
+    if (in == stdin) clearerr (stdin);
+    else fclose (in);
     return rc;
 }
 
-/* --restore=FILE: apply getfacl output. Records start at "# file: NAME";
-   "default:" lines are the default ACL; #effective comments are ignored. */
-static int sf_restore (const char *file, const sf_ops *base) {
-    FILE *fp = !strcmp (file, "-") ? stdin : fopen (file, "r");
-    if (!fp) { builtin_error ("%s: %s", file, strerror (errno)); return 1; }
-    char line[4096], name[4096] = "";
-    size_t accl = 4096, defl = 4096;
-    char *acc = calloc (1, accl), *def = calloc (1, defl);
-    int rc = 0, lineno = 0, have = 0;
-    sf_ops o = *base;
-    o.no_mask = 1;          /* the saved mask is restored as written */
-    if (!acc || !def) { builtin_error ("out of memory"); rc = 1; goto out; }
-    for (;;) {
-        char *got = fgets (line, sizeof line, fp);
-        if (got) lineno++;
-        char *nl = got ? strchr (line, '\n') : NULL;
-        if (nl) *nl = '\0';
-        if (!got || !*line) {
-            if (have) {
-                if (!*acc) { builtin_error ("%s: line %d: missing ACL", file, lineno); rc = 1; }
-                else {
-                    struct stat st;
-                    int r = 0;
-                    if (stat (name, &st) < 0) { builtin_error ("%s: %s", name, strerror (errno)); r = 1; }
-                    else {
-                        r = sf_apply_acl (name, 0, acc, NULL, NULL, 0, &o);
-                        if (o.test && !r) printf ("%s: *,*\n", name);
-                        if (!r && S_ISDIR (st.st_mode)) {
-                            if (*def) r = sf_apply_acl (name, 1, def, NULL, NULL, 0, &o);
-                            else if (!o.test && removexattr (name, XDEFAULT) < 0 && errno != ENODATA && errno != EOPNOTSUPP)
-                                { builtin_error ("%s: %s", name, strerror (errno)); r = 1; }
-                        }
-                    }
-                    if (r == 2) { rc = 1; goto out; }
-                    rc |= r;
-                }
-            }
-            have = 0; acc[0] = def[0] = '\0'; name[0] = '\0';
-            if (!got) break;
-            continue;
-        }
-        if (!strncmp (line, "# file: ", 8)) { snprintf (name, sizeof name, "%s", line + 8); have = 1; continue; }
-        if (line[0] == '#') continue;
-        if (!have) { builtin_error ("%s: line %d: missing file name", file, lineno); rc = 1; goto out; }
-        char *hash = strchr (line, '#');
-        if (hash) *hash = '\0';
-        size_t e = strlen (line);
-        while (e && (line[e-1] == ' ' || line[e-1] == '\t')) line[--e] = '\0';
-        int d = 0;
-        char *ent = line;
-        if (!strncmp (ent, "default:", 8)) { d = 1; ent += 8; }
-        char **dst = d ? &def : &acc;
-        size_t *cap = d ? &defl : &accl;
-        size_t need = strlen (*dst) + strlen (ent) + 2;
-        if (need > *cap) {
-            char *g = realloc (*dst, need * 2);
-            if (!g) { builtin_error ("out of memory"); rc = 1; goto out; }
-            *dst = g; *cap = need * 2;
-        }
-        if (**dst) strcat (*dst, ",");
-        strcat (*dst, ent);
-    }
-out:
-    free (acc); free (def);
-    if (fp != stdin) fclose (fp);
-    return rc;
-}
+/* ---- the command ---- */
 
 static int
 sf_usage (void)
 {
+    fflush (stdout);
     fputs ("Usage: setfacl [-bkndRLP] { -m|-M|-x|-X ... } file ...\n"
            "Try `setfacl --help' for more information.\n", stderr);
     return EX_USAGE;
 }
 
-static const char *sf_value (WORD_LIST **lp, const char *w, const char *longname) {
-    size_t ll = strlen (longname);
-    if (!strncmp (w, longname, ll) && w[ll] == '=') return w + ll + 1;
-    if ((*lp)->next) { *lp = (*lp)->next; return (*lp)->word->word; }
-    sf_usage ();
-    return NULL;
-}
-
-/* -M/-X/--set-file FILE: ACL entries one or more per line, '#' comments
-   and blank lines ignored ("-" is standard input), as acl's setfacl reads
-   them. Returns the entries joined with commas, NULL on error. */
-static char *
-sf_read_spec_file (const char *path, const char *prev)
-{
-    FILE *fp = strcmp (path, "-") ? fopen (path, "r") : stdin;
-    if (!fp) { builtin_error ("%s: %s", path, strerror (errno)); return NULL; }
-    size_t cap = 256, len = 0;
-    char *out = xmalloc (cap);
-    out[0] = '\0';
-    if (prev && *prev) {
-        len = strlen (prev);
-        while (cap < len + 2) cap *= 2;
-        out = xrealloc (out, cap);
-        memcpy (out, prev, len + 1);
-    }
-    char *line = NULL; size_t lc = 0; ssize_t rd;
-    while ((rd = getline (&line, &lc, fp)) != -1) {
-        char *h = strchr (line, '#');
-        if (h) *h = '\0';
-        for (char *t = strtok (line, " \t\r\n,"); t; t = strtok (NULL, " \t\r\n,")) {
-            size_t tl = strlen (t);
-            while (cap < len + tl + 2) cap *= 2;
-            out = xrealloc (out, cap);
-            if (len) out[len++] = ',';
-            memcpy (out + len, t, tl + 1);
-            len += tl;
-        }
-    }
-    free (line);
-    if (fp != stdin) fclose (fp); else clearerr (stdin);
-    return out;
-}
-
 int
 setfacl_builtin (WORD_LIST *list)
 {
-    /* --version as Debian's setfacl has it (guest pass 38, G230). */
-    if (list && !list->next && (!strcmp (list->word->word, "--version") || !strcmp (list->word->word, "-v")))
-      {
-        puts ("setfacl (bash-os) 0.1.5");
-        return EXECUTION_SUCCESS;
-      }
-    sf_ops o = {0};
-    const char *restore = NULL;
-    /* Entry lists read from -M/-X/--set-file live until the next call. */
-    static char *file_mod, *file_del, *file_set;
-    free (file_mod); free (file_del); free (file_set);
-    file_mod = file_del = file_set = NULL;
+    enum { SET = BOS_OPT_FIRST, SET_FILE, RESTORE, MASK, TEST };
+    static const struct bos_longopt longopts[] = {
+        { "set", BOS_REQ_ARG, SET }, { "set-file", BOS_REQ_ARG, SET_FILE },
+        { "mask", BOS_NO_ARG, MASK }, { "modify", BOS_REQ_ARG, 'm' }, { "modify-file", BOS_REQ_ARG, 'M' },
+        { "remove", BOS_REQ_ARG, 'x' }, { "remove-file", BOS_REQ_ARG, 'X' }, { "remove-all", BOS_NO_ARG, 'b' },
+        { "remove-default", BOS_NO_ARG, 'k' }, { "default", BOS_NO_ARG, 'd' }, { "no-mask", BOS_NO_ARG, 'n' },
+        { "recursive", BOS_NO_ARG, 'R' }, { "logical", BOS_NO_ARG, 'L' }, { "physical", BOS_NO_ARG, 'P' },
+        { "restore", BOS_REQ_ARG, RESTORE }, { "test", BOS_NO_ARG, TEST }, { "version", BOS_NO_ARG, 'v' },
+        { "help", BOS_NO_ARG, 'h' }, { NULL, 0, 0 }
+    };
+    extern char *setfacl_doc[];
+    __attribute__ ((cleanup (bos_getopt_free))) bos_getopt g;
+    sf_ops o = { 0 };
+    aclent none = { 0, 0, 0 };
+    int opt, used = 0, waiting = 1, rc = EXECUTION_SUCCESS, r;
 
-    while (list && list->word->word[0] == '-' && list->word->word[1]) {
-        const char *w = list->word->word;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (!strcmp (w, "--help") || !strcmp (w, "-h")) { extern char *setfacl_doc[]; for (char **lp = setfacl_doc; *lp; lp++) puts (*lp); return EXECUTION_SUCCESS; }
-        if (w[1] == '-') {
-            const char **slot = NULL;
-            if (!strncmp (w, "--modify", 8) && (!w[8] || w[8] == '=')) slot = &o.mod;
-            else if (!strncmp (w, "--remove", 8) && (!w[8] || w[8] == '=')) slot = &o.del;
-            else if (!strncmp (w, "--set", 5) && (!w[5] || w[5] == '=')) slot = &o.setspec;
-            else if (!strncmp (w, "--restore", 9) && (!w[9] || w[9] == '=')) slot = &restore;
-            if (slot) {
-                const char *v = sf_value (&list, w, !strncmp (w, "--modify", 8) ? "--modify"
-                                         : !strncmp (w, "--remove", 8) ? "--remove"
-                                         : !strncmp (w, "--set", 5) && w[5] != 't' ? "--set" : "--restore");
-                if (!v) return EX_USAGE;
-                *slot = v; list = list->next; continue;
-            }
-            if (!strncmp (w, "--modify-file", 13) || !strncmp (w, "--remove-file", 13) || !strncmp (w, "--set-file", 10)) {
-                int kind = w[2] == 'm' ? 'M' : w[4] == 'm' ? 'X' : 'S';
-                const char *name = kind == 'M' ? "--modify-file" : kind == 'X' ? "--remove-file" : "--set-file";
-                if (strncmp (w, name, strlen (name)) || (w[strlen (name)] && w[strlen (name)] != '=')) {
-                    return sf_usage ();
-                }
-                const char *v = sf_value (&list, w, name);
-                if (!v) return EX_USAGE;
-                char **slot = kind == 'M' ? &file_mod : kind == 'X' ? &file_del : &file_set;
-                const char **ospec = kind == 'M' ? &o.mod : kind == 'X' ? &o.del : &o.setspec;
-                char *r = sf_read_spec_file (v, *ospec);
-                if (!r) return EX_USAGE;
-                free (*slot); *slot = r; *ospec = r;
-                list = list->next; continue;
-            }
-            if (!strcmp (w, "--remove-all")) o.do_b = 1;
-            else if (!strcmp (w, "--remove-default")) o.do_k = 1;
-            else if (!strcmp (w, "--default")) o.dflag = 1;
-            else if (!strcmp (w, "--recursive")) o.recursive = 1;
-            else if (!strcmp (w, "--no-mask")) o.no_mask = 1;
-            else if (!strcmp (w, "--mask")) o.force_mask = 1;
-            else if (!strcmp (w, "--physical")) o.logical = 0;
-            else if (!strcmp (w, "--logical")) o.logical = 1;
-            else if (!strcmp (w, "--test")) o.test = 1;
-            else { return sf_usage (); }
-            list = list->next;
-            continue;
+    bos_getopt_init (&g, "setfacl", "bkndRLPhvm:x:M:X:", longopts, list);
+    g.in_order = g.silent = g.no_hint = 1;
+    while ((opt = bos_getopt_next (&g)) != -1) {
+        if (opt != BOS_OPERAND) {
+            if (used) o.n = 0;
+            used = 0;
+            waiting = 1;
         }
-        int consumed = 0;
-        for (int i = 1; w[i] && !consumed; i++) {
-            switch (w[i]) {
-            case 'b': o.do_b = 1; break;
-            case 'k': o.do_k = 1; break;
-            case 'd': o.dflag = 1; break;
-            case 'R': o.recursive = 1; break;
-            case 'n': o.no_mask = 1; break;
-            case 'P': o.logical = 0; break;
-            case 'L': o.logical = 1; break;
-            case 'm': case 'x': case 'M': case 'X': {
-                const char *v;
-                if (w[i+1]) v = w + i + 1;
-                else if (list->next) { list = list->next; v = list->word->word; }
-                else { return sf_usage (); }
-                if (w[i] == 'm') o.mod = v;
-                else if (w[i] == 'x') o.del = v;
-                else {
-                    char **slot = w[i] == 'M' ? &file_mod : &file_del;
-                    const char **ospec = w[i] == 'M' ? &o.mod : &o.del;
-                    char *r = sf_read_spec_file (v, *ospec);
-                    if (!r) return EX_USAGE;
-                    free (*slot); *slot = r; *ospec = r;
+        switch (opt) {
+        case BOS_OPERAND:
+            if (!o.n) { rc = sf_usage (); goto out; }
+            used = 1;
+            waiting = 0;
+            if (strcmp (g.optarg, "-")) {
+                if (sf_walk (g.optarg, &o, NULL)) rc = EXECUTION_FAILURE;
+            } else {
+                /* Of these only the last one counts for the status. */
+                char *line = NULL;
+                size_t cap = 0;
+                r = 0;
+                while (!interrupt_state && getline (&line, &cap, stdin) > 0) {
+                    line[strcspn (line, "\n")] = '\0';
+                    r = sf_walk (line, &o, NULL);
                 }
-                consumed = 1;
-                break;
+                if (r) rc = EXECUTION_FAILURE;
+                free (line);
+                clearerr (stdin);
             }
-            default:
-                return sf_usage ();
-            }
+            break;
+        case 'b': case 'k': sf_add (&o, (char) opt, 0, none); break;
+        case 'd': o.def = 1; break;
+        case 'n': o.mask = -1; break;
+        case MASK: o.mask = 1; break;
+        case 'R': o.recursive = 1; break;
+        case 'L': case 'P': o.walk = opt; break;
+        case TEST: o.test = 1; break;
+        case 'm': case 'x': case SET:
+            if (sf_list (&o, opt == SET ? 's' : (char) opt, g.optarg) < 0) { rc = EX_USAGE; goto out; }
+            break;
+        case 'M': case 'X': case SET_FILE:
+            if (sf_file (&o, opt == SET_FILE ? 's' : opt == 'M' ? 'm' : 'x', g.optarg) < 0) { rc = EX_USAGE; goto out; }
+            break;
+        case RESTORE:
+            if ((r = sf_restore (g.optarg, &o)) != 0) { rc = r; goto out; }
+            waiting = 0;
+            break;
+        case 'v':
+            puts ("setfacl (bash-os) 0.1.5");
+            goto out;
+        case 'h':
+            for (char **lp = setfacl_doc; *lp; lp++) puts (*lp);
+            goto out;
+        default:
+            rc = sf_usage ();
+            goto out;
         }
-        list = list->next;
+        if (interrupt_state) goto out;
     }
-
-    if (restore) {
-        if (list) { builtin_error ("--restore takes no file operands"); return EX_USAGE; }
-        return sf_restore (restore, &o) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-    }
-    if (!o.mod && !o.del && !o.setspec && !o.do_b && !o.do_k) { return sf_usage (); }
-    if (!list) { return sf_usage (); }
-
-    char *am = NULL, *dm = NULL, *ax = NULL, *dx = NULL, *as = NULL, *ds = NULL;
-    int rc = EXECUTION_SUCCESS;
-    if ((o.mod && split_spec (o.mod, o.dflag, &am, &dm) < 0) ||
-        (o.del && split_spec (o.del, o.dflag, &ax, &dx) < 0) ||
-        (o.setspec && split_spec (o.setspec, o.dflag, &as, &ds) < 0)) { rc = EX_USAGE; goto out; }
-    for (WORD_LIST *p = list; p; p = p->next) {
-        int r = sf_one (p->word->word, &o, am, dm, ax, dx, as, ds, 1);
-        if (r == 2) { rc = EX_USAGE; break; }
-        if (r) rc = EXECUTION_FAILURE;
-    }
+    if (waiting) rc = sf_usage ();
 out:
-    free (am); free (dm); free (ax); free (dx); free (as); free (ds);
-    return rc;
+    free (o.step);
+    QUIT;
+    return sh_chkwrite (rc);
 }
 
 char *setfacl_doc[] = {
@@ -676,25 +715,29 @@ char *setfacl_doc[] = {
     "",
     "    setfacl -m ACL file...     add/modify entries",
     "    setfacl -x ACL file...     remove entries",
-    "    setfacl -b file...         remove all extended entries",
+    "    setfacl -b file...         remove all extended entries and default ACLs",
+    "    setfacl -k file...         remove the default ACL",
     "    setfacl --set ACL file...  replace the ACL",
     "    setfacl -M FILE | -X FILE | --set-file=FILE file...",
     "                     the -m / -x / --set entries read from FILE (- is stdin);",
-    "                     one or more per line, # comments ignored",
-    "    setfacl -k file...         remove the default ACL",
-    "    setfacl --restore=FILE     apply getfacl output (\"-\": stdin)",
+    "                     one per line, # comments ignored",
+    "    setfacl --restore=FILE     apply getfacl output, with owner and flags",
+    "                     (\"-\": stdin)",
+    "",
+    "The options are carried out in their order on the files after them; an",
+    "option after a file begins anew. The file - stands for names from stdin.",
     "",
     "    -d, --default    -m/-x/--set apply to the default ACL (or prefix an",
     "                     entry with d: / default:); directories only",
     "    -R, --recursive  apply to directories and their contents; symbolic",
     "                     links below the operands are skipped unless -L",
+    "    -L, --logical    follow all symbolic links; -P, --physical: none",
     "    -n, --no-mask    do not recalculate the mask; --mask always does",
-    "    -b also removes a directory's default ACL.",
+    "    --test           print the ACL that would be set, and do not change it",
     "",
     "ACL: comma list of u:user:perms g:group:perms u::perms g::perms",
     "     o::perms m::perms  (perms = rwx letters, X, or an octal digit).",
     "     X is execute only when the file is a directory or already executable.",
-    "    --test           print the ACL that would be set, and do not change it.",
     (char *) NULL
 };
 

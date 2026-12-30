@@ -146,6 +146,43 @@
         "touch",
         "chmod"
       ]
+    },
+    {
+      "id": "steps-in-order",
+      "kind": "parity",
+      "purpose": "The options are steps in their order for the files that follow them: several -m and -x, -b and -k between them, new steps after a file, default ACLs with and without -d, the mask, and an error after a file that is done already.",
+      "requires": [
+        "setfacl",
+        "getfacl"
+      ],
+      "script": "set +e +o pipefail\numask 022\nu=$(id -u) g=$(id -g)\nshow () { getfacl -cn a b d 2>/dev/null | grep -v '^$'; echo \"-- $?\"; setfacl -b a b d; setfacl -m u::rw,g::r,o::r a b; setfacl -m u::rwx,g::rx,o::rx d; }\nt () { echo \"## $*\"; setfacl \"$@\"; echo \"rc=$?\"; show; }\n: >a; : >b; mkdir d\nt -m u:$u:r -m g:$g:rwx a\nt -m u:$u:r a -m g:$g:rw b\nt -m u:$u:r -x u:$u a\nt -m u:$u:r -b a\nt -b -m u:$u:rw a b\nt -m d:u:$u:r -k d\nt -m u:$u:r -d -m u:$u:rw d\nt -d -m d:u:$u:rw d\nt --set u::rw,g::r,o::- -m u:$u:r a\nt -n -m u:$u:rwx a\nt --mask -m m::r,u:$u:rwx a\nt -m u:$u:rwx,m::r a -b a\nt -m u:$u:r a -Z b\nt -m u:$u:r a -m g:$g:r\nt -R -P -m u:$u:rX d a\nt --modify-f /dev/null a\nt --no -m u:$u:rwx a\nprintf 'a\\nnosuch\\nb\\n' >names; setfacl -m u:$u:r - <names; echo \"rc=$?\"; show\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "text-of-entries",
+      "kind": "parity",
+      "purpose": "Entries in every form that is allowed or not, and the place that the message names.",
+      "requires": [
+        "setfacl",
+        "getfacl"
+      ],
+      "script": "set +e +o pipefail\numask 022\nu=$(id -u)\n: >a\nfor op in -m -x --set; do\n  for e in $u:r $u u:$u:r, ,u:$u:r u:$u:r,,o:r \"u:$u:r ,o:r\" \"u:$u:r, o:r\" \"u: $u : r\" \" $u:7\" \"u 1:r\" d::r d:zz \"o: r\" o:r o:::r o:1:r m:r m::07 m::17 m::8 m::rr m::r7 m::rwxX m::---- u:$u u:$u: u u:: zz U::r u:zz:r u::r:x '' ' ' ','; do\n    echo \"## $op '$e'\"; setfacl $op \"$e\" a; echo \"rc=$?\"\n    getfacl -cn a | grep .; setfacl -b a; setfacl -m u::rw,g::r,o::r a\n  done\ndone\nprintf '# x\\n\\n u:%s:r  # y\\n\\tg::rw\\n' $u >good; printf 'u:%s:r\\n\\no::q\\n' $u >bad\nfor f in good bad nosuch /dev/null; do for op in -M -X --set-file; do setfacl $op $f a; echo \"rc=$?\"; done; done\ngetfacl -cn a | grep .\n",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
+      "id": "restore-flags-and-names",
+      "kind": "parity",
+      "purpose": "--restore sets the flags too, reads names with escapes, goes on after a file that is not there, and ends with status 2 without its input.",
+      "requires": [
+        "setfacl",
+        "getfacl",
+        "stat"
+      ],
+      "script": "set +e +o pipefail\numask 022\nmkdir d; : >a; : >'b c'; : >f; chmod 4755 f\ncat >dump <<'E'\n# file: a\n# flags: ss-\nuser::rw-\ngroup::r--\nother::---\n\n# file: gone\nuser::rw-\ngroup::r--\nother::---\n\n# file: b\\040c\n# owner: nosuchuser\nuser::r--\ngroup::---\nother::---\n# file: a\n\n\n# file: f\nuser::rwx\ngroup::r-x\nother::r-x\n\n# file: d\n# flags: --t\nuser::rwx\ngroup::r-x\nother::---\ndefault:user::rwx\ndefault:group::---\ndefault:other::---\nE\nsetfacl --restore=dump; echo \"rc=$?\"\nstat -c '%a %n' a 'b c' f d; getfacl -cd d\nsetfacl --restore=dump a; echo \"rc=$?\"\nsetfacl --restore=nosuch; echo \"rc=$?\"\nprintf 'no dump\\n' >x; setfacl --restore=x; echo \"rc=$?\"\nprintf '# owner: 0\\nuser::r--\\n' >x; setfacl --restore=x; echo \"rc=$?\"\nprintf '# file: a\\nuser::q\\n' >x; setfacl --restore=x; echo \"rc=$?\"\n",
+      "expected_status": 0,
+      "stderr": "exact"
     }
   ]
 }
