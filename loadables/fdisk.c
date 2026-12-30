@@ -123,7 +123,6 @@
 
 /* ---- Magic / constants ----------------------------------------------- */
 
-#define BFD_SECTOR             512u    /* logical-sector fallback */
 #define BFD_MBR_PARTS          4
 #define BFD_GPT_PARTS          128
 #define BFD_GPT_ENTRY_SZ       128
@@ -186,44 +185,6 @@ struct bfd_geom {
 };
 
 static void bfd_reread_partitions_if_needed (int fd, const struct bfd_geom *g);
-
-static int
-bfd_probe_geom (int fd, struct bfd_geom *g)
-{
-    struct stat st;
-    if (fstat (fd, &st) < 0) {
-        builtin_error ("fstat: %s", strerror (errno));
-        return -1;
-    }
-    g->sector_size  = BFD_SECTOR;
-    g->size_bytes   = 0;
-    g->total_sectors = 0;
-    g->is_block     = 0;
-
-    if (S_ISBLK (st.st_mode)) {
-        g->is_block = 1;
-        int ss = 0;
-        if (ioctl (fd, BLKSSZGET, &ss) == 0 && ss > 0) g->sector_size = (uint32_t) ss;
-        unsigned long long sz = 0;
-        if (ioctl (fd, BLKGETSIZE64, &sz) == 0) g->size_bytes = (uint64_t) sz;
-    } else if (S_ISREG (st.st_mode)) {
-        g->size_bytes = (uint64_t) st.st_size;
-    } else {
-        builtin_error ("unsupported target type (not block dev / regular file)");
-        return -1;
-    }
-    if (g->size_bytes == 0) {
-        builtin_error ("target size is zero");
-        return -1;
-    }
-    g->total_sectors = g->size_bytes / g->sector_size;
-    if (g->total_sectors < 64) {
-        builtin_error ("target too small (%llu sectors)",
-                       (unsigned long long) g->total_sectors);
-        return -1;
-    }
-    return 0;
-}
 
 static int
 bfd_pwrite_full (int fd, const void *buf, size_t len, uint64_t off)
@@ -1132,23 +1093,10 @@ static const struct { const char *word; uint8_t code; const char *guid; } bfd_ty
 };
 enum { BFD_TYPES = sizeof bfd_types / sizeof *bfd_types };
 
-struct bfd_mbr_spec {
-    int      have_start;
-    int      have_size;
-    uint32_t start;
-    uint32_t size;
-    uint8_t  type;
-    int      boot;
-};
-
-struct bfd_gpt_spec {
-    int      have_start;
-    int      have_size;
-    uint64_t start;
-    uint64_t size;
-    uint8_t  type_guid[16];
-    uint64_t attrs;
-    uint16_t name[36];
+/* One SPEC; without a START or SIZE the command finds one. */
+struct bfd_spec {
+    int have_start, have_size;
+    struct dl_part part;
 };
 
 /* strtoull with full-string check; returns 0 ok, -1 bad. */
@@ -1201,47 +1149,6 @@ bfd_parse_mbr_type (const char *s, uint8_t *out)
     if (!end || *end || end == s || v > 0xff) return -1;
     *out = (uint8_t) v;
     return 0;
-}
-
-static int
-bfd_parse_mbr_spec_default (const char *spec, struct bfd_mbr_spec *out,
-                            uint8_t default_type)
-{
-    char *buf = NULL, *f[4];
-    memset (out, 0, sizeof *out);
-    out->type = default_type;
-    if (bfd_split_spec (spec, &buf, f, 4) < 0) return -1;
-
-    if (f[0][0]) {
-        uint64_t v;
-        int rc = bfd_parse_u64 (f[0], &v);
-        if (rc < 0 || v > UINT32_MAX) { free (buf); return -1; }
-        if (rc == 0) { out->have_start = 1; out->start = (uint32_t) v; }
-    }
-    if (f[1][0]) {
-        uint64_t v;
-        int rc = bfd_parse_u64 (f[1], &v);
-        if (rc < 0 || v > UINT32_MAX) { free (buf); return -1; }
-        if (rc == 0) { out->have_size = 1; out->size = (uint32_t) v; }
-    }
-    if (f[2][0] && bfd_parse_mbr_type (f[2], &out->type) < 0) {
-        free (buf); return -1;
-    }
-    if (f[3][0]) {
-        if (!strcmp (f[3], "boot") || !strcmp (f[3], "*"))
-            out->boot = 1;
-        else if (strcmp (f[3], "noboot") && strcmp (f[3], "-")) {
-            free (buf); return -1;
-        }
-    }
-    free (buf);
-    return 0;
-}
-
-static int
-bfd_parse_mbr_spec (const char *spec, struct bfd_mbr_spec *out)
-{
-    return bfd_parse_mbr_spec_default (spec, out, 0x83);
 }
 
 /* A GUID, also one in braces; what follows them does not count. */
@@ -1315,36 +1222,6 @@ bfd_format_gpt_attrs (uint64_t attrs, char *out, size_t outsz)
     }
 }
 
-static int
-bfd_parse_gpt_spec (const char *spec, struct bfd_gpt_spec *out)
-{
-    char *buf = NULL, *f[5];
-    memset (out, 0, sizeof *out);
-    bfd_parse_gpt_type (NULL, out->type_guid);
-    if (bfd_split_spec (spec, &buf, f, 5) < 0) return -1;
-
-    if (f[0][0]) {
-        uint64_t v;
-        int rc = bfd_parse_u64 (f[0], &v);
-        if (rc < 0) { free (buf); return -1; }
-        if (rc == 0) { out->have_start = 1; out->start = v; }
-    }
-    if (f[1][0]) {
-        uint64_t v;
-        int rc = bfd_parse_u64 (f[1], &v);
-        if (rc < 0) { free (buf); return -1; }
-        if (rc == 0) { out->have_size = 1; out->size = v; }
-    }
-    if (bfd_parse_gpt_type (f[2], out->type_guid) < 0) { free (buf); return -1; }
-    if (f[3][0]) {
-        for (int k = 0; k < 36 && f[3][k]; k++)
-            out->name[k] = (uint16_t) (unsigned char) f[3][k];
-    }
-    if (bfd_parse_gpt_attrs (f[4], &out->attrs) < 0) { free (buf); return -1; }
-    free (buf);
-    return 0;
-}
-
 /* Each byte of S is a character of the name. */
 static void
 bfd_set_name (struct dl_part *p, const char *s)
@@ -1352,6 +1229,46 @@ bfd_set_name (struct dl_part *p, const char *s)
     memset (p->name, 0, sizeof p->name);
     for (int k = 0; k < 36 && s[k]; k++)
         p->name[k] = (unsigned char) s[k];
+}
+
+/* START and SIZE of a SPEC, not above MOST. */
+static int
+bfd_parse_place (char **f, struct bfd_spec *out, uint64_t most)
+{
+    memset (out, 0, sizeof *out);
+    out->part.used = 1;
+    int start = f[0][0] ? bfd_parse_u64 (f[0], &out->part.start) : 1;
+    int size = f[1][0] ? bfd_parse_u64 (f[1], &out->part.size) : 1;
+    out->have_start = !start;
+    out->have_size = !size;
+    return start < 0 || size < 0 || out->part.start > most || out->part.size > most ? -1 : 0;
+}
+
+/* START,SIZE,TYPE,BOOT; without a TYPE it is that one. */
+static int
+bfd_parse_mbr_spec (const char *spec, struct bfd_spec *out, uint8_t type)
+{
+    char *buf = NULL, *f[4];
+    if (bfd_split_spec (spec, &buf, f, 4) < 0) return -1;
+    int boot = bfd_parse_boot (f[3]);
+    int bad = bfd_parse_place (f, out, UINT32_MAX) || (f[2][0] && bfd_parse_mbr_type (f[2], &type)) || boot < 0;
+    out->part.type = type;
+    out->part.boot = (uint8_t) boot;
+    free (buf);
+    return bad ? -1 : 0;
+}
+
+/* START,SIZE,TYPE,NAME,ATTRS */
+static int
+bfd_parse_gpt_spec (const char *spec, struct bfd_spec *out)
+{
+    char *buf = NULL, *f[5];
+    if (bfd_split_spec (spec, &buf, f, 5) < 0) return -1;
+    int bad = bfd_parse_place (f, out, UINT64_MAX) || bfd_parse_gpt_type (f[2], out->part.kind)
+              || bfd_parse_gpt_attrs (f[4], &out->part.attrs);
+    bfd_set_name (&out->part, f[3]);
+    free (buf);
+    return bad ? -1 : 0;
 }
 
 /* The partition number S for the option OPTION; 0 after a message. */
@@ -1367,260 +1284,7 @@ bfd_number (const char *option, const char *s)
     return 0;
 }
 
-/* ---- MBR creator ------------------------------------------------------ */
-
-/* The v1 helper bfd_put_mbr_entry (CHS-zero shorthand) was retired in
- * Phase 1.B once create-mbr / create-mbr-extended both routed through
- * bfd_table_serialize, whose bfd_put_mbr_entry_raw preserves loaded
- * CHS bytes (and writes zero for fresh slots — same end state). */
-
-static int
-bfd_create_mbr (const char *path, char **specs, int nspecs)
-{
-    if (nspecs < 1 || nspecs > BFD_MBR_PARTS) {
-        builtin_error ("--create-mbr requires 1..%d partition specs",
-                       BFD_MBR_PARTS);
-        return -1;
-    }
-    struct bfd_mbr_spec parts[BFD_MBR_PARTS];
-    memset (parts, 0, sizeof parts);
-    for (int i = 0; i < nspecs; i++) {
-        if (bfd_parse_mbr_spec (specs[i], &parts[i]) < 0) {
-            builtin_error ("bad MBR spec %d: %s", i + 1, specs[i]);
-            return -1;
-        }
-    }
-
-    int fd = open (path, O_RDWR);
-    if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
-        return -1;
-    }
-    struct bfd_geom g;
-    if (bfd_probe_geom (fd, &g) < 0) { close (fd); return -1; }
-
-    /* MBR fields are 32-bit; reject targets larger than ~2 TiB sectors. */
-    if (g.total_sectors > UINT32_MAX) {
-        builtin_error ("target too large for MBR (>2^32 sectors); use --create-gpt");
-        close (fd); return -1;
-    }
-
-    /* Resolve START / SIZE defaults left-to-right. */
-    uint32_t cursor = BFD_FIRST_USABLE_LBA;
-    for (int i = 0; i < nspecs; i++) {
-        if (parts[i].have_start) {
-            if (parts[i].start < cursor) {
-                builtin_error ("MBR spec %d: start %u overlaps prior partition",
-                               i + 1, parts[i].start);
-                close (fd); return -1;
-            }
-            cursor = parts[i].start;
-        } else {
-            parts[i].start = cursor;
-        }
-        if (!parts[i].have_size) {
-            /* Default = remaining; only legal on the last spec. */
-            if (i != nspecs - 1) {
-                builtin_error ("MBR spec %d: size required (not last)", i + 1);
-                close (fd); return -1;
-            }
-            uint64_t rem = g.total_sectors - parts[i].start;
-            if (rem == 0 || rem > UINT32_MAX) {
-                builtin_error ("MBR spec %d: no room", i + 1);
-                close (fd); return -1;
-            }
-            parts[i].size = (uint32_t) rem;
-        }
-        if ((uint64_t) parts[i].start + parts[i].size > g.total_sectors) {
-            builtin_error ("MBR spec %d: extends past end of device", i + 1);
-            close (fd); return -1;
-        }
-        cursor = parts[i].start + parts[i].size;
-    }
-
-    /* Phase 1.B: route through the canonical table spine instead of a
-     * direct LBA-0 write. Build a BFD_LABEL_MBR table from the resolved
-     * specs and serialize it. CHS first/last stay zero (bfd_table_init)
-     * — same end state as v1's CHS-zero direct write; raw_mbr is zero
-     * so LBA-0 bytes 0..445 are zero — byte-identical to the old direct
-     * path. bfd_table_serialize owns the fd + post-write partition
-     * re-read, so close the probe fd first. */
-    close (fd);
-
-    struct bfd_table tbl;
-    bfd_table_init (&tbl);
-    tbl.label = BFD_LABEL_MBR;
-    tbl.geom  = g;
-    for (int i = 0; i < nspecs; i++) {
-        struct bfd_part *p = &tbl.primary[i];
-        p->used      = 1;
-        p->start_lba = parts[i].start;
-        p->sectors   = parts[i].size;
-        p->mbr_type  = parts[i].type;
-        p->boot      = parts[i].boot ? 1 : 0;
-    }
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: wrote MBR with %d partition(s) to %s\n",
-             nspecs, path);
-    return 0;
-}
-
-static int
-bfd_create_mbr_extended (const char *path, const char *ext_spec,
-                         char **logical_specs, int nlogicals)
-{
-    if (nlogicals < 1 || nlogicals > 127) {
-        builtin_error ("--create-mbr-extended requires 1..127 logical specs");
-        return -1;
-    }
-
-    struct bfd_mbr_spec ext;
-    struct bfd_mbr_spec logicals[127];
-    memset (logicals, 0, sizeof logicals);
-
-    if (bfd_parse_mbr_spec_default (ext_spec, &ext, 0x05) < 0) {
-        builtin_error ("bad extended MBR spec: %s", ext_spec);
-        return -1;
-    }
-    if (!ext.have_start || !ext.have_size || ext.size == 0) {
-        builtin_error ("--create-mbr-extended: EXT_SPEC requires START and SIZE");
-        return -1;
-    }
-    if (!bfd_mbr_type_is_extended (ext.type)) {
-        builtin_error ("--create-mbr-extended: EXT_SPEC type must be extended (05/0f/85)");
-        return -1;
-    }
-    if (ext.boot) {
-        builtin_error ("--create-mbr-extended: extended container cannot be bootable");
-        return -1;
-    }
-
-    for (int i = 0; i < nlogicals; i++) {
-        if (bfd_parse_mbr_spec (logical_specs[i], &logicals[i]) < 0) {
-            builtin_error ("bad logical MBR spec %d: %s", i + 1, logical_specs[i]);
-            return -1;
-        }
-        if (!logicals[i].have_start || !logicals[i].have_size
-            || logicals[i].size == 0) {
-            builtin_error ("logical MBR spec %d requires START and SIZE", i + 1);
-            return -1;
-        }
-        if (bfd_mbr_type_is_extended (logicals[i].type)) {
-            builtin_error ("logical MBR spec %d cannot use an extended type", i + 1);
-            return -1;
-        }
-    }
-
-    int fd = open (path, O_RDWR);
-    if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
-        return -1;
-    }
-    struct bfd_geom g;
-    if (bfd_probe_geom (fd, &g) < 0) { close (fd); return -1; }
-
-    if (g.total_sectors > UINT32_MAX) {
-        builtin_error ("target too large for MBR (>2^32 sectors); use --create-gpt");
-        close (fd); return -1;
-    }
-    if ((uint64_t) ext.start + ext.size > g.total_sectors) {
-        builtin_error ("extended partition extends past end of device");
-        close (fd); return -1;
-    }
-
-    uint64_t ext_base = ext.start;
-    uint64_t ext_end = (uint64_t) ext.start + ext.size;
-    uint32_t ebr_lbas[127];
-    memset (ebr_lbas, 0, sizeof ebr_lbas);
-
-    for (int i = 0; i < nlogicals; i++) {
-        uint64_t start = logicals[i].start;
-        uint64_t end = start + logicals[i].size;
-        if (end < start || start <= ext_base || end > ext_end) {
-            builtin_error ("logical MBR spec %d extends outside extended partition",
-                           i + 1);
-            close (fd); return -1;
-        }
-        if (i > 0) {
-            uint64_t prev_end = (uint64_t) logicals[i - 1].start
-                              + logicals[i - 1].size;
-            if (start <= prev_end) {
-                builtin_error ("logical MBR spec %d overlaps prior logical partition",
-                               i + 1);
-                close (fd); return -1;
-            }
-        }
-
-        uint64_t ebr_lba = (i == 0) ? ext_base : start - 1;
-        if (ebr_lba < ext_base || ebr_lba >= ext_end || ebr_lba >= start) {
-            builtin_error ("logical MBR spec %d has no room for an EBR sector",
-                           i + 1);
-            close (fd); return -1;
-        }
-        if (start - ebr_lba > UINT32_MAX || end - ebr_lba > UINT32_MAX) {
-            builtin_error ("logical MBR spec %d is too far from its EBR", i + 1);
-            close (fd); return -1;
-        }
-        if (ebr_lba > UINT32_MAX) {
-            builtin_error ("logical MBR spec %d EBR LBA is too large", i + 1);
-            close (fd); return -1;
-        }
-        ebr_lbas[i] = (uint32_t) ebr_lba;
-    }
-
-    /* Phase 1.B: route through the canonical table spine instead of
-     * direct LBA-0 + per-EBR writes. Build a BFD_LABEL_MBR table with
-     * the extended container in primary slot 0 and the logicals (each
-     * carrying its already-validated ebr_lba) in the chain. Pre-spine
-     * validation above remains because it produces v1-shaped error
-     * messages (logical-overlap-prior, EBR-room-32-bit) before
-     * bfd_table_validate's coarser refusals fire. */
-    close (fd);
-
-    struct bfd_table tbl;
-    bfd_table_init (&tbl);
-    tbl.label = BFD_LABEL_MBR;
-    tbl.geom  = g;
-    /* Extended container in primary[0]. */
-    tbl.primary[0].used        = 1;
-    tbl.primary[0].is_extended = 1;
-    tbl.primary[0].mbr_type    = ext.type;
-    tbl.primary[0].start_lba   = ext.start;
-    tbl.primary[0].sectors     = ext.size;
-    tbl.primary[0].boot        = 0;
-    tbl.ext_index              = 0;
-    (void) ext_end;
-    /* Logicals in argv order; each carries its computed EBR LBA. */
-    for (int i = 0; i < nlogicals; i++) {
-        if (tbl.nlogicals == tbl.nlogicals_cap
-            && bfd_table_grow_logicals (&tbl) < 0) {
-            builtin_error ("logicals out of memory");
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        struct bfd_part *p = &tbl.logicals[tbl.nlogicals++];
-        memset (p, 0, sizeof *p);
-        p->used       = 1;
-        p->is_logical = 1;
-        p->start_lba  = logicals[i].start;
-        p->sectors    = logicals[i].size;
-        p->mbr_type   = logicals[i].type;
-        p->boot       = logicals[i].boot ? 1 : 0;
-        p->ebr_lba    = ebr_lbas[i];
-    }
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: wrote fresh MBR extended/logical table to %s\n",
-             path);
-    return 0;
-}
-
-/* ---- GPT creator ------------------------------------------------------ */
+/* ---- new tables ---- */
 
 /* Derive a stable 16-byte GUID from a (path, index, urandom-or-time) seed.
    Sets the version (v4) and variant nibbles per RFC 4122. We do not require
@@ -1646,132 +1310,191 @@ bfd_make_guid (uint8_t out[16], uint64_t seed_a, uint64_t seed_b)
     out[8] = (uint8_t) ((out[8] & 0x3F) | 0x80);
 }
 
+/* An empty table instead of the one that D has. Nothing in sector 0 stays. */
+static int
+bfd_new (struct dl_disk *d, int label)
+{
+    unsigned char id[16];
+    bfd.recovered = bfd.extended = bfd.links = 0;
+    dl_clear (d);
+    memset (d->mbr, 0, d->sector);
+    if (label == DL_DOS) {
+        d->label = DL_DOS;
+        return dl_slots (d, 4 + BFD_LOGICALS);
+    }
+    bfd_make_guid (id, d->bytes, d->sectors ^ 0x5A5A5A5A5A5A5A5AULL);
+    d->first = BFD_FIRST;
+    d->exact = 1;
+    return dl_new_gpt (d, id);
+}
+
+/* Partition N from 0 of a GPT, whose GUID depends on its place only. */
+static void
+bfd_add_gpt (struct dl_disk *d, int n, const struct dl_part *new)
+{
+    d->part[n] = *new;
+    bfd_make_guid (d->part[n].uuid, new->start ^ (uint64_t) n, new->size ^ 0xA5A5A5A5A5A5A5A5ULL);
+}
+
+static int
+bfd_create_mbr (const char *path, char **specs, int nspecs)
+{
+    struct bfd_spec want[4];
+    struct dl_disk d;
+    if (nspecs < 1 || nspecs > 4) {
+        builtin_error ("--create-mbr requires 1..4 partition specs");
+        return -1;
+    }
+    for (int i = 0; i < nspecs; i++)
+        if (bfd_parse_mbr_spec (specs[i], &want[i], 0x83) < 0) {
+            builtin_error ("bad MBR spec %d: %s", i + 1, specs[i]);
+            return -1;
+        }
+    if (bfd_open (&d, path, 1) < 0)
+        return -1;
+    /* MBR fields are 32-bit; reject targets larger than ~2 TiB sectors. */
+    if (d.sectors > UINT32_MAX)
+        return bfd_refuse (&d, "target too large for MBR (>2^32 sectors); use --create-gpt");
+    if (bfd_new (&d, DL_DOS))
+        return bfd_refuse (&d, "malloc: %s", strerror (errno));
+
+    /* Resolve START / SIZE defaults left-to-right. */
+    uint64_t at = BFD_FIRST;
+    for (int i = 0; i < nspecs; i++) {
+        struct dl_part *p = &d.part[i];
+        *p = want[i].part;
+        if (!want[i].have_start)
+            p->start = at;
+        else if (p->start < at)
+            return bfd_refuse (&d, "MBR spec %d: start %llu overlaps prior partition", i + 1, (unsigned long long) p->start);
+        if (!want[i].have_size) {
+            /* Default = remaining; only legal on the last spec. */
+            if (i != nspecs - 1)
+                return bfd_refuse (&d, "MBR spec %d: size required (not last)", i + 1);
+            if (p->start >= d.sectors)
+                return bfd_refuse (&d, "MBR spec %d: no room", i + 1);
+            p->size = d.sectors - p->start;
+        }
+        at = p->start + p->size;
+        if (at > d.sectors)
+            return bfd_refuse (&d, "MBR spec %d: extends past end of device", i + 1);
+    }
+    if (bfd_save (&d) < 0)
+        return -1;
+    bfd_report ("fdisk: wrote MBR with %d partition(s) to %s\n", nspecs, path);
+    return 0;
+}
+
+static int
+bfd_create_mbr_extended (const char *path, const char *ext_spec,
+                         char **logical_specs, int nlogicals)
+{
+    struct bfd_spec ext, want[BFD_LOGICALS];
+    struct dl_disk d;
+    if (nlogicals < 1 || nlogicals > BFD_LOGICALS) {
+        builtin_error ("--create-mbr-extended requires 1..127 logical specs");
+        return -1;
+    }
+    if (bfd_parse_mbr_spec (ext_spec, &ext, 0x05) < 0) {
+        builtin_error ("bad extended MBR spec: %s", ext_spec);
+        return -1;
+    }
+    if (!ext.have_start || !ext.have_size || ext.part.size == 0) {
+        builtin_error ("--create-mbr-extended: EXT_SPEC requires START and SIZE");
+        return -1;
+    }
+    if (!dl_is_extended (ext.part.type)) {
+        builtin_error ("--create-mbr-extended: EXT_SPEC type must be extended (05/0f/85)");
+        return -1;
+    }
+    if (ext.part.boot) {
+        builtin_error ("--create-mbr-extended: extended container cannot be bootable");
+        return -1;
+    }
+    for (int i = 0; i < nlogicals; i++) {
+        if (bfd_parse_mbr_spec (logical_specs[i], &want[i], 0x83) < 0) {
+            builtin_error ("bad logical MBR spec %d: %s", i + 1, logical_specs[i]);
+            return -1;
+        }
+        if (!want[i].have_start || !want[i].have_size || want[i].part.size == 0) {
+            builtin_error ("logical MBR spec %d requires START and SIZE", i + 1);
+            return -1;
+        }
+        if (dl_is_extended (want[i].part.type)) {
+            builtin_error ("logical MBR spec %d cannot use an extended type", i + 1);
+            return -1;
+        }
+    }
+
+    if (bfd_open (&d, path, 1) < 0)
+        return -1;
+    if (d.sectors > UINT32_MAX)
+        return bfd_refuse (&d, "target too large for MBR (>2^32 sectors); use --create-gpt");
+    uint64_t at = ext.part.start, end = at + ext.part.size;
+    if (end > d.sectors)
+        return bfd_refuse (&d, "extended partition extends past end of device");
+    if (bfd_new (&d, DL_DOS))
+        return bfd_refuse (&d, "malloc: %s", strerror (errno));
+    d.ext = 0;
+    d.part[0] = ext.part;
+    for (int i = 0; i < nlogicals; i++) {
+        const struct dl_part *p = &want[i].part;
+        if (p->start <= ext.part.start || p->start + p->size > end)
+            return bfd_refuse (&d, "logical MBR spec %d extends outside extended partition", i + 1);
+        if (p->start <= at)             /* there is a link before each */
+            return bfd_refuse (&d, "logical MBR spec %d overlaps prior logical partition", i + 1);
+        at = p->start + p->size;
+        d.part[4 + d.logicals++] = *p;
+    }
+    if (bfd_save (&d) < 0)
+        return -1;
+    bfd_report ("fdisk: wrote fresh MBR extended/logical table to %s\n", path);
+    return 0;
+}
+
 static int
 bfd_create_gpt (const char *path, char **specs, int nspecs)
 {
-    if (nspecs < 1 || nspecs > BFD_GPT_PARTS) {
-        builtin_error ("--create-gpt requires 1..%d partition specs",
-                       BFD_GPT_PARTS);
+    struct bfd_spec want[BFD_SPECS];
+    struct dl_disk d;
+    if (nspecs < 1 || nspecs > BFD_SPECS) {
+        builtin_error ("--create-gpt requires 1..%d partition specs", BFD_SPECS);
         return -1;
     }
-    struct bfd_gpt_spec *parts =
-        (struct bfd_gpt_spec *) calloc ((size_t) nspecs, sizeof *parts);
-    if (!parts) {
-        builtin_error ("malloc: %s", strerror (errno));
-        return -1;
-    }
-    for (int i = 0; i < nspecs; i++) {
-        if (bfd_parse_gpt_spec (specs[i], &parts[i]) < 0) {
+    for (int i = 0; i < nspecs; i++)
+        if (bfd_parse_gpt_spec (specs[i], &want[i]) < 0) {
             builtin_error ("bad GPT spec %d: %s", i + 1, specs[i]);
-            free (parts); return -1;
+            return -1;
         }
-    }
-
-    int fd = open (path, O_RDWR);
-    if (fd < 0) {
-        builtin_error ("%s: %s", path, strerror (errno));
-        free (parts); return -1;
-    }
-    struct bfd_geom g;
-    if (bfd_probe_geom (fd, &g) < 0) { close (fd); free (parts); return -1; }
-
-    /* Layout (all values in logical sectors):
-         LBA 0           : protective MBR
-         LBA 1           : primary GPT header
-         LBA 2 .. 33     : primary partition array (128 entries × 128 B = 16 KiB
-                            = 32 sectors at 512 B/s)
-         LBA total-33 .. total-2 : backup partition array
-         LBA total-1     : backup GPT header
-       First usable = 34, last usable = total - 34. */
-    uint64_t pa_sectors =
-        ((uint64_t) BFD_GPT_PARTS * BFD_GPT_ENTRY_SZ + g.sector_size - 1) / g.sector_size;
-    if (g.total_sectors < 2 + 2 * pa_sectors + 2) {
-        builtin_error ("target too small for GPT");
-        close (fd); free (parts); return -1;
-    }
-    uint64_t first_usable = 2 + pa_sectors;
-    if (first_usable < BFD_FIRST_USABLE_LBA) first_usable = BFD_FIRST_USABLE_LBA;
-    uint64_t last_usable  = g.total_sectors - pa_sectors - 2;
+    if (bfd_open (&d, path, 1) < 0)
+        return -1;
+    if (bfd_new (&d, DL_GPT))
+        return bfd_refuse (&d, "target too small for GPT");
 
     /* Resolve START / SIZE defaults left-to-right. */
-    uint64_t cursor = first_usable;
+    uint64_t at = d.first;
     for (int i = 0; i < nspecs; i++) {
-        if (parts[i].have_start) {
-            if (parts[i].start < cursor || parts[i].start < first_usable) {
-                builtin_error ("GPT spec %d: start %llu < cursor %llu",
-                               i + 1,
-                               (unsigned long long) parts[i].start,
-                               (unsigned long long) cursor);
-                close (fd); free (parts); return -1;
-            }
-            cursor = parts[i].start;
-        } else {
-            parts[i].start = cursor;
+        struct dl_part *p = &want[i].part;
+        if (!want[i].have_start)
+            p->start = at;
+        else if (p->start < at || p->start < d.first)
+            return bfd_refuse (&d, "GPT spec %d: start %llu < cursor %llu", i + 1,
+                               (unsigned long long) p->start, (unsigned long long) at);
+        if (!want[i].have_size) {
+            if (i != nspecs - 1)
+                return bfd_refuse (&d, "GPT spec %d: size required (not last)", i + 1);
+            if (p->start > d.last)
+                return bfd_refuse (&d, "GPT spec %d: no room", i + 1);
+            p->size = d.last - p->start + 1;
         }
-        if (!parts[i].have_size) {
-            if (i != nspecs - 1) {
-                builtin_error ("GPT spec %d: size required (not last)", i + 1);
-                close (fd); free (parts); return -1;
-            }
-            if (cursor > last_usable) {
-                builtin_error ("GPT spec %d: no room", i + 1);
-                close (fd); free (parts); return -1;
-            }
-            parts[i].size = last_usable - cursor + 1;
-        }
-        if (parts[i].start + parts[i].size - 1 > last_usable) {
-            builtin_error ("GPT spec %d: extends past last usable LBA", i + 1);
-            close (fd); free (parts); return -1;
-        }
-        cursor = parts[i].start + parts[i].size;
+        if (p->start + p->size - 1 > d.last)
+            return bfd_refuse (&d, "GPT spec %d: extends past last usable LBA", i + 1);
+        at = p->start + p->size;
+        bfd_add_gpt (&d, i, p);
     }
-
-    /* Phase 1.B: build a fresh BFD_LABEL_GPT table and route through
-     * the canonical spine. The on-disk bytes match v1's direct-write
-     * exactly because:
-     *   - disk_guid and per-partition part_guid use the same
-     *     bfd_make_guid seed pairs (size_bytes/total_sectors^0x5A...,
-     *     start^i / size^0xA5...).
-     *   - n_parts=128, entry_size=128, primary_array_lba=2, plus
-     *     first_usable/last_usable/backup_*_lba match v1's layout.
-     *   - the spine's "no-loaded-pmbr" path builds the protective MBR
-     *     with identical CHS bytes (00/00/02/00 first, FF/FF/FF last)
-     *     and identical pmbr_size formula. */
-    close (fd);
-
-    struct bfd_table tbl;
-    bfd_table_init (&tbl);
-    tbl.label = BFD_LABEL_GPT;
-    tbl.geom  = g;
-    /* bfd_table_init already sets gpt_revision/n_parts/entry_size to
-     * the v1 constants; keep that. */
-    tbl.gpt_first_usable      = first_usable;
-    tbl.gpt_last_usable       = last_usable;
-    tbl.gpt_primary_array_lba = 2;
-    tbl.gpt_backup_array_lba  = g.total_sectors - 1 - pa_sectors;
-    tbl.gpt_backup_header_lba = g.total_sectors - 1;
-    bfd_make_guid (tbl.disk_guid,
-                   (uint64_t) g.size_bytes,
-                   (uint64_t) g.total_sectors ^ 0x5A5A5A5A5A5A5A5AULL);
-    for (int i = 0; i < nspecs; i++) {
-        struct bfd_part *e = &tbl.gpt[i];
-        e->used      = 1;
-        memcpy (e->type_guid, parts[i].type_guid, 16);
-        bfd_make_guid (e->part_guid,
-                       (uint64_t) parts[i].start ^ (uint64_t) i,
-                       (uint64_t) parts[i].size ^ 0xA5A5A5A5A5A5A5A5ULL);
-        e->start_lba = parts[i].start;
-        e->sectors   = parts[i].size;
-        e->attrs     = parts[i].attrs;
-        memcpy (e->name, parts[i].name, sizeof e->name);
-    }
-    free (parts);
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
+    if (bfd_save (&d) < 0)
         return -1;
-    bfd_report ("fdisk: wrote GPT with %d partition(s) to %s\n",
-             nspecs, path);
+    bfd_report ("fdisk: wrote GPT with %d partition(s) to %s\n", nspecs, path);
     return 0;
 }
 
@@ -2263,142 +1986,80 @@ done:
 
 /* ---- logical-chain rewrites (Phase 3) -------------------------------- */
 
-/* Sort a table's logicals[] in place by ascending start_lba. The EBR
- * chain order the serializer writes follows this array, and
- * bfd_table_validate requires ascending starts, so every chain rewrite
- * sorts before serializing. */
+/* Sort the logical partitions by their starts: the links that are written
+   follow this order, and bfd_check wants it. */
 static void
-bfd_sort_logicals (struct bfd_table *tbl)
+bfd_sort_logicals (struct dl_disk *d)
 {
-    for (size_t i = 1; i < tbl->nlogicals; i++) {
-        struct bfd_part key = tbl->logicals[i];
-        size_t j = i;
-        while (j > 0 && tbl->logicals[j - 1].start_lba > key.start_lba) {
-            tbl->logicals[j] = tbl->logicals[j - 1];
-            j--;
-        }
-        tbl->logicals[j] = key;
+    for (int i = 5; i < 4 + d->logicals; i++) {
+        struct dl_part key = d->part[i];
+        int j = i;
+        for (; j > 4 && d->part[j - 1].start > key.start; j--)
+            d->part[j] = d->part[j - 1];
+        d->part[j] = key;
     }
 }
 
 /* --insert-logical DEV SPEC — splice a new logical partition into an
  * existing MBR extended chain. SPEC = START,SIZE[,TYPE[,BOOT]] with
  * absolute START and SIZE (sectors). The logical is inserted in
- * start-sorted order; the serializer relinks the EBR chain and the
- * partition numbering follows the new sorted order. Data sectors are
- * not moved. */
+ * start-sorted order and the partition numbering follows the new sorted
+ * order. Data sectors are not moved. */
 static int
 bfd_insert_logical (const char *path, const char *spec)
 {
-    struct bfd_mbr_spec s;
-    if (bfd_parse_mbr_spec (spec, &s) < 0) {
+    struct bfd_spec s;
+    struct dl_disk d;
+    if (bfd_parse_mbr_spec (spec, &s, 0x83) < 0) {
         builtin_error ("--insert-logical: bad SPEC: %s", spec);
         return -1;
     }
-    if (!s.have_start || !s.have_size || s.size == 0) {
-        builtin_error ("--insert-logical: SPEC requires absolute START and "
-                       "SIZE (got %s)", spec);
+    if (!s.have_start || !s.have_size || s.part.size == 0) {
+        builtin_error ("--insert-logical: SPEC requires absolute START and SIZE (got %s)", spec);
         return -1;
     }
-    if (bfd_mbr_type_is_extended (s.type)) {
-        builtin_error ("--insert-logical: logical cannot use an extended "
-                       "type");
+    if (dl_is_extended (s.part.type)) {
+        builtin_error ("--insert-logical: logical cannot use an extended type");
         return -1;
     }
-
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    if (bfd_load (&d, path) < 0)
         return -1;
-    if (tbl.label != BFD_LABEL_MBR || tbl.ext_index < 0) {
-        builtin_error ("--insert-logical: no MBR extended container on %s",
-                       path);
-        bfd_table_release (&tbl);
+    if (d.ext < 0)
+        return bfd_refuse (&d, "--insert-logical: no MBR extended container on %s", path);
+    uint64_t start = s.part.start, size = s.part.size, base = d.part[d.ext].start, end = base + d.part[d.ext].size;
+    if (start <= base || start + size > end)
+        return bfd_refuse (&d, "--insert-logical: %llu,%llu does not fit inside the extended container [%llu,%llu)",
+                           (unsigned long long) start, (unsigned long long) size,
+                           (unsigned long long) base, (unsigned long long) end);
+    for (int i = 4; i < 4 + d.logicals; i++)
+        if (start < d.part[i].start + d.part[i].size && d.part[i].start < start + size)
+            return bfd_refuse (&d, "--insert-logical: overlaps existing logical at %llu", (unsigned long long) d.part[i].start);
+    if (d.logicals == BFD_LOGICALS)
+        return bfd_refuse (&d, "--insert-logical: extended chain is full (127)");
+    d.part[4 + d.logicals++] = s.part;
+    bfd_sort_logicals (&d);
+    if (bfd_save (&d) < 0)
         return -1;
-    }
-    uint64_t ext_base = tbl.primary[tbl.ext_index].start_lba;
-    uint64_t ext_end  = ext_base + tbl.primary[tbl.ext_index].sectors;
-    if (s.start <= ext_base || (uint64_t) s.start + s.size > ext_end) {
-        builtin_error ("--insert-logical: %u,%u does not fit inside the "
-                       "extended container [%llu,%llu)", s.start, s.size,
-                       (unsigned long long) ext_base,
-                       (unsigned long long) ext_end);
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    /* Overlap against existing logicals (data + the EBR sector each one
-     * needs at start-1). */
-    uint64_t nstart = s.start, nend = (uint64_t) s.start + s.size;
-    for (size_t k = 0; k < tbl.nlogicals; k++) {
-        uint64_t es = tbl.logicals[k].start_lba;
-        uint64_t ee = es + tbl.logicals[k].sectors;
-        if (nstart < ee && es < nend) {
-            builtin_error ("--insert-logical: overlaps existing logical "
-                           "at %llu", (unsigned long long) es);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-    }
-    if (tbl.nlogicals >= 127) {
-        builtin_error ("--insert-logical: extended chain is full (127)");
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    if (tbl.nlogicals == tbl.nlogicals_cap
-        && bfd_table_grow_logicals (&tbl) < 0) {
-        builtin_error ("--insert-logical: out of memory");
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    struct bfd_part *p = &tbl.logicals[tbl.nlogicals++];
-    memset (p, 0, sizeof *p);
-    p->used       = 1;
-    p->is_logical = 1;
-    p->start_lba  = s.start;
-    p->sectors    = s.size;
-    p->mbr_type   = s.type;
-    p->boot       = s.boot ? 1 : 0;
-    bfd_sort_logicals (&tbl);
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: inserted logical %u,%u into %s\n",
-                s.start, s.size, path);
+    bfd_report ("fdisk: inserted logical %llu,%llu into %s\n", (unsigned long long) start, (unsigned long long) size, path);
     return 0;
 }
 
 /* --reorder DEV — sort the MBR logical chain by ascending data start and
- * rewrite the EBR links so partition numbering follows data order.
- * Orphaned EBR sectors from the old order are zeroed by the serializer.
- * Data sectors are not moved. Matches util-linux 'sfdisk -r'. */
+ * rewrite the links so partition numbering follows data order. Data
+ * sectors are not moved. Matches util-linux 'sfdisk -r'. */
 static int
 bfd_reorder (const char *path)
 {
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    struct dl_disk d;
+    if (bfd_load (&d, path) < 0)
         return -1;
-    if (tbl.label != BFD_LABEL_MBR || tbl.ext_index < 0) {
-        builtin_error ("--reorder: no MBR extended container on %s", path);
-        bfd_table_release (&tbl);
+    if (d.ext < 0)
+        return bfd_refuse (&d, "--reorder: no MBR extended container on %s", path);
+    int some = d.logicals > 1;
+    bfd_sort_logicals (&d);
+    if (bfd_save (&d) < 0)
         return -1;
-    }
-    if (tbl.nlogicals < 2) {
-        /* Nothing to reorder, but re-serialize so a clean chain is still
-         * written (and any orphan EBRs are swept). */
-        bfd_sort_logicals (&tbl);
-        int rc0 = bfd_table_serialize (path, &tbl);
-        bfd_table_release (&tbl);
-        if (rc0 < 0) return -1;
-        bfd_report ("fdisk: %s logical chain already ordered\n", path);
-        return 0;
-    }
-    bfd_sort_logicals (&tbl);
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
-        return -1;
-    bfd_report ("fdisk: reordered logical chain on %s\n", path);
+    bfd_report (some ? "fdisk: reordered logical chain on %s\n" : "fdisk: %s logical chain already ordered\n", path);
     return 0;
 }
 
