@@ -263,7 +263,8 @@ svr_own_do (const char *name, const char *letters)
 }
 
 /* Give one of ours its order. With LATER it is carried out by a process of its
-   own, so that the wait can end before that does. */
+   own, so that the wait can end before that does; but not before the order has
+   its number, or one that is given after this could get a lower one. */
 static int
 svr_own_order (struct svr_service *v, const char *letters, int later)
 {
@@ -290,16 +291,27 @@ svr_own_order (struct svr_service *v, const char *letters, int later)
       if (rc != EXECUTION_SUCCESS) { svr_failed++; return -1; }
       return 1;
     }
-  int told[2];
+  int told[2], noted[2];
+  char none;
   fflush (stdout);
   if (pipe2 (told, O_CLOEXEC) < 0)
     { svr_say ("fail", v->word, "unable to create a pipe", errno); return -1; }
+  if (pipe2 (noted, O_CLOEXEC) < 0)
+    {
+      int err = errno;
+      close (told[0]);
+      close (told[1]);
+      svr_say ("fail", v->word, "unable to create a pipe", err);
+      return -1;
+    }
   pid_t pid = fork ();
   if (pid < 0)
     {
       int err = errno;
       close (told[0]);
       close (told[1]);
+      close (noted[0]);
+      close (noted[1]);
       svr_say ("fail", v->word, "unable to fork", err);
       return -1;
     }
@@ -311,12 +323,16 @@ svr_own_order (struct svr_service *v, const char *letters, int later)
       int null = open ("/dev/null", O_RDWR);
       dup2 (told[1], 2);
       if (null >= 0) { dup2 (null, 0); dup2 (null, 1); }
-      for (int k = 3; k < 1024; k++) close (k);
+      for (int k = 3; k < 1024; k++) if (k != noted[1]) close (k);
+      bsv_order_noted = noted[1] > 2 ? noted[1] : -1;
       int rc = svr_own_do (v->own, letters);
       fflush (stderr);
       _exit (rc == EXECUTION_SUCCESS ? 0 : 1);
     }
   close (told[1]);
+  close (noted[1]);
+  while (read (noted[0], &none, 1) < 0 && errno == EINTR && !bos_stopped ()) ;
+  close (noted[0]);
   v->job = pid;
   v->job_err = told[0];
   return 1;

@@ -341,6 +341,7 @@ bsv_lock (const char *name)
 struct bsv_order { char name[97]; unsigned long number; };
 static struct bsv_order *bsv_restarting;        /* what the restart under way has stopped */
 static int bsv_nrestarting;
+static int bsv_order_noted = -1;        /* closed with the first order: another sv waits for that */
 
 /* Hold the orders of a service. -1: it cannot be done, or not within the time
    that a start takes at most. */
@@ -382,7 +383,10 @@ bsv_order_new (const char *name, char kind)
   unsigned long number = bsv_order_last (name, &last) + 1;
   if (bsv_path (p, sizeof p, bsv_run_dir, name, "order") < 0)
     { errno = ENAMETOOLONG; return 0; }
-  return bsv_writef (p, "%lu %c\n", number, kind) < 0 ? 0 : number;
+  if (bsv_writef (p, "%lu %c\n", number, kind) < 0) return 0;
+  if (bsv_order_noted >= 0) close (bsv_order_noted);
+  bsv_order_noted = -1;
+  return number;
 }
 
 /* The number that the restart under way has for NAME, or 0. */
