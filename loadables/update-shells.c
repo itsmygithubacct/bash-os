@@ -93,8 +93,14 @@ us_update (const char *root, int no_act, int verbose)
             es_push (&keep, want.v[i]);
             changed = 1;
         }
-    if (no_act) rc = EXECUTION_SUCCESS;
-    else if ((!changed || es_replace (etc, &keep, 0644) == 0) && es_replace (saved, &want, 0644) == 0) rc = EXECUTION_SUCCESS;
+    /* Status 2 when the files cannot be written; --no-act finds that out too. */
+    rc = 2;
+    if (no_act) {
+        char *slash = strrchr (saved, '/');
+        *slash = '\0';
+        if (access (saved, W_OK) == 0) rc = EXECUTION_SUCCESS;
+        else builtin_error ("cannot write %s%s: %s", root, US_STATE, strerror (errno));
+    } else if ((!changed || es_replace (etc, &keep, 0644) == 0) && es_replace (saved, &want, 0644) == 0) rc = EXECUTION_SUCCESS;
     goto done;
 unreadable:
     builtin_error ("cannot read %s%s: %s", root, wrong, strerror (errno));
@@ -122,12 +128,12 @@ update_shells_builtin (WORD_LIST *list)
             return EXECUTION_SUCCESS;
         } else if (!strcmp (w, "--root")) {
             if (!(list = list->next)) {
-                builtin_error ("--root needs a folder");
+                fputs ("missing argument to --root\n", stderr);
                 return EXECUTION_FAILURE;
             }
             root = list->word->word;
         } else {
-            builtin_error ("%s is no option", w);
+            fprintf (stderr, "unrecognized option %s\n", w);
             return EXECUTION_FAILURE;
         }
     }
@@ -145,7 +151,7 @@ char *update_shells_doc[] = {
     "Shells that were added or removed by hand stay so: /var/lib/shells.state",
     "keeps what the packages had the last time.",
     "",
-    "Exit status: 0, or 1 for an error.",
+    "Exit status: 0, 1 for an error, or 2 when the list cannot be written.",
     (char *) NULL
 };
 

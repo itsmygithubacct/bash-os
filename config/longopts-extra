@@ -85,7 +85,6 @@ zstdcat: adapt auto-threads decompress dict exclude-compressed fast filelist for
 blkid: cache-file no-encoding no-part-details garbage-collect output list-filesystems match-tag match-token list-one label uuid probe hint info size offset usages match-types version help
 blkpr: command flag help key oldkey type version
 blkzone: count force help length offset verbose version
-blockdev: flushbufs getalignoff getbsz getdiscardzeroes getdiskseq getfra getiomin getioopt getmaxsect getpbsz getra getro getsize getsize64 getss getsz getzonesz help report rereadpt setbsz setfra setra setro setrw version
 cfdisk: color help lock read-only sector-size version zero
 chcpu: configure deconfigure disable dispatch enable help rescan version
 chmem: blocks disable enable help verbose version zone
