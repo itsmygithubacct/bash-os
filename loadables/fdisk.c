@@ -176,11 +176,6 @@ static void bfd_put_le64 (void *p, uint64_t v)
 { uint8_t *b = p;
   for (int i = 0; i < 8; i++) b[i] = (v >> (i * 8)) & 0xFF; }
 
-static uint32_t bfd_get_le32 (const void *p)
-{ const uint8_t *b = p;
-  return (uint32_t) b[0]      | ((uint32_t) b[1] << 8)
-       | ((uint32_t) b[2] << 16) | ((uint32_t) b[3] << 24); }
-
 /* ---- Geometry helpers ------------------------------------------------- */
 
 struct bfd_geom {
@@ -245,21 +240,6 @@ bfd_pwrite_full (int fd, const void *buf, size_t len, uint64_t off)
         n += (size_t) w;
     }
     return 0;
-}
-
-/* ---- Listing ---------------------------------------------------------- */
-
-static void
-bfd_print_guid (const uint8_t *g, char *out)
-{
-    /* Mixed-endian: first three sub-fields swap on print. */
-    snprintf (out, 37,
-        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-        g[3], g[2], g[1], g[0],
-        g[5], g[4],
-        g[7], g[6],
-        g[8], g[9],
-        g[10], g[11], g[12], g[13], g[14], g[15]);
 }
 
 static int
@@ -676,6 +656,73 @@ bfd_table_validate (const struct bfd_table *tbl)
     return 0;
 }
 
+/* ---- checking and writing ---- */
+
+/* The first sector behind P, 0 behind the last number there is. An entry of a
+   damaged GPT can end before it starts; it takes no room then. */
+static uint64_t
+bfd_end (const struct dl_part *p)
+{
+    uint64_t end = p->start + p->size;
+    return end && end < p->start ? p->start : end;
+}
+
+/* Only a table without a fault is written: 0, or -1 after a message. */
+static int
+bfd_check (const struct dl_disk *d)
+{
+    int dos = d->label == DL_DOS, n = dos ? 4 : d->slots;
+    for (int i = 0; dos && i < 4; i++) {
+        const struct dl_part *p = &d->part[i];
+        if (p->used && !p->size) {
+            builtin_error ("MBR primary %d: zero sectors", i + 1);
+            return -1;
+        }
+        if (p->used && (p->size > d->sectors || p->start > d->sectors - p->size)) {
+            builtin_error ("MBR primary %d: extends past end", i + 1);
+            return -1;
+        }
+    }
+    if (bfd.extended > 1) {
+        builtin_error ("MBR has >1 extended container");
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        const struct dl_part *p = &d->part[i];
+        if (!p->used)
+            continue;
+        uint64_t end = bfd_end (p);
+        if (!dos && (p->start < d->first || end - 1 > d->last)) {
+            builtin_error ("GPT %d: outside usable LBA range", i + 1);
+            return -1;
+        }
+        for (int j = i + 1; j < n; j++) {
+            const struct dl_part *q = &d->part[j];
+            if (q->used && q->start < end && p->start < bfd_end (q)) {
+                builtin_error ("%s %d/%d overlap", dos ? "MBR primary" : "GPT", i + 1, j + 1);
+                return -1;
+            }
+        }
+    }
+    /* Logical partitions follow each other, with a sector for the link before each. */
+    uint64_t base = d->ext < 0 ? 0 : d->part[d->ext].start, end = d->ext < 0 ? 0 : base + d->part[d->ext].size, at = base;
+    for (int i = 0; i < d->logicals; i++) {
+        const struct dl_part *p = &d->part[4 + i];
+        if (!p->used)
+            continue;
+        if (p->start <= base || p->start >= end || p->size > end - p->start) {
+            builtin_error ("logical %d outside extended container", i + 1);
+            return -1;
+        }
+        if (p->start <= at) {
+            builtin_error ("logical %d overlaps prior or lacks EBR", i + 1);
+            return -1;
+        }
+        at = p->start + p->size;
+    }
+    return 0;
+}
+
 /* --- table serialize: helpers --- */
 
 static void
@@ -1009,6 +1056,50 @@ bfd_table_serialize (const char *path, struct bfd_table *tbl)
         bfd_reread_partitions_if_needed (fd, &tbl->geom);
     close (fd);
     return rc;
+}
+
+/* Write D with the older code. */
+static int
+bfd_write_old (struct dl_disk *d)
+{
+    struct bfd_table tbl;
+    bfd_table_init (&tbl);
+    int bad = bfd_old_table (&tbl, d);
+    if (!bad)
+        bad = tbl.label == BFD_LABEL_MBR ? bfd_table_serialize_mbr (d->fd, &tbl) : bfd_table_serialize_gpt (d->fd, &tbl);
+    bfd_table_release (&tbl);
+    return bad;
+}
+
+/* Check the table, write it and have the kernel read it. This ends the work
+   on D. A GPT whose first copy was corrupt is only written by --repair: the
+   disk below may be failing. */
+static int
+bfd_save (struct dl_disk *d)
+{
+    int dos = d->label == DL_DOS;
+    if (bfd_check (d)) {
+        dl_close (d);
+        return -1;
+    }
+    if (bfd.recovered && !bfd.repair)
+        return bfd_refuse (d, "%s: GPT primary was recovered from backup; rerun "
+                              "with --repair to rewrite both headers", d->path);
+    if (bfd.no_act) {
+        fprintf (stderr, "fdisk: --no-act: would write %s table to %s (not written)\n", dos ? "MBR" : "GPT", d->path);
+        dl_close (d);
+        return 0;
+    }
+    int fd = open (d->path, O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return bfd_refuse (d, "%s: %s", d->path, strerror (errno));
+    close (d->fd);
+    d->fd = fd;
+    int bad = bfd_write_old (d);
+    if (!bad && !d->regular && ioctl (fd, BLKRRPART) < 0 && errno != EINVAL && errno != ENOTTY)
+        fprintf (stderr, "fdisk: BLKRRPART warning: %s\n", strerror (errno));
+    dl_close (d);
+    return bad;
 }
 
 /* --- hidden --debug-roundtrip verb (Phase 1.A regression tool) ---
@@ -2292,6 +2383,8 @@ bfd_reread_partitions_if_needed (int fd, const struct bfd_geom *g)
                  strerror (errno));
 }
 
+/* ---- telling the kernel ---- */
+
 static int
 bfd_partx_parse_bound (const char *s, unsigned long *out, const char *name)
 {
@@ -2311,44 +2404,23 @@ bfd_partx_parse_bound (const char *s, unsigned long *out, const char *name)
     return 0;
 }
 
+/* Have the kernel do OP with partition NR, which is P in the table. */
 static int
-bfd_partx_nr_selected (unsigned int nr, unsigned long min, unsigned long max)
+bfd_partx_one (const struct dl_disk *d, int op, unsigned int nr, const struct dl_part *p)
 {
-    if (min && nr < min)
+    struct blkpg_partition part = { .pno = (int) nr };
+    struct blkpg_ioctl_arg arg = { .op = op, .datalen = sizeof part, .data = &part };
+    if (bfd.no_act)
         return 0;
-    if (max && nr > max)
-        return 0;
-    return 1;
-}
-
-static int
-bfd_partx_one_ioctl (int fd, int op, unsigned int nr,
-                     const struct bfd_part *part,
-                     const struct bfd_geom *g)
-{
-    struct blkpg_partition p;
-    struct blkpg_ioctl_arg arg;
-    uint64_t start_bytes = 0, length_bytes = 0;
-
-    memset (&p, 0, sizeof p);
-    memset (&arg, 0, sizeof arg);
-    if (part != NULL) {
-        if (part->start_lba > (uint64_t)LLONG_MAX / g->sector_size
-            || part->sectors > (uint64_t)LLONG_MAX / g->sector_size) {
+    if (p) {
+        if (p->start > (uint64_t) LLONG_MAX / d->sector || p->size > (uint64_t) LLONG_MAX / d->sector) {
             builtin_error ("--partx-kernel: partition %u geometry overflows BLKPG", nr);
             return -1;
         }
-        start_bytes = part->start_lba * g->sector_size;
-        length_bytes = part->sectors * g->sector_size;
+        part.start = (long long) (p->start * d->sector);
+        part.length = (long long) (p->size * d->sector);
     }
-    p.start = (long long)start_bytes;
-    p.length = (long long)length_bytes;
-    p.pno = (int)nr;
-    arg.op = op;
-    arg.datalen = (int)sizeof p;
-    arg.data = &p;
-
-    if (ioctl (fd, BLKPG, &arg) < 0) {
+    if (ioctl (d->fd, BLKPG, &arg) < 0) {
         builtin_error ("--partx-kernel: BLKPG partition %u: %s", nr, strerror (errno));
         return -1;
     }
@@ -2356,47 +2428,15 @@ bfd_partx_one_ioctl (int fd, int op, unsigned int nr,
 }
 
 static int
-bfd_partx_visit (int fd, int op, unsigned int nr, const struct bfd_part *part,
-                 const struct bfd_geom *g, unsigned long min, unsigned long max,
-                 unsigned int *count)
-{
-    if (!bfd_partx_nr_selected (nr, min, max))
-        return 0;
-    if (part != NULL && (!part->used || part->sectors == 0))
-        return 0;
-    if (bfd.no_act) {
-        bfd_report ("fdisk: --no-act: would BLKPG partition %u\n", nr);
-        (*count)++;
-        return 0;
-    }
-    if (op == BLKPG_RESIZE_PARTITION && part == NULL) {
-        builtin_error ("--partx-kernel: update needs partition geometry");
-        return -1;
-    }
-    if (bfd_partx_one_ioctl (fd, op, nr, part, g) < 0)
-        return -1;
-    (*count)++;
-    return 0;
-}
-
-static int
 bfd_partx_kernel (const char *op_s, const char *path,
                   const char *min_s, const char *max_s)
 {
-    int op;
-    int fd = -1;
-    int rc = -1;
     unsigned long min = 0, max = 0;
     unsigned int count = 0;
-    struct bfd_table tbl;
-
-    if (!strcmp (op_s, "add"))
-        op = BLKPG_ADD_PARTITION;
-    else if (!strcmp (op_s, "delete"))
-        op = BLKPG_DEL_PARTITION;
-    else if (!strcmp (op_s, "update"))
-        op = BLKPG_RESIZE_PARTITION;
-    else {
+    struct dl_disk d;
+    int op = !strcmp (op_s, "add") ? BLKPG_ADD_PARTITION : !strcmp (op_s, "delete") ? BLKPG_DEL_PARTITION
+             : !strcmp (op_s, "update") ? BLKPG_RESIZE_PARTITION : 0;
+    if (!op) {
         builtin_error ("--partx-kernel: OP must be add, delete, or update");
         return -1;
     }
@@ -2412,65 +2452,32 @@ bfd_partx_kernel (const char *op_s, const char *path,
         return -1;
     }
 
-    if (bfd_table_load (path, &tbl) < 0)
+    int label = bfd_load (&d, path);
+    if (label < 0)
         return -1;
-    if (!tbl.geom.is_block) {
-        builtin_error ("--partx-kernel: %s is not a block device", path);
-        goto out_table;
+    if (d.regular)
+        return bfd_refuse (&d, "--partx-kernel: %s is not a block device", path);
+    /* What the table has; to forget partitions it does not take one. */
+    unsigned long most = label == DL_DOS ? 4 + (unsigned long) d.logicals : (unsigned long) d.slots;
+    if (op == BLKPG_DEL_PARTITION)
+        most = max ? max : label ? most : 256;
+    else if (!label)
+        return bfd_refuse (&d, "--partx-kernel: no MBR/GPT partition table on %s", path);
+    else if (max && max < most)
+        most = max;
+    for (unsigned long nr = min ? min : 1; nr <= most; nr++) {
+        const struct dl_part *p = op == BLKPG_DEL_PARTITION ? NULL : &d.part[nr - 1];
+        if (p && (!p->used || bfd_end (p) == p->start))
+            continue;
+        if (bfd_partx_one (&d, op, (unsigned int) nr, p) < 0) {
+            dl_close (&d);
+            return -1;
+        }
+        count++;
     }
-    fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        builtin_error ("--partx-kernel: open %s: %s", path, strerror (errno));
-        goto out_table;
-    }
-
-    if (op == BLKPG_DEL_PARTITION) {
-        unsigned int max_nr = 0;
-        if (tbl.label == BFD_LABEL_GPT)
-            max_nr = tbl.gpt_n_parts < BFD_GPT_PARTS ? tbl.gpt_n_parts : BFD_GPT_PARTS;
-        else if (tbl.label == BFD_LABEL_MBR)
-            max_nr = (unsigned int)(4 + tbl.nlogicals);
-        if (max_nr == 0)
-            max_nr = max ? (unsigned int)max : 256;
-        if (!max)
-            max = max_nr;
-        for (unsigned int nr = min ? (unsigned int)min : 1; nr <= max; nr++) {
-            if (bfd_partx_visit (fd, op, nr, NULL, &tbl.geom, min, max, &count) < 0)
-                goto out;
-        }
-    } else if (tbl.label == BFD_LABEL_MBR) {
-        for (unsigned int i = 0; i < BFD_MBR_PARTS; i++) {
-            const struct bfd_part *p = &tbl.primary[i];
-            if (bfd_partx_visit (fd, op, i + 1, p, &tbl.geom, min, max, &count) < 0)
-                goto out;
-        }
-        for (size_t i = 0; i < tbl.nlogicals; i++) {
-            const struct bfd_part *p = &tbl.logicals[i];
-            if (bfd_partx_visit (fd, op, (unsigned int)i + 5, p, &tbl.geom, min, max, &count) < 0)
-                goto out;
-        }
-    } else if (tbl.label == BFD_LABEL_GPT) {
-        unsigned int cap = tbl.gpt_n_parts < BFD_GPT_PARTS ? tbl.gpt_n_parts : BFD_GPT_PARTS;
-        for (unsigned int i = 0; i < cap; i++) {
-            const struct bfd_part *p = &tbl.gpt[i];
-            if (bfd_partx_visit (fd, op, i + 1, p, &tbl.geom, min, max, &count) < 0)
-                goto out;
-        }
-    } else {
-        builtin_error ("--partx-kernel: no MBR/GPT partition table on %s", path);
-        goto out;
-    }
-
-    bfd_report ("fdisk: BLKPG %s applied to %u partition(s) on %s\n",
-                op_s, count, path);
-    rc = 0;
-
-out:
-    if (fd >= 0)
-        close (fd);
-out_table:
-    bfd_table_release (&tbl);
-    return rc;
+    dl_close (&d);
+    bfd_report ("fdisk: BLKPG %s applied to %u partition(s) on %s\n", op_s, count, path);
+    return 0;
 }
 
 static int
@@ -3115,142 +3122,70 @@ bfd_repair_gpt (const char *path)
     return 0;
 }
 
-/* --verify DEV — load the partition table, run bfd_table_validate,
- * report. Read-only; never writes. Exit success on clean validate,
- * failure with a diagnostic on any issue. */
+/* ---- asking ---- */
+
+/* --verify DEV — report whether bfd_check finds the table sound. */
 static int
 bfd_verify (const char *path)
 {
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    struct dl_disk d;
+    int label = bfd_load (&d, path);
+    if (label < 0)
         return -1;
-    if (tbl.label == BFD_LABEL_NONE) {
-        builtin_error ("--verify: no MBR/GPT partition table signature");
-        bfd_table_release (&tbl);
-        return -1;
-    }
-    int rc = bfd_table_validate (&tbl);
-    if (rc == 0) {
-        printf ("%s: %s table validates cleanly\n", path,
-                tbl.label == BFD_LABEL_MBR ? "MBR" : "GPT");
-    }
-    bfd_table_release (&tbl);
-    return rc;
+    if (!label)
+        return bfd_refuse (&d, "--verify: no MBR/GPT partition table signature");
+    int bad = bfd_check (&d);
+    if (!bad)
+        printf ("%s: %s table validates cleanly\n", path, label == DL_DOS ? "MBR" : "GPT");
+    dl_close (&d);
+    return bad;
+}
+
+static void
+bfd_free_row (uint64_t start, uint64_t sectors)
+{
+    printf ("%-12s %-12llu %-12llu\n", "(free)", (unsigned long long) start, (unsigned long long) sectors);
 }
 
 /* --list-free DEV — emit free-LBA ranges between used partitions.
  * For MBR, walks primary slots (logicals are inside the extended
- * container, already covered); for GPT, walks gpt[] across
- * [first_usable, last_usable]. */
-struct bfd_range {
-    uint64_t start;
-    uint64_t sectors;
-};
-
-static int
-bfd_table_free_ranges (const struct bfd_table *tbl,
-                       struct bfd_range *out, size_t cap, size_t *out_n)
-{
-    *out_n = 0;
-    if (tbl->label == BFD_LABEL_NONE)
-        return 0;
-
-    /* Collect used. Worst case: 4 MBR + 128 GPT = 132; round up. */
-    struct bfd_range used[BFD_MBR_PARTS + BFD_GPT_PARTS + 2];
-    size_t nused = 0;
-    uint64_t first, last;
-
-    if (tbl->label == BFD_LABEL_MBR) {
-        first = BFD_FIRST_USABLE_LBA;
-        last = tbl->geom.total_sectors - 1;
-        for (int i = 0; i < BFD_MBR_PARTS; i++) {
-            if (tbl->primary[i].used) {
-                used[nused].start = tbl->primary[i].start_lba;
-                used[nused].sectors = tbl->primary[i].sectors;
-                nused++;
-            }
-        }
-    } else {
-        first = tbl->gpt_first_usable;
-        last = tbl->gpt_last_usable;
-        for (uint32_t i = 0; i < BFD_GPT_PARTS; i++) {
-            if (tbl->gpt[i].used) {
-                used[nused].start = tbl->gpt[i].start_lba;
-                used[nused].sectors = tbl->gpt[i].sectors;
-                nused++;
-            }
-        }
-    }
-
-    /* Insertion sort by start. */
-    for (size_t i = 1; i < nused; i++) {
-        struct bfd_range key = used[i];
-        size_t j = i;
-        while (j > 0 && used[j - 1].start > key.start) {
-            used[j] = used[j - 1];
-            j--;
-        }
-        used[j] = key;
-    }
-
-    uint64_t cursor = first;
-    size_t nfree = 0;
-    for (size_t i = 0; i < nused; i++) {
-        if (used[i].start > cursor && nfree < cap) {
-            out[nfree].start = cursor;
-            out[nfree].sectors = used[i].start - cursor;
-            nfree++;
-        }
-        uint64_t end = used[i].start + used[i].sectors;
-        if (end > cursor)
-            cursor = end;
-    }
-    if (cursor <= last && nfree < cap) {
-        out[nfree].start = cursor;
-        out[nfree].sectors = last - cursor + 1;
-        nfree++;
-    }
-    *out_n = nfree;
-    return 0;
-}
-
+ * container, already covered). dl_free is for new partitions; here one
+ * without sectors parts a range, and one behind the disk ends it. */
 static int
 bfd_list_free (const char *path)
 {
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    struct dl_disk d;
+    int label = bfd_load (&d, path), n = 0, rows = 0;
+    if (label < 0)
         return -1;
-    if (tbl.label == BFD_LABEL_NONE) {
-        /* Whole disk is free. */
+    int slots = label == DL_DOS ? 4 : d.slots;
+    struct dl_range *used = calloc ((size_t) slots + 1, sizeof *used);
+    if (!used)
+        return bfd_refuse (&d, "malloc: %s", strerror (errno));
+    for (int i = 0; i < slots; i++)
+        if (d.part[i].used)
+            used[n++] = (struct dl_range) { d.part[i].start, bfd_end (&d.part[i]) };
+    qsort (used, (size_t) n, sizeof *used, dl_by_start);
+    if (label)
+        printf ("Disk %s: %s table free ranges\n", path, label == DL_DOS ? "MBR" : "GPT");
+    else
         printf ("Disk %s: no partition table — entire disk is free\n", path);
-        printf ("%-12s %-12s %-12s\n", "Device", "Start", "Sectors");
-        printf ("%-12s %-12llu %-12llu\n",
-                "(free)", 0ULL,
-                (unsigned long long) tbl.geom.total_sectors);
-        bfd_table_release (&tbl);
-        return 0;
-    }
-
-    struct bfd_range ranges[BFD_MBR_PARTS + BFD_GPT_PARTS + 2];
-    size_t n = 0;
-    if (bfd_table_free_ranges (&tbl, ranges,
-                               sizeof ranges / sizeof ranges[0], &n) < 0) {
-        bfd_table_release (&tbl);
-        return -1;
-    }
-
-    printf ("Disk %s: %s table free ranges\n", path,
-            tbl.label == BFD_LABEL_MBR ? "MBR" : "GPT");
     printf ("%-12s %-12s %-12s\n", "Device", "Start", "Sectors");
-    for (size_t i = 0; i < n; i++) {
-        printf ("%-12s %-12llu %-12llu\n",
-                "(free)",
-                (unsigned long long) ranges[i].start,
-                (unsigned long long) ranges[i].sectors);
+    uint64_t at = !label ? 0 : label == DL_DOS ? BFD_FIRST : d.first, last = label == DL_GPT ? d.last : d.sectors - 1;
+    for (int i = 0; i < n; i++) {
+        if (used[i].from > at) {
+            bfd_free_row (at, used[i].from - at);
+            rows++;
+        }
+        if (used[i].to > at)            /* the first sector behind it */
+            at = used[i].to;
     }
-    if (n == 0)
+    if (at <= last)
+        bfd_free_row (at, last - at + 1);
+    else if (!rows)
         printf ("(no free ranges)\n");
-    bfd_table_release (&tbl);
+    free (used);
+    dl_close (&d);
     return 0;
 }
 
@@ -3271,55 +3206,34 @@ bfd_guid_text (const unsigned char *g, char text[37])
 static int
 bfd_disk_id (const char *path, const char *new_id)
 {
-    struct bfd_table tbl;
-    if (bfd_table_load (path, &tbl) < 0)
+    struct dl_disk d;
+    char text[37];
+    int label = bfd_load (&d, path);
+    if (label < 0)
         return -1;
-    if (tbl.label == BFD_LABEL_NONE) {
-        builtin_error ("--disk-id: no MBR/GPT partition table signature");
-        bfd_table_release (&tbl);
-        return -1;
-    }
-
+    if (!label)
+        return bfd_refuse (&d, "--disk-id: no MBR/GPT partition table signature");
     if (!new_id) {
-        if (tbl.label == BFD_LABEL_MBR) {
-            uint32_t sig = bfd_get_le32 (tbl.raw_mbr + 0x1B8);
-            printf ("0x%08x\n", sig);
-        } else {
-            char guid[40];
-            bfd_print_guid (tbl.disk_guid, guid);
-            printf ("%s\n", guid);
-        }
-        bfd_table_release (&tbl);
+        if (label == DL_DOS)
+            printf ("0x%08x\n", dl_le32 (d.mbr + 440));
+        else
+            printf ("%s\n", bfd_guid_text (d.gpt_id, text));
+        dl_close (&d);
         return 0;
     }
-
-    if (tbl.label == BFD_LABEL_MBR) {
+    if (label == DL_DOS) {
         const char *s = new_id;
         if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
             s += 2;
         char *end = NULL;
         errno = 0;
         unsigned long sig = strtoul (s, &end, 16);
-        if (errno || end == s || *end != '\0' || sig > 0xFFFFFFFFul) {
-            builtin_error ("--disk-id: invalid MBR signature: %s "
-                           "(expected up to 8 hex chars)", new_id);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        bfd_put_le32 (tbl.raw_mbr + 0x1B8, (uint32_t) sig);
-    } else {
-        uint8_t guid[16];
-        if (bfd_parse_guid (new_id, guid) < 0) {
-            builtin_error ("--disk-id: invalid GPT disk GUID: %s", new_id);
-            bfd_table_release (&tbl);
-            return -1;
-        }
-        memcpy (tbl.disk_guid, guid, 16);
-    }
-
-    int rc = bfd_table_serialize (path, &tbl);
-    bfd_table_release (&tbl);
-    if (rc < 0)
+        if (errno || end == s || *end != '\0' || sig > 0xFFFFFFFFul)
+            return bfd_refuse (&d, "--disk-id: invalid MBR signature: %s (expected up to 8 hex chars)", new_id);
+        dl_put (d.mbr + 440, sig, 4);
+    } else if (bfd_parse_guid (new_id, d.gpt_id) < 0)
+        return bfd_refuse (&d, "--disk-id: invalid GPT disk GUID: %s", new_id);
+    if (bfd_save (&d) < 0)
         return -1;
     bfd_report ("fdisk: set disk-id to %s on %s\n", new_id, path);
     return 0;

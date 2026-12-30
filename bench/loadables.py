@@ -263,7 +263,7 @@ def cases():
         work='one 512-byte MBR probe, the 512-byte GPT header and the whole '
              '16 KiB 128-entry partition array in one pread, two CRC32 passes '
              '(92-byte header, 16 KiB array), 134 formatted lines / 15,587 bytes')
-    # A different path from fdisk-list: bfd_table_load plus bfd_table_validate,
+    # A different path from fdisk-list: bfd_load plus bfd_check,
     # including the quadratic overlap scan. --repair, the only serializing
     # verb, is never used.
     add('fdisk', ['--verify', 'parts.img'], fixture='empty', label='fdisk-verify',
