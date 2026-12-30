@@ -26,11 +26,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <zlib.h>
 #include "loadables.h"
+#include "ask-secret.h"
 #include "clock.h"
 #include "write-all.h"
 #include "base64.h"
@@ -2589,34 +2589,10 @@ wg_check_choices (void)
 static int
 wg_ask_password (void)
 {
-    char *text = NULL;
-    size_t cap = 0;
-    struct termios was, quiet;
-    FILE *tty = fopen ("/dev/tty", "r+e");
-    FILE *in = tty ? tty : stdin;
-    int hide = tcgetattr (fileno (in), &was) == 0;
     if (!wg.user && !wg.http_user)
         fputs ("WARNING: No username set with --ask-password. This is usually not what you want.\n", stderr);
-    if (hide) {
-        quiet = was;
-        quiet.c_lflag &= ~(tcflag_t) ECHO;
-        tcsetattr (fileno (in), TCSAFLUSH, &quiet);
-    }
-    /* Asked once nothing typed is shown or thrown away any more. */
-    fputs (wg.user ? wg_text ("Password for user %s: ", bos_q (wg.user)) : "Password: ", stderr);
-    fflush (stderr);
-    ssize_t n = getline (&text, &cap, in);
-    if (hide)
-        tcsetattr (fileno (in), TCSAFLUSH, &was);
-    if (hide)
-        fputc ('\n', stderr);
-    if (tty)
-        fclose (tty);
-    if (n < 0)
-        return WG_GENERIC;
-    text[strcspn (text, "\r\n")] = 0;
-    wg.password = text;
-    return 0;
+    wg.password = bos_ask_secret (wg.user ? wg_text ("Password for user %s: ", bos_q (wg.user)) : "Password: ");
+    return wg.password ? 0 : WG_GENERIC;
 }
 
 static void

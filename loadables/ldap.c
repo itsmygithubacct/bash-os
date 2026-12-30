@@ -42,6 +42,7 @@
 #include "_bashldap_tls.h"
 
 #include "loadables.h"
+#include "ask-secret.h"
 #include "read-all.h"
 #include "hex.h"
 
@@ -1088,32 +1089,6 @@ bl_read_file_cap (const char *path, size_t cap)
   return buf;
 }
 
-static char *
-bl_read_password_tty (void)
-{
-  FILE *tty = fopen ("/dev/tty", "r");
-  char tmp[1024];
-  char *out;
-  if (!tty) {
-    builtin_error ("ldap: cannot open /dev/tty for -W");
-    return NULL;
-  }
-  fputs ("LDAP Password: ", stderr);
-  fflush (stderr);
-  if (!fgets (tmp, sizeof tmp, tty)) {
-    fclose (tty);
-    builtin_error ("ldap: password read failed");
-    return NULL;
-  }
-  fclose (tty);
-  tmp[strcspn (tmp, "\r\n")] = '\0';
-  out = strdup (tmp);
-  if (!out)
-    builtin_error ("ldap: out of memory");
-  memset (tmp, 0, sizeof tmp);
-  return out;
-}
-
 static int
 bl_send_and_read_result (bl_conn *c, const bl_buf *msg, int expect_tag, FILE *out)
 {
@@ -1235,7 +1210,20 @@ bl_cli_password (const bl_cli *cfg)
   if (cfg->pw_file)
     return bl_read_file_cap (cfg->pw_file, 65536);
   if (cfg->read_pw_tty)
-    return bl_read_password_tty ();
+    {
+      /* Never from standard input, which may be the data to send. */
+      int tty = open ("/dev/tty", O_RDWR | O_CLOEXEC);
+      if (tty < 0)
+        {
+          builtin_error ("ldap: cannot open /dev/tty for -W");
+          return NULL;
+        }
+      close (tty);
+      char *password = bos_ask_secret ("LDAP Password: ");
+      if (!password)
+        builtin_error ("ldap: password read failed");
+      return password;
+    }
   return strdup ("");
 }
 

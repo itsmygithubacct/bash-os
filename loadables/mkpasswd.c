@@ -5,10 +5,10 @@
 #include "moreutils.h"
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
+#include "ask-secret.h"
 #include <crypt.h>
 #include <ctype.h>
 #include <limits.h>
-#include <termios.h>
 #include <sys/random.h>
 
 enum { MP_WRONG = 1, MP_FAILED = 2 };
@@ -119,7 +119,7 @@ mp_setting (const struct mp_method *m, const char *salt, unsigned long rounds)
 
 /* A line from IN without its end. */
 static char *
-mp_line (FILE *in, int *ended)
+mp_line (FILE *in)
 {
     size_t n = 0, size = 0;
     char *line = NULL;
@@ -131,35 +131,8 @@ mp_line (FILE *in, int *ended)
     }
     if (c == EOF && ferror (in))
         mu_die (MP_FAILED, "fgetc: %s", strerror (errno));
-    *ended = c != EOF;
     line = xrealloc (line, n + 1);
     line[n] = 0;
-    return line;
-}
-
-static char *
-mp_ask (void)
-{
-    static const char prompt[] = "Password: ";
-    struct termios before, quiet;
-    FILE *tty = fopen ("/dev/tty", "r+e"), *in = tty ? tty : stdin, *out = tty ? tty : stderr;
-    int ended, terminal = !tcgetattr (fileno (in), &before);
-    if (terminal) {
-        /* Nothing typed is shown, and ^C is a letter like the others. */
-        quiet = before;
-        quiet.c_lflag &= ~(tcflag_t) (ECHO | ISIG);
-        terminal = !tcsetattr (fileno (in), TCSAFLUSH, &quiet);
-    }
-    fputs (prompt, out);
-    fflush (out);
-    char *line = mp_line (in, &ended);
-    if (terminal) {
-        if (ended && write (fileno (out), "\n", 1) < 0)
-            errno = 0;
-        tcsetattr (fileno (in), TCSAFLUSH, &before);
-    }
-    if (tty)
-        fclose (tty);
     return line;
 }
 
@@ -222,15 +195,14 @@ mp_main (int argc, char **argv)
         rounds = 5;
     char *setting = salt && *salt ? mp_setting (method, salt, rounds) : mp_new_setting (method, rounds);
     if (!password && from < 0)
-        password = mp_ask ();
+        password = bos_ask_secret ("Password: ") ?: savestring ("");
     else if (!password) {
         FILE *in = from ? fdopen (from, "r") : stdin;
-        int ended;
         if (!in)
             mu_die (MP_FAILED, "fdopen: %s", strerror (errno));
         if (isatty (from))
             fputs ("Password: ", stderr), fflush (stderr);
-        password = mp_line (in, &ended);
+        password = mp_line (in);
     }
 
     struct crypt_data *data = xmalloc (sizeof *data);
