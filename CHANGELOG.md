@@ -752,6 +752,9 @@ A fourth number is for a release with nothing but an urgent repair.
   Debian's `xz -l`, also when that command is disabled; a shell built with `--include
   zlib` brings `xz` along. `-v` and `-q` count in their order, and `XZ_DEFAULTS` and
   `XZ_OPT` count.
+- In the sources, the headers that belong to one of 17 larger commands are in a
+  folder of that command, `loadables/common/NAME/`, and are included as
+  `"NAME/x.h"`. Sources outside the repository that include them need the new name.
 - The shell is about 3.5 MB smaller: tables and helpers that several commands
   use are in it once, the addresses that the loader has to set are packed, and
   blocks of zeros are no longer stored.
