@@ -3,7 +3,7 @@
 #ifndef BASHOS_RSYNC_REPORT_H
 #define BASHOS_RSYNC_REPORT_H
 
-#include "rsync-token.h"
+#include "rsync/rsync-token.h"
 
 /* What changes in a file, as it travels. */
 enum {

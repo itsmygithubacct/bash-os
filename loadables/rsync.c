@@ -5,7 +5,7 @@
  * rsync daemon as a client; it is also what the other end of a remote shell
  * starts (rsync --server). It speaks protocols 30 to 32 of rsync, so either
  * side may be another rsync. No other program is called except the remote
- * shell. The parts are in loadables/common/rsync-*.h; docs/opus-rsync.md
+ * shell. The parts are in loadables/common/rsync/*.h; docs/opus-rsync.md
  * says how they fit together.
  */
 #include <config.h>
@@ -22,7 +22,7 @@
 
 #include "command-run.h"
 #include "child-wait.h"
-#include "rsync-main.h"
+#include "rsync/rsync-main.h"
 
 int
 rsync_builtin (WORD_LIST *list)

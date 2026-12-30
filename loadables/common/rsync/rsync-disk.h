@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_DISK_H
 #define BASHOS_RSYNC_DISK_H
 
-#include "rsync-send.h"
+#include "rsync/rsync-send.h"
 #include <linux/openat2.h>
 #include <sys/syscall.h>
 

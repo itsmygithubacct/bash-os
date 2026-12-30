@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_MAIN_H
 #define BASHOS_RSYNC_MAIN_H
 
-#include "rsync-generate.h"
+#include "rsync/rsync-generate.h"
 #include <glob.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -292,7 +292,7 @@ rs_set_flags (unsigned flags)
     rs_id0_names = flags >> 8 & 1;
 }
 
-#include "rsync-batch.h"
+#include "rsync/rsync-batch.h"
 
 static void
 rs_handshake (int have_version)
@@ -1054,7 +1054,7 @@ rs_start_local (const char *dest)
     io.in = from[0];
 }
 
-#include "rsync-daemon.h"
+#include "rsync/rsync-daemon.h"
 
 static void
 rs_do_client (rs_words *args, char *const *env)

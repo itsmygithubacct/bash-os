@@ -5,7 +5,7 @@
 #ifndef BASHOS_RSYNC_SEND_H
 #define BASHOS_RSYNC_SEND_H
 
-#include "rsync-report.h"
+#include "rsync/rsync-report.h"
 
 /* What goes with a file number. */
 typedef struct { int32_t ndx; unsigned it; int type; char name[PATH_MAX]; } rs_item;

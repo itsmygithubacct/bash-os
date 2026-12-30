@@ -4,8 +4,8 @@
 #ifndef BASHOS_RSYNC_FLIST_H
 #define BASHOS_RSYNC_FLIST_H
 
-#include "rsync-options.h"
-#include "rsync-iconv.h"
+#include "rsync/rsync-options.h"
+#include "rsync/rsync-iconv.h"
 
 /* Flags of an entry on the wire. */
 enum {

@@ -8,14 +8,14 @@ only program it starts is the remote shell.
 
 ## Parts
 
-| File in `loadables/common/` | What it does |
+| File in `loadables/common/rsync/` | What it does |
 | --- | --- |
 | `rsync-base.h` | names, statuses, options as data, small helpers |
 | `rsync-options.h` | the option table, `--help`, `--info`, the arguments for the server |
 | `rsync-batch.h` | saved transfers, replay options and the companion script |
 | `rsync-iconv.h` | filenames and link targets in each endpoint’s encoding |
 | `rsync-io.h` | buffered input and output, frames, messages, numbers on the wire |
-| `rsync-hash.h`, `xxh3-digest.h` | the rolling sum, MD4, MD5, SHA-1, XXH64, XXH3 and XXH128 |
+| `rsync-hash.h`, `../xxh3-digest.h` | the rolling sum, MD4, MD5, SHA-1, XXH64, XXH3 and XXH128 |
 | `rsync-filter.h` | include and exclude rules, merge files, `-C` |
 | `rsync-flist.h` | the list of files: made, sent, received, sorted, in pieces |
 | `rsync-attrs.h` | times, modes, owners, ACLs, extended attributes |

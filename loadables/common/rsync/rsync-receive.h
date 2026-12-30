@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_RECEIVE_H
 #define BASHOS_RSYNC_RECEIVE_H
 
-#include "rsync-disk.h"
+#include "rsync/rsync-disk.h"
 
 /* A file under way: what to do with it if this ends early. */
 static struct { char *tmp; const char *dest; const rs_file *f; int fd; int got; } rs_now = { .fd = -1 };

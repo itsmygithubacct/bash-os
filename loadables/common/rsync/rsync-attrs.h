@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_ATTRS_H
 #define BASHOS_RSYNC_ATTRS_H
 
-#include "rsync-flist.h"
+#include "rsync/rsync-flist.h"
 
 /* ----- ACLs ----- */
 

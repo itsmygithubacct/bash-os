@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_GENERATE_H
 #define BASHOS_RSYNC_GENERATE_H
 
-#include "rsync-receive.h"
+#include "rsync/rsync-receive.h"
 
 static int rs_want_items;               /* the client shows %i: 1; %i%I or -ii: 2 */
 static int rs_receiver_done;            /* phases that the receiver is through with */

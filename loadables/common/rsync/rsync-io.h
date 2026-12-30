@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_IO_H
 #define BASHOS_RSYNC_IO_H
 
-#include "rsync-base.h"
+#include "rsync/rsync-base.h"
 #include "byte-order.h"
 
 #define RS_OUT_MAX 65536                /* data held back before it is sent */

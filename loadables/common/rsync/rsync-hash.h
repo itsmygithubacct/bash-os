@@ -3,7 +3,7 @@
 #ifndef BASHOS_RSYNC_HASH_H
 #define BASHOS_RSYNC_HASH_H
 
-#include "rsync-base.h"
+#include "rsync/rsync-base.h"
 #include "_md4_md4.h"
 #include "_mbedtls_md5.h"
 #include "_mbedtls_sha1.h"

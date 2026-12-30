@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_TOKEN_H
 #define BASHOS_RSYNC_TOKEN_H
 
-#include "rsync-attrs.h"
+#include "rsync/rsync-attrs.h"
 #include <zlib.h>
 #include <zstd.h>
 #include "_lz4_lz4.h"

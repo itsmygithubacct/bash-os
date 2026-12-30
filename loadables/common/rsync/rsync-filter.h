@@ -4,7 +4,7 @@
 #ifndef BASHOS_RSYNC_FILTER_H
 #define BASHOS_RSYNC_FILTER_H
 
-#include "rsync-io.h"
+#include "rsync/rsync-io.h"
 
 enum {
     F_INCLUDE = 1, F_DIR_ONLY = 2, F_ANCHORED = 4, F_ABSOLUTE = 8, F_WILD = 0x10, F_WILD2 = 0x20,

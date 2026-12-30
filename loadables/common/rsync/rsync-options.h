@@ -3,8 +3,8 @@
 #ifndef BASHOS_RSYNC_OPTIONS_H
 #define BASHOS_RSYNC_OPTIONS_H
 
-#include "rsync-hash.h"
-#include "rsync-filter.h"
+#include "rsync/rsync-hash.h"
+#include "rsync/rsync-filter.h"
 
 #define RS_USAGE_AT "main.c(1886)"
 #define RS_BLOCK_MAX (128 * 1024)
