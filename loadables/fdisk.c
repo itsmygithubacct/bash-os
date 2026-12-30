@@ -118,7 +118,6 @@
 #include "disk-show.h"
 #include "finish-output.h"
 #include "gnu-longopt.h"
-#include "hex.h"
 #include "run-apart.h"
 #include "shim-prog-name.h"
 
@@ -135,21 +134,6 @@
 #define BFD_GPT_SIG            0x5452415020494645ULL
 #define BFD_MBR_BOOT_SIG       0xAA55u
 #define BFD_FIRST_USABLE_LBA   2048u   /* 1 MiB alignment */
-
-/* Linux-filesystem partition GUID, in mixed-endian on-disk byte order:
- *   0FC63DAF-8483-4772-8E79-3D69D8477DE4
- * (first three sub-fields are little-endian; last two are big-endian.) */
-static const uint8_t BFD_GPT_LINUX_GUID[16] = {
-    0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47,
-    0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4
-};
-
-/* Linux swap partition GUID:
- *   0657FD6D-A4AB-43C4-84E5-0933C84B4F4F */
-static const uint8_t BFD_GPT_SWAP_GUID[16] = {
-    0x6D,0xFD,0x57,0x06, 0xAB,0xA4, 0xC4,0x43,
-    0x84,0xE5, 0x09,0x33,0xC8,0x4B,0x4F,0x4F
-};
 
 /* --no-act / -n: when set, mutating verbs validate and report what they
  * would do but skip the actual disk write (sfdisk --no-act semantics).
@@ -201,8 +185,6 @@ static uint64_t bfd_get_le64 (const void *p)
 { const uint8_t *b = p; uint64_t v = 0;
   for (int i = 0; i < 8; i++) v |= ((uint64_t) b[i]) << (i * 8);
   return v; }
-
-static void bfd_format_gpt_attrs (uint64_t attrs, char *out, size_t outsz);
 
 /* ---- Geometry helpers ------------------------------------------------- */
 
@@ -1187,7 +1169,16 @@ bfd_debug_roundtrip (const char *path)
     return rc;
 }
 
-/* ---- SPEC parsing ----------------------------------------------------- */
+/* ---- reading the words ---- */
+
+/* The words for types, for both kinds of table where there is a GUID. */
+static const struct { const char *word; uint8_t code; const char *guid; } bfd_types[] = {
+    { "linux", 0x83, "0FC63DAF-8483-4772-8E79-3D69D8477DE4" },
+    { "swap", 0x82, "0657FD6D-A4AB-43C4-84E5-0933C84B4F4F" },
+    { "fat32", 0x0c, NULL },
+    { "ntfs", 0x07, NULL }
+};
+enum { BFD_TYPES = sizeof bfd_types / sizeof *bfd_types };
 
 struct bfd_mbr_spec {
     int      have_start;
@@ -1249,10 +1240,8 @@ static int
 bfd_parse_mbr_type (const char *s, uint8_t *out)
 {
     if (!s || !*s) { *out = 0x83; return 0; }
-    if (!strcmp (s, "linux"))  { *out = 0x83; return 0; }
-    if (!strcmp (s, "swap"))   { *out = 0x82; return 0; }
-    if (!strcmp (s, "fat32"))  { *out = 0x0c; return 0; }
-    if (!strcmp (s, "ntfs"))   { *out = 0x07; return 0; }
+    for (int i = 0; i < BFD_TYPES; i++)
+        if (!strcmp (s, bfd_types[i].word)) { *out = bfd_types[i].code; return 0; }
     /* hex byte */
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
     char *end = NULL;
@@ -1303,149 +1292,67 @@ bfd_parse_mbr_spec (const char *spec, struct bfd_mbr_spec *out)
     return bfd_parse_mbr_spec_default (spec, out, 0x83);
 }
 
+/* A GUID, also one in braces; what follows them does not count. */
 static int
-bfd_parse_guid (const char *s, uint8_t out[16])
+bfd_parse_guid (const char *s, unsigned char *out)
 {
-    /* AABBCCDD-EEFF-GGHH-IIJJ-KKLLMMNNOOPP form. We follow the on-disk
-       mixed-endian layout: first three sub-fields are LE byte-reversed,
-       last two are stored verbatim. */
-    if (!s) return -1;
-    /* Strip braces if present. */
-    if (s[0] == '{') s++;
-    char buf[40];
-    size_t i = 0;
-    while (*s && i + 1 < sizeof buf) {
-        if (*s == '}') break;
-        buf[i++] = *s++;
-    }
-    buf[i] = '\0';
-    if (i != 36) return -1;
-    if (buf[8] != '-' || buf[13] != '-' || buf[18] != '-' || buf[23] != '-')
-        return -1;
-    /* Group sizes (in bytes), with the mixed-endian flag. */
-    const int groups[][3] = { {0, 4, 1}, {9, 2, 1}, {14, 2, 1},
-                              {19, 2, 0}, {24, 6, 0} };
-    int w = 0;
-    for (int gi = 0; gi < 5; gi++) {
-        int off = groups[gi][0], bytes = groups[gi][1], reverse = groups[gi][2];
-        uint8_t tmp[8];
-        for (int k = 0; k < bytes; k++) {
-            int hi = bos_hex_value (buf[off + 2 * k]);
-            int lo = bos_hex_value (buf[off + 2 * k + 1]);
-            if (hi < 0 || lo < 0) return -1;
-            tmp[k] = (uint8_t) ((hi << 4) | lo);
-        }
-        if (reverse)
-            for (int k = bytes - 1; k >= 0; k--) out[w++] = tmp[k];
-        else
-            for (int k = 0; k < bytes; k++) out[w++] = tmp[k];
-    }
-    return 0;
+    char text[37] = "";
+    s += *s == '{';
+    if (strcspn (s, "}") != 36) return -1;
+    memcpy (text, s, 36);
+    return dl_guid_read (text, out);
 }
 
 static int
-bfd_parse_gpt_type (const char *s, uint8_t out[16])
+bfd_parse_gpt_type (const char *s, unsigned char *out)
 {
-    if (!s || !*s || !strcmp (s, "linux")) {
-        memcpy (out, BFD_GPT_LINUX_GUID, 16);
-        return 0;
-    }
-    if (!strcmp (s, "swap")) {
-        memcpy (out, BFD_GPT_SWAP_GUID, 16);
-        return 0;
-    }
+    if (!s || !*s) s = "linux";
+    for (int i = 0; i < BFD_TYPES; i++)
+        if (bfd_types[i].guid && !strcmp (s, bfd_types[i].word)) return dl_guid_read (bfd_types[i].guid, out);
     return bfd_parse_guid (s, out);
 }
 
-static int
-bfd_parse_gpt_attr_token (const char *s, uint64_t *attrs)
-{
-    if (!s || !*s) return 0;
-    if (!strcasecmp (s, "RequiredPartition")) {
-        *attrs |= 1ULL << 0;
-        return 0;
-    }
-    if (!strcasecmp (s, "NoBlockIOProtocol")) {
-        *attrs |= 1ULL << 1;
-        return 0;
-    }
-    if (!strcasecmp (s, "LegacyBIOSBootable")) {
-        *attrs |= 1ULL << 2;
-        return 0;
-    }
-    if (!strncasecmp (s, "GUID:", 5)) {
-        uint64_t bit;
-        if (bfd_parse_u64 (s + 5, &bit) != 0 || bit < 48 || bit > 63)
-            return -1;
-        *attrs |= 1ULL << bit;
-        return 0;
-    }
-
-    uint64_t v;
-    if (bfd_parse_u64 (s, &v) == 0) {
-        *attrs |= v;
-        return 0;
-    }
-    return -1;
-}
-
+/* Bits as a number, by name or as GUID:N, with '+', '|' or blanks between. */
 static int
 bfd_parse_gpt_attrs (const char *s, uint64_t *out)
 {
+    static const char gaps[] = "|+ \t\r\n";
     uint64_t attrs = 0;
-    if (!s || !*s) {
-        *out = 0;
-        return 0;
-    }
-
-    char *buf = strdup (s);
+    int bad = 0;
+    char *buf = strdup (s ? s : ""), *save = NULL;
     if (!buf) return -1;
-    for (char *p = buf; *p; p++) {
-        if (*p == '|' || *p == '+') *p = ' ';
-    }
-
-    char *save = NULL;
-    for (char *tok = strtok_r (buf, " \t\r\n", &save);
-         tok;
-         tok = strtok_r (NULL, " \t\r\n", &save)) {
-        if (bfd_parse_gpt_attr_token (tok, &attrs) < 0) {
-            free (buf);
-            return -1;
-        }
+    for (char *w = strtok_r (buf, gaps, &save); w && !bad; w = strtok_r (NULL, gaps, &save)) {
+        uint64_t v = 0;
+        int bit = 0;
+        while (bit < 3 && strcasecmp (w, ds_attr_names[bit]))
+            bit++;
+        if (bit < 3)
+            v = (uint64_t) 1 << bit;
+        else if (strncasecmp (w, "GUID:", 5))
+            bad = bfd_parse_u64 (w, &v);
+        else if (!(bad = bfd_parse_u64 (w + 5, &v) || v < 48 || v > 63))
+            v = (uint64_t) 1 << v;
+        attrs |= v;
     }
     free (buf);
-    *out = attrs;
-    return 0;
+    if (!bad)
+        *out = attrs;
+    return bad ? -1 : 0;
 }
 
 static void
 bfd_format_gpt_attrs (uint64_t attrs, char *out, size_t outsz)
 {
-    if (attrs == 0) {
-        snprintf (out, outsz, "-");
-        return;
+    size_t n = attrs ? (size_t) snprintf (out, outsz, "0x%016llx", (unsigned long long) attrs)
+                     : (size_t) snprintf (out, outsz, "-");
+    for (int bit = 0; bit < 64 && n < outsz; bit++) {
+        if (!(attrs >> bit & 1))
+            continue;
+        if (bit < 3)
+            n += (size_t) snprintf (out + n, outsz - n, "|%s", ds_attr_names[bit]);
+        else if (bit > 47)
+            n += (size_t) snprintf (out + n, outsz - n, "|GUID:%d", bit);
     }
-
-    size_t used = 0;
-    used += (size_t) snprintf (out + used, (used < outsz) ? outsz - used : 0,
-                               "0x%016llx",
-                               (unsigned long long) attrs);
-#define BFD_APPEND_ATTR(name) \
-    do { \
-        if (used < outsz) \
-            used += (size_t) snprintf (out + used, outsz - used, "|%s", name); \
-    } while (0)
-    if (attrs & (1ULL << 0)) BFD_APPEND_ATTR ("RequiredPartition");
-    if (attrs & (1ULL << 1)) BFD_APPEND_ATTR ("NoBlockIOProtocol");
-    if (attrs & (1ULL << 2)) BFD_APPEND_ATTR ("LegacyBIOSBootable");
-    for (int bit = 48; bit <= 63; bit++) {
-        if (attrs & (1ULL << bit)) {
-            char label[16];
-            snprintf (label, sizeof label, "GUID:%d", bit);
-            BFD_APPEND_ATTR (label);
-        }
-    }
-#undef BFD_APPEND_ATTR
 }
 
 static int
@@ -1453,7 +1360,7 @@ bfd_parse_gpt_spec (const char *spec, struct bfd_gpt_spec *out)
 {
     char *buf = NULL, *f[5];
     memset (out, 0, sizeof *out);
-    memcpy (out->type_guid, BFD_GPT_LINUX_GUID, 16);
+    bfd_parse_gpt_type (NULL, out->type_guid);
     if (bfd_split_spec (spec, &buf, f, 5) < 0) return -1;
 
     if (f[0][0]) {
@@ -1905,6 +1812,8 @@ bfd_apply_start_tok (const char *tok, uint64_t *out_lba, int *is_auto)
     return 0;
 }
 
+/* ---- --apply composite verb ------------------------------------------ */
+
 /* Resolve a SIZE token into a sector count:
  *   "" or "+"           -> "remaining" (sets *remaining = 1)
  *   "<n>" / "+<n>"      -> n sectors (leading '+' optional)
@@ -1916,6 +1825,7 @@ static int
 bfd_apply_size_tok (const char *tok, uint32_t secsize,
                     uint64_t *out_sectors, int *remaining)
 {
+    static const char units[] = "KMGTP";
     *remaining = 0;
     if (!tok || !tok[0] || !strcmp (tok, "+")) { *remaining = 1; return 0; }
     const char *s = tok;
@@ -1926,27 +1836,13 @@ bfd_apply_size_tok (const char *tok, uint32_t secsize,
     errno = 0;
     unsigned long long v = strtoull (s, &end, 0);
     if (errno || end == s) return -1;
-
-    uint64_t mult = 0;
-    switch (*end) {
-        case 'K': case 'k': mult = 1024ULL; break;
-        case 'M': case 'm': mult = 1024ULL * 1024; break;
-        case 'G': case 'g': mult = 1024ULL * 1024 * 1024; break;
-        case 'T': case 't': mult = 1024ULL * 1024 * 1024 * 1024; break;
-        case 'P': case 'p': mult = 1024ULL * 1024 * 1024 * 1024 * 1024; break;
-        case '\0': mult = 0; break;
-        default: return -1;
-    }
-    if (mult) {
-        if (end[1] != '\0') return -1;      /* exactly one unit char */
-        if (secsize == 0) return -1;
-        uint64_t bytes = (uint64_t) v * mult;
-        if (bytes % secsize != 0) return -1; /* whole number of sectors */
-        *out_sectors = bytes / secsize;
-    } else {
-        *out_sectors = (uint64_t) v;
-    }
-    return 0;
+    *out_sectors = v;
+    if (!*end) return 0;
+    const char *unit = strchr (units, toupper ((unsigned char) *end));
+    if (!unit || end[1]) return -1;      /* exactly one unit char */
+    uint64_t bytes = (uint64_t) v << 10 * (unit - units + 1);
+    *out_sectors = bytes / secsize;
+    return bytes % secsize ? -1 : 0;     /* whole number of sectors */
 }
 
 /* Find the next unused primary slot (0..3), or -1 if none free. */
@@ -2716,8 +2612,6 @@ out_table:
     bfd_table_release (&tbl);
     return rc;
 }
-
-
 
 static int
 bfd_delete_partition (const char *path, const char *partno_s)
@@ -3500,6 +3394,15 @@ bfd_list_free (const char *path)
     return 0;
 }
 
+/* These commands print a GUID in small letters. */
+static const char *
+bfd_guid_text (const unsigned char *g, char text[37])
+{
+    for (char *s = dl_guid_text (g, text); *s; s++)
+        *s = (char) tolower ((unsigned char) *s);
+    return text;
+}
+
 /* --disk-id DEV [STR] — print (no STR) or set (STR) the on-disk
  * identifier. MBR: 4-byte signature at offset 0x1B8, displayed as
  * 0xNNNNNNNN; set by 8-char hex (optional 0x prefix). GPT: 16-byte
@@ -3563,34 +3466,21 @@ bfd_disk_id (const char *path, const char *new_id)
 }
 
 /* --list-types — informational dump of the partition-type aliases this
- * builtin understands. No DEV argument, no disk I/O. MBR types are the
- * one-byte hex codes accepted by --part-type / --create-mbr; GPT types
- * are the canonical type GUIDs accepted by --part-type / --create-gpt.
- * Any hex byte (MBR) or 36-char GUID (GPT) also works directly. */
+ * builtin understands. No DEV argument, no disk I/O. */
 static int
 bfd_list_types (void)
 {
-    static const struct { const char *name; uint8_t code; } mbr_types[] = {
-        { "linux", 0x83 }, { "swap", 0x82 }, { "fat32", 0x0c },
-        { "ntfs", 0x07 },
-    };
-    static const struct { const char *name; const uint8_t *guid; }
-    gpt_types[] = {
-        { "linux", BFD_GPT_LINUX_GUID }, { "swap", BFD_GPT_SWAP_GUID },
-    };
-    char guid[40];
-
+    unsigned char guid[16];
+    char text[37];
     printf ("MBR partition types (alias -> hex code):\n");
-    for (size_t i = 0; i < sizeof mbr_types / sizeof mbr_types[0]; i++)
-        printf ("  %-8s %02x\n", mbr_types[i].name, mbr_types[i].code);
+    for (int i = 0; i < BFD_TYPES; i++)
+        printf ("  %-8s %02x\n", bfd_types[i].word, bfd_types[i].code);
     printf ("  (any other 1-byte hex code, e.g. 05/0f/85 extended, also "
             "accepted)\n");
-
     printf ("\nGPT partition types (alias -> type GUID):\n");
-    for (size_t i = 0; i < sizeof gpt_types / sizeof gpt_types[0]; i++) {
-        bfd_print_guid (gpt_types[i].guid, guid);
-        printf ("  %-8s %s\n", gpt_types[i].name, guid);
-    }
+    for (int i = 0; i < BFD_TYPES; i++)
+        if (bfd_types[i].guid && !dl_guid_read (bfd_types[i].guid, guid))
+            printf ("  %-8s %s\n", bfd_types[i].word, bfd_guid_text (guid, text));
     printf ("  (any other 36-char type GUID also accepted)\n");
     return 0;
 }
@@ -3976,7 +3866,7 @@ fd_add (struct dl_disk *d)
     struct dl_part *p = &d->part[i];
     *p = (struct dl_part) { .used = 1, .start = start, .size = end - start + 1 };
     if (d->label == DL_GPT) {
-        memcpy (p->kind, BFD_GPT_LINUX_GUID, 16);
+        dl_guid_read (bfd_types[0].guid, p->kind);
         dl_guid_new (p->uuid);
     } else {
         p->type = kind == 'e' ? 5 : 0x83;
