@@ -1203,22 +1203,6 @@ ba_open_cmd (WORD_LIST *args)
 }
 
 static int
-ba_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-	size_t o = 0;
-	int hi = -1;
-	for (const char *p = hex; *p; p++) {
-		int v = bos_hex_value ((unsigned char) *p);
-		if (v < 0) return -1;
-		if (hi < 0) { hi = v; continue; }
-		if (o >= outsz) return -1;
-		out[o++] = (unsigned char) ((hi << 4) | v);
-		hi = -1;
-	}
-	return hi < 0 ? (int) o : -1;
-}
-
-static int
 ba_parse_fd (const char *s, int *fdp)
 {
 	char *end = NULL;
@@ -1778,7 +1762,7 @@ ba_hash_secret_cmd_format (WORD_LIST *args, enum bashos_phc_encoding encoding)
 	if (!*outvar) { builtin_error ("hash-secret: empty OUTVAR"); return EX_USAGE; }
 
 	unsigned char salt[64];
-	int salt_len = ba_unhex (vals[2], salt, sizeof salt);
+	int salt_len = bos_hex_strict (vals[2], salt, sizeof salt);
 	if (salt_len < 8) {
 		builtin_error ("hash-secret: bad SALT_HEX");
 		return EX_USAGE;

@@ -12,6 +12,7 @@
 #include <config.h>
 
 #include "loadables.h"
+#include "say.h"
 
 #include <dirent.h>
 #include <regex.h>
@@ -60,37 +61,8 @@ static struct dm_words dm_search, dm_exclude, dm_external;
 static struct dm_override { char *name, *folder; } *dm_overrides;
 static int dm_override_count;
 
-static void dm_say (const char *, const char *, ...) __attribute__ ((format (printf, 2, 3)));
-static void
-dm_say (const char *kind, const char *format, ...)
-{
-    char text[PATH_MAX * 2 + 400];
-    va_list args;
-
-    va_start (args, format);
-    vsnprintf (text, sizeof text, format, args);
-    va_end (args);
-    fflush (stdout);
-    builtin_error ("%s: %s", kind, text);
-}
-
-static void dm_fatal (const char *, ...) __attribute__ ((format (printf, 1, 2), noreturn));
-static void
-dm_fatal (const char *format, ...)
-{
-    char text[PATH_MAX * 2 + 400];
-    va_list args;
-
-    va_start (args, format);
-    vsnprintf (text, sizeof text, format, args);
-    va_end (args);
-    fflush (stdout);
-    builtin_error ("FATAL: %s", text);
-    _exit (1);
-}
-
-#define dm_error(...) dm_say ("ERROR", __VA_ARGS__)
-#define dm_warning(...) dm_say ("WARNING", __VA_ARGS__)
+#define dm_error(...) bos_say ("ERROR: " __VA_ARGS__)
+#define dm_warning(...) bos_say ("WARNING: " __VA_ARGS__)
 
 static void
 dm_word_add (struct dm_words *l, const char *word)
@@ -998,7 +970,7 @@ dm_index_add (struct dm_node *n, const char *key, const char *text, uint32_t pri
 
     for (const char *p = key; *p; p++)
         if ((unsigned char) *p > 127)
-            dm_fatal ("Module index: bad character '%c'=0x%x - only 7-bit ASCII is supported:\n%s", *p,
+            bos_say_end (1, "FATAL: Module index: bad character '%c'=0x%x - only 7-bit ASCII is supported:\n%s", *p,
                       (unsigned char) *p, key);
     for (;;)
     {
@@ -1399,7 +1371,7 @@ dm_make_folder (const char *path)
             if (mkdir (copy, 0755) < 0 && !(stat (copy, &st) == 0 && S_ISDIR (st.st_mode)))
             {
                 int wrong = errno == EEXIST ? ENOTDIR : errno;
-                dm_fatal ("could not create directory %s: %s", path, strerror (wrong));
+                bos_say_end (1, "FATAL: could not create directory %s: %s", path, strerror (wrong));
             }
             *p = was;
             if (was == '\0')
@@ -1465,7 +1437,7 @@ dm_write_all (const char *to)
         fd = open (temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         out = fd < 0 ? NULL : fdopen (fd, "w");
         if (out == NULL)
-            dm_fatal ("could not create %s: %s", temporary, strerror (errno));
+            bos_say_end (1, "FATAL: could not create %s: %s", temporary, strerror (errno));
         if (files[i].text)
             files[i].text (out, NULL);
         else if (root)
@@ -1475,13 +1447,13 @@ dm_write_all (const char *to)
         {
             int wrong = errno;
             unlink (temporary);
-            dm_fatal ("could not write %s: %s", path, strerror (wrong));
+            bos_say_end (1, "FATAL: could not write %s: %s", path, strerror (wrong));
         }
         if (rename (temporary, path) < 0)
         {
             int wrong = errno;
             unlink (temporary);
-            dm_fatal ("could not rename %s to %s: %s", temporary, path, strerror (wrong));
+            bos_say_end (1, "FATAL: could not rename %s to %s: %s", temporary, path, strerror (wrong));
         }
         free (path);
         free (temporary);
@@ -1563,7 +1535,7 @@ dm_main (int argc, char **argv)
         case 'n': dm_show = 1; break;
         case 'P':
             if (strlen (g.optarg) != 1)
-                dm_fatal ("-P only takes a single char");
+                bos_say_end (1, "FATAL: -P only takes a single char");
             dm_prefix = g.optarg[0];
             break;
         case 'w': dm_warn = 1; break;
@@ -1621,7 +1593,7 @@ dm_main (int argc, char **argv)
 
         wrong = symvers ? dm_load_symvers (path) : dm_load_system_map (path);
         if (wrong)
-            dm_fatal ("could not load %s: %s", path, strerror (wrong));
+            bos_say_end (1, "FATAL: could not load %s: %s", path, strerror (wrong));
         dm_versions = symvers != NULL;
     }
     for (size_t i = 0; i < sizeof fakes / sizeof *fakes; i++)
@@ -1630,7 +1602,7 @@ dm_main (int argc, char **argv)
     {
         wrong = dm_scan (dm_dir, NULL, NULL);
         if (wrong)
-            dm_fatal ("could not search modules: %s", strerror (wrong));
+            bos_say_end (1, "FATAL: could not search modules: %s", strerror (wrong));
         for (int i = 0; i < dm_external.n; i++)
             dm_scan (dm_external.v[i], NULL, NULL);
     }
@@ -1642,14 +1614,14 @@ dm_main (int argc, char **argv)
             struct stat st;
 
             if (path[0] != '/')
-                dm_fatal ("%s: not absolute path.", path);
+                bos_say_end (1, "FATAL: %s: not absolute path.", path);
             if (stat (path, &st) < 0)
-                dm_fatal ("could not create module %s: %s", path, strerror (errno));
+                bos_say_end (1, "FATAL: could not create module %s: %s", path, strerror (errno));
             name = kf_module_name (path);
             if (*dm_slot (name))
             {
                 dm_error ("hash_add_unique %s: %s", name, strerror (EEXIST));
-                dm_fatal ("could not add module %s: %s", path, strerror (EEXIST));
+                bos_say_end (1, "FATAL: could not add module %s: %s", path, strerror (EEXIST));
             }
             free (name);
             dm_add (path);

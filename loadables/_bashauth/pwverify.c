@@ -17,24 +17,6 @@ typedef struct {
   int hex_layout;
 } bashos_phc_argon2id;
 
-static int
-bashos_pw_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t o = 0;
-  int hi = -1;
-
-  for (const char *p = hex; *p; p++)
-    {
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) { hi = v; continue; }
-      if (o >= outsz) return -1;
-      out[o++] = (unsigned char) ((hi << 4) | v);
-      hi = -1;
-    }
-  return hi < 0 ? (int) o : -1;
-}
-
 /* Existing BashOS hashes use hex; standard Argon2 PHC uses unpadded
    base64.  Prefer hex when both fields are valid hex, preserving existing
    stored hashes. */
@@ -140,8 +122,8 @@ bashos_pw_parse_phc (const char *phc, bashos_phc_argon2id *out, int force_b64)
     }
   if (seen != 7) goto fail;
 
-  int sl = bashos_pw_unhex (parts[3], out->salt, sizeof out->salt);
-  int hl = bashos_pw_unhex (parts[4], out->hash, sizeof out->hash);
+  int sl = bos_hex_strict (parts[3], out->salt, sizeof out->salt);
+  int hl = bos_hex_strict (parts[4], out->hash, sizeof out->hash);
   out->hex_layout = sl >= 8 && hl >= 16 && !force_b64;
   /* Fields made only of hex digits are the legacy layout and must decode
      as hex: an odd-length hash next to a hex salt is malformed, not a

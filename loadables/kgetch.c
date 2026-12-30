@@ -37,6 +37,7 @@
 #include "next-word.h"
 #include "hex.h"
 #include "escdelay-resolve.h"
+#include "read-within.h"
 
 enum {
   BK_NONE = 0,
@@ -84,23 +85,6 @@ typedef struct {
 static bk_entry bk_entries[160];
 static size_t bk_nentries;
 static int bk_loaded;
-
-static int
-bk_read_to (int fd, int ms, unsigned char *out)
-{
-  struct pollfd pfd;
-  pfd.fd = fd;
-  pfd.events = POLLIN;
-  pfd.revents = 0;
-  int pr = poll (&pfd, 1, ms);
-  if (pr <= 0)
-    return pr;
-  ssize_t n;
-  do
-    n = read (fd, out, 1);
-  while (n < 0 && errno == EINTR);
-  return n == 1 ? 1 : -1;
-}
 
 static int
 bk_code_for_name (const char *name)
@@ -348,7 +332,7 @@ bk_read_key (int fd)
   unsigned char seq[64];
   size_t len = 0;
   seq[len++] = b;
-  if (bk_read_to (fd, escdelay, &b) <= 0)
+  if (bos_read_within (fd, escdelay, &b) <= 0)
     return BK_ESC;
   seq[len++] = b;
 
@@ -367,7 +351,7 @@ bk_read_key (int fd)
         return exact ? exact : BK_ESC;
       int rem = cap - (int) elapsed;
       int slice = rem < 50 ? rem : 50;
-      if (bk_read_to (fd, slice, &b) <= 0)
+      if (bos_read_within (fd, slice, &b) <= 0)
         return exact ? exact : BK_ESC;
       seq[len++] = b;
     }

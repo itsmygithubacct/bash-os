@@ -42,6 +42,7 @@
 #include "_bashauth_passwd_lookup.h"
 #include "account-service.h"
 #include "loadables.h"
+#include "parent-dir.h"
 #include "env.h"
 #include "base64.h"
 #include "hex.h"
@@ -193,7 +194,6 @@ typedef struct {
 static int bpw_read_tty_password (const char *prompt, unsigned char **out, size_t *out_len);
 static int bpw_verify_user_buf (const char *user, const unsigned char *pw, size_t pw_len);
 static int bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode);
-static int bpw_fsync_parent (const char *path);
 static int bpw_id_in_file (const char *path, unsigned int id, int is_group);
 static void bpw_republish (void);
 
@@ -770,26 +770,11 @@ bpw_read_new_password (unsigned char **out, size_t *out_len)
 }
 
 static int
-bpw_parent_dir (const char *path, char *dir, size_t dirsz)
-{
-  const char *slash = strrchr (path, '/');
-  if (!slash)
-    return snprintf (dir, dirsz, ".") < (int) dirsz ? 0 : -1;
-  if (slash == path)
-    return snprintf (dir, dirsz, "/") < (int) dirsz ? 0 : -1;
-  size_t n = (size_t) (slash - path);
-  if (n == 0 || n >= dirsz) return -1;
-  memcpy (dir, path, n);
-  dir[n] = '\0';
-  return 0;
-}
-
-static int
 bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
 {
   char dir[512];
   struct stat st;
-  if (bpw_parent_dir (path, dir, sizeof dir) < 0 ||
+  if (bos_parent_dir (path, dir, sizeof dir) < 0 ||
       lstat (dir, &st) < 0 ||
       !S_ISDIR (st.st_mode))
     {
@@ -840,20 +825,6 @@ bpw_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
   if (stat (path, &cur) == 0 && cur.st_gid != getegid ())
     (void) fchown (fd, (uid_t) -1, cur.st_gid);
   return fd;
-}
-
-static int
-bpw_fsync_parent (const char *path)
-{
-  char dir[512];
-  if (bpw_parent_dir (path, dir, sizeof dir) < 0)
-    return -1;
-  int dfd = open (dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (dfd < 0)
-    return -1;
-  int rc = fsync (dfd);
-  close (dfd);
-  return rc;
 }
 
 static int
@@ -927,7 +898,7 @@ bpw_shadow_set (const char *user, const char *phc, int add_missing)
   if (fclose (out) != 0) write_error = 1;
   if (write_error || rename (tmp, path) != 0)
     { unlink (tmp); bpw_error ("rewrite %s: %s", path, strerror (errno)); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 static int
@@ -962,7 +933,7 @@ bpw_shadow_delete (const char *user)
   if (fclose (out) != 0) bad = 1;
   if (bad || rename (tmp, path) != 0)
     { unlink (tmp); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 /* Copy the original bytes, including any embedded NUL, before appending a
@@ -1018,7 +989,7 @@ bpw_passwd_add (const bpw_user *u)
   if (fclose (out) != 0) bad = 1;
   if (bad || rename (tmp, path) != 0)
     { unlink (tmp); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 static int
@@ -1052,7 +1023,7 @@ bpw_file_delete_user (const char *path, const char *user)
   if (fclose (out) != 0) bad = 1;
   if (bad || rename (tmp, path) != 0)
     { unlink (tmp); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 static int
@@ -1086,7 +1057,7 @@ bpw_group_add_primary (const char *user, unsigned int gid)
   if (fclose (out) != 0) bad = 1;
   if (bad || rename (tmp, path) != 0)
     { unlink (tmp); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 /* Cooperative directory locks survive replacement of an account file's
@@ -1115,7 +1086,7 @@ bpw_lock_dirs (bpw_dir_locks *locks, const char **paths, size_t count)
   for (size_t i = 0; i < count; i++)
     {
       char parent[512]; struct stat st;
-      if (bpw_parent_dir (paths[i], parent, sizeof parent) < 0) return -1;
+      if (bos_parent_dir (paths[i], parent, sizeof parent) < 0) return -1;
       int fd = open (parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
       if (fd < 0) return -1;
       if (fstat (fd, &st) < 0 || !S_ISDIR (st.st_mode) ||
@@ -1229,14 +1200,14 @@ bpw_snapshot_finish (bpw_snapshot *snap, size_t count, int restore)
             }
           else if (unlink (snap[i].path) != 0 && errno != ENOENT)
             { bpw_error ("remove newly created %s failed: %s", snap[i].path, strerror (errno)); bad = 1; continue; }
-          if (bpw_fsync_parent (snap[i].path) != 0)
+          if (bos_fsync_parent (snap[i].path) != 0)
             { bpw_error ("sync restored %s failed: %s", snap[i].path, strerror (errno)); bad = 1; }
         }
       if (snap[i].present)
         {
           if (unlink (snap[i].backup) != 0)
             { bpw_error ("remove backup %s failed: %s", snap[i].backup, strerror (errno)); bad = 1; }
-          else if (bpw_fsync_parent (snap[i].path) != 0)
+          else if (bos_fsync_parent (snap[i].path) != 0)
             { bpw_error ("sync backup cleanup for %s failed: %s", snap[i].path, strerror (errno)); bad = 1; }
         }
     }
@@ -1813,7 +1784,7 @@ bpw_lock_change (const char *user, int unlock)
   if (!bad && !found) bpw_error ("no shadow entry for %s", user);
   if (bad || !found || rename (tmp, path) != 0)
     { unlink (tmp); return EXECUTION_FAILURE; }
-  if (bpw_fsync_parent (path) != 0)
+  if (bos_fsync_parent (path) != 0)
     { bpw_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;
 }
@@ -1956,7 +1927,7 @@ bpw_option_change (const char *user, int actions, const bpw_aging *ag)
   if (!bad && !refused && !found) bpw_error ("no shadow entry for %s", user);
   if (refused || bad || !found || rename (tmp, path) != 0)
     { unlink (tmp); return refused ? BPW_UNLOCK_REFUSED : EXECUTION_FAILURE; }
-  if (bpw_fsync_parent (path) != 0)
+  if (bos_fsync_parent (path) != 0)
     { bpw_error ("cannot sync %s: %s", path, strerror (errno)); return EXECUTION_FAILURE; }
   return EXECUTION_SUCCESS;
 }
@@ -2070,7 +2041,7 @@ bpw_group_delete_user (const char *user, unsigned int gid, int shared_gid)
   if (fsync (fd) != 0) bad = 1;
   if (fclose (out) != 0) bad = 1;
   if (bad || rename (tmp, path) != 0) { unlink (tmp); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 static int
@@ -2235,7 +2206,7 @@ bpw_expire_inner (WORD_LIST *args)
   if (fclose (out) != 0) bad = 1;
   if (bad || !found || rename (tmp, path) != 0)
     { unlink (tmp); return EXECUTION_FAILURE; }
-  return bpw_fsync_parent (path) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return bos_fsync_parent (path) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
 static int

@@ -42,29 +42,13 @@
 #include <linux/netlink_diag.h>
 
 #include "loadables.h"
+#include "netlink-open.h"
 
 #define BSS_BUFSZ 32768
 
 /* ----------------------------------------------------------------- */
 /* NETLINK_SOCK_DIAG transport                                          */
 /* ----------------------------------------------------------------- */
-
-static int
-bss_open_diag (void)
-{
-  int fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
-  if (fd < 0)
-    return -1;
-  struct sockaddr_nl sa;
-  memset (&sa, 0, sizeof sa);
-  sa.nl_family = AF_NETLINK;
-  if (bind (fd, (struct sockaddr *) &sa, sizeof sa) < 0)
-    {
-      close (fd);
-      return -1;
-    }
-  return fd;
-}
 
 static unsigned
 bss_seq (void)
@@ -521,7 +505,7 @@ ss_events (struct ss_dump *d, const struct ss_view *v, const struct ss_filter *f
     { SKNLGRP_INET_TCP_DESTROY, SST_TCP, AF_INET }, { SKNLGRP_INET_UDP_DESTROY, SST_UDP, AF_INET },
     { SKNLGRP_INET6_TCP_DESTROY, SST_TCP, AF_INET6 },
     { SKNLGRP_INET6_UDP_DESTROY, SST_UDP, AF_INET6 } };
-  int fd = bss_open_diag ();
+  int fd = bos_netlink_open (NETLINK_SOCK_DIAG, 0);
   for (int i = 0; fd >= 0 && i < 4; i++)
     if (d->tables >> groups[i].table & 1 && (!d->family || d->family == groups[i].family)
         && setsockopt (fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &groups[i].group, sizeof (int)) < 0)

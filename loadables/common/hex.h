@@ -40,17 +40,19 @@ bos_hex_text (const void *data, size_t n, char *out)
 /* The bytes of HEX, which may have blanks, tabs and line ends in it. Returns how
    many, or -1 for another character, half a byte or more than ROOM bytes. */
 BOS_SHARED int bos_hex_decode (const char *hex, unsigned char *out, size_t room);
+/* The same for HEX that has nothing else in it. */
+BOS_SHARED int bos_hex_strict (const char *hex, unsigned char *out, size_t room);
 /* The bytes of HEX, which has nothing else in it, with a NUL behind them, or NULL. */
 BOS_SHARED unsigned char *bos_hex_bytes (const char *hex, size_t *n);
 
 #ifdef BOS_BODIES
-BOS_SHARED int
-bos_hex_decode (const char *hex, unsigned char *out, size_t room)
+static int
+bos_hex_read (const char *hex, unsigned char *out, size_t room, const char *skip)
 {
     size_t n = 0;
     int high = -1;
     for (; *hex; hex++) {
-        if (*hex == ' ' || *hex == '\t' || *hex == '\n' || *hex == '\r') continue;
+        if (strchr (skip, *hex)) continue;
         int v = bos_hex_value ((unsigned char) *hex);
         if (v < 0) return -1;
         if (high < 0) { high = v; continue; }
@@ -59,6 +61,18 @@ bos_hex_decode (const char *hex, unsigned char *out, size_t room)
         high = -1;
     }
     return high < 0 ? (int) n : -1;
+}
+
+BOS_SHARED int
+bos_hex_decode (const char *hex, unsigned char *out, size_t room)
+{
+    return bos_hex_read (hex, out, room, " \t\n\r");
+}
+
+BOS_SHARED int
+bos_hex_strict (const char *hex, unsigned char *out, size_t room)
+{
+    return bos_hex_read (hex, out, room, "");
 }
 
 BOS_SHARED unsigned char *

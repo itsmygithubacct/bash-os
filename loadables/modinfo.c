@@ -7,6 +7,7 @@
 #include <config.h>
 
 #include "loadables.h"
+#include "say.h"
 
 #include <stdarg.h>
 #include <sys/utsname.h>
@@ -19,19 +20,6 @@
 static const char *mi_field;    /* only this one */
 static char mi_end = '\n';
 static char *mi_dir;            /* .../lib/modules/VERSION */
-
-static void __attribute__ ((format (printf, 1, 2)))
-mi_error (const char *format, ...)
-{
-    char text[PATH_MAX + 200];
-    va_list args;
-
-    va_start (args, format);
-    vsnprintf (text, sizeof text, format, args);
-    va_end (args);
-    fflush (stdout);
-    builtin_error ("ERROR: %s", text);
-}
 
 /* `KEY:  VALUE', in a column when KEY is short. */
 static void
@@ -57,7 +45,7 @@ mi_parameter (struct mi_parameter **list, size_t *count, const char *key, const 
 
     if (colon == NULL)
     {
-        mi_error ("Found invalid \"%s=%s\": missing ':'", key, value);
+        bos_say ("ERROR: Found invalid \"%s=%s\": missing ':'", key, value);
         return;
     }
     for (size_t i = 0; i < *count; i++)
@@ -171,7 +159,7 @@ mi_module (const char *name, const char *path, int built_in)
     }
     if (wrong)
     {
-        mi_error ("could not get modinfo from '%s': %s", name, strerror (wrong));
+        bos_say ("ERROR: could not get modinfo from '%s': %s", name, strerror (wrong));
         kf_strings_free (&l);
         kf_close (&f);
         return 1;
@@ -290,7 +278,7 @@ mi_word (const char *word, int by_name)
             status = mi_named (l.v[0].text);
         if (l.n == 0)
         {
-            mi_error ("Module name %s not found.", word);
+            bos_say ("ERROR: Module name %s not found.", word);
             status = 1;
         }
         free (name);
@@ -300,7 +288,7 @@ mi_word (const char *word, int by_name)
     key = kf_alias_key (word);
     if (key == NULL)
     {
-        mi_error ("Module alias %s not found.", word);
+        bos_say ("ERROR: Module alias %s not found.", word);
         return 1;
     }
     if (mi_look_up ("modules.dep.bin", key, 0, &l))
@@ -313,7 +301,7 @@ mi_word (const char *word, int by_name)
         status = mi_named (key);
     else
     {
-        mi_error ("Module %s not found.", word);
+        bos_say ("ERROR: Module %s not found.", word);
         status = 1;
     }
     free (key);
@@ -368,7 +356,7 @@ mi_main (int argc, char **argv)
         }
     if (g.noperands == 0)
     {
-        mi_error ("missing module or filename.");
+        bos_say ("ERROR: missing module or filename.");
         status = 1;
         goto out;
     }

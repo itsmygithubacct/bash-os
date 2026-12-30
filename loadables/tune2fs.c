@@ -22,6 +22,7 @@
 #include "ext-fs.h"
 #include "ext-mounted.h"
 #include "ext-open.h"
+#include "ext-journal-options.h"
 #include "ext-replay.h"
 #include "ext-show.h"
 #include "ext-undo.h"
@@ -128,29 +129,6 @@ tn_written_to (void)
 }
 
 /* ---- numbers ---- */
-
-static int
-tn_size (const char *text, uint32_t bs, uint64_t *to)
-{
-    char *end;
-    unsigned long long n = strtoull (text, &end, 0);
-    int shift = -1;
-
-    if (end == text)
-        return -1;
-    switch (*end)
-    {
-    case 'T': case 't': shift = 40; end++; break;
-    case 'G': case 'g': shift = 30; end++; break;
-    case 'M': case 'm': shift = 20; end++; break;
-    case 'K': case 'k': shift = 10; end++; break;
-    case 's': shift = 9; end++; break;
-    }
-    if (*end)
-        return -1;
-    *to = shift < 0 ? n : (n << shift) / bs;
-    return 0;
-}
 
 static int
 tn_uuid (const char *text, unsigned char *to)
@@ -770,7 +748,7 @@ tn_extended (void)
             flags = value;
         else if (strcmp (word, "orphan_file_size") == 0 && value)
         {
-            if (tn_size (value, x->bs, &tn.orphans) < 0 || tn.orphans == 0)
+            if (bos_ext_size (value, x->bs, &tn.orphans) < 0 || tn.orphans == 0)
             {
                 fprintf (stderr, "Invalid size of orphan file %s\n", value);
                 bad = 1;
@@ -862,48 +840,14 @@ tn_mount_options (void)
 static void
 tn_journal_words (void)
 {
-    char *copy = strdup (tn.journal_options), *next = copy, *word, *end;
-    int bad = 0;
+    struct bos_journal_options o = { tn.journal_size, tn.fast_size, tn.journal_device, tn.location_text, 1 };
 
-    while (copy && (word = strsep (&next, ",")) != NULL)
-    {
-        char *value = strchr (word, '=');
-
-        if (*word == '\0')
-            continue;
-        if (value)
-            *value++ = '\0';
-        if (strcmp (word, "device") == 0 && value && *value)
-        {
-            const char *found = blkid_get_devname (NULL, value, NULL);
-
-            if (found == NULL)
-            {
-                fprintf (stderr, "\nCould not find journal device matching %s\n", value);
-                bad = 1;
-            }
-            tn.journal_device = found;
-        }
-        else if ((strcmp (word, "size") == 0 || strcmp (word, "fast_commit_size") == 0) && value && *value)
-        {
-            long n = strtol (value, &end, 0);
-
-            if (*end || n < 0 || n > INT_MAX)
-                bad = 1;
-            else if (*word == 's')
-                tn.journal_size = (int) n;
-            else
-                tn.fast_size = (int) n;
-        }
-        else if (strcmp (word, "location") == 0 && value && *value)
-            tn.location_text = value;
-        else if (strcmp (word, "v1_superblock"))
-            bad = 1;
-    }
-    if (bad)
-        tn_stop ("\nBad journal options specified.\n\nJournal options are separated by commas, and may take an argument which\n\tis set off by an equals ('=') sign.\n\n"
-                 "Valid journal options are:\n\tsize=<journal size in megabytes>\n\tdevice=<journal device>\n\tlocation=<journal location>\n\n"
-                 "The journal size must be between 1024 and 10240000 filesystem blocks.\n\n");
+    if (bos_journal_options_read (tn.journal_options, &o) < 0)
+        tn_stop (bos_journal_options_wrong);
+    tn.journal_size = o.size;
+    tn.fast_size = o.fast_size;
+    tn.journal_device = o.device;
+    tn.location_text = o.location;
 }
 
 static void
@@ -950,7 +894,7 @@ tn_add_journal (void)
     }
     if ((uint64_t) count + fast > xw_free_blocks (x) || (uint64_t) count + fast > x->blocks / 2)
         tn_stop ("\nTotal journal size too big for filesystem.\n");
-    if (tn.location_text && tn_size (tn.location_text, x->bs, &tn.location) == 0 && tn.location < x->blocks)
+    if (tn.location_text && bos_ext_size (tn.location_text, x->bs, &tn.location) == 0 && tn.location < x->blocks)
         tn.location_set = 1;
     xw_make_journal (&tn_w, count, fast, tn.location_set ? tn.location : x->incompat & FI_EXTENTS ? xw_journal_goal (x) : x->first, 1);
     if (tn_w.error)

@@ -481,7 +481,7 @@ ir_read_filter (struct ir_filter *f)
             f->src = ip_need_prefix (ip_need (), f->family);
             f->have_src = f->src.family != 0;
         } else if (ip_same (word, "metric") || ip_same (word, "priority") || ip_same (word, "preference"))
-            f->metric = ip_u32 ("\"metric\" value is invalid", 1), f->have_metric = 1;
+            f->metric = ip_need_number ("\"metric\" value is invalid", UINT32_MAX, 1), f->have_metric = 1;
         else if (ip_same (word, "realms"))
             ip_need ();
         else {
@@ -625,9 +625,9 @@ ir_get (void)
         else if (ip_same (word, "oif") || ip_same (word, "dev"))
             device = ip_need_device (ip_need ());
         else if (ip_is (word, "mark"))
-            ip_add_u32 (&r, RTA_MARK, ip_u32 ("invalid mark value", 0));
+            ip_add_u32 (&r, RTA_MARK, ip_need_number ("invalid mark value", UINT32_MAX, 0));
         else if (ip_same (word, "uid"))
-            ip_add_u32 (&r, RTA_UID, ip_u32 ("invalid UID", 1));
+            ip_add_u32 (&r, RTA_UID, ip_need_number ("invalid UID", UINT32_MAX, 1));
         else if (ip_same (word, "vrf"))
             device = ir_vrf (ip_need ());
         else if (ip_same (word, "ipproto")) {
@@ -819,9 +819,9 @@ ir_change (int type, int flags)
                 ip_bad2 (value, "\"tos\" value is invalid");
             m->rtm_tos = (uint8_t) x;
         } else if (ip_same (word, "expires"))
-            ip_add_u32 (&r, RTA_EXPIRES, ip_u32 ("\"expires\" value is invalid", 1));
+            ip_add_u32 (&r, RTA_EXPIRES, ip_need_number ("\"expires\" value is invalid", UINT32_MAX, 1));
         else if (ip_is (word, "metric") || ip_is (word, "priority") || ip_same (word, "preference"))
-            ip_add_u32 (&r, RTA_PRIORITY, ip_u32 ("\"metric\" value is invalid", 1));
+            ip_add_u32 (&r, RTA_PRIORITY, ip_need_number ("\"metric\" value is invalid", UINT32_MAX, 1));
         else if (ip_same (word, "scope")) {
             value = ip_need ();
             if (ip_name_number (IP_OF_SCOPES, value, 255, &v) < 0)
@@ -911,7 +911,7 @@ ir_change (int type, int flags)
                 ip_need ();
             }
         } else if (ip_same (word, "nhid"))
-            ip_add_u32 (&r, RTA_NH_ID, ip_u32 ("\"id\" value is invalid", 1)), have_id = 1;
+            ip_add_u32 (&r, RTA_NH_ID, ip_need_number ("\"id\" value is invalid", UINT32_MAX, 1)), have_id = 1;
         else if (ip_is (word, "protocol")) {
             value = ip_need ();
             if (ip_name_number (IP_OF_PROTOCOLS, value, 255, &v) < 0)

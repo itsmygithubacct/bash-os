@@ -255,11 +255,11 @@ ip_number (const char *word, unsigned long long most, unsigned long long *value)
 }
 
 static unsigned
-ip_u32 (const char *why, int two)
+ip_need_number (const char *why, unsigned long long most, int two)
 {
     unsigned long long v;
     const char *word = ip_need ();
-    if (ip_number (word, UINT32_MAX, &v) < 0) {
+    if (ip_number (word, most, &v) < 0) {
         if (two)
             ip_bad2 (word, why);
         ip_bad (word, why);

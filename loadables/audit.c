@@ -74,6 +74,7 @@
 #include <linux/audit.h>
 
 #include "loadables.h"
+#include "netlink-open.h"
 
 #ifndef NETLINK_AUDIT
 #  define NETLINK_AUDIT 9
@@ -584,20 +585,6 @@ ba_build_rule (const char *prio, const char *action, const char *filter,
 /* Netlink transport (privileged / in-guest)                         */
 /* ----------------------------------------------------------------- */
 
-static int
-ba_open (void)
-{
-  int fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_AUDIT);
-  if (fd < 0)
-    return -1;
-  struct sockaddr_nl sa;
-  memset (&sa, 0, sizeof sa);
-  sa.nl_family = AF_NETLINK;
-  if (bind (fd, (struct sockaddr *) &sa, sizeof sa) < 0)
-    { close (fd); return -1; }
-  return fd;
-}
-
 static unsigned
 ba_seq (void)
 {
@@ -707,7 +694,7 @@ ba_get_status (int fd, struct audit_status *st)
 static int
 ba_cmd_status (const char *var)
 {
-  int fd = ba_open ();
+  int fd = bos_netlink_open (NETLINK_AUDIT, 0);
   if (fd < 0)
     { builtin_error ("status: NETLINK_AUDIT socket: %s", strerror (errno));
       return EXECUTION_FAILURE; }
@@ -754,7 +741,7 @@ ba_cmd_set_enabled (const char *arg)
   unsigned long v = strtoul (arg, &end, 10);
   if (*end || v > 2)
     { builtin_error ("set-enabled: expected 0, 1 or 2"); return EX_USAGE; }
-  int fd = ba_open ();
+  int fd = bos_netlink_open (NETLINK_AUDIT, 0);
   if (fd < 0)
     { builtin_error ("set-enabled: socket: %s", strerror (errno));
       return EXECUTION_FAILURE; }
@@ -790,7 +777,7 @@ ba_cmd_rule (int add, char **a, int n)
      rule and includes flags in deletion matching. */
   if (!add)
     r->flags &= ~AUDIT_FILTER_PREPEND;
-  int fd = ba_open ();
+  int fd = bos_netlink_open (NETLINK_AUDIT, 0);
   if (fd < 0)
     { builtin_error ("%s: socket: %s", add ? "add-rule" : "del-rule",
                      strerror (errno));
@@ -883,7 +870,7 @@ ba_render_rule (const struct audit_rule_data *r)
 static int
 ba_cmd_list_rules (void)
 {
-  int fd = ba_open ();
+  int fd = bos_netlink_open (NETLINK_AUDIT, 0);
   if (fd < 0)
     { builtin_error ("list-rules: socket: %s", strerror (errno));
       return EXECUTION_FAILURE; }
@@ -936,7 +923,7 @@ ba_cmd_run (long count, long seconds, const char *outpath)
     { builtin_error ("run: cannot open record file: %s", strerror (errno));
       return EXECUTION_FAILURE; }
 
-  int fd = ba_open ();
+  int fd = bos_netlink_open (NETLINK_AUDIT, 0);
   if (fd < 0)
     { builtin_error ("run: NETLINK_AUDIT socket: %s", strerror (errno));
       if (out != stdout) fclose (out);

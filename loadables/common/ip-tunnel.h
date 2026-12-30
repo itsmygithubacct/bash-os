@@ -264,19 +264,6 @@ iw_need_key (const char *name)
     return htonl ((uint32_t) v);
 }
 
-static unsigned
-iw_need_number (const char *why, unsigned most, int two)
-{
-    unsigned long long v;
-    const char *word = ip_need ();
-    if (ip_number (word, most, &v) < 0) {
-        if (two)
-            ip_bad2 (word, why);
-        ip_bad (word, why);
-    }
-    return (unsigned) v;
-}
-
 /* key, seq and csum with what they do to the flags of both ways. */
 static int
 iw_read_flag (const char *word, __be16 *in, __be16 *out, __be32 *in_key, __be32 *out_key)
@@ -316,7 +303,7 @@ iw_read_four (struct iw_words *u, const char *word)
         if (ip.w && ip_same (ip_word (), "inherit"))
             ip_need ();                 /* what is set stays */
         else
-            p->iph.ttl = (uint8_t) iw_need_number ("invalid TTL", 255, 1);
+            p->iph.ttl = (uint8_t) ip_need_number ("invalid TTL", 255, 1);
     } else {
         const char *value = ip_need ();
         unsigned long long v = 0;
@@ -341,18 +328,18 @@ iw_read_six (struct iw_words *u, const char *word)
             ip_need ();
             p->flags |= IP6_TNL_F_IGN_ENCAP_LIMIT;
         } else {
-            p->encap_limit = (uint8_t) iw_need_number ("invalid ELIM", 255, 0);
+            p->encap_limit = (uint8_t) ip_need_number ("invalid ELIM", 255, 0);
             p->flags &= ~(uint32_t) IP6_TNL_F_IGN_ENCAP_LIMIT;
         }
     } else if (ip_same (word, "hoplimit") || ip_same (word, "ttl") || ip_same (word, "hlim")) {
-        p->hop_limit = (uint8_t) iw_need_number ("invalid TTL", 255, 0);
+        p->hop_limit = (uint8_t) ip_need_number ("invalid TTL", 255, 0);
         u->have_hops = 1;
     } else if (ip_same (word, "tclass") || ip_same (word, "tc") || ip_same (word, "tos") || ip_is (word, "dsfield")) {
         p->flowinfo &= htonl (~0x0ff00000u);
         if (ip.w && ip_same (ip_word (), "inherit"))
             ip_need (), p->flags |= IP6_TNL_F_USE_ORIG_TCLASS;
         else {
-            p->flowinfo |= htonl (iw_need_number ("invalid TClass", 255, 0) << 20);
+            p->flowinfo |= htonl (ip_need_number ("invalid TClass", 255, 0) << 20);
             p->flags &= ~(uint32_t) IP6_TNL_F_USE_ORIG_TCLASS;
         }
     } else if (ip_same (word, "flowlabel") || ip_same (word, "fl")) {
@@ -360,7 +347,7 @@ iw_read_six (struct iw_words *u, const char *word)
         if (ip.w && ip_same (ip_word (), "inherit"))
             ip_need (), p->flags |= IP6_TNL_F_USE_ORIG_FLOWLABEL;
         else {
-            p->flowinfo |= htonl (iw_need_number ("invalid Flowlabel", 0xfffff, 0));
+            p->flowinfo |= htonl (ip_need_number ("invalid Flowlabel", 0xfffff, 0));
             p->flags &= ~(uint32_t) IP6_TNL_F_USE_ORIG_FLOWLABEL;
         }
     } else if (ip_same (word, "dscp")) {

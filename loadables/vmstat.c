@@ -46,6 +46,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "proc-path.h"
 #include "utility-signal.h"
 #include "shim-prog-name.h"
 #include "_bl_proc_slabinfo.h"
@@ -68,15 +69,6 @@ bv_unit_convert (unsigned long kib)
 }
 
 /* --- /proc plumbing ---------------------------------------------------- */
-
-static const char *
-bv_proc_path (const char *name, char *buf, size_t bufsz)
-{
-    const char *root = getenv ("BASHOS_PROC_ROOT");
-    if (root && *root) { snprintf (buf, bufsz, "%s/%s", root, name); return buf; }
-    snprintf (buf, bufsz, "/proc/%s", name);
-    return buf;
-}
 
 static int
 bv_read_file (const char *path, char *out, size_t cap)
@@ -121,7 +113,7 @@ bv_read_sample (bv_sample *s)
     char buf[16384], path[512], *p;
     memset (s, 0, sizeof *s);
 
-    if (bv_read_file (bv_proc_path ("stat", path, sizeof path), buf, sizeof buf) < 0)
+    if (bv_read_file (bos_proc_path ("stat", path, sizeof path), buf, sizeof buf) < 0)
         return -1;
     if ((p = strstr (buf, "cpu ")) != NULL)
         sscanf (p, "cpu %lld %lld %lld %lld %lld %lld %lld %lld %lld %lld",
@@ -135,7 +127,7 @@ bv_read_sample (bv_sample *s)
     if ((p = strstr (buf, "\nprocs_blocked ")) != NULL) sscanf (p + 1, "procs_blocked %d", &s->blocked);
 
     char vm[32768];
-    if (bv_read_file (bv_proc_path ("vmstat", path, sizeof path), vm, sizeof vm) >= 0) {
+    if (bv_read_file (bos_proc_path ("vmstat", path, sizeof path), vm, sizeof vm) >= 0) {
         s->pgpgin  = bv_vmstat_field (vm, "pgpgin ");
         s->pgpgout = bv_vmstat_field (vm, "pgpgout ");
         s->pswpin  = bv_vmstat_field (vm, "pswpin ");
@@ -227,7 +219,7 @@ bv_compute (const bv_sample *prev, const bv_sample *cur, long delay,
             int a_option, unsigned long v[BV_NFIELDS])
 {
     char buf[16384], path[512];
-    bv_read_file (bv_proc_path ("meminfo", path, sizeof path), buf, sizeof buf);
+    bv_read_file (bos_proc_path ("meminfo", path, sizeof path), buf, sizeof buf);
     long memfree = bv_meminfo (buf, "MemFree:");
     long buffers = bv_meminfo (buf, "Buffers:");
     long cached  = bv_meminfo (buf, "Cached:");
@@ -243,7 +235,7 @@ bv_compute (const bv_sample *prev, const bv_sample *cur, long delay,
     if (first) {
         char ub[128], upath[512];
         double up = 0;
-        if (bv_read_file (bv_proc_path ("uptime", upath, sizeof upath), ub, sizeof ub) > 0)
+        if (bv_read_file (bos_proc_path ("uptime", upath, sizeof upath), ub, sizeof ub) > 0)
             up = strtod (ub, NULL);
         div = (up >= 1.0) ? (long) up : 1;
     } else {
@@ -304,7 +296,7 @@ bv_print_summary (void)
     char buf[16384], path[512];
     bv_sample s;
     bv_read_sample (&s);
-    if (bv_read_file (bv_proc_path ("meminfo", path, sizeof path), buf, sizeof buf) < 0) {
+    if (bv_read_file (bos_proc_path ("meminfo", path, sizeof path), buf, sizeof buf) < 0) {
         builtin_error ("read /proc/meminfo: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
@@ -462,7 +454,7 @@ static int
 bv_print_diskstats (int summary, const char *partition, int header, int wide, int t_option)
 {
     char path[512], line[1024], disk[64] = "";
-    FILE *fp = fopen (bv_proc_path ("diskstats", path, sizeof path), "re");
+    FILE *fp = fopen (bos_proc_path ("diskstats", path, sizeof path), "re");
     unsigned long long disks = 0, partitions = 0, current = 0, reads = 0, read_merged = 0, read_sectors = 0, read_ms = 0;
     unsigned long long writes = 0, write_merged = 0, write_sectors = 0, write_ms = 0;
     unsigned long long io_ms = 0, weighted_io_ms = 0;

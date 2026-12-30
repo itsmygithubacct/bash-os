@@ -1066,22 +1066,6 @@ bgit_merge_paths_free (bgit_merge_path *paths, size_t n)
     free (paths);
 }
 
-/* The entry for PATH in a tree that was read into index entries, which are
-   in the order of their paths. */
-static const bgit_index_entry *
-bgit_entry_for_path (const bgit_index_entry *entries, size_t n, const char *path)
-{
-    size_t low = 0, high = n;
-    while (low < high) {
-        size_t middle = low + (high - low) / 2;
-        int order = strcmp (entries[middle].path, path);
-        if (!order) return &entries[middle];
-        if (order < 0) low = middle + 1;
-        else high = middle;
-    }
-    return NULL;
-}
-
 /* Is the path the same in two trees — the same content and the same mode? */
 static int
 bgit_same_entry (const bgit_index_entry *a, const bgit_index_entry *b)
@@ -1210,8 +1194,8 @@ static int
 bgit_side_changed (void *ctx, const char *path)
 {
     const struct bgit_other_side *other = ctx;
-    const bgit_index_entry *was = bgit_entry_for_path (other->merge->base, other->merge->n_base, path);
-    return was && !bgit_same_entry (was, bgit_entry_for_path (other->entries, other->n, path));
+    const bgit_index_entry *was = bgit_entry_search (other->merge->base, other->merge->n_base, path);
+    return was && !bgit_same_entry (was, bgit_entry_search (other->entries, other->n, path));
 }
 
 /* The renames of one side against the base. They only matter where the other
@@ -1226,15 +1210,15 @@ bgit_moves_find (struct bgit_merge_ctx *merge, const bgit_index_entry *side,
     int gone = 0, touched = 0, fresh = 0;
     for (size_t i = 0; i < merge->n_base; i++) {
         const bgit_index_entry *was = &merge->base[i];
-        if (bgit_entry_for_path (side, n_side, was->path)) continue;
+        if (bgit_entry_search (side, n_side, was->path)) continue;
         gone = 1;
-        if (!bgit_same_entry (was, bgit_entry_for_path (other, n_other, was->path)))
+        if (!bgit_same_entry (was, bgit_entry_search (other, n_other, was->path)))
             touched = 1;
     }
     for (size_t i = 0; gone && !touched && i < n_other; i++)
-        if (!bgit_entry_for_path (merge->base, merge->n_base, other[i].path)) touched = 1;
+        if (!bgit_entry_search (merge->base, merge->n_base, other[i].path)) touched = 1;
     for (size_t i = 0; gone && touched && !fresh && i < n_side; i++)
-        fresh = !bgit_entry_for_path (merge->base, merge->n_base, side[i].path);
+        fresh = !bgit_entry_search (merge->base, merge->n_base, side[i].path);
     if (!fresh) return 0;
     struct bgit_other_side against = { merge, other, n_other };
     bgit_rename_options how;
@@ -1488,7 +1472,7 @@ bgit_item_settle (struct bgit_merge_ctx *merge, struct bgit_item *item)
     const bgit_index_entry *ours = item->ours, *theirs = item->theirs, *base = item->base;
     if (item->drop) {
         /* The file is known by another name now, and goes from here. */
-        const bgit_index_entry *here = bgit_entry_for_path (merge->ours, merge->n_ours,
+        const bgit_index_entry *here = bgit_entry_search (merge->ours, merge->n_ours,
                                                             item->path);
         if (!ours && !theirs && !base && here) {
             bgit_merge_path *gone = bgit_path_new (merge, item->path);

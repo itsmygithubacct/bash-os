@@ -23,35 +23,10 @@
 #include <string.h>
 
 #include "loadables.h"
+#include "hex-words.h"
 #include "next-word.h"
-#include "hex.h"
 
 #define BM_MAX_BYTES 128
-
-static int
-bm_parse_hex (WORD_LIST *list, unsigned char *buf, size_t *out_len)
-{
-  size_t n = 0;
-  for (; list; list = list->next)
-    {
-      const char *w = list->word->word;
-      size_t len = strlen (w);
-      if (len >= 2 && w[0] == '0' && (w[1] == 'x' || w[1] == 'X'))
-        { w += 2; len -= 2; }
-      if (len == 0 || len % 2 != 0)
-        return -1;
-      for (size_t i = 0; i < len; i += 2)
-        {
-          int hi = bos_hex_value ((unsigned char) w[i]);
-          int lo = bos_hex_value ((unsigned char) w[i + 1]);
-          if (hi < 0 || lo < 0 || n >= BM_MAX_BYTES)
-            return -1;
-          buf[n++] = (unsigned char) ((hi << 4) | lo);
-        }
-    }
-  *out_len = n;
-  return n ? 0 : -1;
-}
 
 static const char *
 bm_button_name (int b, int release)
@@ -197,7 +172,7 @@ mouse_builtin (WORD_LIST *list)
     {
       unsigned char buf[BM_MAX_BYTES];
       size_t len = 0;
-      if (bm_parse_hex (list, buf, &len) < 0 || bm_decode (buf, len) < 0)
+      if (bos_hex_words (list, buf, BM_MAX_BYTES, &len) < 0 || bm_decode (buf, len) < 0)
         { builtin_error ("usage: mouse decode HEX..."); return EX_USAGE; }
       return EXECUTION_SUCCESS;
     }

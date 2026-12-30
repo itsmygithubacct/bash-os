@@ -18,6 +18,7 @@
 #include <linux/genetlink.h>
 
 #include "loadables.h"
+#include "netlink-open.h"
 #include "run-apart.h"
 #include <poll.h>
 
@@ -62,27 +63,6 @@ typedef int (*bgenl_cb_t) (struct nlmsghdr *, void *);
 struct bgenl_print_ctx {
     unsigned families;
 };
-
-static int
-bgenl_open (void)
-{
-    int fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
-    if (fd < 0) {
-        builtin_error ("netlink socket: %s", strerror (errno));
-        return -1;
-    }
-
-    struct sockaddr_nl sa;
-    memset (&sa, 0, sizeof sa);
-    sa.nl_family = AF_NETLINK;
-    if (bind (fd, (struct sockaddr *) &sa, sizeof sa) < 0) {
-        builtin_error ("netlink bind: %s", strerror (errno));
-        close (fd);
-        return -1;
-    }
-
-    return fd;
-}
 
 static unsigned
 bgenl_seq (void)
@@ -549,7 +529,7 @@ bgenl_ctrl_query (int dump, const char *name, int by_id, uint16_t id)
     }
     nh->nlmsg_len = off;
 
-    int fd = bgenl_open ();
+    int fd = bos_netlink_open (NETLINK_GENERIC, 1);
     if (fd < 0)
         return EXECUTION_FAILURE;
 
@@ -586,7 +566,7 @@ monitor_main (int argc, char **argv)
 {
     (void)argc; (void)argv;
     bos_pipe_as_given ();
-    int fd = bgenl_open (), group = GENL_ID_CTRL;
+    int fd = bos_netlink_open (NETLINK_GENERIC, 1), group = GENL_ID_CTRL;
     if (fd < 0) _exit (255);
     if (setsockopt (fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group, sizeof group)) {
         perror ("setsockopt");

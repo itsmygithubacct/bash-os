@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "say.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -33,19 +34,6 @@ struct us_map {
 static WORD_LIST *us_words;
 static const char *us_prog;
 
-static void __attribute__ ((noreturn, format (printf, 1, 2)))
-us_end (const char *format, ...)
-{
-    char text[1024];
-    va_list args;
-    va_start (args, format);
-    vsnprintf (text, sizeof text, format, args);
-    va_end (args);
-    fflush (stdout);
-    builtin_error ("%s", text);
-    _exit (EXECUTION_FAILURE);
-}
-
 /* The first range of the user in /etc/subuid or /etc/subgid. */
 static struct us_range
 us_own_range (const char *file, int same)
@@ -56,7 +44,7 @@ us_own_range (const char *file, int same)
     struct us_range r = { 0, 0, 0 };
     FILE *f = fopen (file, "re");
     if (!f)
-        us_end ("could not open '%s': %s", file, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "could not open '%s': %s", file, strerror (errno));
     snprintf (name, sizeof name, "%lu", (unsigned long) getuid ());
     while (!r.count && getline (&line, &room, f) >= 0) {
         char *colon = strchr (line, ':');
@@ -71,7 +59,7 @@ us_own_range (const char *file, int same)
     free (line);
     fclose (f);
     if (!r.count)
-        us_end ("no line matching user \"%s\" in %s", p ? p->pw_name : name, file);
+        bos_say_end (EXECUTION_FAILURE, "no line matching user \"%s\" in %s", p ? p->pw_name : name, file);
     r.inner = same ? r.outer : 0;
     return r;
 }
@@ -80,7 +68,7 @@ static void
 us_add (struct us_map *m, struct us_range r)
 {
     if (m->count == 64)
-        us_end ("too many ranges");
+        bos_say_end (EXECUTION_FAILURE, "too many ranges");
     m->range[m->count++] = r;
     m->ranges = 1;
 }
@@ -103,7 +91,7 @@ us_parse_range (struct us_map *m, const char *text, int group)
         return;
     } else if (sscanf (text, "%lu:%lu:%lu%c", &r.inner, &r.outer, &r.count, &end) != 3
                && sscanf (text, "%lu,%lu,%lu%c", &r.outer, &r.inner, &r.count, &end) != 3)
-        us_end ("invalid mapping '%s'", text);
+        bos_say_end (EXECUTION_FAILURE, "invalid mapping '%s'", text);
     us_add (m, r);
 }
 
@@ -136,9 +124,9 @@ us_write (const char *file, const char *text)
 {
     int fd = open (file, O_WRONLY | O_CLOEXEC);
     if (fd < 0)
-        us_end ("cannot open %s: %s", file, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "cannot open %s: %s", file, strerror (errno));
     if (write (fd, text, strlen (text)) != (ssize_t) strlen (text))
-        us_end ("write failed %s: %s", file, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "write failed %s: %s", file, strerror (errno));
     close (fd);
 }
 
@@ -169,7 +157,7 @@ us_map_other (pid_t pid, const struct us_map *m, int group)
     if (!child) {
         bos_exec_program (program, argv, environ, 0);
         if (errno != ENOENT)
-            us_end ("failed to execute %s: %s", program, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "failed to execute %s: %s", program, strerror (errno));
         snprintf (file, sizeof file, "/proc/%ld/%s", (long) pid, group ? "gid_map" : "uid_map");
         us_write (file, whole);
         _exit (0);
@@ -198,7 +186,7 @@ us_account (const char *text, int group)
         if (p)
             return (long) p->pw_uid;
     }
-    us_end ("failed to parse %s: '%s'", group ? "gid" : "uid", text);
+    bos_say_end (EXECUTION_FAILURE, "failed to parse %s: '%s'", group ? "gid" : "uid", text);
 }
 
 static int
@@ -206,7 +194,7 @@ us_signal (const char *name)
 {
     int n = bos_signal_util_linux (name);
     if (n < 0)
-        us_end ("unknown signal: %s", name);
+        bos_say_end (EXECUTION_FAILURE, "unknown signal: %s", name);
     return n;
 }
 
@@ -236,7 +224,7 @@ us_offset (const char *text, const char *what)
     errno = 0;
     long n = strtol (text, &end, 10);
     if (end == text || *end || errno)
-        us_end ("failed to parse %s: '%s'", what, text);
+        bos_say_end (EXECUTION_FAILURE, "failed to parse %s: '%s'", what, text);
     return n;
 }
 
@@ -310,14 +298,14 @@ us_main (int argc, char **unused)
         case UL_SETGROUPS:
             setgroups_to = !strcmp (g.optarg, "allow") ? 1 : !strcmp (g.optarg, "deny") ? 2 : 0;
             if (!setgroups_to)
-                us_end ("unsupported --setgroups argument '%s'", g.optarg);
+                bos_say_end (EXECUTION_FAILURE, "unsupported --setgroups argument '%s'", g.optarg);
             break;
         case UL_SPREAD: {
             size_t i = 0;
             while (i < 4 && strcmp (g.optarg, spreads[i].name))
                 i++;
             if (i == 4)
-                us_end ("unsupported propagation mode: %s", g.optarg);
+                bos_say_end (EXECUTION_FAILURE, "unsupported propagation mode: %s", g.optarg);
             spread = spreads[i].flags;
             break;
         }
@@ -338,7 +326,7 @@ us_main (int argc, char **unused)
         }
     }
     if ((have_monotonic || have_boot) && !(flags & CLONE_NEWTIME))
-        us_end ("options --monotonic and --boottime require unsharing of a time namespace (-T)");
+        bos_say_end (EXECUTION_FAILURE, "options --monotonic and --boottime require unsharing of a time namespace (-T)");
     if (users.ranges)
         us_with_self (&users, own_user);
     if (groups.ranges)
@@ -363,7 +351,7 @@ us_main (int argc, char **unused)
                 if (keep[i]) {
                     snprintf (text, sizeof text, "/proc/%ld/%s", (long) me, nr_spaces[i].file);
                     if (mount (text, keep[i], NULL, MS_BIND, NULL))
-                        us_end ("mount %s on %s failed: %s", text, keep[i], strerror (errno));
+                        bos_say_end (EXECUTION_FAILURE, "mount %s on %s failed: %s", text, keep[i], strerror (errno));
                 }
             _exit (0);
         }
@@ -413,7 +401,7 @@ us_main (int argc, char **unused)
     }
     if (groups.self >= 0 && !groups.ranges) {
         if (setgroups_to == 1)
-            us_end ("options --setgroups=allow and --map-group are mutually exclusive");
+            bos_say_end (EXECUTION_FAILURE, "options --setgroups=allow and --map-group are mutually exclusive");
         us_write ("/proc/self/setgroups", "deny");
         snprintf (text, sizeof text, "%ld %lu 1", groups.self, own_group);
         us_write ("/proc/self/gid_map", text);
@@ -423,31 +411,31 @@ us_main (int argc, char **unused)
     if (flags & CLONE_NEWNS && spread && mount ("none", "/", NULL, spread, NULL))
         nr_fail ("cannot change root filesystem propagation");
     if (root && chroot (root))
-        us_end ("cannot change root directory to '%s': %s", root, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "cannot change root directory to '%s': %s", root, strerror (errno));
     if (root && chdir ("/"))
-        us_end ("cannot chdir to '%s': %s", "/", strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "cannot chdir to '%s': %s", "/", strerror (errno));
     if (dir && chdir (dir))
-        us_end ("cannot chdir to '%s': %s", dir, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "cannot chdir to '%s': %s", dir, strerror (errno));
     if (binfmt && !proc)
         proc = "/proc";
     if (proc) {
         if (!root && mount ("none", proc, NULL, MS_PRIVATE | MS_REC, NULL) && errno != EINVAL)
-            us_end ("mount %s failed: %s", proc, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "mount %s failed: %s", proc, strerror (errno));
         if (mount ("proc", proc, "proc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL))
-            us_end ("mount %s failed: %s", proc, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "mount %s failed: %s", proc, strerror (errno));
     }
     if (binfmt && mount ("binfmt_misc", binfmt, "binfmt_misc", MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL))
-        us_end ("mount %s failed: %s", binfmt, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "mount %s failed: %s", binfmt, strerror (errno));
     if (interp) {
         char rule[4096], *name = xmalloc (strlen (binfmt) + 12);
         int in = open (interp, O_RDONLY | O_CLOEXEC), out;
         if (in < 0)
-            us_end ("cannot open %s: %s", interp, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "cannot open %s: %s", interp, strerror (errno));
         ssize_t n = read (in, rule, sizeof rule);
         sprintf (name, "%s/register", binfmt);
         out = open (name, O_WRONLY | O_CLOEXEC);
         if (n < 0 || out < 0 || write (out, rule, (size_t) n) != n)
-            us_end ("write failed %s: %s", name, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "write failed %s: %s", name, strerror (errno));
         close (in);
         close (out);
     }

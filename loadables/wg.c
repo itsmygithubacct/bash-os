@@ -26,6 +26,7 @@
 #include <linux/genetlink.h>
 
 #include "loadables.h"
+#include "netlink-open.h"
 #include "_mbedtls_base64.h"
 #include "_mbedtls_x25519.h"
 
@@ -276,25 +277,6 @@ bw_nla_nest_end (unsigned char *buf, size_t at, size_t end_off)
 /* ------------------------------------------------------------------- *
  * netlink transport                                                     *
  * ------------------------------------------------------------------- */
-
-static int
-bw_open (int protocol)
-{
-    int fd = socket (AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, protocol);
-    if (fd < 0) {
-        builtin_error ("netlink socket: %s", strerror (errno));
-        return -1;
-    }
-    struct sockaddr_nl sa;
-    memset (&sa, 0, sizeof sa);
-    sa.nl_family = AF_NETLINK;
-    if (bind (fd, (struct sockaddr *) &sa, sizeof sa) < 0) {
-        builtin_error ("netlink bind: %s", strerror (errno));
-        close (fd);
-        return -1;
-    }
-    return fd;
-}
 
 static unsigned
 bw_seq (void)
@@ -709,7 +691,7 @@ fetch_device (struct bw_dev_spec *d)
     int fd = -1;
     uint16_t fid = 0;
     if (!bw_dry_run_enabled ()) {
-        fd = bw_open (NETLINK_GENERIC);
+        fd = bos_netlink_open (NETLINK_GENERIC, 1);
         if (fd < 0 || bw_resolve_family (fd, &fid)) {
             if (fd >= 0) close (fd);
             return -1;
@@ -766,7 +748,7 @@ list_links (struct links *links)
     request.h.nlmsg_type = RTM_GETLINK;
     request.h.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
     request.h.nlmsg_seq = bw_seq ();
-    int fd = bw_open (NETLINK_ROUTE);
+    int fd = bos_netlink_open (NETLINK_ROUTE, 1);
     if (fd < 0) return -1;
     int rc = bw_talk (fd, (void *) &request, sizeof request, collect_link, links);
     close (fd);
@@ -1221,7 +1203,7 @@ apply_device (struct bw_dev_spec *d, const char *cmd)
     int fd = -1;
     uint16_t fid = 0;
     if (!dry) {
-        fd = bw_open (NETLINK_GENERIC);
+        fd = bos_netlink_open (NETLINK_GENERIC, 1);
         if (fd < 0 || bw_resolve_family (fd, &fid)) goto failed;
     }
     unsigned char buf[65532];

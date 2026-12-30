@@ -572,7 +572,7 @@ ss_question (struct ss_dump *d, struct ss_records *to, int table, int family, in
         : family == AF_PACKET ? ss_got_packet : family == AF_VSOCK ? ss_got_vsock
         : family == AF_XDP ? ss_got_xdp : ss_got_inet;
     for (int attempt = 0; attempt < 2; attempt++) {
-        int fd = bss_open_diag ();
+        int fd = bos_netlink_open (NETLINK_SOCK_DIAG, 0);
         if (fd < 0)
             return -1;
         unsigned seq = bss_seq ();
@@ -690,7 +690,7 @@ ss_destroy (const struct ss_record *s)
         b.whole = protocol;
         b.h.nlmsg_len = sizeof b;
     }
-    int fd = bss_open_diag (), rc = -1;
+    int fd = bos_netlink_open (NETLINK_SOCK_DIAG, 0), rc = -1;
     if (fd < 0)
         return -1;
     struct sockaddr_nl kernel = { .nl_family = AF_NETLINK };

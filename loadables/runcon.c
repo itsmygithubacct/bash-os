@@ -23,6 +23,7 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include "loadables.h"
+#include "label-parts.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "bos-gnu-help.h"
@@ -47,10 +48,15 @@ static const char rc_short[] = "cu:r:t:l:";
 
 struct rc
 {
-    const char *user, *role, *type, *range;
-    int have_user, have_role, have_type, have_range;
+    struct bos_label_parts parts;
     int compute;
 };
+
+static int
+rc_changes (const struct rc *o)
+{
+    return o->parts.part[0] || o->parts.part[1] || o->parts.part[2] || o->parts.part[3];
+}
 
 static int
 rc_selinux_kernel (void)
@@ -116,79 +122,6 @@ rc_read_current (char *buf, size_t cap)
     return 0;
 }
 
-/* user:role:type[:range]. Only the parts named on the command line change. */
-static char *
-rc_apply (const char *label, const struct rc *o)
-{
-    const char *field[4], *p = label;
-    size_t len[4], total, at;
-    int i, with_range = 0;
-    char *out;
-
-    for (i = 0; i < 3; i++)
-    {
-        const char *colon = strchr (p, ':');
-
-        field[i] = p;
-        if (!colon)
-        {
-            len[i] = strlen (p);
-            p += len[i];
-            for (i++; i < 3; i++)
-            {
-                field[i] = p;
-                len[i] = 0;
-            }
-            field[3] = p;
-            len[3] = 0;
-            goto fill;
-        }
-        len[i] = (size_t) (colon - p);
-        p = colon + 1;
-    }
-    field[3] = p;
-    len[3] = strlen (p);
-    with_range = len[3] > 0;
-fill:
-    if (o->have_user)
-    {
-        field[0] = o->user;
-        len[0] = strlen (o->user);
-    }
-    if (o->have_role)
-    {
-        field[1] = o->role;
-        len[1] = strlen (o->role);
-    }
-    if (o->have_type)
-    {
-        field[2] = o->type;
-        len[2] = strlen (o->type);
-    }
-    if (o->have_range)
-    {
-        field[3] = o->range;
-        len[3] = strlen (o->range);
-        with_range = 1;
-    }
-    total = len[0] + len[1] + len[2] + 2;
-    if (with_range)
-        total += len[3] + 1;
-    out = malloc (total + 1);
-    if (!out)
-        return NULL;
-    at = 0;
-    for (i = 0; i < (with_range ? 4 : 3); i++)
-    {
-        if (i)
-            out[at++] = ':';
-        memcpy (out + at, field[i], len[i]);
-        at += len[i];
-    }
-    out[at] = '\0';
-    return out;
-}
-
 static int
 rc_set_exec (const char *text)
 {
@@ -221,7 +154,7 @@ rc_launch (const struct rc *o, const char *context, char **argv)
     bos_child_wait waiting;
     pid_t pid;
 
-    if (!o->have_user && !o->have_role && !o->have_type && !o->have_range)
+    if (!rc_changes (o))
         use = context;
     else
     {
@@ -230,7 +163,7 @@ rc_launch (const struct rc *o, const char *context, char **argv)
             builtin_error ("failed to get current context: %s", strerror (errno));
             return RC_FAIL;
         }
-        built = rc_apply (context ? context : current, o);
+        built = bos_label_change (context ? context : current, &o->parts, 0);
         if (!built)
         {
             builtin_error ("memory exhausted");
@@ -286,51 +219,24 @@ runcon_builtin (WORD_LIST *list)
     g.posix = 1;                /* the command's own options are not ours */
     while ((c = bos_getopt_next (&g)) != -1)
     {
+        static const char letters[] = "urtl", *const names[] = { "users", "roles", "types", "levelranges" };
         switch (c)
         {
         case 'c':
             o.compute = 1;
             break;
-        case 'u':
-            if (o.have_user)
+        case 'u': case 'r': case 't': case 'l':
+        {
+            size_t i = (size_t) (strchr (letters, c) - letters);
+            if (o.parts.part[i])
             {
-                builtin_error ("multiple users");
+                builtin_error ("multiple %s", names[i]);
                 rc = RC_FAIL;
                 goto out;
             }
-            o.have_user = 1;
-            o.user = g.optarg;
+            o.parts.part[i] = g.optarg;
             break;
-        case 'r':
-            if (o.have_role)
-            {
-                builtin_error ("multiple roles");
-                rc = RC_FAIL;
-                goto out;
-            }
-            o.have_role = 1;
-            o.role = g.optarg;
-            break;
-        case 't':
-            if (o.have_type)
-            {
-                builtin_error ("multiple types");
-                rc = RC_FAIL;
-                goto out;
-            }
-            o.have_type = 1;
-            o.type = g.optarg;
-            break;
-        case 'l':
-            if (o.have_range)
-            {
-                builtin_error ("multiple levelranges");
-                rc = RC_FAIL;
-                goto out;
-            }
-            o.have_range = 1;
-            o.range = g.optarg;
-            break;
+        }
         case BOS_OPT_HELP:
             if (!bos_gnu_help ("runcon"))
             {
@@ -349,7 +255,7 @@ runcon_builtin (WORD_LIST *list)
         }
     }
 
-    shaped = o.compute || o.have_user || o.have_role || o.have_type || o.have_range;
+    shaped = o.compute || rc_changes (&o);
     if (!shaped)
     {
         if (g.noperands == 0)

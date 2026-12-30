@@ -555,7 +555,7 @@ im_read_rule (struct im_rule *u, int list)
         } else if (ip_same (word, "to"))
             u->to = ip_need_prefix (ip_need (), u->family);
         else if (ip_is (word, "preference") || ip_is (word, "order") || ip_is (word, "priority"))
-            u->pref = ip_u32 ("preference value is invalid", 1), u->have_pref = 1;
+            u->pref = ip_need_number ("preference value is invalid", UINT32_MAX, 1), u->have_pref = 1;
         else if (ip_same (word, "tos") || ip_same (word, "dsfield")) {
             value = ip_need ();
             if (ip_number (value, 255, &x) < 0)
@@ -629,7 +629,7 @@ im_read_rule (struct im_rule *u, int list)
                 ip_bad2 (value, list ? "invalid \"protocol\"" : "\"protocol\" value is invalid");
             u->proto = v, u->have_proto = 1;
         } else if (!list && (ip_same (word, "suppress_prefixlength") || ip_same (word, "sup_pl")))
-            ip_add_u32 (r, FRA_SUPPRESS_PREFIXLEN, ip_u32 ("suppress_prefixlength value is invalid", 1));
+            ip_add_u32 (r, FRA_SUPPRESS_PREFIXLEN, ip_need_number ("suppress_prefixlength value is invalid", UINT32_MAX, 1));
         else if (!list && (ip_same (word, "suppress_ifgroup") || ip_same (word, "sup_group"))) {
             value = ip_need ();
             if (ip_name_number (IP_OF_GROUPS, value, INT_MAX, &v) < 0)
@@ -654,7 +654,7 @@ im_read_rule (struct im_rule *u, int list)
                 ip_die (-2);
             u->have_type = 1;
             if (ip_is (word, "goto")) {
-                ip_add_u32 (r, FRA_GOTO, ip_u32 ("invalid target", 1));
+                ip_add_u32 (r, FRA_GOTO, ip_need_number ("invalid target", UINT32_MAX, 1));
                 u->type = FR_ACT_GOTO;
             } else if (ip_is (word, "nop"))
                 u->type = FR_ACT_NOP;

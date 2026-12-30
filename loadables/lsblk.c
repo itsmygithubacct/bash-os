@@ -38,6 +38,7 @@
 #include "gnu-longopt.h"
 #include "human-size.h"
 #include "octal-escape.h"
+#include "partition-bytes.h"
 #include "run-apart.h"
 #include "shim-prog-name.h"
 #include "table-filter.h"
@@ -263,14 +264,6 @@ blb_classify (blb_dev *d)
         *p = (char) tolower ((unsigned char) *p);
 }
 
-static void
-blb_trim (char *s)
-{
-    size_t n = strlen (s);
-    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\0'))
-        s[--n] = '\0';
-}
-
 static int
 blb_guid_zero (const unsigned char *u)
 {
@@ -278,48 +271,6 @@ blb_guid_zero (const unsigned char *u)
         if (u[i] != 0)
             return 0;
     return 1;
-}
-
-static void
-blb_copy_utf16le_ascii (char *dst, size_t dstlen,
-                        const unsigned char *src, size_t nbytes)
-{
-    size_t di = 0;
-    if (dstlen == 0) return;
-    for (size_t i = 0; i + 1 < nbytes && di + 1 < dstlen; i += 2) {
-        unsigned char lo = src[i];
-        unsigned char hi = src[i + 1];
-        if (lo == 0 && hi == 0) break;
-        if (hi != 0 || lo < 0x20 || lo > 0x7e) {
-            dst[di++] = '?';
-            continue;
-        }
-        dst[di++] = (char) lo;
-    }
-    dst[di] = '\0';
-    blb_trim (dst);
-}
-
-static ssize_t
-blb_read_probe (const char *path, unsigned char *buf)
-{
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t total = 0;
-    while (total < (ssize_t) BLB_PROBE_LEN) {
-        ssize_t r = read (fd, buf + total, BLB_PROBE_LEN - (size_t) total);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            int e = errno;
-            close (fd);
-            errno = e;
-            return -1;
-        }
-        if (r == 0) break;
-        total += r;
-    }
-    close (fd);
-    return total;
 }
 
 static int
@@ -346,7 +297,7 @@ blb_probe_part_gpt (blb_dev *d)
     if (blb_join2 (parent_path, sizeof parent_path, blb_dev_root (), d->parent) < 0)
         return;
     static unsigned char buf[BLB_PROBE_LEN];
-    ssize_t n = blb_read_probe (parent_path, buf);
+    ssize_t n = bos_read_start (parent_path, buf, sizeof buf);
     if (n <= 0 || (size_t) n < 512 + 92)
         return;
     if (memcmp (buf + 512, "EFI PART", 8) != 0)
@@ -366,7 +317,7 @@ blb_probe_part_gpt (blb_dev *d)
         return;
     bos_guid_text (d->partuuid, e + 16);
     if (entsz > 56)
-        blb_copy_utf16le_ascii (d->partlabel, sizeof d->partlabel, e + 56, entsz - 56);
+        bos_utf16le_ascii (d->partlabel, sizeof d->partlabel, e + 56, entsz - 56);
 }
 
 /* "lsblk: ..." on stderr. */

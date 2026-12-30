@@ -357,7 +357,7 @@ iz_algorithm (struct ip_request *r, int i)
     strcpy (alg->alg_name, name);
     alg->alg_key_len = n*8;
     if (iz_algos[i].extra) {
-        unsigned bits = ip_u32 ("invalid length", 0);
+        unsigned bits = ip_need_number ("invalid length", UINT32_MAX, 0);
         memcpy (alg->alg_key, &bits, 4);
     }
     memcpy ((char *) alg+head, key, n);
@@ -422,9 +422,9 @@ iz_xfrm (void)
                 ip_add (&r, XFRMA_POLICY_TYPE, &pt, sizeof pt);
             }
         } else if (ip_same (w, "min") && alloc) {
-            min = ip_u32 ("invalid SPI", 0);
+            min = ip_need_number ("invalid SPI", UINT32_MAX, 0);
             if (!ip.w || !ip_same (ip_need (), "max")) ip_fail (1, "\"max\" is missing");
-            max = ip_u32 ("invalid SPI", 0);
+            max = ip_need_number ("invalid SPI", UINT32_MAX, 0);
         } else if (ip_same (w, "flag") && (list || update || add)) {
             do {
                 int bit = 0;
@@ -441,10 +441,10 @@ iz_xfrm (void)
                 if (bit == 8 || !iz_flags[policy][bit]) break;
             } while (ip.w);
         } else if (!list && (ip_same (w, "mark") || (!policy && ip_same (w, "output-mark")))) {
-            struct xfrm_mark mark = { .v = ip_u32 ("MARK value is invalid", 0), .m = UINT32_MAX };
+            struct xfrm_mark mark = { .v = ip_need_number ("MARK value is invalid", UINT32_MAX, 0), .m = UINT32_MAX };
             if (ip.w && ip_same (ip_word (), "mask")) {
                 ip_need ();
-                mark.m = ip_u32 ("MASK value is invalid", 0);
+                mark.m = ip_need_number ("MASK value is invalid", UINT32_MAX, 0);
             }
             if (*w == 'm') ip_add (&r, XFRMA_MARK, &mark, sizeof mark);
             else {
@@ -454,8 +454,8 @@ iz_xfrm (void)
         } else if (ip_same (w, "dir") && !policy && !list)
             ip_add_u8 (&r, IZ_SA_DIR, 1+iz_choice ((const char *const[]){"in","out",NULL}, "DIR value is invalid"));
         else if (ip_same (w, "dir") && policy) dir = iz_choice (iz_dirs, "DIR value is invalid");
-        else if (ip_same (w, "index") && policy) pol.index = ip_u32 ("INDEX value is invalid", 0);
-        else if (ip_same (w, "priority") && policy) pol.priority = ip_u32 ("PRIORITY value is invalid", 0), priority = 1;
+        else if (ip_same (w, "index") && policy) pol.index = ip_need_number ("INDEX value is invalid", UINT32_MAX, 0);
+        else if (ip_same (w, "priority") && policy) pol.priority = ip_need_number ("PRIORITY value is invalid", UINT32_MAX, 0), priority = 1;
         else if (ip_same (w, "action") && policy) {
             const char *v = ip_need ();
             if (!ip_same (v, "allow") && !ip_same (v, "block")) ip_bad2 (v, "ACTION value is invalid");
@@ -505,7 +505,7 @@ iz_xfrm (void)
             sel->dport = htons (it_number (65535, "DPORT value is invalid"));
             sel->dport_mask = 65535;
         } else if (!selector && ip_same (w, "spi")) {
-            unsigned spi = htonl (ip_u32 ("SPI value is invalid", 0));
+            unsigned spi = htonl (ip_need_number ("SPI value is invalid", UINT32_MAX, 0));
             if (tmpl) tmpl->id.spi = spi;
             else sa.id.spi = spi, id = 1, filter_spi = 1;
         } else if (ip_same (w, "mode") && (!policy || tmpl)) {
@@ -513,7 +513,7 @@ iz_xfrm (void)
             if (tmpl) tmpl->mode = mode;
             else sa.mode = mode;
         } else if (ip_same (w, "reqid") && (!policy || tmpl)) {
-            unsigned req = ip_u32 ("REQID value is invalid", 0);
+            unsigned req = ip_need_number ("REQID value is invalid", UINT32_MAX, 0);
             if (tmpl) tmpl->reqid = req;
             else sa.reqid = req, filter_reqid = 1;
         } else if (ip_same (w, "limit") && (add || update)) {
@@ -532,17 +532,17 @@ iz_xfrm (void)
             memcpy (&encap.encap_oa, addr.b, 16);
             ip_add (&r, XFRMA_ENCAP, &encap, sizeof encap);
         } else if (!policy && (add || update) && ip_same (w, "tfcpad"))
-            ip_add_u32 (&r, XFRMA_TFCPAD, ip_u32 ("invalid tfcpad", 0));
+            ip_add_u32 (&r, XFRMA_TFCPAD, ip_need_number ("invalid tfcpad", UINT32_MAX, 0));
         else if (!policy && (add || update || alloc) && ip_same (w, "seq"))
-            sa.seq = ip_u32 ("SEQ value is invalid", 0);
+            sa.seq = ip_need_number ("SEQ value is invalid", UINT32_MAX, 0);
         else if (!policy && (add || update) && ip_same (w, "replay-seq"))
-            replay.seq = ip_u32 ("invalid replay sequence", 0);
+            replay.seq = ip_need_number ("invalid replay sequence", UINT32_MAX, 0);
         else if (!policy && (add || update) && ip_same (w, "replay-oseq"))
-            replay.oseq = ip_u32 ("invalid replay sequence", 0);
+            replay.oseq = ip_need_number ("invalid replay sequence", UINT32_MAX, 0);
         else if (ip_same (w, "replay-window") && !policy && (add || update))
             sa.replay_window = it_number (255, "REPLAY-WINDOW value is invalid");
         else if (ip_same (w, "if_id") && !list)
-            ip_add_u32 (&r, XFRMA_IF_ID, ip_u32 ("IF-ID value is invalid", 0));
+            ip_add_u32 (&r, XFRMA_IF_ID, ip_need_number ("IF-ID value is invalid", UINT32_MAX, 0));
         else {
             int i = 0;
             while (iz_algos[i].name && !ip_same (w, iz_algos[i].name)) i++;

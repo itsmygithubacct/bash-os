@@ -82,7 +82,7 @@ bpw_field_set (const char *path, const char *name, int index, const char *value)
   if (fflush (out) || fsync (fd)) bad = 1;
   if (fclose (out)) bad = 1;
   if (bad || rename (tmp, path) < 0) { unlink (tmp); return -1; }
-  return bpw_fsync_parent (path);
+  return bos_fsync_parent (path);
 }
 
 static int

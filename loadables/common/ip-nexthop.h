@@ -192,7 +192,7 @@ ih_show_answer (const struct ip_answer *answer, uint32_t proto)
 static uint32_t
 ih_id (void)
 {
-    return ip_u32 ("invalid id value", 0);
+    return ip_need_number ("invalid id value", UINT32_MAX, 0);
 }
 
 static uint32_t
@@ -225,7 +225,7 @@ ih_read_filter (struct ih_filter *f, int buckets)
         else if (buckets && ip_same (word, "nhid"))
             f->member = ih_id ();
         else if (!buckets && ip_is (word, "protocol"))
-            f->proto = ip_u32 ("invalid protocol value", 0);
+            f->proto = ip_need_number ("invalid protocol value", UINT32_MAX, 0);
         else if (!buckets && ip_same (word, "fdb"))
             f->fdb = 1;
         else if (ip_is (word, "help"))
@@ -443,7 +443,7 @@ ih_get_one (int bucket)
         if (ip_same (word, "id"))
             id = ih_id (), have_id = 1;
         else if (bucket && ip_same (word, "index"))
-            index = ip_u32 ("invalid bucket index value", 0), have_index = 1;
+            index = ip_need_number ("invalid bucket index value", UINT32_MAX, 0), have_index = 1;
         else
             return -2;
     }

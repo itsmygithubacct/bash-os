@@ -487,8 +487,6 @@ bgit_folder_outside (const char *path, const char *top)
 }
 
 static int bgit_submodule_alone (const char *top, const char *full, const char *sha, int deep);
-static const bgit_index_entry *bgit_entry_search (const bgit_index_entry *entries, size_t n,
-                                                  const char *path);
 
 /* Is every repository below REL in the submodule FULL one of its own submodules,
    in its INDEX, with nothing to lose either? */
@@ -795,20 +793,6 @@ bgit_lost_release (struct bgit_lost *lost)
     free (lost->stale);
     free (lost->first);
     memset (lost, 0, sizeof *lost);
-}
-
-static const bgit_index_entry *
-bgit_entry_search (const bgit_index_entry *entries, size_t n, const char *path)
-{
-    size_t low = 0, high = n;
-    while (low < high) {
-        size_t middle = low + (high - low) / 2;
-        int order = strcmp (entries[middle].path, path);
-        if (!order) return &entries[middle];
-        if (order < 0) low = middle + 1;
-        else high = middle;
-    }
-    return NULL;
 }
 
 static int bgit_path_ignored (const bgit_ignore *ignore, const char *path);

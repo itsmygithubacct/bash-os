@@ -26,6 +26,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "say.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
@@ -51,27 +52,11 @@ struct mkd
 };
 
 static void
-mkd_error (const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
-
-static void
-mkd_error (const char *fmt, ...)
-{
-    va_list ap;
-    char buf[8192];
-
-    va_start (ap, fmt);
-    vsnprintf (buf, sizeof buf, fmt, ap);
-    va_end (ap);
-    fflush (stdout);
-    builtin_error ("%s", buf);
-}
-
-static void
 mkd_fail (const char *what, const char *name, int e)
 {
     char *q = bos_quote (name);
 
-    mkd_error ("%s %s: %s", what, q ? q : name, strerror (e));
+    bos_say ("%s %s: %s", what, q ? q : name, strerror (e));
     free (q);
 }
 
@@ -177,7 +162,7 @@ mkd_parents (const struct mkd *o, const char *path)
     {
         free (buf);
         free (prefix);
-        mkd_error ("memory exhausted");
+        bos_say ("memory exhausted");
         return 1;
     }
     if (len == 0)
@@ -319,7 +304,7 @@ mkdir_builtin (WORD_LIST *list)
         case 'Z': break;
         case MKD_OPT_CONTEXT:
             if (g.optarg)
-                mkd_error ("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel");
+                bos_say ("warning: ignoring --context; it requires an SELinux/SMACK-enabled kernel");
             break;
         case BOS_OPT_HELP:
             mkd_usage ();
@@ -339,7 +324,7 @@ mkdir_builtin (WORD_LIST *list)
 
     if (g.noperands == 0)
     {
-        mkd_error ("missing operand");
+        bos_say ("missing operand");
         bos_try_help ("mkdir");
         bos_getopt_free (&g);
         return EXECUTION_FAILURE;
@@ -353,11 +338,11 @@ mkdir_builtin (WORD_LIST *list)
         if (o.changes == NULL)
         {
             if (nomem)
-                mkd_error ("memory exhausted");
+                bos_say ("memory exhausted");
             else
             {
                 char *q = bos_quote (modearg);
-                mkd_error ("invalid mode %s", q ? q : modearg);
+                bos_say ("invalid mode %s", q ? q : modearg);
                 free (q);
             }
             bos_getopt_free (&g);

@@ -33,6 +33,7 @@
 #include "clock.h"
 #include "next-word.h"
 #include "escdelay-resolve.h"
+#include "read-within.h"
 
 #define BW_MAX_SCREENS 16
 #define BW_FIFO_CAP 64
@@ -170,23 +171,6 @@ bw_name_for_code (int code)
 }
 
 static int
-bw_read_to (int fd, int ms, unsigned char *out)
-{
-  struct pollfd pfd;
-  pfd.fd = fd;
-  pfd.events = POLLIN;
-  pfd.revents = 0;
-  int pr = poll (&pfd, 1, ms);
-  if (pr <= 0)
-    return pr;
-  ssize_t n;
-  do
-    n = read (fd, out, 1);
-  while (n < 0 && errno == EINTR);
-  return n == 1 ? 1 : -1;
-}
-
-static int
 bw_exact (const unsigned char *buf, size_t len)
 {
   for (int i = 0; i < BW_ALL_KEYS; i++)
@@ -246,7 +230,7 @@ bw_read_key_fd (int fd, const char *screen)
   unsigned char seq[64];
   size_t len = 0;
   seq[len++] = b;
-  if (bw_read_to (fd, escdelay, &b) <= 0)
+  if (bos_read_within (fd, escdelay, &b) <= 0)
     return BW_ESC;
   seq[len++] = b;
 
@@ -263,7 +247,7 @@ bw_read_key_fd (int fd, const char *screen)
         return exact ? exact : BW_ESC;
       int rem = cap - (int) elapsed;
       int slice = rem < 50 ? rem : 50;
-      if (bw_read_to (fd, slice, &b) <= 0)
+      if (bos_read_within (fd, slice, &b) <= 0)
         return exact ? exact : BW_ESC;
       seq[len++] = b;
     }

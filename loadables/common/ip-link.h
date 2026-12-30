@@ -851,13 +851,13 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
         } else if (ip_is (word, "txqueuelen") || ip_same (word, "qlen") || ip_same (word, "txqlen")) {
             if (have_queue++ && ip.w)
                 ip_second ("txqueuelen", ip_need ());
-            ip_add_u32 (r, IFLA_TXQLEN, ip_u32 ("Invalid \"txqueuelen\" value", 1));
+            ip_add_u32 (r, IFLA_TXQLEN, ip_need_number ("Invalid \"txqueuelen\" value", UINT32_MAX, 1));
         }
         else if (ip_same (word, "mtu")) {
             if (have_mtu && ip.w)
                 ip_second ("mtu", ip_need ());
             have_mtu = 1;
-            ip_add_u32 (r, IFLA_MTU, ip_u32 ("Invalid \"mtu\" value", 1));
+            ip_add_u32 (r, IFLA_MTU, ip_need_number ("Invalid \"mtu\" value", UINT32_MAX, 1));
         }
         else if (ip_same (word, "netns")) {
             unsigned long long pid;
@@ -883,7 +883,7 @@ il_read_link (struct ip_request *r, struct ifinfomsg *i, struct il_change *c, in
         else if (n < 2 && have_queues[n]++ && ip.w)
             ip_second (word, ip_need ());
         else if (n < 7)
-            ip_add_u32 (r, numbers[n].attr, ip_u32 (ip_text ("Invalid \"%s\" value", word), 1));
+            ip_add_u32 (r, numbers[n].attr, ip_need_number (ip_text ("Invalid \"%s\" value", word), UINT32_MAX, 1));
         else if (ip_same (word, "master") || ip_same (word, "vrf")) {
             value = ip_need ();
             v = *word == 'v' ? il_vrf (value) : ip_index (value);
@@ -1222,7 +1222,7 @@ il_change_address (int type, int flags)
         else if (ip_same (word, "label"))
             ip_add_text (&r, IFA_LABEL, ip_need ());
         else if (ip_is (word, "metric") || ip_is (word, "priority") || ip_is (word, "preference"))
-            ip_add_u32 (&r, IFA_RT_PRIORITY, ip_u32 ("\"metric\" value is invalid", 1));
+            ip_add_u32 (&r, IFA_RT_PRIORITY, ip_need_number ("\"metric\" value is invalid", UINT32_MAX, 1));
         else if (ip_same (word, "valid_lft") || ip_same (word, "preferred_lft")) {
             unsigned long long v = UINT32_MAX;
             value = ip_need ();

@@ -27,6 +27,7 @@
 #include <sys/sysinfo.h>
 #include "loadables.h"
 #include "gnu-quote.h"
+#include "guess-pty.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -228,43 +229,6 @@ bw_dead (pid_t pid)
     return pid > 0 && kill (pid, 0) < 0 && errno == ESRCH;
 }
 
-/* Earliest /dev/pts node owned by UID whose ctime is at most five seconds
-   after the session start.  The name has no /dev/ prefix.  *out is NULL when
-   no node matches.  Returns -1 only when that name cannot be allocated. */
-static int
-bw_guess_pty (uid_t uid, time_t sec, long nsec, char **out)
-{
-    *out = NULL;
-    DIR *dir = opendir ("/dev/pts");
-    if (!dir) return 0;
-    char best[32];
-    int have = 0;
-    time_t best_sec = 0;
-    long best_nsec = 0;
-    struct dirent *dp;
-    while ((dp = readdir (dir)) != NULL) {
-        if (dp->d_name[0] == '.' || strlen (dp->d_name) > 10) continue;
-        char path[64];
-        snprintf (path, sizeof path, "/dev/pts/%s", dp->d_name);
-        struct stat st;
-        if (stat (path, &st) < 0 || st.st_uid != uid) continue;
-        time_t cs = st.st_ctim.tv_sec;
-        long cn = st.st_ctim.tv_nsec;
-        if (cs < sec || (cs == sec && cn < nsec)) continue;
-        if (!have || cs < best_sec || (cs == best_sec && cn < best_nsec)) {
-            snprintf (best, sizeof best, "pts/%s", dp->d_name);
-            best_sec = cs;
-            best_nsec = cn;
-            have = 1;
-        }
-    }
-    closedir (dir);
-    if (!have) return 0;
-    if (best_sec > sec + 5 || (best_sec == sec + 5 && best_nsec > nsec)) return 0;
-    *out = strdup (best);
-    return *out ? 0 : -1;
-}
-
 /* Seconds since boot.  CLOCK_BOOTTIME, then the first field of /proc/uptime,
    then sysinfo.  Matches the order GNU who 9.7 uses for its last fallback. */
 static int
@@ -378,11 +342,7 @@ bw_session_rows (struct bw_sd *sd, struct bw_ent **ents, int *n, int *cap,
         if (type && !strcmp (type, "tty")) {
             uid_t uid = 0;
             service = bw_call_str (sd->get_service, session);
-            if (sd->get_uid (session, &uid) >= 0 &&
-                bw_guess_pty (uid, sec, nsec, &pty) < 0) {
-                rc = -1;
-                goto done;
-            }
+            if (sd->get_uid (session, &uid) >= 0) pty = bos_guess_pty (uid, sec, nsec);
             if (service && pty) {
                 size_t ns = strlen (service), np = strlen (pty);
                 tty = malloc (ns + 1 + np + 1);

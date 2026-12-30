@@ -1341,7 +1341,7 @@ ik_read_macsec (struct ip_request *r)
             if (!names[i]) ip_bad (v, "invalid mode");
             ip_add_u8 (r, *w == 'v' ? IFLA_MACSEC_VALIDATION : IFLA_MACSEC_OFFLOAD, i);
         } else if (ip_same (w, "window")) {
-            ip_add_u32 (r, IFLA_MACSEC_WINDOW, ip_u32 ("invalid window", 0));
+            ip_add_u32 (r, IFLA_MACSEC_WINDOW, ip_need_number ("invalid window", UINT32_MAX, 0));
             window = 1;
         } else ik_unknown ("macsec", w);
     }

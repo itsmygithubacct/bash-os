@@ -29,26 +29,14 @@
 #include "bos-utmp.h"
 
 #include "loadables.h"
+#include "proc-path.h"
 #include "bos-gnu-help.h"
-
-static const char *
-bu_proc_path (const char *name, char *buf, size_t bufsz)
-{
-    const char *root = getenv ("BASHOS_PROC_ROOT");
-
-    if (root && *root) {
-        snprintf (buf, bufsz, "%s/%s", root, name);
-        return buf;
-    }
-    snprintf (buf, bufsz, "/proc/%s", name);
-    return buf;
-}
 
 static int
 bu_read_uptime (double *up_secs, double *idle)
 {
     char path[512];
-    int fd = open (bu_proc_path ("uptime", path, sizeof path), O_RDONLY | O_CLOEXEC);
+    int fd = open (bos_proc_path ("uptime", path, sizeof path), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     char buf[256];
     ssize_t n = read (fd, buf, sizeof buf - 1);
@@ -66,7 +54,7 @@ static int
 bu_read_btime (time_t *out)
 {
     char path[512];
-    FILE *fp = fopen (bu_proc_path ("stat", path, sizeof path), "re");
+    FILE *fp = fopen (bos_proc_path ("stat", path, sizeof path), "re");
     if (!fp) return -1;
     char *line = NULL;
     size_t cap = 0;
@@ -87,7 +75,7 @@ static int
 bu_read_loadavg (double l[3])
 {
     char path[512];
-    int fd = open (bu_proc_path ("loadavg", path, sizeof path), O_RDONLY | O_CLOEXEC);
+    int fd = open (bos_proc_path ("loadavg", path, sizeof path), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     char buf[256];
     ssize_t n = read (fd, buf, sizeof buf - 1);

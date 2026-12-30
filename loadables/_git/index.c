@@ -1645,3 +1645,17 @@ bgit_index_restat (const char *path, const bgit_index_entry *entries, size_t n,
     free (file);
     return rc;
 }
+
+const bgit_index_entry *
+bgit_entry_search (const bgit_index_entry *entries, size_t n, const char *path)
+{
+    size_t low = 0, high = n;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        int order = strcmp (entries[middle].path, path);
+        if (!order) return &entries[middle];
+        if (order < 0) low = middle + 1;
+        else high = middle;
+    }
+    return NULL;
+}

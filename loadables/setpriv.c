@@ -20,6 +20,7 @@
 #include <strings.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "say.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -53,24 +54,10 @@ static WORD_LIST *sp_words;
 static const char *sp_prog;
 static int sp_death;                    /* the shell's own death signal */
 
-/* End with a message: 1 for wrong use, 127 when a change failed. */
-static void __attribute__ ((noreturn, format (printf, 2, 3)))
-sp_end (int status, const char *format, ...)
-{
-    char text[1024];
-    va_list args;
-    va_start (args, format);
-    vsnprintf (text, sizeof text, format, args);
-    va_end (args);
-    fflush (stdout);
-    builtin_error ("%s", text);
-    _exit (status);
-}
-
 static void __attribute__ ((noreturn))
 sp_fail (const char *what)
 {
-    sp_end (127, "%s: %s", what, strerror (errno));
+    bos_say_end (127, "%s: %s", what, strerror (errno));
 }
 
 static int
@@ -193,12 +180,12 @@ sp_parse_caps (struct sp_change *c, const char *text, const char *option)
     char *copy = savestring (text), *rest = copy;
     int sign, last = sp_last ();
     if (c->given)
-        sp_end (1, "duplicate --%s option", option);
+        bos_say_end (1, "duplicate --%s option", option);
     c->given = 1;
     for (char *word; (word = sp_signed (&rest, &sign));) {
         uint64_t set = 0;
         if (!sign)
-            sp_end (1, "bad capability string");
+            bos_say_end (1, "bad capability string");
         if (!strcmp (word, "all"))
             set = last == 63 ? ~(uint64_t) 0 : ((uint64_t) 1 << (last + 1)) - 1;
         else {
@@ -209,7 +196,7 @@ sp_parse_caps (struct sp_change *c, const char *text, const char *option)
             if (cap < 0 && sscanf (word, "cap_%d%n", &cap, &n) == 1 && (word[n] || cap < 0 || cap > last))
                 cap = -1;
             if (cap < 0)
-                sp_end (1, "unknown capability \"%s\"", word);
+                bos_say_end (1, "unknown capability \"%s\"", word);
             set = (uint64_t) 1 << cap;
         }
         if (sign > 0) {
@@ -229,22 +216,22 @@ sp_parse_bits (struct sp_change *c, const char *text)
     char *copy = savestring (text), *rest = copy;
     int sign;
     if (c->given)
-        sp_end (1, "duplicate --securebits option");
+        bos_say_end (1, "duplicate --securebits option");
     c->given = 1;
     for (char *word; (word = sp_signed (&rest, &sign));) {
         uint64_t set = 0;
         if (!sign)
-            sp_end (1, "bad securebits string");
+            bos_say_end (1, "bad securebits string");
         if (!strcmp (word, "all")) {
             if (sign > 0)
-                sp_end (1, "+all securebits is not allowed");
+                bos_say_end (1, "+all securebits is not allowed");
             set = ~(uint64_t) 0;
         }
         for (size_t i = 0; i < sizeof sp_bits / sizeof *sp_bits; i++)
             if (!strcmp (word, sp_bits[i].name))
                 set = (uint64_t) 1 << sp_bits[i].bit;
         if (!set)
-            sp_end (1, !strcmp (word, "keep_caps") ? "adjusting keep_caps does not make sense"
+            bos_say_end (1, !strcmp (word, "keep_caps") ? "adjusting keep_caps does not make sense"
                        : "unrecognized securebit");
         if (sign > 0)
             c->add |= set;
@@ -261,9 +248,9 @@ sp_number (const char *text, const char *what)
     errno = 0;
     long n = strtol (text, &end, 10);
     if (errno && end != text && !*end)
-        sp_end (1, "failed to parse %s: '%s': %s", what, text, strerror (errno));
+        bos_say_end (1, "failed to parse %s: '%s': %s", what, text, strerror (errno));
     if (end == text || *end)
-        sp_end (1, "failed to parse %s: '%s'", what, text);
+        bos_say_end (1, "failed to parse %s: '%s'", what, text);
     return n;
 }
 
@@ -287,13 +274,13 @@ sp_landlock_rights (const char *text)
         set = (1u << COUNT) - 1;
     for (char *word; *text && (word = strsep (&rest, ","));) {
         if (!*word)
-            sp_end (1, "could not parse landlock fs access: %s", text);
+            bos_say_end (1, "could not parse landlock fs access: %s", text);
         /* The beginning of a name stands for the first one that fits. */
         int i = 0;
         while (i < COUNT && strncmp (word, sp_rights[i], strlen (word)))
             i++;
         if (i == COUNT)
-            sp_end (1, "could not parse landlock fs access: %s", text);
+            bos_say_end (1, "could not parse landlock fs access: %s", text);
         set |= (uint64_t) 1 << i;
     }
     free (copy);
@@ -308,13 +295,13 @@ sp_parse_rule (const char *text)
     struct sp_rule r;
     const char *path = strncmp (text, kind, sizeof kind - 1) ? NULL : strchr (text + sizeof kind - 1, ':');
     if (!path)
-        sp_end (1, "invalid landlock rule: %s", text);
+        bos_say_end (1, "invalid landlock rule: %s", text);
     char *rights = substring (text, (int) sizeof kind - 1, (int) (path - text));
     r.rights = sp_landlock_rights (rights);
     free (rights);
     r.fd = open (path + 1, O_PATH | O_CLOEXEC);
     if (r.fd < 0)
-        sp_end (1, "could not open file for landlock: %s: %s", path + 1, strerror (errno));
+        bos_say_end (1, "could not open file for landlock: %s: %s", path + 1, strerror (errno));
     return r;
 }
 
@@ -349,9 +336,9 @@ sp_seccomp (const char *file)
     struct stat st;
     int fd = open (file, O_RDONLY | O_CLOEXEC);
     if (fd < 0 || fstat (fd, &st))
-        sp_end (127, "cannot open %s: %s", file, strerror (errno));
+        bos_say_end (127, "cannot open %s: %s", file, strerror (errno));
     if (st.st_size % (off_t) sizeof (struct sock_filter))
-        sp_end (127, "invalid filter");
+        bos_say_end (127, "invalid filter");
     /* A wrong count is left to the kernel to refuse. */
     if (st.st_size > (off_t) (0xffff * sizeof (struct sock_filter)))
         st.st_size = 0;
@@ -359,7 +346,7 @@ sp_seccomp (const char *file)
     for (size_t n = 0; n < (size_t) st.st_size;) {
         ssize_t got = read (fd, (char *) code + n, (size_t) st.st_size - n);
         if (got <= 0)
-            sp_end (127, "cannot read %s", file);
+            bos_say_end (127, "cannot read %s", file);
         n += (size_t) got;
     }
     close (fd);
@@ -444,7 +431,7 @@ sp_main (int argc, char **unused)
             int is_group = who > 3;
             for (int i = 0; i < 4; i++)
                 if (who & have & 1 << i)
-                    sp_end (1, "duplicate %s", names[i]);
+                    bos_say_end (1, "duplicate %s", names[i]);
             long n = sp_id (g.optarg, is_group, who == 3 || who == 12 ? both[is_group]
                             : names[who == 1 ? 0 : who == 2 ? 1 : who == 4 ? 2 : 3]);
             for (int i = 0; i < 4; i++)
@@ -459,13 +446,13 @@ sp_main (int argc, char **unused)
         case SL_LIST: list = 1; break;
         case SL_NNP:
             if (nnp++)
-                sp_end (1, "duplicate --no-new-privs option");
+                bos_say_end (1, "duplicate --no-new-privs option");
             break;
         case SL_CLEAR: case SL_KEEP: case SL_INIT: case SL_GROUPS:
             if (clear_groups && clear_groups != option)
-                sp_end (1, "mutually exclusive arguments: --clear-groups --keep-groups --init-groups --groups");
+                bos_say_end (1, "mutually exclusive arguments: --clear-groups --keep-groups --init-groups --groups");
             if (clear_groups)
-                sp_end (1, option == SL_CLEAR ? "duplicate --clear-groups option"
+                bos_say_end (1, option == SL_CLEAR ? "duplicate --clear-groups option"
                            : option == SL_KEEP ? "duplicate --keep-groups option"
                            : option == SL_INIT ? "duplicate --init-groups option" : "duplicate --groups option");
             clear_groups = option;
@@ -477,9 +464,9 @@ sp_main (int argc, char **unused)
                     errno = 0;
                     long n = found ? (long) found->gr_gid : strtol (word, &end, 10);
                     if (!found && end != word && !*end && errno)
-                        sp_end (1, "Invalid supplementary group id: '%s': %s", word, strerror (errno));
+                        bos_say_end (1, "Invalid supplementary group id: '%s': %s", word, strerror (errno));
                     if (!found && (end == word || *end))
-                        sp_end (1, "Invalid supplementary group id: '%s'", word);
+                        bos_say_end (1, "Invalid supplementary group id: '%s'", word);
                     group = xrealloc (group, (size_t) (groups + 1) * sizeof *group);
                     group[groups++] = (gid_t) n;
                 }
@@ -492,28 +479,28 @@ sp_main (int argc, char **unused)
         case SL_BITS: sp_parse_bits (&bits, g.optarg); break;
         case SL_DEATH:
             if (death >= 0)
-                sp_end (1, "duplicate --keep-pdeathsig option");
+                bos_say_end (1, "duplicate --keep-pdeathsig option");
             death = !strcmp (g.optarg, "keep") ? sp_death : !strcmp (g.optarg, "clear") ? 0
                     : bos_signal_util_linux (g.optarg);
             if (death < 0)
-                sp_end (1, "unknown signal: %s", g.optarg);
+                bos_say_end (1, "unknown signal: %s", g.optarg);
             break;
         case SL_PTRACER:
             if (have_ptracer++)
-                sp_end (1, "duplicate --ptracer option");
+                bos_say_end (1, "duplicate --ptracer option");
             ptracer = !strcmp (g.optarg, "any") ? -1UL : !strcmp (g.optarg, "none") ? 0
                       : (unsigned long) sp_number (g.optarg, "ptracer pid");
             if (*g.optarg != 'a' && ptracer > INT_MAX)
-                sp_end (1, "failed to parse ptracer pid: '%s': %s", g.optarg, strerror (ERANGE));
+                bos_say_end (1, "failed to parse ptracer pid: '%s': %s", g.optarg, strerror (ERANGE));
             break;
         case SL_SELINUX:
             if (selinux)
-                sp_end (1, "duplicate --selinux-label option");
+                bos_say_end (1, "duplicate --selinux-label option");
             selinux = g.optarg;
             break;
         case SL_APPARMOR:
             if (apparmor)
-                sp_end (1, "duplicate --apparmor-profile option");
+                bos_say_end (1, "duplicate --apparmor-profile option");
             apparmor = g.optarg;
             break;
         case SL_ACCESS:
@@ -539,13 +526,13 @@ sp_main (int argc, char **unused)
     }
     if (dump) {
         if (others || list || g.noperands)
-            sp_end (1, "--dump is incompatible with all other options");
+            bos_say_end (1, "--dump is incompatible with all other options");
         sp_dump (dump);
         _exit (bos_finish_output (0));
     }
     if (list) {
         if (others || g.noperands)
-            sp_end (1, "--list-caps must be specified alone");
+            bos_say_end (1, "--list-caps must be specified alone");
         for (int i = 0, last = sp_last (); i <= last; i++)
             if (i < SP_NAMED)
                 puts (sp_caps[i]);
@@ -554,23 +541,23 @@ sp_main (int argc, char **unused)
         _exit (bos_finish_output (0));
     }
     if (!g.noperands)
-        sp_end (1, "No program specified");
+        bos_say_end (1, "No program specified");
     if (have & 12 && !clear_groups)
-        sp_end (1, "--[re]gid requires --keep-groups, --clear-groups, --init-groups, or --groups");
+        bos_say_end (1, "--[re]gid requires --keep-groups, --clear-groups, --init-groups, or --groups");
     if (clear_groups == SL_INIT && !(have & 1))
-        sp_end (1, "--init-groups requires --ruid or --reuid");
+        bos_say_end (1, "--init-groups requires --ruid or --reuid");
     struct passwd *owner = clear_groups == SL_INIT ? getpwuid ((uid_t) id[0]) : NULL;
     if (clear_groups == SL_INIT && !owner)
-        sp_end (1, "uid %ld not found, --init-groups requires an user that can be found on the system", id[0]);
+        bos_say_end (1, "uid %ld not found, --init-groups requires an user that can be found on the system", id[0]);
 
     if (nnp && prctl (PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0)
         sp_fail ("disallow granting new privileges failed");
     if (selinux)
-        sp_end (127, "SELinux is not running");
+        bos_say_end (127, "SELinux is not running");
     if (apparmor) {
         int fd = open ("/sys/kernel/security/apparmor", O_RDONLY | O_CLOEXEC);
         if (fd < 0 && access ("/sys/module/apparmor", F_OK))
-            sp_end (127, "AppArmor is not running");
+            bos_say_end (127, "AppArmor is not running");
         if (fd >= 0)
             close (fd);
         fd = open ("/proc/self/attr/exec", O_RDWR | O_CLOEXEC);

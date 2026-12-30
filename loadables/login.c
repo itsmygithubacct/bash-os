@@ -99,6 +99,7 @@
 #include "authority-route.h"
 #include "login-lock-state.h"
 #include "loadables.h"
+#include "parent-dir.h"
 #include "env.h"
 #include "hex.h"
 #include "child-wait.h"
@@ -417,23 +418,6 @@ done:
 }
 
 static int
-bl_unhex (const char *hex, unsigned char *out, size_t outsz)
-{
-  size_t o = 0;
-  int hi = -1;
-  for (const char *p = hex; *p; p++)
-    {
-      int v = bos_hex_value ((unsigned char) *p);
-      if (v < 0) return -1;
-      if (hi < 0) { hi = v; continue; }
-      if (o >= outsz) return -1;
-      out[o++] = (unsigned char) ((hi << 4) | v);
-      hi = -1;
-    }
-  return hi < 0 ? (int) o : -1;
-}
-
-static int
 bl_auth_fill_token_req (struct bl_auth_token_req *req, const bl_user *u)
 {
   memset (req, 0, sizeof *req);
@@ -503,7 +487,7 @@ bl_consume_auth_token (const bl_user *u, const char *token_hex)
 {
   unsigned char tok[BL_AUTH_TOKEN_BYTES];
   if (!token_hex || strlen (token_hex) != BL_AUTH_TOKEN_BYTES * 2 ||
-      bl_unhex (token_hex, tok, sizeof tok) != BL_AUTH_TOKEN_BYTES)
+      bos_hex_strict (token_hex, tok, sizeof tok) != BL_AUTH_TOKEN_BYTES)
     {
       builtin_error ("become: invalid --auth-token");
       return -1;
@@ -1259,26 +1243,11 @@ bl_lock_path (const char *user, const bl_user *u, char *out, size_t outsz)
 }
 
 static int
-bl_parent_dir (const char *path, char *dir, size_t dirsz)
-{
-  const char *slash = strrchr (path, '/');
-  if (!slash)
-    return snprintf (dir, dirsz, ".") < (int) dirsz ? 0 : -1;
-  if (slash == path)
-    return snprintf (dir, dirsz, "/") < (int) dirsz ? 0 : -1;
-  size_t n = (size_t) (slash - path);
-  if (n == 0 || n >= dirsz) return -1;
-  memcpy (dir, path, n);
-  dir[n] = '\0';
-  return 0;
-}
-
-static int
 bl_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
 {
   char dir[512];
   struct stat st;
-  if (bl_parent_dir (path, dir, sizeof dir) < 0 ||
+  if (bos_parent_dir (path, dir, sizeof dir) < 0 ||
       lstat (dir, &st) < 0 ||
       !S_ISDIR (st.st_mode))
     return -1;
@@ -1303,20 +1272,6 @@ bl_temp_open (const char *path, char *tmp, size_t tmpsz, mode_t mode)
       return -1;
     }
   return fd;
-}
-
-static int
-bl_fsync_parent (const char *path)
-{
-  char dir[512];
-  if (bl_parent_dir (path, dir, sizeof dir) < 0)
-    return -1;
-  int dfd = open (dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-  if (dfd < 0)
-    return -1;
-  int rc = fsync (dfd);
-  close (dfd);
-  return rc;
 }
 
 static void
@@ -1395,7 +1350,7 @@ bl_record_failure (const char *user, const bl_user *u,
   fclose (f);
   chmod (tmp, 0600);
   if (rename (tmp, path) == 0)
-    (void) bl_fsync_parent (path);
+    (void) bos_fsync_parent (path);
   else
     unlink (tmp);
 }

@@ -180,7 +180,7 @@ ic_macsec (void)
         while (ip.w) {
             w = ip_need ();
             if (ip_same (w, "on") || ip_same (w, "off")) active = ip_same (w, "on");
-            else if (ip_same (w, "pn")) pn = ip_u32 ("invalid packet number", 0);
+            else if (ip_same (w, "pn")) pn = ip_need_number ("invalid packet number", UINT32_MAX, 0);
             else if (ip_same (w, "key")) {
                 size_t n;
                 unsigned char id[16] = {0};

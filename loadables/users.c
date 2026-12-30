@@ -26,6 +26,7 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "gnu-quote.h"
+#include "guess-pty.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
@@ -211,48 +212,6 @@ sd_str (users_sd_str fn, const char *session)
     return p;
 }
 
-/* Earliest pts node this user owns, created within five seconds of the
-   session start. The returned name has no /dev/ prefix. */
-static char *
-guess_pty (uid_t uid, time_t sec, long nsec)
-{
-    DIR *dir = opendir ("/dev/pts");
-    char best[32];
-    int have = 0;
-    time_t best_sec = 0;
-    long best_nsec = 0;
-    struct dirent *dp;
-    if (!dir)
-        return NULL;
-    while ((dp = readdir (dir)) != NULL) {
-        char path[64];
-        struct stat st;
-        time_t cs;
-        long cn;
-        if (dp->d_name[0] == '.' || strlen (dp->d_name) > 10)
-            continue;
-        snprintf (path, sizeof path, "/dev/pts/%s", dp->d_name);
-        if (stat (path, &st) < 0 || st.st_uid != uid)
-            continue;
-        cs = st.st_ctim.tv_sec;
-        cn = st.st_ctim.tv_nsec;
-        if (cs < sec || (cs == sec && cn < nsec))
-            continue;
-        if (!have || cs < best_sec || (cs == best_sec && cn < best_nsec)) {
-            snprintf (best, sizeof best, "pts/%s", dp->d_name);
-            best_sec = cs;
-            best_nsec = cn;
-            have = 1;
-        }
-    }
-    closedir (dir);
-    if (!have)
-        return NULL;
-    if (best_sec > sec + 5 || (best_sec == sec + 5 && best_nsec > nsec))
-        return NULL;
-    return strdup (best);
-}
-
 /* One name per seat row and one per tty row. A class that starts with
    "manager" is a greeter, not a user. A failed session query is an empty
    list, not a read of /var/run/utmp. Returns 1 when libsystemd is present. */
@@ -285,7 +244,7 @@ names_from_logind (int check_pids, char ***names, size_t *n, size_t *cap)
                 uid_t uid = 0;
                 service = sd_str (sd.get_service, session);
                 if (sd.get_uid (session, &uid) >= 0)
-                    pty = guess_pty (uid, (time_t) (usec / 1000000),
+                    pty = bos_guess_pty (uid, (time_t) (usec / 1000000),
                                      (long) ((usec % 1000000) * 1000));
                 if (service && pty) {
                     size_t ns = strlen (service), np = strlen (pty);

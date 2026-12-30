@@ -39,14 +39,14 @@ ig_ioam (void)
     ig_request (&r, ig_family (IOAM6_GENL_NAME), cmd, show);
     if (!show) {
         if (ns) ip_add_u16 (&r, IOAM6_ATTR_NS_ID, it_number (65535, "Invalid namespace ID"));
-        else ip_add_u32 (&r, IOAM6_ATTR_SC_ID, ip_u32 ("Invalid schema ID", 0));
+        else ip_add_u32 (&r, IOAM6_ATTR_SC_ID, ip_need_number ("Invalid schema ID", UINT32_MAX, 0));
         if (set) {
             w = ip_need ();
             if (!ip_same (w, "schema")) ip_bad (w, "Unknown");
             if (ip.w && ip_same (ip_word (), "none")) {
                 ip_need ();
                 ip_add (&r, IOAM6_ATTR_SC_NONE, NULL, 0);
-            } else ip_add_u32 (&r, IOAM6_ATTR_SC_ID, ip_u32 ("Invalid schema ID", 0));
+            } else ip_add_u32 (&r, IOAM6_ATTR_SC_ID, ip_need_number ("Invalid schema ID", UINT32_MAX, 0));
         } else if (add && !ns) {
             w = ip_need ();
             if (strlen (w) > IOAM6_MAX_SCHEMA_DATA_LEN) ip_bad (w, "Schema data too long");
@@ -54,7 +54,7 @@ ig_ioam (void)
         } else if (add) {
             while (ip.w) {
                 w = ip_need ();
-                if (ip_same (w, "data")) ip_add_u32 (&r, IOAM6_ATTR_NS_DATA, ip_u32 ("Invalid data", 0));
+                if (ip_same (w, "data")) ip_add_u32 (&r, IOAM6_ATTR_NS_DATA, ip_need_number ("Invalid data", UINT32_MAX, 0));
                 else if (ip_same (w, "wide")) {
                     uint64_t v = ig_hexnumber (ip_need (), "Invalid wide data");
                     ip_add (&r, IOAM6_ATTR_NS_DATA_WIDE, &v, 8);
@@ -118,7 +118,7 @@ ig_sr (void)
     ig_request (&r, ig_family (SEG6_GENL_NAME), cmd, show && hmac);
     if (!show) {
         if (hmac) {
-            ip_add_u32 (&r, SEG6_ATTR_HMACKEYID, ip_u32 ("hmac KEYID value is invalid", 0));
+            ip_add_u32 (&r, SEG6_ATTR_HMACKEYID, ip_need_number ("hmac KEYID value is invalid", UINT32_MAX, 0));
             ip_add_u8 (&r, SEG6_ATTR_ALGID, 1 + iz_choice ((const char *const[]){"sha1","sha256",NULL}, "hmac ALGO value is invalid"));
             const char *prompt = "Enter secret for HMAC key ID (blank to delete): ";
             char buf[67] = "", *key = buf;

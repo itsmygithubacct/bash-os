@@ -38,6 +38,7 @@
 #include <math.h>
 
 #include "loadables.h"
+#include "proc-path.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -54,24 +55,11 @@ typedef struct {
     long long high_total, high_free, commit_limit, committed;
 } bf_meminfo;
 
-static const char *
-bf_proc_path (const char *name, char *buf, size_t bufsz)
-{
-    const char *root = getenv ("BASHOS_PROC_ROOT");
-
-    if (root && *root) {
-        snprintf (buf, bufsz, "%s/%s", root, name);
-        return buf;
-    }
-    snprintf (buf, bufsz, "/proc/%s", name);
-    return buf;
-}
-
 static int
 bf_read_meminfo (bf_meminfo *m)
 {
     char path[512];
-    int fd = open (bf_proc_path ("meminfo", path, sizeof path), O_RDONLY | O_CLOEXEC);
+    int fd = open (bos_proc_path ("meminfo", path, sizeof path), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
     char buf[8192];
     ssize_t n = read (fd, buf, sizeof buf - 1);

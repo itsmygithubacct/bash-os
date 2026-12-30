@@ -29,6 +29,7 @@
 #include <sys/types.h>
 
 #include "loadables.h"
+#include "say.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "gnu-mode.h"
@@ -84,22 +85,6 @@ struct chm
     mode_t umask_value;
     int status;
 };
-
-static void
-chm_error (const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
-
-static void
-chm_error (const char *fmt, ...)
-{
-    va_list ap;
-    char buf[8192];
-
-    va_start (ap, fmt);
-    vsnprintf (buf, sizeof buf, fmt, ap);
-    va_end (ap);
-    fflush (stdout);
-    builtin_error ("%s", buf);
-}
 
 static char *
 chm_q (const char *name)
@@ -180,7 +165,7 @@ chm_apply (struct chm *o, int dirfd, const char *name, const char *disp, mode_t 
         int e = errno;
 
         if (!o->force)
-            chm_error ("changing permissions of %s: %s", q, strerror (e));
+            bos_say ("changing permissions of %s: %s", q, strerror (e));
         if (o->verbosity == CHM_ALWAYS)
             printf ("failed to change mode of %s from %04lo (%s) to %04lo (%s)\n",
                     q, (unsigned long) oldmode, before, (unsigned long) newmode, after);
@@ -211,7 +196,7 @@ chm_apply (struct chm *o, int dirfd, const char *name, const char *disp, mode_t 
             char want[10], *f = bos_quotef (disp);
 
             bos_mode_string (naive, want);
-            chm_error ("%s: new permissions are %s, not %s", f ? f : disp, after, want);
+            bos_say ("%s: new permissions are %s, not %s", f ? f : disp, after, want);
             free (f);
             o->status = EXECUTION_FAILURE;
         }
@@ -242,7 +227,7 @@ chm_descend (struct chm *o, int dirfd, const char *name, const char *disp,
         char *q = chm_q (disp);
 
         if (!o->force)
-            chm_error ("cannot read directory %s: %s", q, strerror (e));
+            bos_say ("cannot read directory %s: %s", q, strerror (e));
         free (q);
         chm_inaccessible (o, disp);
         return;
@@ -274,7 +259,7 @@ chm_descend (struct chm *o, int dirfd, const char *name, const char *disp,
             close (dup_fd);
         close (fd);
         if (!o->force)
-            chm_error ("cannot read directory %s: %s", q, strerror (e));
+            bos_say ("cannot read directory %s: %s", q, strerror (e));
         free (q);
         chm_inaccessible (o, disp);
         return;
@@ -326,7 +311,7 @@ chm_descend (struct chm *o, int dirfd, const char *name, const char *disp,
             }
             else
             {
-                chm_error ("memory exhausted");
+                bos_say ("memory exhausted");
                 o->status = EXECUTION_FAILURE;
                 o->stop = 1;
             }
@@ -342,7 +327,7 @@ chm_descend (struct chm *o, int dirfd, const char *name, const char *disp,
         char *q = chm_q (disp);
 
         if (!o->force)
-            chm_error ("cannot read directory %s: %s", q, strerror (read_errno));
+            bos_say ("cannot read directory %s: %s", q, strerror (read_errno));
         free (q);
         chm_inaccessible (o, disp);
     }
@@ -380,10 +365,10 @@ chm_walk (struct chm *o, int dirfd, const char *name, const char *disp,
         if (dangling)
         {
             if (!o->force)
-                chm_error ("cannot operate on dangling symlink %s", q);
+                bos_say ("cannot operate on dangling symlink %s", q);
         }
         else if (!o->force)
-            chm_error ("cannot access %s: %s", q, strerror (e));
+            bos_say ("cannot access %s: %s", q, strerror (e));
         free (q);
         chm_inaccessible (o, disp);
         return;
@@ -395,14 +380,14 @@ chm_walk (struct chm *o, int dirfd, const char *name, const char *disp,
         char *q = chm_q (disp);
 
         if (strcmp (disp, "/") == 0)
-            chm_error ("it is dangerous to operate recursively on %s", q);
+            bos_say ("it is dangerous to operate recursively on %s", q);
         else
         {
             char *r = chm_q ("/");
-            chm_error ("it is dangerous to operate recursively on %s (same as %s)", q, r);
+            bos_say ("it is dangerous to operate recursively on %s (same as %s)", q, r);
             free (r);
         }
-        chm_error ("use --no-preserve-root to override this failsafe");
+        bos_say ("use --no-preserve-root to override this failsafe");
         free (q);
         o->status = EXECUTION_FAILURE;
         return;
@@ -419,7 +404,7 @@ chm_walk (struct chm *o, int dirfd, const char *name, const char *disp,
                 char *q = chm_q (disp);
 
                 if (!o->force)
-                    chm_error ("cannot dereference %s: %s", q, strerror (e));
+                    bos_say ("cannot dereference %s: %s", q, strerror (e));
                 free (q);
                 chm_inaccessible (o, disp);
                 return;
@@ -546,7 +531,7 @@ chmod_builtin (WORD_LIST *list)
         nodes = calloc (count, sizeof *nodes);
         if (nodes == NULL)
         {
-            chm_error ("memory exhausted");
+            bos_say ("memory exhausted");
             return EXECUTION_FAILURE;
         }
     }
@@ -563,7 +548,7 @@ chmod_builtin (WORD_LIST *list)
 
             if (m == NULL)
             {
-                chm_error ("memory exhausted");
+                bos_say ("memory exhausted");
                 free (modetext);
                 free (nodes);
                 return EXECUTION_FAILURE;
@@ -630,7 +615,7 @@ chmod_builtin (WORD_LIST *list)
     first_file = 0;
     if (reference && modetext)
     {
-        chm_error ("cannot combine mode and --reference options");
+        bos_say ("cannot combine mode and --reference options");
         bos_try_help ("chmod");
         goto usage_fail;
     }
@@ -638,21 +623,21 @@ chmod_builtin (WORD_LIST *list)
     {
         if (g.noperands == 0)
         {
-            chm_error ("missing operand");
+            bos_say ("missing operand");
             bos_try_help ("chmod");
             goto usage_fail;
         }
         modetext = strdup (g.operands[0]);
         if (modetext == NULL)
         {
-            chm_error ("memory exhausted");
+            bos_say ("memory exhausted");
             goto usage_fail;
         }
         first_file = 1;
         if (g.noperands == 1)
         {
             char *q = bos_quote (modetext);
-            chm_error ("missing operand after %s", q ? q : modetext);
+            bos_say ("missing operand after %s", q ? q : modetext);
             free (q);
             bos_try_help ("chmod");
             goto usage_fail;
@@ -663,7 +648,7 @@ chmod_builtin (WORD_LIST *list)
         o.diagnose = modetext != NULL;
         if (g.noperands == 0)
         {
-            chm_error ("missing operand");
+            bos_say ("missing operand");
             bos_try_help ("chmod");
             goto usage_fail;
         }
@@ -677,7 +662,7 @@ chmod_builtin (WORD_LIST *list)
         {
             int e = errno;
             char *q = chm_q (reference);
-            chm_error ("failed to get attributes of %s: %s", q, strerror (e));
+            bos_say ("failed to get attributes of %s: %s", q, strerror (e));
             free (q);
             goto usage_fail;
         }
@@ -690,11 +675,11 @@ chmod_builtin (WORD_LIST *list)
         if (o.changes == NULL)
         {
             if (nomem)
-                chm_error ("memory exhausted");
+                bos_say ("memory exhausted");
             else
             {
                 char *q = bos_quote (modetext);
-                chm_error ("invalid mode: %s", q ? q : modetext);
+                bos_say ("invalid mode: %s", q ? q : modetext);
                 free (q);
                 bos_try_help ("chmod");
             }
@@ -706,7 +691,7 @@ chmod_builtin (WORD_LIST *list)
 
     if (o.recurse && o.traverse == 'P' && o.deref == 1)
     {
-        chm_error ("-R --dereference requires either -H or -L");
+        bos_say ("-R --dereference requires either -H or -L");
         goto usage_fail;
     }
     if (o.recurse && o.preserve_root)
@@ -722,7 +707,7 @@ chmod_builtin (WORD_LIST *list)
         else
         {
             int e = errno;
-            chm_error ("failed to get attributes of %s: %s", "'/'", strerror (e));
+            bos_say ("failed to get attributes of %s: %s", "'/'", strerror (e));
             goto usage_fail;
         }
     }
@@ -737,7 +722,7 @@ chmod_builtin (WORD_LIST *list)
         disp = chm_top_name (g.operands[i]);
         if (disp == NULL)
         {
-            chm_error ("memory exhausted");
+            bos_say ("memory exhausted");
             o.status = EXECUTION_FAILURE;
             break;
         }

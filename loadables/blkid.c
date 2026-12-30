@@ -23,6 +23,7 @@
 #include "shim-prog-name.h"
 #include "ext-mounted.h"
 #include "uuid-text.h"
+#include "partition-bytes.h"
 #include "byte-order.h"
 
 #include <blkid/blkid.h>
@@ -48,15 +49,6 @@ bblk_dev_root (void)
     return bos_env ("BASHBLKID_DEV_ROOT", "/dev");
 }
 
-/* Trim trailing whitespace + NULs from a fixed-width string copy. */
-static void
-bblk_trim (char *s)
-{
-    size_t n = strlen (s);
-    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\0'))
-        s[--n] = '\0';
-}
-
 static int
 bblk_guid_zero (const unsigned char *u)
 {
@@ -64,26 +56,6 @@ bblk_guid_zero (const unsigned char *u)
         if (u[i] != 0)
             return 0;
     return 1;
-}
-
-static void
-bblk_copy_utf16le_ascii (char *dst, size_t dstlen,
-                         const unsigned char *src, size_t nbytes)
-{
-    size_t di = 0;
-    if (dstlen == 0) return;
-    for (size_t i = 0; i + 1 < nbytes && di + 1 < dstlen; i += 2) {
-        unsigned char lo = src[i];
-        unsigned char hi = src[i + 1];
-        if (lo == 0 && hi == 0) break;
-        if (hi != 0 || lo < 0x20 || lo > 0x7e) {
-            dst[di++] = '?';
-            continue;
-        }
-        dst[di++] = (char) lo;
-    }
-    dst[di] = '\0';
-    bblk_trim (dst);
 }
 
 static int
@@ -114,34 +86,9 @@ bblk_match_gpt_partition (const unsigned char *p, size_t n, int partno,
         return 0;
     bos_guid_text (out->partuuid, e + 16);
     if (entsz > 56)
-        bblk_copy_utf16le_ascii (out->partlabel, sizeof out->partlabel,
+        bos_utf16le_ascii (out->partlabel, sizeof out->partlabel,
                                  e + 56, entsz - 56);
     return 1;
-}
-
-/* Read up to BBLK_PROBE_LEN bytes from path. Returns # bytes read, or
-   -1 on error (with errno). Block devices may return 0 (empty / no
-   media); the caller treats 0 as "no signature". */
-static ssize_t
-bblk_read_probe (const char *path, unsigned char *buf)
-{
-    int fd = open (path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
-    ssize_t total = 0;
-    while (total < (ssize_t) BBLK_PROBE_LEN) {
-        ssize_t r = read (fd, buf + total, BBLK_PROBE_LEN - (size_t) total);
-        if (r < 0) {
-            if (errno == EINTR && !bos_program_is_dead ()) continue;
-            int e = errno;
-            close (fd);
-            errno = e;
-            return -1;
-        }
-        if (r == 0) break;
-        total += r;
-    }
-    close (fd);
-    return total;
 }
 
 static void
@@ -150,7 +97,7 @@ bblk_probe_gpt_partition_path (const char *parent_path, int partno, bblk_info *i
     static unsigned char buf[BBLK_PROBE_LEN];
     if (!parent_path || !*parent_path || partno <= 0)
         return;
-    ssize_t n = bblk_read_probe (parent_path, buf);
+    ssize_t n = bos_read_start (parent_path, buf, sizeof buf);
     if (n <= 0)
         return;
     if (bblk_match_gpt_partition (buf, (size_t) n, partno, info))

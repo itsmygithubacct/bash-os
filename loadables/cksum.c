@@ -60,6 +60,7 @@
 #include "gnu-quote.h"
 #include "bos-gnu-help.h"
 #include "own-stdin.h"
+#include "sum-name.h"
 
 /* POSIX cksum CRC-32 table (non-reflected, polynomial 0x04C11DB7). */
 /* bck_table[N][B]: what the byte B adds to the CRC with N bytes after it. */
@@ -609,24 +610,6 @@ bck_put_name (const char *s)
     bck_write_name (s, escape);
 }
 
-static int
-bck_unescape (char *s)
-{
-    char *out = s;
-    while (*s) {
-        if (*s == '\\') {
-            s++;
-            if (*s == 'n') *out++ = '\n';
-            else if (*s == 'r') *out++ = '\r';
-            else if (*s == '\\') *out++ = '\\';
-            else return -1;
-            s++;
-        } else *out++ = *s++;
-    }
-    *out = 0;
-    return 0;
-}
-
 /* Hash NAME with ALG into HEX. MISSING is set when it does not exist. */
 /* GNU's name for a checksum list or a listed file in a diagnostic: quoted
    only when needed, and standard input (a list read from "-") called
@@ -781,7 +764,7 @@ bck_verify (const char *file, const struct bck_check *o)
         last = alg;
         char wanted[129];
         if (bck_digest_to_hex (digest, bck_alg_digest_len (alg), wanted) < 0) goto malformed;
-        if (!*name || (escape && bck_unescape (name))) goto malformed;
+        if (!*name || (escape && bos_sum_unescape (name))) goto malformed;
         valid++;
         char actual[129];
         int missing = 0;

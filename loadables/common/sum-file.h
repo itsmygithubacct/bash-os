@@ -29,6 +29,7 @@
 #include "gnu-longopt.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
+#include "sum-name.h"
 
 #define SUM_MAX_HEX 128
 #ifndef SUM_SHORTOPTS
@@ -113,23 +114,6 @@ static void sum_name(const char *s, int escape)
     }
 }
 
-static int sum_unescape(char *s)
-{
-    char *out = s;
-    while (*s) {
-        if (*s == '\\') {
-            s++;
-            if (*s == 'n') *out++ = '\n';
-            else if (*s == 'r') *out++ = '\r';
-            else if (*s == '\\') *out++ = '\\';
-            else return -1;
-            s++;
-        } else *out++ = *s++;
-    }
-    *out = 0;
-    return 0;
-}
-
 static int sum_verify(const char *file, const struct sum_options *o)
 {
     FILE *f = !strcmp(file, "-") ? bos_own_stdin() : fopen(file, "r");
@@ -196,7 +180,7 @@ static int sum_verify(const char *file, const struct sum_options *o)
             digest = p; name = np; p[SUM_HEX] = 0;
         }
         for (int i = 0; i < SUM_HEX; i++) if (!isxdigit((unsigned char)digest[i])) goto malformed;
-        if (!*name || (escape && sum_unescape(name))) goto malformed;
+        if (!*name || (escape && bos_sum_unescape (name))) goto malformed;
         valid++;
         char actual[SUM_MAX_HEX + 1]; int missing = 0;
         int failed = sum_digest(name, actual, o->ignore, &missing);

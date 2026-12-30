@@ -23,6 +23,8 @@
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include "loadables.h"
+#include "label-parts.h"
+#include "say.h"
 #include "gnu-longopt.h"
 #include "gnu-quote.h"
 #include "bos-gnu-help.h"
@@ -68,8 +70,7 @@ struct cc_anc
 struct cc
 {
     const char *context;
-    const char *user, *role, *type, *range;
-    int have_user, have_role, have_type, have_range;
+    struct bos_label_parts parts;
     int partial;
     int verbose, recurse, preserve, have_root;
     int deref;          /* -1 default, 0 -h, 1 --dereference */
@@ -78,22 +79,6 @@ struct cc
     ino_t root_ino;
     int status, stop;
 };
-
-static void
-cc_say (const char *fmt, ...) __attribute__ ((format (printf, 1, 2)));
-
-static void
-cc_say (const char *fmt, ...)
-{
-    va_list ap;
-    char buf[8192];
-
-    va_start (ap, fmt);
-    vsnprintf (buf, sizeof buf, fmt, ap);
-    va_end (ap);
-    fflush (stdout);
-    builtin_error ("%s", buf);
-}
 
 static int
 cc_unlabeled (int err)
@@ -166,80 +151,6 @@ cc_write_label (const char *path, int follow, const char *text)
                   : lsetxattr (path, cc_attr, text, n, 0);
 }
 
-/* A label is user:role:type or user:role:type:range. The range may itself
-   contain colons. Each requested part replaces that field. */
-static char *
-cc_rebuild (const char *label, const struct cc *o)
-{
-    const char *field[4], *p = label;
-    size_t len[4], total, at;
-    int i, with_range = 0;
-    char *out;
-
-    for (i = 0; i < 3; i++)
-    {
-        const char *colon = strchr (p, ':');
-
-        field[i] = p;
-        if (!colon)
-        {
-            len[i] = strlen (p);
-            p += len[i];
-            for (i++; i < 3; i++)
-            {
-                field[i] = p;
-                len[i] = 0;
-            }
-            field[3] = p;
-            len[3] = 0;
-            goto fill;
-        }
-        len[i] = (size_t) (colon - p);
-        p = colon + 1;
-    }
-    field[3] = p;
-    len[3] = strlen (p);
-    with_range = 1;
-fill:
-    if (o->have_user)
-    {
-        field[0] = o->user;
-        len[0] = strlen (o->user);
-    }
-    if (o->have_role)
-    {
-        field[1] = o->role;
-        len[1] = strlen (o->role);
-    }
-    if (o->have_type)
-    {
-        field[2] = o->type;
-        len[2] = strlen (o->type);
-    }
-    if (o->have_range)
-    {
-        field[3] = o->range;
-        len[3] = strlen (o->range);
-        with_range = 1;
-    }
-    total = len[0] + len[1] + len[2] + 2;
-    if (with_range)
-        total += len[3] + 1;
-    out = malloc (total + 1);
-    if (!out)
-        return NULL;
-    at = 0;
-    for (i = 0; i < (with_range ? 4 : 3); i++)
-    {
-        if (i)
-            out[at++] = ':';
-        memcpy (out + at, field[i], len[i]);
-        at += len[i];
-    }
-    out[at] = '\0';
-    return out;
-}
-
 static int
 cc_op_follow (const struct cc *o, int top)
 {
@@ -284,12 +195,12 @@ cc_change (struct cc *o, const char *path, const char *vname,
             e = errno;
             quoted = bos_quoteaf (ename);
             if (e == ENOMEM)
-                cc_say ("memory exhausted");
+                bos_say ("memory exhausted");
             else if (cc_unlabeled (e))
-                cc_say ("can't apply partial context to unlabeled file %s",
+                bos_say ("can't apply partial context to unlabeled file %s",
                         quoted ? quoted : ename);
             else
-                cc_say ("failed to get security context of %s: %s",
+                bos_say ("failed to get security context of %s: %s",
                         quoted ? quoted : ename, strerror (e));
             free (quoted);
             o->status = EXECUTION_FAILURE;
@@ -297,11 +208,11 @@ cc_change (struct cc *o, const char *path, const char *vname,
                 o->stop = 1;
             return;
         }
-        next = cc_rebuild (label, o);
+        next = bos_label_change (label, &o->parts, 1);
         free (label);
         if (!next)
         {
-            cc_say ("memory exhausted");
+            bos_say ("memory exhausted");
             o->status = EXECUTION_FAILURE;
             o->stop = 1;
             return;
@@ -315,7 +226,7 @@ cc_change (struct cc *o, const char *path, const char *vname,
         e = errno;
         quoted = bos_quoteaf (ename);
         qctx = bos_quote (use);
-        cc_say ("failed to change context of %s to %s: %s",
+        bos_say ("failed to change context of %s to %s: %s",
                 quoted ? quoted : ename, qctx ? qctx : use, strerror (e));
         free (quoted);
         free (qctx);
@@ -342,11 +253,11 @@ cc_root_blocked (const char *ename)
     char *root = bos_quoteaf ("/");
 
     if (strcmp (ename, "/") == 0)
-        cc_say ("it is dangerous to operate recursively on %s", q ? q : ename);
+        bos_say ("it is dangerous to operate recursively on %s", q ? q : ename);
     else
-        cc_say ("it is dangerous to operate recursively on %s (same as %s)",
+        bos_say ("it is dangerous to operate recursively on %s (same as %s)",
                 q ? q : ename, root ? root : "'/'");
-    cc_say ("use --no-preserve-root to override this failsafe");
+    bos_say ("use --no-preserve-root to override this failsafe");
     free (q);
     free (root);
 }
@@ -370,7 +281,7 @@ cc_walk (struct cc *o, const char *path, const char *vname,
         int e = errno;
         char *q = bos_quoteaf (ename);
 
-        cc_say ("cannot access %s: %s", q ? q : ename, strerror (e));
+        bos_say ("cannot access %s: %s", q ? q : ename, strerror (e));
         free (q);
         o->status = EXECUTION_FAILURE;
         return;
@@ -399,7 +310,7 @@ cc_walk (struct cc *o, const char *path, const char *vname,
             int e = errno;
             char *q = bos_quoteaf (ename);
 
-            cc_say ("cannot read directory %s: %s", q ? q : ename, strerror (e));
+            bos_say ("cannot read directory %s: %s", q ? q : ename, strerror (e));
             free (q);
             o->status = EXECUTION_FAILURE;
             return;
@@ -443,9 +354,9 @@ cc_walk (struct cc *o, const char *path, const char *vname,
             char *q = bos_quoteaf (ename);
 
             if (read_errno == ENOMEM)
-                cc_say ("memory exhausted");
+                bos_say ("memory exhausted");
             else
-                cc_say ("cannot read directory %s: %s", q ? q : ename,
+                bos_say ("cannot read directory %s: %s", q ? q : ename,
                         strerror (read_errno));
             free (q);
             for (i = 0; i < n; i++)
@@ -470,7 +381,7 @@ cc_walk (struct cc *o, const char *path, const char *vname,
                 o->stop = 1;
             if (!child || !vchild)
             {
-                cc_say ("memory exhausted");
+                bos_say ("memory exhausted");
                 o->status = EXECUTION_FAILURE;
                 o->stop = 1;
             }
@@ -484,7 +395,7 @@ cc_walk (struct cc *o, const char *path, const char *vname,
                     echild = eown ? eown : names[i];
                     if (!eown)
                     {
-                        cc_say ("memory exhausted");
+                        bos_say ("memory exhausted");
                         o->status = EXECUTION_FAILURE;
                         o->stop = 1;
                     }
@@ -538,10 +449,10 @@ chcon_builtin (WORD_LIST *list)
         case 'v': o.verbose = 1; break;
         case 'R': o.recurse = 1; break;
         case 'H': case 'L': case 'P': o.traverse = c; break;
-        case 'u': o.have_user = 1; o.user = g.optarg; break;
-        case 'r': o.have_role = 1; o.role = g.optarg; break;
-        case 't': o.have_type = 1; o.type = g.optarg; break;
-        case 'l': o.have_range = 1; o.range = g.optarg; break;
+        case 'u': o.parts.part[0] = g.optarg; break;
+        case 'r': o.parts.part[1] = g.optarg; break;
+        case 't': o.parts.part[2] = g.optarg; break;
+        case 'l': o.parts.part[3] = g.optarg; break;
         case CC_REFERENCE: reference = g.optarg; break;
         case CC_PRESERVE: o.preserve = 1; break;
         case CC_NO_PRESERVE: o.preserve = 0; break;
@@ -560,23 +471,23 @@ chcon_builtin (WORD_LIST *list)
 
     if (o.recurse && o.deref == 0 && o.traverse != 'P')
     {
-        cc_say ("-R -h requires -P");
+        bos_say ("-R -h requires -P");
         rc = EXECUTION_FAILURE;
         goto out;
     }
     if (o.recurse && o.deref == 1 && o.traverse == 'P')
     {
-        cc_say ("-R --dereference requires either -H or -L");
+        bos_say ("-R --dereference requires either -H or -L");
         rc = EXECUTION_FAILURE;
         goto out;
     }
 
-    o.partial = o.have_user || o.have_role || o.have_type || o.have_range;
+    o.partial = o.parts.part[0] || o.parts.part[1] || o.parts.part[2] || o.parts.part[3];
     if (!o.partial && !reference)
     {
         if (g.noperands == 0)
         {
-            cc_say ("missing operand");
+            bos_say ("missing operand");
             bos_try_help ("chcon");
             rc = EXECUTION_FAILURE;
             goto out;
@@ -585,7 +496,7 @@ chcon_builtin (WORD_LIST *list)
         first = 1;
         if (g.noperands == 1)
         {
-            cc_say ("missing operand after %s", bos_q (o.context));
+            bos_say ("missing operand after %s", bos_q (o.context));
             bos_try_help ("chcon");
             rc = EXECUTION_FAILURE;
             goto out;
@@ -596,7 +507,7 @@ chcon_builtin (WORD_LIST *list)
         first = 0;
         if (g.noperands == 0)
         {
-            cc_say ("missing operand");
+            bos_say ("missing operand");
             bos_try_help ("chcon");
             rc = EXECUTION_FAILURE;
             goto out;
@@ -613,9 +524,9 @@ chcon_builtin (WORD_LIST *list)
             char *q = bos_quoteaf (reference);
 
             if (e == ENOMEM)
-                cc_say ("memory exhausted");
+                bos_say ("memory exhausted");
             else
-                cc_say ("failed to get security context of %s: %s",
+                bos_say ("failed to get security context of %s: %s",
                         q ? q : reference, strerror (e));
             free (q);
             rc = EXECUTION_FAILURE;
@@ -623,11 +534,11 @@ chcon_builtin (WORD_LIST *list)
         }
         if (o.partial)
         {
-            owned = cc_rebuild (label, &o);
+            owned = bos_label_change (label, &o.parts, 1);
             free (label);
             if (!owned)
             {
-                cc_say ("memory exhausted");
+                bos_say ("memory exhausted");
                 rc = EXECUTION_FAILURE;
                 goto out;
             }
@@ -644,7 +555,7 @@ chcon_builtin (WORD_LIST *list)
 
         if (lstat ("/", &root) != 0)
         {
-            cc_say ("failed to get attributes of '/': %s", strerror (errno));
+            bos_say ("failed to get attributes of '/': %s", strerror (errno));
             rc = EXECUTION_FAILURE;
             goto out;
         }

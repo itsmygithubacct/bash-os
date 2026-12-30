@@ -23,6 +23,7 @@
 #include "ext-make.h"
 #include "ext-mounted.h"
 #include "ext-open.h"
+#include "ext-journal-options.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 
@@ -286,32 +287,6 @@ mk_log (uint64_t n)
     return log;
 }
 
-/* A number of blocks or bytes with a unit; BS 0: plain bytes. */
-static int
-mk_size (const char *text, uint32_t bs, uint64_t *to)
-{
-    char *end;
-    unsigned long long n = strtoull (text, &end, 0);
-    int shift = 0, unit = 1;
-
-    if (end == text)
-        return -1;
-    switch (*end)
-    {
-    case 'T': case 't': shift = 40; end++; break;
-    case 'G': case 'g': shift = 30; end++; break;
-    case 'M': case 'm': shift = 20; end++; break;
-    case 'K': case 'k': shift = 10; end++; break;
-    case 's': shift = 9; end++; break;
-    default: unit = 0; break;
-    }
-    if (*end)
-        return -1;
-    n <<= shift;
-    *to = unit && bs ? n / bs : n;
-    return 0;
-}
-
 static int
 mk_parse_uuid (const char *text, unsigned char *to)
 {
@@ -426,46 +401,17 @@ mk_features (const char *list)
 static void
 mk_journal_options (const char *list)
 {
-    char *copy = strdup (list), *next = copy, *word;
-    int bad = 0;
+    struct bos_journal_options o = { mk.journal_size, mk.fast_size, mk.journal_device, mk.location_text, 0 };
 
-    while (copy && (word = strsep (&next, ",")) != NULL)
+    if (bos_journal_options_read (list, &o) < 0)
     {
-        char *value = strchr (word, '='), *end;
-
-        if (*word == '\0')
-            continue;
-        if (value)
-            *value++ = '\0';
-        if (strcmp (word, "device") == 0 && value && *value)
-        {
-            const char *tag = blkid_get_devname (NULL, value, NULL);
-            mk.journal_device = tag ? tag : value;
-        }
-        else if ((strcmp (word, "size") == 0 || strcmp (word, "fast_commit_size") == 0) && value && *value)
-        {
-            long n = strtol (value, &end, 0);
-
-            if (*end || n < 0 || n > INT_MAX)
-                bad = 1;
-            else if (*word == 's')
-                mk.journal_size = (int) n;
-            else
-                mk.fast_size = (int) n;
-        }
-        else if (strcmp (word, "location") == 0 && value && *value)
-            mk.location_text = value;
-        else if (strcmp (word, "v1_superblock") != 0)
-            bad = 1;
-    }
-    if (bad)
-    {
-        fputs ("\nBad journal options specified.\n\n"
-               "Journal options are separated by commas, and may take an argument which\n\tis set off by an equals ('=') sign.\n\n"
-               "Valid journal options are:\n\tsize=<journal size in megabytes>\n\tdevice=<journal device>\n\tlocation=<journal location>\n\n"
-               "The journal size must be between 1024 and 10240000 filesystem blocks.\n\n", stderr);
+        fputs (bos_journal_options_wrong, stderr);
         mk_exit (1);
     }
+    mk.journal_size = o.size;
+    mk.fast_size = o.fast_size;
+    mk.journal_device = o.device;
+    mk.location_text = o.location;
 }
 
 static int
@@ -500,7 +446,7 @@ mk_extended_one (const char *word, char *value)
     }
     else if (strcmp (word, "offset") == 0)
     {
-        if (value == NULL || mk_size (value, 0, &mk.offset) < 0)
+        if (value == NULL || bos_ext_size (value, 0, &mk.offset) < 0)
         {
             fprintf (stderr, "Invalid offset: %s\n", value ? value : "");
             return 1;
@@ -539,7 +485,7 @@ mk_extended_one (const char *word, char *value)
     }
     else if (strcmp (word, "resize") == 0)
     {
-        if (value == NULL || mk_size (value, mk.bs, &mk.resize) < 0 || mk.resize == 0)
+        if (value == NULL || bos_ext_size (value, mk.bs, &mk.resize) < 0 || mk.resize == 0)
         {
             fprintf (stderr, "Invalid resize parameter: %s\n", value ? value : "");
             return 1;
@@ -635,7 +581,7 @@ mk_extended_one (const char *word, char *value)
         mk.prezeroed = value ? n != 0 : 1;
     else if (strcmp (word, "orphan_file_size") == 0)
     {
-        if (value == NULL || mk_size (value, mk.bs, &mk.orphan_size) < 0)
+        if (value == NULL || bos_ext_size (value, mk.bs, &mk.orphan_size) < 0)
         {
             fprintf (stderr, "Invalid size of orphan file %s\n", value ? value : "");
             return 1;
@@ -1996,7 +1942,7 @@ mk_main (int argc, char **argv)
         {
             uint64_t n;
 
-            if (mk_size (g.optarg, 0, &n) < 0 || n < 2048 || n > 1u << 29)
+            if (bos_ext_size (g.optarg, 0, &n) < 0 || n < 2048 || n > 1u << 29)
                 mk_die ("invalid cluster size - %s", g.optarg);
             mk.cluster = 1u << mk_log (n);
             mk_cluster_given = 1;
@@ -2125,7 +2071,7 @@ mk_main (int argc, char **argv)
     mk_device = name = g.operands[0];
     if (mk.os == NULL)
         mk.os = mk_find ("defaults", NULL, "creator_os");
-    if (g.noperands >= 2 && (mk_size (g.operands[1], mk.bs ? mk.bs : 1024, &mk.blocks) < 0 || mk.blocks == 0))
+    if (g.noperands >= 2 && (bos_ext_size (g.operands[1], mk.bs ? mk.bs : 1024, &mk.blocks) < 0 || mk.blocks == 0))
         mk_die ("invalid blocks '%s' on device '%s'", g.operands[1], name);
     if (g.noperands > 2)
         mk_usage ();
@@ -2339,7 +2285,7 @@ mk_main (int argc, char **argv)
         mk_ask ();
     if (mk.location_text == NULL)
         mk.location_text = mk_setting ("journal_location");
-    if (mk.location_text && mk_size (mk.location_text, mk.bs, &mk.location) < 0)
+    if (mk.location_text && bos_ext_size (mk.location_text, mk.bs, &mk.location) < 0)
         mk.location = 0;
     mk.location_set = mk.location_text != NULL;
     if (mk_incompat & FI_JOURNAL_DEV)

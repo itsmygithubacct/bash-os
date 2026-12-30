@@ -71,19 +71,6 @@ br_loose (const char *word)
     return v < INT_MIN ? INT_MIN : v > INT_MAX ? INT_MAX : (int) v;
 }
 
-static unsigned
-br_need_number (const char *why, unsigned long long most, int two)
-{
-    unsigned long long v;
-    const char *word = ip_need ();
-    if (ip_number (word, most, &v) < 0) {
-        if (two)
-            ip_bad2 (word, why);
-        ip_bad (word, why);
-    }
-    return (unsigned) v;
-}
-
 static unsigned long long
 br_need_long (const char *why)
 {
@@ -338,7 +325,7 @@ br_link_set (void)
         } else if (ip_same (word, "nobackup_port"))
             BR_TAKE (IFLA_BRPORT_BACKUP_PORT, 4, 0);
         else if (ip_same (word, "backup_nhid"))
-            BR_TAKE (IFLA_BRPORT_BACKUP_NHID, 4, br_need_number ("invalid backup_nhid", UINT32_MAX, 0));
+            BR_TAKE (IFLA_BRPORT_BACKUP_NHID, 4, ip_need_number ("invalid backup_nhid", UINT32_MAX, 0));
         else if (ip_same (word, "self"))
             flags |= BRIDGE_FLAGS_SELF;
         else if (ip_same (word, "master"))
@@ -616,13 +603,13 @@ br_fdb_change (int type, int flags)
             to = br_need_address (text);
             have_to = 1;
         } else if (ip_same (word, "nhid"))
-            nexthop = br_need_number ("\"id\" value is invalid", UINT32_MAX, 1);
+            nexthop = ip_need_number ("\"id\" value is invalid", UINT32_MAX, 1);
         else if (ip_same (word, "port"))
             port = br_need_port ();
         else if (ip_same (word, "vni"))
-            vni = br_need_number ("invalid VNI", BR_VNI_MOST, 1);
+            vni = ip_need_number ("invalid VNI", BR_VNI_MOST, 1);
         else if (ip_same (word, "src_vni"))
-            source = br_need_number ("invalid src VNI", BR_VNI_MOST, 1);
+            source = ip_need_number ("invalid src VNI", BR_VNI_MOST, 1);
         else if (ip_same (word, "via")) {
             const char *name = ip_need ();
             if (!(via = ip_index (name)))
@@ -711,7 +698,7 @@ br_fdb_get (void)
                 ip_twice ("vlan", word);
             vid = br_loose (ip_need ());
         } else if (ip_same (word, "vni"))
-            vni = br_need_number ("invalid VNI", BR_VNI_MOST, 1);
+            vni = ip_need_number ("invalid VNI", BR_VNI_MOST, 1);
         else if (ip_same (word, "self"))
             n->ndm_flags |= NTF_SELF;
         else if (ip_is (word, "master"))
@@ -779,11 +766,11 @@ br_fdb_flush (void)
             if ((short) br_loose (vlan) >= 4096)
                 br_fail ("Invalid VLAN ID \"%hu\"", (unsigned short) br_loose (vlan));
         } else if (ip_same (word, "src_vni"))
-            source = br_need_number ("invalid src VNI", BR_VNI_MOST, 1);
+            source = ip_need_number ("invalid src VNI", BR_VNI_MOST, 1);
         else if (ip_same (word, "nhid"))
-            nexthop = br_need_number ("\"nid\" value is invalid", UINT32_MAX, 1);
+            nexthop = ip_need_number ("\"nid\" value is invalid", UINT32_MAX, 1);
         else if (ip_same (word, "vni"))
-            vni = br_need_number ("invalid VNI", BR_VNI_MOST, 1);
+            vni = ip_need_number ("invalid VNI", BR_VNI_MOST, 1);
         else if (ip_same (word, "port"))
             port = br_need_port ();
         else if (ip_same (word, "dst")) {
@@ -1737,20 +1724,20 @@ br_vlan_set (int global)
                 unsigned long long value = br_need_long (why);
                 ip_add (&more, item->type, &value, sizeof value);
             } else if (item->size == 4)
-                ip_add_u32 (&more, item->type, br_need_number (why, UINT32_MAX, 0));
+                ip_add_u32 (&more, item->type, ip_need_number (why, UINT32_MAX, 0));
             else if (item->size == 2)
-                ip_add_u16 (&more, item->type, (uint16_t) br_need_number (why, UINT16_MAX, 0));
+                ip_add_u16 (&more, item->type, (uint16_t) ip_need_number (why, UINT16_MAX, 0));
             else
-                ip_add_u8 (&more, item->type, (uint8_t) br_need_number (why, UINT8_MAX, 0));
+                ip_add_u8 (&more, item->type, (uint8_t) ip_need_number (why, UINT8_MAX, 0));
         } else if (!global && ip_same (word, "state")) {
             int state = br_port_state (ip_need ());
             if (state < 0)
                 br_fail ("Error: invalid STP state");
             ip_add_u8 (&more, BRIDGE_VLANDB_ENTRY_STATE, (uint8_t) state);
         } else if (!global && ip_same (word, "mcast_router"))
-            ip_add_u8 (&more, BRIDGE_VLANDB_ENTRY_MCAST_ROUTER, (uint8_t) br_need_number ("invalid mcast_router", UINT8_MAX, 0));
+            ip_add_u8 (&more, BRIDGE_VLANDB_ENTRY_MCAST_ROUTER, (uint8_t) ip_need_number ("invalid mcast_router", UINT8_MAX, 0));
         else if (!global && ip_same (word, "mcast_max_groups"))
-            ip_add_u32 (&more, BRIDGE_VLANDB_ENTRY_MCAST_MAX_GROUPS, br_need_number ("invalid mcast_max_groups", UINT32_MAX, 0));
+            ip_add_u32 (&more, BRIDGE_VLANDB_ENTRY_MCAST_MAX_GROUPS, ip_need_number ("invalid mcast_max_groups", UINT32_MAX, 0));
         else if (!global && ip_same (word, "neigh_suppress"))
             ip_add_u8 (&more, BRIDGE_VLANDB_ENTRY_NEIGH_SUPPRESS, (uint8_t) ip_off_on (word, 234));
         else if (ip_is (word, "help"))

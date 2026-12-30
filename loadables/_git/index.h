@@ -192,6 +192,11 @@ int bgit_index_resolve_undo (const char *path, char (**out)[41], size_t *n);
    Silent. */
 int bgit_index_cache_tree (const char *path, char (**out)[41], size_t *n);
 
+/* The entry for PATH among the N at ENTRIES, an index or a tree read into
+   index entries, which are in the order of their paths; or NULL. */
+const bgit_index_entry *bgit_entry_search (const bgit_index_entry *entries, size_t n,
+                                           const char *path);
+
 void bgit_index_cache_release (void);
 
 #endif /* BASH_OS_GIT_INDEX_H */

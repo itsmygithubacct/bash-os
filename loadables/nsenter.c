@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "say.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -26,19 +27,6 @@ static WORD_LIST *ne_words;
 static const char *ne_prog;
 static long ne_target;
 
-static void __attribute__ ((noreturn, format (printf, 1, 2)))
-ne_end (const char *format, ...)
-{
-    char text[PATH_MAX + 256];
-    va_list args;
-    va_start (args, format);
-    vsnprintf (text, sizeof text, format, args);
-    va_end (args);
-    fflush (stdout);
-    builtin_error ("%s", text);
-    _exit (EXECUTION_FAILURE);
-}
-
 /* Open GIVEN, or NAME of the target process. */
 static int
 ne_open (const char *given, const char *name, const char *what)
@@ -46,15 +34,15 @@ ne_open (const char *given, const char *name, const char *what)
     char path[64];
     if (!given) {
         if (!ne_target && what)
-            ne_end ("neither filename nor target pid supplied for %s", what);
+            bos_say_end (EXECUTION_FAILURE, "neither filename nor target pid supplied for %s", what);
         if (!ne_target)
-            ne_end ("no target PID specified");
+            bos_say_end (EXECUTION_FAILURE, "no target PID specified");
         snprintf (path, sizeof path, "/proc/%ld/%s", ne_target, name);
         given = path;
     }
     int fd = open (given, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
-        ne_end ("cannot open %s: %s", given, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "cannot open %s: %s", given, strerror (errno));
     return fd;
 }
 
@@ -81,16 +69,16 @@ ne_join_cgroup (void)
     char *text = ne_read (fd, &n), *own = strstr (text, "0::"), path[PATH_MAX], number[32];
     close (fd);
     if (!own)
-        ne_end ("failed to get cgroup path");
+        bos_say_end (EXECUTION_FAILURE, "failed to get cgroup path");
     own += 3;
     own[strcspn (own, "\n")] = '\0';
     snprintf (path, sizeof path, "/sys/fs/cgroup%s/cgroup.procs", own);
     fd = open (path, O_WRONLY | O_CLOEXEC);
     if (fd < 0)
-        ne_end ("failed to open cgroup.procs: %s", strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "failed to open cgroup.procs: %s", strerror (errno));
     int k = snprintf (number, sizeof number, "%ld", (long) getpid ());
     if (write (fd, number, (size_t) k) != k)
-        ne_end ("failed to join cgroup %s: %s", path, strerror (errno));
+        bos_say_end (EXECUTION_FAILURE, "failed to join cgroup %s: %s", path, strerror (errno));
     close (fd);
     free (text);
 }
@@ -149,7 +137,7 @@ ne_main (int argc, char **unused)
         case 'e': env = 1; break;
         case 'F': no_fork = 1; break;
         case 'c': cgroup = 1; break;
-        case 'Z': ne_end ("--follow-context requires SELinux, which is not supported");
+        case 'Z': bos_say_end (EXECUTION_FAILURE, "--follow-context requires SELinux, which is not supported");
         case NL_KEEP_USER: keep_user = 1; break;
         case NL_KEEP_CAPS: keep_caps = 1; break;
         case NL_PARENT: parent = 1; break;
@@ -176,7 +164,7 @@ ne_main (int argc, char **unused)
             if (stat (i == NR_USER ? theirs : ours, &a)) {
                 if (i != NR_USER)
                     continue;           /* the kernel has no such namespaces */
-                ne_end ("stat of %s failed: %s", theirs, strerror (errno));
+                bos_say_end (EXECUTION_FAILURE, "stat of %s failed: %s", theirs, strerror (errno));
             }
             /* The user namespace cannot be entered a second time. */
             wanted[i] = i != NR_USER || stat (ours, &b) || a.st_ino != b.st_ino || a.st_dev != b.st_dev;
@@ -203,30 +191,30 @@ ne_main (int argc, char **unused)
         env_fd = ne_open (NULL, "environ", "environ");
     if (socket_fd >= 0) {
         if (!ne_target)
-            ne_end ("no target PID specified");
+            bos_say_end (EXECUTION_FAILURE, "no target PID specified");
         int copy = pid_fd < 0 ? -1 : (int) syscall (438 /* pidfd_getfd */, pid_fd, (int) socket_fd, 0);
         if (copy < 0 && pid_fd >= 0)
-            ne_end ("pidfd_getfd(%d, %u): %s", pid_fd, (unsigned int) socket_fd, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "pidfd_getfd(%d, %u): %s", pid_fd, (unsigned int) socket_fd, strerror (errno));
         if (copy < 0)
             nr_fail ("cannot duplicate file descriptor of the target");
         fd[NR_NET] = ioctl (copy, 0x894c /* SIOCGSKNS */);
         if (fd[NR_NET] < 0)
-            ne_end ("ioctl(%d, SIOCGSKNS): %s", copy, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "ioctl(%d, SIOCGSKNS): %s", copy, strerror (errno));
         given[NR_NET] = "";
         wanted[NR_NET] = any = 1;
     }
     if (cgroup)
         ne_join_cgroup ();
     if (!any)
-        ne_end ("no namespace specified");
+        bos_say_end (EXECUTION_FAILURE, "no namespace specified");
     if (own_uid || own_gid) {
         char path[64];
         struct stat st;
         snprintf (path, sizeof path, "/proc/%ld", ne_target);
         if (!ne_target)
-            ne_end ("no target PID specified");
+            bos_say_end (EXECUTION_FAILURE, "no target PID specified");
         if (stat (path, &st))
-            ne_end ("can not get process stat: %s", strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "can not get process stat: %s", strerror (errno));
         uid = own_uid ? (long) st.st_uid : uid;
         gid = own_gid ? (long) st.st_gid : gid;
     }
@@ -257,7 +245,7 @@ ne_main (int argc, char **unused)
                 late = 1;
                 continue;
             }
-            ne_end ("reassociate to namespace '%s' failed: %s", nr_spaces[k].file, strerror (errno));
+            bos_say_end (EXECUTION_FAILURE, "reassociate to namespace '%s' failed: %s", nr_spaces[k].file, strerror (errno));
         }
     }
     for (int i = 0; i < NR_COUNT; i++)
