@@ -109,6 +109,7 @@
 #include "trap.h"
 #include "utility-signal.h"
 #include "own-stdin.h"
+#include "plain-search.h"
 
 /* Address kinds. */
 typedef enum { BS_ADDR_NONE, BS_ADDR_LINE, BS_ADDR_LAST, BS_ADDR_REGEX,
@@ -2186,15 +2187,11 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                     bs_perr (s_end, "invalid reference \\%d on `s' command's RHS", c->s_needed_sub);
                     free (pat_compat); goto err;
                 }
-                if (!c->s_icase && *pat_compat && !memchr (pat_compat, 0, rlen)
-                    && strpbrk (pat_compat, "\\.^$*+?[](){}|") == NULL) {
-                    const unsigned char *q = (const unsigned char *) pat_compat;
-                    while (*q && *q < 0x80) q++;
-                    if (!*q) {
-                        c->s_literal = pat_compat;
-                        c->s_literal_len = strlen (pat_compat);
-                        pat_compat = NULL;
-                    }
+                if (!c->s_icase && !memchr (pat_compat, 0, rlen)
+                    && bos_regex_is_text (pat_compat, strlen (pat_compat))) {
+                    c->s_literal = pat_compat;
+                    c->s_literal_len = strlen (pat_compat);
+                    pat_compat = NULL;
                 }
                 free (pat_compat);
                 break;
@@ -2731,24 +2728,6 @@ bs_emit_replace (bs_cmd *c, bs_string *pat, regmatch_t *m, size_t off, bs_string
    pattern space on success; released when the invocation ends. */
 static bs_string bs_s_scratch;
 
-/* Literal search. For short needles, memchr plus memcmp avoids the per-call
-   setup of some libcs' two-way memmem (musl), with at most nl comparisons per
-   candidate; longer needles keep memmem's linear bound. */
-static const char *
-bs_find (const char *h, size_t hl, const char *n, size_t nl)
-{
-    if (nl > hl) return NULL;
-    if (nl > 32) return memmem (h, hl, n, nl);
-    const char *end = h + (hl - nl) + 1;
-    while (h < end) {
-        const char *p = memchr (h, (unsigned char) n[0], (size_t) (end - h));
-        if (!p) return NULL;
-        if (!memcmp (p + 1, n + 1, nl - 1)) return p;
-        h = p + 1;
-    }
-    return NULL;
-}
-
 /* GNU's debug representation uses named escapes for control characters
    and octal for the remaining non-printable input bytes. */
 static void
@@ -2944,8 +2923,8 @@ bs_apply_s (bs_cmd *c, bs_string *pat, int *chomped)
     while (off <= pat->len)
     {
         if (literal) {
-            const char *hit = bs_find (pat->str + off, pat->len - off,
-                                       c->s_literal, c->s_literal_len);
+            const char *hit = bos_text_find (pat->str + off, pat->len - off,
+                                             c->s_literal, c->s_literal_len);
             if (!hit) break;
             m[0].rm_so = (regoff_t) (hit - pat->str - off);
             m[0].rm_eo = m[0].rm_so + (regoff_t) c->s_literal_len;
