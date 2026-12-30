@@ -4,13 +4,13 @@
  * Finds a page below $MANPATH, or takes a file, and sets it as text: the
  * macros of man(7) and mdoc(7), tables, and the roff requests below them,
  * in the lines and columns that man of Debian gives. The formatter is in
- * common/roff*.h; it was written from the manuals of roff, man, mdoc and tbl.
+ * common/man/roff*.h; it was written from the manuals of roff, man, mdoc and tbl.
  *
  * The page is made in a process of its own, so that an interrupt in the
  * middle of it leaves nothing behind in the shell. On a terminal it goes
  * through $MANPAGER, $PAGER or less.
  *
- * The search of apropos.c and whatis.c is here, too (common/man-index.h).
+ * The search of apropos.c and whatis.c is here, too (common/man/man-index.h).
  *
  * --- LICENSE --- MIT, same boilerplate as less.c.
  */
@@ -43,8 +43,8 @@
 #include "exported-env.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
-#include "roff-page.h"
-#include "man-index.h"
+#include "man/roff-page.h"
+#include "man/man-index.h"
 
 #define BM_SECTIONS "1:n:l:8:3:0:2:3type:3posix:3pm:3perl:3am:5:4:9:6:7"
 #define BM_NOT_FOUND 16
@@ -1042,4 +1042,4 @@ struct builtin man_struct = {
     0
 };
 
-#include "man-maintenance.h"
+#include "man/man-maintenance.h"

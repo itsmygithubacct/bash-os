@@ -26,7 +26,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "roff-chars.h"
+#include "man/roff-chars.h"
 #include "free-list.h"
 
 #define RF_OVERSTRIKE 2         /* cat pages use backspaces for font changes */

@@ -14,7 +14,7 @@
 
 #include <sys/utsname.h>
 
-#include "roff.h"
+#include "man/roff.h"
 
 #define MD_INDENT (7 * RF_EM)
 #define MD_STEP (6 * RF_EM)

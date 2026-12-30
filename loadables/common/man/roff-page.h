@@ -8,10 +8,10 @@
 #ifndef BASH_OS_ROFF_PAGE_H
 #define BASH_OS_ROFF_PAGE_H
 
-#include "roff.h"
-#include "roff-man.h"
-#include "roff-mdoc.h"
-#include "roff-table.h"
+#include "man/roff.h"
+#include "man/roff-man.h"
+#include "man/roff-mdoc.h"
+#include "man/roff-table.h"
 
 static int rf_page_no_hyphens, rf_page_no_adjust;       /* whatever the page says */
 

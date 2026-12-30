@@ -7,9 +7,9 @@ static struct {
     const char *filename, *suffix, *encoding;
 } mm;
 
-#include "man-gdbm.h"
-#include "man-description.h"
-#include "man-cache.h"
+#include "man/man-gdbm.h"
+#include "man/man-description.h"
+#include "man/man-cache.h"
 
 static int
 mm_recode (const char *path)

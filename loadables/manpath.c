@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* manpath(1): the work itself is in common/man-index.h, which man.c has. */
+/* manpath(1): the work itself is in common/man/man-index.h, which man.c has. */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>

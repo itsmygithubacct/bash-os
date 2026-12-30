@@ -9,7 +9,7 @@
 #ifndef BASH_OS_ROFF_TABLE_H
 #define BASH_OS_ROFF_TABLE_H
 
-#include "roff.h"
+#include "man/roff.h"
 
 #define TB_COLUMNS 128
 

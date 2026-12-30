@@ -8,7 +8,7 @@
 #ifndef BASH_OS_ROFF_MAN_H
 #define BASH_OS_ROFF_MAN_H
 
-#include "roff.h"
+#include "man/roff.h"
 
 #define MN_INDENT (7 * RF_EM)
 #define MN_DEEP 64

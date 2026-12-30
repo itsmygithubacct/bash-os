@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* whatis(1): the search itself is in common/man-index.h, which man.c has. */
+/* whatis(1): the search itself is in common/man/man-index.h, which man.c has. */
 #include <config.h>
 #if defined (HAVE_UNISTD_H)
 #  include <unistd.h>
