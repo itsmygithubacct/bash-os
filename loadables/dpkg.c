@@ -8,7 +8,7 @@
 #include "loadables.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
-#include "dpkg-unpack.h"
+#include "dpkg/dpkg-unpack.h"
 
 static struct {
     int pipe_ignored, robot, recursive, pending, no_pager, no_check;

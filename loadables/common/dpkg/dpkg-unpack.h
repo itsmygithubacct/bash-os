@@ -8,7 +8,7 @@
 
 #include <sys/sysmacros.h>
 #include <sys/time.h>
-#include "dpkg-change.h"
+#include "dpkg/dpkg-change.h"
 
 static struct { char **patterns; size_t n; } dk_paths;     /* "+PATTERN" takes files, "-PATTERN" leaves them out */
 
