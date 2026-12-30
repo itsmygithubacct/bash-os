@@ -6,9 +6,9 @@
 | File | Task |
 | --- | --- |
 | `loadables/ss.c` | options, columns, summary, events, dump files |
-| `loadables/common/ss-records.h` | what the kernel is asked, its answers, and `/proc/net` when it does not answer |
-| `loadables/common/ss-filter.h` | names of services, protocols and links; the filter expression |
-| `loadables/common/ss-show.h` | the text of each column, timers, memory, TCP, SCTP, MPTCP and TLS details |
+| `loadables/common/ss/ss-records.h` | what the kernel is asked, its answers, and `/proc/net` when it does not answer |
+| `loadables/common/ss/ss-filter.h` | names of services, protocols and links; the filter expression |
+| `loadables/common/ss/ss-show.h` | the text of each column, timers, memory, TCP, SCTP, MPTCP and TLS details |
 
 The kernel does not filter: every row comes from a plain dump and the
 expression is evaluated here. Only `autobound` asks a second time, with the

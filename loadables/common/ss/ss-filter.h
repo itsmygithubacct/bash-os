@@ -9,7 +9,7 @@
 #include <fnmatch.h>
 #include <netdb.h>
 #include <sys/stat.h>
-#include "ss-records.h"
+#include "ss/ss-records.h"
 
 static void ss_usage (int status) __attribute__ ((noreturn));
 

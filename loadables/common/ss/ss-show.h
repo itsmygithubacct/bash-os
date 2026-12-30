@@ -5,7 +5,7 @@
 #define BASHOS_SS_SHOW_H
 
 #include <stdarg.h>
-#include "ss-filter.h"
+#include "ss/ss-filter.h"
 #include "small-file.h"
 
 struct ss_owner {

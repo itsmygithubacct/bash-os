@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* ss.c: show sockets.
  *
- * ss is the last part of this file, with loadables/common/ss-records.h (the
+ * ss is the last part of this file, with loadables/common/ss/ss-records.h (the
  * tables of the kernel), ss-filter.h (the filter) and ss-show.h (the rows). It
  * runs in a process of its own. Written from ss(8), sock_diag(7), the user
  * headers of the kernel and the output of Debian's ss.
@@ -135,7 +135,7 @@ bss_recv_loop (int fd, unsigned wanted_seq, bss_cb cb, void *ctx)
 #include "gnu-longopt.h"
 #include "bos-gnu-help.h"
 #include "run-apart.h"
-#include "ss-show.h"
+#include "ss/ss-show.h"
 
 struct bss_colspec
 {
