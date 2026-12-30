@@ -960,12 +960,17 @@ dmesg_builtin (WORD_LIST *list)
         } else if (from == 'S')
             rc = bd_show_syslog (&v, size);
         else {
-            rc = bd_show_kmsg (&v, bd_kmsg_path (), fixture != NULL, seen['W'] ? 'W' : seen['w'] ? 'w' : 0);
+            /* A copy: the next getenv frees the value of a variable set for this
+               command only. savestring uses its argument twice. */
+            const char *set = bd_kmsg_path ();
+            char *path = savestring (set);
+            rc = bd_show_kmsg (&v, path, fixture != NULL, seen['W'] ? 'W' : seen['w'] ? 'w' : 0);
             if (rc == 2 && fixture) {
                 builtin_error ("read kernel buffer failed: %s", strerror (errno));
                 rc = EXECUTION_FAILURE;
             } else if (rc == 2)
                 rc = bd_show_syslog (&v, size);
+            free (path);
         }
         if (v.json_records) puts ("\n   ]\n}");
         if (seen['c'] && !fixture && rc == EXECUTION_SUCCESS && bd_klogctl (SYSLOG_ACTION_CLEAR, 0) != EXECUTION_SUCCESS)
