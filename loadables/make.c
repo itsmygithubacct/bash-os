@@ -47,9 +47,9 @@ static void mk_shuffle_deps (struct mk_dep **deps);
 static int mk_command_is_bourne (void);
 static void mk_flags_changed (void);
 
-#include "make-expand.h"
-#include "make-read.h"
-#include "make-run.h"
+#include "make/make-expand.h"
+#include "make/make-read.h"
+#include "make/make-run.h"
 
 /* ---- what is there without a makefile ---- */
 
