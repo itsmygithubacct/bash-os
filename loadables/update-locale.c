@@ -79,6 +79,10 @@ static void run(int argc, char **argv)
     int reset = 0, checks = 1, n = 0;
     for (int i = 1; i < argc; ++i) {
         char *a = argv[i];
+        if (!strcmp(a, "--")) {
+            while (++i < argc) argv[n++] = argv[i];
+            break;
+        }
         char *option = *a=='-' ? a+strspn(a,"-") : NULL;
         if (option && *option) {
             static const char *const options[]={"help","reset","remove","locale-file","no-checks"};
@@ -91,19 +95,23 @@ static void run(int argc, char **argv)
                 continue;
             }
             if (match>=0 && option[len] && match!=3) {
-                fprintf(stderr,"Option %s does not take an argument\n",options[match]);
+                fprintf(stderr,"Option %.*s does not take an argument\n",(int)len,option);
                 continue;
             }
-            if (match==3 && option[len]) { path=option+len+1; continue; }
+            if (match==3 && option[len]) {
+                if (option[len+1]) path=option+len+1;
+                else fprintf(stderr,"Option locale-file requires an argument\n");
+                continue;
+            }
             if (match==2) continue;
             if (match>=0) a=(char *[]){"--help","--reset","","--locale-file","--no-checks"}[match];
         }
         if (!strcmp(a, "--help")) {
-            puts("Usage: update-locale [OPTIONS] [LANG=locale] [LC_NUMERIC=locale] ...\n"
+            fputs("Usage: update-locale [OPTIONS] [LANG=locale] [LC_NUMERIC=locale] ...\n"
                  "  --reset             Disable omitted settings\n"
                  "  --locale-file=FILE  Update FILE instead of /etc/locale.conf\n"
                  "  --no-checks         Accept unavailable locales\n"
-                 "  --help              Show this summary");
+                 "  --help              Show this summary\n", stderr);
             return;
         }
         if (!strcmp(a, "--reset")) reset = 1;
@@ -115,7 +123,11 @@ static void run(int argc, char **argv)
                 break;
             }
             path = argv[i];
-        } else if (*a == '-') fprintf(stderr, "Unknown option: %s\n", a+strspn(a,"-"));
+        } else if (option && *option) {
+            option[strcspn(option,"=")] = 0;
+            for (char *c = option; *c; c++) *c = tolower((unsigned char) *c);
+            fprintf(stderr, "Unknown option: %s\n", option);
+        }
         else argv[n++] = a;
     }
     FILE *f = fopen(path, "r");
