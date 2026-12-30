@@ -504,6 +504,10 @@ patch -p0 -s < "$HERE/patches/gettext-sh.patch" >>"$LOG" 2>&1 \
 # A coreutils program that could not write its message to standard error fails.
 patch -p0 -s < "$HERE/patches/utility-stderr-status.patch" >>"$LOG" 2>&1 \
   || die "utility-stderr-status.patch did not apply (see $LOG)"
+# A command that is given two variables (A=1 B=2 command) can hold the values of
+# both: getenv had one place for all of them and freed the value before.
+patch -p0 -s < "$HERE/patches/getenv-values.patch" >>"$LOG" 2>&1 \
+  || die "getenv-values.patch did not apply (see $LOG)"
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]

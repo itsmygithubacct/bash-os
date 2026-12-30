@@ -1,0 +1,59 @@
+--- lib/sh/getenv.c
++++ lib/sh/getenv.c
+@@ -44,7 +44,41 @@
+    This screws our scheme.  However, Bash will run on the NeXT using
+    the C library getenv (), since right now the only environment variable
+    that we care about is HOME, and that is already defined.  */
+-static char *last_tempenv_value = (char *)NULL;
++
++/* bash-os: the values of variables that are set for one command only
++   (NAME=value command), which go away with the command. Each name keeps its
++   value until it is asked for again and has another one, so that a command
++   can hold the values of two names at the same time, as in a program. */
++struct tempenv_value
++{
++  struct tempenv_value *next;
++  char *name, *value;
++};
++static struct tempenv_value *tempenv_values;
++
++static char *
++keep_tempenv_value (const char *name, const char *value)
++{
++  struct tempenv_value *v;
++
++  for (v = tempenv_values; v; v = v->next)
++    if (STREQ (v->name, name))
++      break;
++  if (v == 0)
++    {
++      v = (struct tempenv_value *)xmalloc (sizeof (*v));
++      v->name = savestring (name);
++      v->value = 0;
++      v->next = tempenv_values;
++      tempenv_values = v;
++    }
++  if (v->value == 0 || strcmp (v->value, value) != 0)
++    {
++      FREE (v->value);
++      v->value = savestring (value);
++    }
++  return (v->value);
++}
+
+ char *
+ getenv (const char *name)
+@@ -56,12 +90,7 @@
+
+   var = find_tempenv_variable ((char *)name);
+   if (var)
+-    {
+-      FREE (last_tempenv_value);
+-
+-      last_tempenv_value = value_cell (var) ? savestring (value_cell (var)) : (char *)NULL;
+-      return (last_tempenv_value);
+-    }
++    return (value_cell (var) ? keep_tempenv_value (name, value_cell (var)) : (char *)NULL);
+   else if (shell_variables)
+     {
+       var = find_variable ((char *)name);
