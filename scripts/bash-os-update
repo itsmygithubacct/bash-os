@@ -50,11 +50,12 @@ case $machine in
 esac
 
 parse_id() {
-    local pattern='^([0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8})-([0-9a-f]{40})-([0-9a-f]{40})-([a-z0-9_]+)-([0-9a-f]{64})$'
+    # A repair release has a fourth number, as in 0.1.12.2.
+    local pattern='^([0-9]{1,8}(\.[0-9]{1,8}){2,3})-([0-9a-f]{40})-([0-9a-f]{40})-([a-z0-9_]+)-([0-9a-f]{64})$'
     [[ $1 =~ $pattern ]] || fail 'invalid build identity'
-    version=${BASH_REMATCH[1]} revision=${BASH_REMATCH[2]} tree=${BASH_REMATCH[3]}
-    [[ ${BASH_REMATCH[4]} == "$machine" ]] || fail "build is for a different machine, need $machine"
-    digest=${BASH_REMATCH[5]}
+    version=${BASH_REMATCH[1]} revision=${BASH_REMATCH[3]} tree=${BASH_REMATCH[4]}
+    [[ ${BASH_REMATCH[5]} == "$machine" ]] || fail "build is for a different machine, need $machine"
+    digest=${BASH_REMATCH[6]}
     [[ -z $expect || $tree == "$expect" ]] || fail 'source tree changed during update'
 }
 

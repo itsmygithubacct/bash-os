@@ -65,6 +65,13 @@ up --local --expect "$a"
 check 1.2.4 "$a"
 up
 check 1.2.3 "$b"
+reject --stage stable 1.2 "$a" "$b" "$machine" "$hash" < "$payload"
+reject --stage stable 1.2.3.4.5 "$a" "$b" "$machine" "$hash" < "$payload"
+up --stage stable 1.2.3.1 "$a" "$c" "$machine" "$hash" < "$payload"
+up
+check 1.2.3.1 "$c"
+up --rollback
+check 1.2.3 "$b"
 (
     flock -n 8
     reject --dev

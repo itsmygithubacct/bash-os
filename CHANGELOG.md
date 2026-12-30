@@ -149,6 +149,7 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- `bash-os-update` refused a release with a fourth number, such as 0.1.12.2.
 - `less +F` on a pipe could keep back lines that came while it drew the first
   page, until more came. It shows them at once.
 - `nl` takes the same patterns as Debian's, such as `^\{0,2\}a`, and in a shell
