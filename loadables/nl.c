@@ -46,7 +46,6 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <fcntl.h>
-#include <regex.h>
 
 #include "loadables.h"
 #include "utility-signal.h"
@@ -55,14 +54,7 @@
 #include "gnu-longopt.h"
 #include "bl-output.h"
 #include "bos-gnu-help.h"
-
-#if defined REG_STARTEND && !defined BNL_NO_STARTEND
-#  define BNL_USE_STARTEND 1
-#else
-#  define BNL_USE_STARTEND 0
-/* Private, length-aware BRE engine for libcs without bounded regexec. */
-#  include "nl-regex.h"
-#endif
+#include "regex-line.h"
 
 typedef enum { BNL_ALL = 0, BNL_NONEMPTY, BNL_NONE, BNL_REGEX } bnl_body;
 typedef enum { BNL_RN = 0, BNL_LN, BNL_RZ } bnl_fmt;
@@ -70,13 +62,13 @@ typedef enum { BNL_BODY = 0, BNL_HEADER, BNL_FOOTER } bnl_section;
 
 typedef struct {
     bnl_body body;
-    regex_t  body_re;
+    struct regex_line body_re;
     int      body_re_compiled;
     bnl_body header;
-    regex_t  header_re;
+    struct regex_line header_re;
     int      header_re_compiled;
     bnl_body footer;
-    regex_t  footer_re;
+    struct regex_line footer_re;
     int      footer_re_compiled;
     intmax_t incr;
     intmax_t start;
@@ -210,24 +202,9 @@ bnl_number (const char *what, const char *v, intmax_t low, intmax_t high, intmax
     return 0;
 }
 
-/* glibc's text for a regcomp error; both regex engines number them alike. */
-static const char *
-bnl_regex_error (int code)
-{
-    static const char *const text[] = {
-        "Success", "No match", "Invalid regular expression", "Invalid collation character",
-        "Invalid character class name", "Trailing backslash", "Invalid back reference",
-        "Unmatched [, [^, [:, [., or [=", "Unmatched ( or \\(", "Unmatched \\{",
-        "Invalid content of \\{\\}", "Invalid range end", "Memory exhausted",
-        "Invalid preceding regular expression", "Premature end of regular expression",
-        "Regular expression too big", "Unmatched ) or \\)"
-    };
-    return code >= 0 && code < (int) (sizeof text / sizeof *text) ? text[code] : text[2];
-}
-
 static int
 bnl_set_style (const char *v, const char *what, bnl_body *out,
-               regex_t *re, int *re_compiled)
+               struct regex_line *re, int *re_compiled)
 {
     /* nl(1) (build_type_arg) switches on the FIRST character of the style
        only: for a/t/n any trailing characters are ignored ("-bary" == "-ba"),
@@ -237,14 +214,15 @@ bnl_set_style (const char *v, const char *what, bnl_body *out,
         case 't': *out = BNL_NONEMPTY; return 0;
         case 'n': *out = BNL_NONE;     return 0;
         case 'p': {
-            regex_t next;
-            int error = regcomp (&next, v + 1, REG_NOSUB);
+            struct regex_line next;
+            const char *error = regex_line_new (&next, v + 1, strlen (v + 1));
             if (error) {
-                builtin_error ("%s", bnl_regex_error (error));
+                builtin_error ("%s", error);
+                regex_line_free (&next);
                 return BNL_FATAL;
             }
             if (*re_compiled)
-                regfree (re);
+                regex_line_free (re);
             *re = next;
             *re_compiled = 1;
             *out = BNL_REGEX;
@@ -342,9 +320,9 @@ bnl_section_delim (const char *line, size_t n, const bnl_opts *o)
 }
 
 static int
-bnl_matches (const char *line, size_t n, bnl_section section, const bnl_opts *o)
+bnl_matches (const char *line, size_t n, bnl_section section, bnl_opts *o)
 {
-    const regex_t *re = section == BNL_HEADER
+    struct regex_line *re = section == BNL_HEADER
                             ? (o->header_re_compiled ? &o->header_re : NULL)
                         : section == BNL_FOOTER
                             ? (o->footer_re_compiled ? &o->footer_re : NULL)
@@ -363,21 +341,10 @@ bnl_matches (const char *line, size_t n, bnl_section section, const bnl_opts *o)
         builtin_error ("regular expression subject too long");
         return -1;
     }
-    {
-        int result;
-#if BNL_USE_STARTEND
-        regmatch_t range;
-        range.rm_so = 0;
-        range.rm_eo = (regoff_t) len;
-        result = regexec (re, line, 1, &range, REG_STARTEND);
-#else
-        result = bnl_regnexec (re, line, len, 0, NULL, 0);
-#endif
-        if (result == 0 || result == REG_NOMATCH)
-            return result == 0;
-        builtin_error ("regular expression matching failed (error %d)", result);
-        return -1;
-    }
+    int result = regex_line_match (re, line, len);
+    if (result < 0)
+        builtin_error ("regular expression matching failed");
+    return result;
 }
 
 /* Input comes from the descriptor, never from the process-wide stdin stream.
@@ -690,9 +657,9 @@ nl_builtin (WORD_LIST *list)
     }
 done:
     bos_getopt_free (&g);
-    if (o.body_re_compiled) regfree (&o.body_re);
-    if (o.header_re_compiled) regfree (&o.header_re);
-    if (o.footer_re_compiled) regfree (&o.footer_re);
+    if (o.body_re_compiled) regex_line_free (&o.body_re);
+    if (o.header_re_compiled) regex_line_free (&o.header_re);
+    if (o.footer_re_compiled) regex_line_free (&o.footer_re);
     return rc;
 }
 

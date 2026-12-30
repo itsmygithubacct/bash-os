@@ -3,7 +3,7 @@
    musl's find nothing in a line with an invalid character. */
 #ifndef BASHOS_REGEX_ANY_H
 #define BASHOS_REGEX_ANY_H
-#ifdef __GLIBC__
+#if defined (__GLIBC__) && !defined (BASHOS_REGEX_OURS)      /* for a test of the other branch */
 #include <regex.h>
 #else
 #include "sed-regex.h"

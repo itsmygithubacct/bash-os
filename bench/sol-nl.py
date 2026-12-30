@@ -61,7 +61,7 @@ report = dict(method='one warm-up plus alternating order; every pass output/stat
               harness_sha256=sha(Path(__file__).read_bytes()),
               binary_sha256=sha(Path(binary).read_bytes()),
               module_sha256=sha(Path(module).read_bytes()) if module else None,
-              fallback_source_sha256=sha(Path('loadables/common/nl-regex.h').read_bytes()),
+              fallback_source_sha256=sha(Path('loadables/common/sed-regex.h').read_bytes()),
               libc=platform.libc_ver(), load_average=os.getloadavg(),
               reference_sha256=sha(Path('/usr/bin/nl').read_bytes()),
               source_commit=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(),

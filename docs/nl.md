@@ -92,10 +92,11 @@ the builtin fails, which is where `nl(1)` reports it too.
 
 Records are read from the descriptor and written by length, so NUL bytes inside a
 line survive and lines are limited only by memory. A `-bp` / `-hp` / `-fp`
-regular expression is matched over the line's real length using host
-`REG_STARTEND` or a private length-aware fallback, so a pattern can match text
-after or across an embedded NUL, as GNU's length-carrying search does.
-See [the completion checks](sol-nl.md) for fallback provenance and coverage. BusyBox's `nl` ends a line at the first NUL
+regular expression is matched over the line's real length, so a pattern can
+match text after or across an embedded NUL, as GNU's length-carrying search
+does. `loadables/common/regex-line.h`, which `csplit` uses too, first tries the
+pattern out itself, and leaves what it does not know to glibc's engine or, with
+another C library, to the one that `sed` brings. See [the completion checks](sol-nl.md) for the coverage. BusyBox's `nl` ends a line at the first NUL
 and has no logical pages, so those inputs are compared against GNU only.
 
 ## Tests

@@ -9,11 +9,11 @@ d=${1:?artifact directory required}
 mkdir -p "$d"
 BT="build/bash-$(. config/versions.sh; echo "$BASH_SRC_VERSION")"
 CC=${CC:-cc}
-sha256sum loadables/nl.c loadables/common/nl-regex.h > "$d/source.sha256"
+sha256sum loadables/nl.c loadables/common/regex-line.h loadables/common/sed-regex.h > "$d/source.sha256"
 set -x
 for mode in native fallback; do
   flags=()
-  [[ $mode != fallback ]] || flags+=(-DBNL_NO_STARTEND=1)
+  [[ $mode != fallback ]] || flags+=(-DBASHOS_REGEX_OURS=1)
   for kind in plain sanitized; do
     sanitize=()
     optimization=-O2

@@ -1,38 +1,24 @@
 # nl completion checks
 
-Empty-backreference loop guards are specific to the input position and restored with each backtracking branch. This prevents a failed empty capture from suppressing a later valid match. `tests/review-nl-backrefs.py` covers empty captures and binary/UTF-8 subjects on both regex paths.
+`nl` and `csplit` only need to know whether a line matches.
+`loadables/common/regex-line.h` answers that by trying the pattern out:
+characters, sets, repeated ones of these, groups, word borders and `\1` to `\9`.
+An engine with `REG_STARTEND` does everything else: other patterns, wrong ones,
+lines with odd bytes and lines that would take too many steps. It also says which
+characters outside ASCII a set matches, and it is compiled only when it is
+needed. The engine is glibc's, and with another C library the one of GNU sed
+(`loadables/common/regex-any.h`), which the shell contains anyway and which
+follows the same rules. Both receive the record length without
+its trailing newline, reject lengths which cannot fit a regex offset, and report
+matcher errors rather than treating them as a nonmatch. An embedded NUL is data:
+anchors still refer to the complete record, and negated classes and
+backreferences can span it. GNU's dot behavior is preserved: `.` excludes NUL.
+`tests/review-nl-backrefs.py` covers empty captures and binary and UTF-8
+subjects with both engines.
 
-The measurements below predate this review correction. They describe the original
-worker implementation; they are not measurements of the corrected code. No new
-performance claim is made for this correction.
-
-`nl` uses the host BRE engine with `REG_STARTEND` when available. Other
-platforms use a private, length-aware engine in `loadables/common/nl-regex.h`.
-Both paths receive the record length without its trailing newline, reject
-lengths which cannot fit a regex offset, and report matcher errors rather
-than treating them as a nonmatch. An embedded NUL is data: anchors still refer
-to the complete record, and negated classes and backreferences can span it.
-GNU's dot behavior is preserved: `.` excludes NUL.
-
-The fallback is an amalgamation of `src/regex/{tre.h,tre-mem.c,regcomp.c,regexec.c}`
-and the public regex types from musl commit
-`b1efda5b91735e33635376ca11c9b497a1c66e39`. The upstream sources are available
-from [musl's repository](https://git.musl-libc.org/cgit/musl/tree/src/regex?id=b1efda5b91735e33635376ca11c9b497a1c66e39).
-Their BSD license notices are retained in the header, along with musl's MIT
-license. The implementation is private to `nl`, requires no companion
-loadable or link library, and exports no regex symbols.
-
-Local changes add explicit input bounds, distinguish end of input from NUL,
-use bounded `memcmp` for backreferences, restore character state when backtracking,
-try later start positions after a failed match, preserve byte values in
-single-byte locales, distinguish invalid multibyte bytes from end of input,
-and exclude NUL from dot. Word boundaries depend on the actual adjacent
-characters, including at the ends of NUL-containing captures.
-Types and entry points are renamed; helper functions have internal linkage.
-`tests/sol-nl-amalgamate.py UPSTREAM_DIRECTORY OUTPUT_HEADER` reproduces the
-header from six hash-checked upstream inputs without network access.
-This avoids relying on libc regex internals or substituting another byte for
-NUL, which could change bracket and backreference matching.
+Until 0.1.12 the second engine was a copy of musl's in a header of `nl` alone.
+The measurements below were made then; the rows "Forced fallback module"
+describe that engine.
 
 `--help=value` and `--version=value` now fail like other argument-free long
 options. Help and version output also report write failures using the same
@@ -51,8 +37,8 @@ NL_MODULE=/tmp/nl-modules/nl-fallback-plain.so python3 tests/nl-parity.py out/ba
 NL_MODULE=/tmp/nl-modules/nl-fallback-plain.so python3 tests/sol-nl-check.py out/bash-sol-nl
 ```
 
-`BNL_NO_STARTEND=1` forces the production fallback even on glibc, so its
-binary matching and descriptor paths can be checked by the same suites.
+`BASHOS_REGEX_OURS=1` takes the second engine even with glibc, so its binary
+matching and descriptor paths can be checked by the same suites.
 The module builder also produces ASan/UBSan variants; preload the compiler's
 `libasan.so` only into the Bash subprocess, as in `tests/nl-sanitize.sh`.
 The existing `NL_REFERENCE` and `-l 0` adaptation assertions remain intact.

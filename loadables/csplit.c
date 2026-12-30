@@ -36,7 +36,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <ctype.h>
-#include "regex-any.h"
+#include "regex-line.h"
 
 #include "loadables.h"
 #include "free-list.h"
@@ -49,7 +49,7 @@ typedef enum { CS_NONE, CS_REGEX, CS_SKIP, CS_LINENO } cs_kind;
 
 typedef struct {
     cs_kind kind;
-    regex_t re;
+    struct regex_line re;
     int     re_compiled;
     long    lineno;        /* absolute/interval target line (CS_LINENO) */
     long    offset;        /* +OFF / -OFF after a regex (may be negative) */
@@ -151,24 +151,10 @@ cs_parse_digits (const char *v, int *out)
 
 /* Whether the line of N bytes, its newline not counted, holds a match. */
 static int
-cs_regex_matches_line (regex_t *re, const char *line, ssize_t n)
+cs_regex_matches_line (struct regex_line *re, const char *line, ssize_t n)
 {
     if (n > 0 && line[n - 1] == '\n') n--;
-    return n >= 0 && n <= INT_MAX && re_search (re, line, n, 0, n, NULL) >= 0;
-}
-
-/* Compile the SIZE bytes at TEXT as a basic regular expression, with the
-   leniency of Debian's: [z-a] is an empty range and a\{2\}* is allowed. */
-static const char *
-cs_compile (regex_t *re, const char *text, size_t size)
-{
-    reg_syntax_t saved = re_set_syntax (RE_SYNTAX_POSIX_BASIC & ~RE_CONTEXT_INVALID_DUP
-                                        & ~RE_NO_EMPTY_RANGES);
-    memset (re, 0, sizeof *re);
-    re->fastmap = malloc (UCHAR_MAX + 1);
-    const char *error = re_compile_pattern (text, size, re);
-    re_set_syntax (saved);
-    return error;
+    return n >= 0 && n <= INT_MAX && regex_line_match (re, line, (size_t) n) > 0;
 }
 
 /* GNU csplit error helpers. GNU quotes the original pattern token in the
@@ -278,12 +264,12 @@ cs_parse_patterns (char **words, cs_pat *pats, int *n_pat)
                 builtin_error ("%s: closing delimiter '%c' missing", w, w[0]);
                 return 0;
             }
-            const char *why = cs_compile (&cp->re, w + 1, end - w - 1);
+            const char *why = regex_line_new (&cp->re, w + 1, (size_t) (end - w - 1));
             if (why) {
                 char *q = bos_quote (w);
                 builtin_error ("%s: invalid regular expression: %s", q ? q : w, why);
                 free (q);
-                regfree (&cp->re);
+                regex_line_free (&cp->re);
                 return 0;
             }
             cp->re_compiled = 1;
@@ -297,7 +283,7 @@ cs_parse_patterns (char **words, cs_pat *pats, int *n_pat)
                     char *q = bos_quote (w);
                     builtin_error ("%s: integer expected after delimiter", q ? q : w);
                     free (q);
-                    regfree (&cp->re);
+                    regex_line_free (&cp->re);
                     return 0;
                 }
                 if (minus) cp->offset = -cp->offset;
@@ -328,7 +314,7 @@ cs_parse_patterns (char **words, cs_pat *pats, int *n_pat)
         }
         if (p[1] && p[1][0] == '{') {
             if (!cs_repeat (*++p, cp)) {
-                if (cp->re_compiled) regfree (&cp->re);
+                if (cp->re_compiled) regex_line_free (&cp->re);
                 return 0;
             }
         }
@@ -397,7 +383,7 @@ csplit_main (bos_getopt *g)
         parsed = cs_parse_patterns (g->operands + 1, pats, &n_pat);
     if (parsed <= 0) {
         for (int j = 0; pats && j < n_pat; j++)
-            if (pats[j].re_compiled) regfree (&pats[j].re);
+            if (pats[j].re_compiled) regex_line_free (&pats[j].re);
         free (pats);
         fclose (fin);
         return EXECUTION_FAILURE;
@@ -437,7 +423,7 @@ csplit_main (bos_getopt *g)
             free (lines);
             fclose (fin);
             for (int j = 0; j <= n_pat; j++)
-                if (pats[j].re_compiled) regfree (&pats[j].re);
+                if (pats[j].re_compiled) regex_line_free (&pats[j].re);
             free (pats);
             builtin_error ("read error: %s", strerror (error));
             /* GNU has the first piece open already: it reports its size
@@ -663,7 +649,7 @@ csplit_main (bos_getopt *g)
 
 finish:
     for (int j = 0; j <= n_pat; j++)
-        if (pats[j].re_compiled) regfree (&pats[j].re);
+        if (pats[j].re_compiled) regex_line_free (&pats[j].re);
     free (pats);
 
     /* Sizes that could not be written leave the pieces in place. */
