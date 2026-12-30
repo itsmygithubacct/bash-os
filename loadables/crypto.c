@@ -176,6 +176,7 @@
 #include "_bashcrypto_aead.h"
 #include "loadables.h"
 #include "read-all.h"
+#include "signatures.h"
 #include "hex.h"
 #include "byte-order.h"
 
@@ -419,6 +420,18 @@ bc_ed25519_pub_cmd (WORD_LIST *args)
   return bc_emit (pk, 32, hex_out) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+void
+bos_ed25519_sign (const unsigned char seed[32], const unsigned char *msg, size_t mlen, unsigned char sig[64])
+{
+  /* The 64-byte secret key is seed || pubkey, and making it wipes the seed. */
+  uint8_t copy[32], sk_full[64], pk[32];
+  memcpy (copy, seed, 32);
+  crypto_ed25519_key_pair (sk_full, pk, copy);
+  crypto_ed25519_sign (sig, sk_full, msg, mlen);
+  crypto_wipe (sk_full, 64);
+  crypto_wipe (copy, 32);
+}
+
 static int
 bc_ed25519_sign (WORD_LIST *args)
 {
@@ -439,27 +452,25 @@ bc_ed25519_sign (WORD_LIST *args)
   if (bos_hex_decode (seed_hex, seed, sizeof seed) != 32)
     { builtin_error ("SEED must be 32 bytes hex"); return EX_USAGE; }
 
-  /* Build the 64-byte secret key (seed || pubkey) inline. */
-  uint8_t sk_full[64];
-  uint8_t pk[32];
-  crypto_ed25519_key_pair (sk_full, pk, seed);
-
   unsigned char *msg; size_t mlen;
   if (bc_slurp_fd (STDIN_FILENO, &msg, &mlen) < 0)
     {
-      crypto_wipe (sk_full, 64);
       crypto_wipe (seed, 32);
       return EXECUTION_FAILURE;
     }
 
   uint8_t sig[64];
-  crypto_ed25519_sign (sig, sk_full, msg, mlen);
-
-  crypto_wipe (sk_full, 64);
+  bos_ed25519_sign (seed, msg, mlen, sig);
   crypto_wipe (seed, 32);
   free (msg);
 
   return bc_emit (sig, 64, hex_out) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+}
+
+int
+bos_ed25519_verify (const unsigned char pk[32], const unsigned char *msg, size_t mlen, const unsigned char sig[64])
+{
+  return crypto_ed25519_check (sig, pk, msg, mlen) == 0 ? 0 : -1;
 }
 
 static int
@@ -1006,6 +1017,12 @@ cleanup:
   return rc;
 }
 
+
+int
+bos_ed448_verify (const unsigned char pk[57], const unsigned char *msg, size_t mlen, const unsigned char sig[114])
+{
+  return bc_ed448_verify_raw (pk, sig, msg, mlen) == 0 ? 0 : -1;
+}
 
 static int
 bc_ed448_verify (WORD_LIST *args)
@@ -3500,6 +3517,39 @@ bc_ecdsa_p256_mbedtls_verify (WORD_LIST *args)
     ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
+/* PK is an uncompressed point of 97 bytes, SIG r and s of 48 bytes each. */
+static int
+bc_p384_verify (const unsigned char pk[97], const unsigned char digest[48], const unsigned char sig[96])
+{
+  mbedtls_ecp_group grp;
+  mbedtls_ecp_point Q;
+  mbedtls_mpi r, s;
+  mbedtls_ecp_group_init (&grp);
+  mbedtls_ecp_point_init (&Q);
+  mbedtls_mpi_init (&r);
+  mbedtls_mpi_init (&s);
+  int rc = mbedtls_ecp_group_load (&grp, MBEDTLS_ECP_DP_SECP384R1);
+  if (rc == 0) rc = mbedtls_ecp_point_read_binary (&grp, &Q, pk, 97);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&r, sig, 48);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&s, sig + 48, 48);
+  if (rc == 0) rc = mbedtls_ecdsa_verify (&grp, digest, 48, &Q, &r, &s);
+  mbedtls_mpi_free (&s);
+  mbedtls_mpi_free (&r);
+  mbedtls_ecp_point_free (&Q);
+  mbedtls_ecp_group_free (&grp);
+  return rc;
+}
+
+int
+bos_ecdsa_verify (int bits, const unsigned char *pk, const unsigned char *msg, size_t mlen, const unsigned char *sig)
+{
+  unsigned char digest[48];
+  if (bits == 256)
+    return mbedtls_sha256 (msg, mlen, digest, 0) == 0
+           && mbedtls_ecdsa_p256_verify_raw (pk, sig, digest, 32) == 0 ? 0 : -1;
+  return bits == 384 && mbedtls_sha512 (msg, mlen, digest, 1) == 0 && bc_p384_verify (pk, digest, sig) == 0 ? 0 : -1;
+}
+
 static int
 bc_ecdsa_p384_mbedtls_verify (WORD_LIST *args)
 {
@@ -3541,24 +3591,7 @@ bc_ecdsa_p384_mbedtls_verify (WORD_LIST *args)
 
   if (bc_sha384_mbedtls_stdin (digest) != 0)
     { builtin_error ("ecdsa-p384-verify-mbedtls: sha384 failed"); return EXECUTION_FAILURE; }
-
-  mbedtls_ecp_group grp;
-  mbedtls_ecp_point Q;
-  mbedtls_mpi r, s;
-  mbedtls_ecp_group_init (&grp);
-  mbedtls_ecp_point_init (&Q);
-  mbedtls_mpi_init (&r);
-  mbedtls_mpi_init (&s);
-  int rc = mbedtls_ecp_group_load (&grp, MBEDTLS_ECP_DP_SECP384R1);
-  if (rc == 0) rc = mbedtls_ecp_point_read_binary (&grp, &Q, pk_raw, (size_t) pk_len);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&r, sig, 48);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&s, sig + 48, 48);
-  if (rc == 0) rc = mbedtls_ecdsa_verify (&grp, digest, sizeof digest, &Q, &r, &s);
-  mbedtls_mpi_free (&s);
-  mbedtls_mpi_free (&r);
-  mbedtls_ecp_point_free (&Q);
-  mbedtls_ecp_group_free (&grp);
-  return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
+  return bc_p384_verify (pk_raw, digest, sig) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 
 /* ---- ECDSA over NIST P-384 (mbedTLS generic ecp/ecdsa) ------------- *
@@ -3652,6 +3685,41 @@ bc_ecdsa_p384_mbedtls_pub (WORD_LIST *args)
 }
 
 static int
+bc_p384_sign (const unsigned char sk[48], const unsigned char digest[48], unsigned char sig[96])
+{
+  mbedtls_ecp_group grp;
+  mbedtls_mpi d, r, s;
+  mbedtls_ecp_group_init (&grp);
+  mbedtls_mpi_init (&d);
+  mbedtls_mpi_init (&r);
+  mbedtls_mpi_init (&s);
+
+  int rc = mbedtls_ecp_group_load (&grp, MBEDTLS_ECP_DP_SECP384R1);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&d, sk, 48);
+  if (rc == 0) rc = mbedtls_ecdsa_sign (&grp, &r, &s, &d, digest, 48,
+                                        bc_mbedtls_rng, NULL);
+  /* DNSSEC RRSIG wire format: fixed-width big-endian r||s, 48 bytes each. */
+  if (rc == 0) rc = mbedtls_mpi_write_binary (&r, sig, 48);
+  if (rc == 0) rc = mbedtls_mpi_write_binary (&s, sig + 48, 48);
+
+  mbedtls_mpi_free (&s);
+  mbedtls_mpi_free (&r);
+  mbedtls_mpi_free (&d);
+  mbedtls_ecp_group_free (&grp);
+  return rc;
+}
+
+int
+bos_ecdsa_sign (int bits, const unsigned char *sk, const unsigned char *msg, size_t mlen, unsigned char *sig)
+{
+  unsigned char digest[48];
+  if (bits == 256)
+    return mbedtls_sha256 (msg, mlen, digest, 0) == 0
+           && mbedtls_ecdsa_p256_sign_raw (sig, sk, digest, 32) == 0 ? 0 : -1;
+  return bits == 384 && mbedtls_sha512 (msg, mlen, digest, 1) == 0 && bc_p384_sign (sk, digest, sig) == 0 ? 0 : -1;
+}
+
+static int
 bc_ecdsa_p384_mbedtls_sign (WORD_LIST *args)
 {
   int hex_out = 0;
@@ -3673,27 +3741,7 @@ bc_ecdsa_p384_mbedtls_sign (WORD_LIST *args)
   if (bc_sha384_mbedtls_stdin (digest) != 0)
     { builtin_error ("ecdsa-p384-sign-mbedtls: sha384 failed"); return EXECUTION_FAILURE; }
 
-  mbedtls_ecp_group grp;
-  mbedtls_mpi d, r, s;
-  mbedtls_ecp_group_init (&grp);
-  mbedtls_mpi_init (&d);
-  mbedtls_mpi_init (&r);
-  mbedtls_mpi_init (&s);
-
-  int rc = mbedtls_ecp_group_load (&grp, MBEDTLS_ECP_DP_SECP384R1);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&d, sk, sizeof sk);
-  if (rc == 0) rc = mbedtls_ecdsa_sign (&grp, &r, &s, &d, digest, sizeof digest,
-                                        bc_mbedtls_rng, NULL);
-  /* DNSSEC RRSIG wire format: fixed-width big-endian r||s, 48 bytes each. */
-  if (rc == 0) rc = mbedtls_mpi_write_binary (&r, sig, 48);
-  if (rc == 0) rc = mbedtls_mpi_write_binary (&s, sig + 48, 48);
-
-  mbedtls_mpi_free (&s);
-  mbedtls_mpi_free (&r);
-  mbedtls_mpi_free (&d);
-  mbedtls_ecp_group_free (&grp);
-
-  if (rc != 0)
+  if (bc_p384_sign (sk, digest, sig) != 0)
     { builtin_error ("ecdsa-p384-sign-mbedtls: sign failed"); return EXECUTION_FAILURE; }
   return bc_emit (sig, sizeof sig, hex_out) == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
@@ -3783,6 +3831,49 @@ bc_rsa_keygen (WORD_LIST *args)
   return EXECUTION_SUCCESS;
 }
 
+/* Fill CTX with KEY and check it; the caller frees CTX, also after a failure. */
+static int
+bc_rsa_load (mbedtls_rsa_context *ctx, const struct bos_rsa_key *key)
+{
+  mbedtls_rsa_init (ctx);
+  int rc = mbedtls_rsa_set_padding (ctx, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx->N, key->n, key->n_len);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx->E, key->e, key->e_len);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx->D, key->d, key->d_len);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx->P, key->p, key->p_len);
+  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx->Q, key->q, key->q_len);
+  /* Hydrate CRT params DP/DQ/QP from P,Q,D (no rsa_complete in this build). */
+  if (rc == 0) rc = mbedtls_rsa_deduce_crt (&ctx->P, &ctx->Q, &ctx->D,
+                                            &ctx->DP, &ctx->DQ, &ctx->QP);
+  if (rc == 0) { ctx->len = key->n_len; rc = mbedtls_rsa_check_privkey (ctx); }
+  return rc;
+}
+
+static int
+bc_rsa_sign_message (mbedtls_rsa_context *ctx, mbedtls_md_type_t md, size_t dlen,
+                     const unsigned char *msg, size_t mlen, unsigned char *sig)
+{
+  unsigned char digest[64];
+  bc_rsa_hash_buf (md, msg, mlen, digest);
+  return mbedtls_rsa_pkcs1_sign (ctx, bc_mbedtls_rng, NULL, md,
+                                 (unsigned int) dlen, digest, sig);
+}
+
+int
+bos_rsa_sign (const struct bos_rsa_key *key, const char *hash, const unsigned char *msg, size_t mlen,
+              unsigned char *sig, size_t room, size_t *sig_len)
+{
+  mbedtls_md_type_t md;
+  size_t dlen;
+  if (bc_rsa_md_from_name (hash, &md, &dlen) != 0 || key->n_len > room) return -1;
+  mbedtls_rsa_context ctx;
+  int rc = bc_rsa_load (&ctx, key);
+  if (rc == 0) rc = bc_rsa_sign_message (&ctx, md, dlen, msg, mlen, sig);
+  *sig_len = key->n_len;
+  mbedtls_rsa_free (&ctx);
+  return rc == 0 ? 0 : -1;
+}
+
 static int
 bc_rsa_pkcs1_sign (WORD_LIST *args)
 {
@@ -3818,33 +3909,21 @@ bc_rsa_pkcs1_sign (WORD_LIST *args)
   if (nl <= 0 || el <= 0 || dl <= 0 || pl <= 0 || ql <= 0)
     { builtin_error ("rsa-pkcs1-sign: bad hex in key parameters"); return EX_USAGE; }
 
+  struct bos_rsa_key key = { nb, eb, db, pb, qb, (size_t) nl, (size_t) el, (size_t) dl, (size_t) pl, (size_t) ql };
   mbedtls_rsa_context ctx;
-  mbedtls_rsa_init (&ctx);
-  int rc = mbedtls_rsa_set_padding (&ctx, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx.N, nb, (size_t) nl);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx.E, eb, (size_t) el);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx.D, db, (size_t) dl);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx.P, pb, (size_t) pl);
-  if (rc == 0) rc = mbedtls_mpi_read_binary (&ctx.Q, qb, (size_t) ql);
-  /* Hydrate CRT params DP/DQ/QP from P,Q,D (no rsa_complete in this build). */
-  if (rc == 0) rc = mbedtls_rsa_deduce_crt (&ctx.P, &ctx.Q, &ctx.D,
-                                            &ctx.DP, &ctx.DQ, &ctx.QP);
-  if (rc == 0) { ctx.len = (size_t) nl; rc = mbedtls_rsa_check_privkey (&ctx); }
+  int rc = bc_rsa_load (&ctx, &key);
   if (rc != 0)
     { mbedtls_rsa_free (&ctx); builtin_error ("rsa-pkcs1-sign: invalid key (rc=%d)", rc); return EX_USAGE; }
 
   unsigned char *msg; size_t mlen;
   if (bc_slurp_fd (STDIN_FILENO, &msg, &mlen) < 0)
     { mbedtls_rsa_free (&ctx); return EXECUTION_FAILURE; }
-  unsigned char digest[64];
-  bc_rsa_hash_buf (md, msg, mlen, digest);
-  free (msg);
 
   size_t siglen = mbedtls_rsa_get_len (&ctx);
   unsigned char *sig = malloc (siglen);
-  if (!sig) { mbedtls_rsa_free (&ctx); builtin_error ("malloc"); return EXECUTION_FAILURE; }
-  rc = mbedtls_rsa_pkcs1_sign (&ctx, bc_mbedtls_rng, NULL, md,
-                               (unsigned int) dlen, digest, sig);
+  if (!sig) { free (msg); mbedtls_rsa_free (&ctx); builtin_error ("malloc"); return EXECUTION_FAILURE; }
+  rc = bc_rsa_sign_message (&ctx, md, dlen, msg, mlen, sig);
+  free (msg);
   mbedtls_rsa_free (&ctx);
   if (rc != 0)
     { free (sig); builtin_error ("rsa-pkcs1-sign: sign failed (rc=%d)", rc); return EXECUTION_FAILURE; }
@@ -4416,6 +4495,30 @@ bc_x509_chain_verify_mbedtls_cmd (WORD_LIST *args)
  *   HASH ∈ {sha1, sha256, sha384, sha512}.
  *   Hashes the stdin message and verifies the PKCS#1 v1.5 signature.
  */
+int
+bos_rsa_verify (const unsigned char *n, size_t n_len, const unsigned char *e, size_t e_len, const char *hash,
+                const unsigned char *msg, size_t mlen, const unsigned char *sig, size_t sig_len)
+{
+    mbedtls_rsa_md_id_t md_id;
+    unsigned char digest[64];
+    size_t digest_len;
+    if (n_len == 0 || n_len > 1024 || e_len == 0 || e_len > 16 || sig_len != n_len) return -1;
+    if (!strcmp (hash, "sha256")) {
+        md_id = MBEDTLS_RSA_MD_SHA256; digest_len = 32;
+        mbedtls_sha256 (msg, mlen, digest, 0);
+    } else if (!strcmp (hash, "sha384")) {
+        md_id = MBEDTLS_RSA_MD_SHA384; digest_len = 48;
+        mbedtls_sha512 (msg, mlen, digest, 1);
+    } else if (!strcmp (hash, "sha512")) {
+        md_id = MBEDTLS_RSA_MD_SHA512; digest_len = 64;
+        mbedtls_sha512 (msg, mlen, digest, 0);
+    } else if (!strcmp (hash, "sha1")) {
+        md_id = MBEDTLS_RSA_MD_SHA1;   digest_len = 20;
+        mbedtls_sha1 (msg, mlen, digest);
+    } else return -1;
+    return mbedtls_rsa_min_pkcs1_verify (n, n_len, e, e_len, md_id, digest, digest_len, sig) == 0 ? 0 : -1;
+}
+
 static int
 bc_rsa_verify_mbedtls_cmd (WORD_LIST *args)
 {
@@ -4446,35 +4549,15 @@ bc_rsa_verify_mbedtls_cmd (WORD_LIST *args)
         return EX_USAGE;
     }
 
-    /* Pick hash and compute digest of stdin. */
-    mbedtls_rsa_md_id_t md_id;
-    unsigned char digest[64];
-    size_t digest_len = 0;
-    if (!strcmp (hash_name, "sha256")) {
-        md_id = MBEDTLS_RSA_MD_SHA256; digest_len = 32;
-    } else if (!strcmp (hash_name, "sha384")) {
-        md_id = MBEDTLS_RSA_MD_SHA384; digest_len = 48;
-    } else if (!strcmp (hash_name, "sha512")) {
-        md_id = MBEDTLS_RSA_MD_SHA512; digest_len = 64;
-    } else if (!strcmp (hash_name, "sha1")) {
-        md_id = MBEDTLS_RSA_MD_SHA1;   digest_len = 20;
-    } else {
+    if (strcmp (hash_name, "sha256") && strcmp (hash_name, "sha384") && strcmp (hash_name, "sha512") && strcmp (hash_name, "sha1")) {
         builtin_error ("rsa-verify-mbedtls: unknown hash '%s' (sha1, sha256, sha384, sha512)", hash_name);
         return EX_USAGE;
     }
 
     unsigned char *msg; size_t mlen;
     if (bc_slurp_fd (STDIN_FILENO, &msg, &mlen) < 0) return EXECUTION_FAILURE;
-
-    if (md_id == MBEDTLS_RSA_MD_SHA256)      mbedtls_sha256 (msg, mlen, digest, 0);
-    else if (md_id == MBEDTLS_RSA_MD_SHA512) mbedtls_sha512 (msg, mlen, digest, 0);
-    else if (md_id == MBEDTLS_RSA_MD_SHA384) mbedtls_sha512 (msg, mlen, digest, 1);
-    else if (md_id == MBEDTLS_RSA_MD_SHA1)   mbedtls_sha1   (msg, mlen, digest);
+    int rc = bos_rsa_verify (modulus, (size_t) mod_len, expon, (size_t) exp_len, hash_name, msg, mlen, signature, (size_t) sig_len);
     free (msg);
-
-    int rc = mbedtls_rsa_min_pkcs1_verify (modulus, (size_t) mod_len,
-                                       expon,   (size_t) exp_len,
-                                       md_id, digest, digest_len, signature);
     return rc == 0 ? EXECUTION_SUCCESS : EXECUTION_FAILURE;
 }
 

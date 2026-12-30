@@ -642,6 +642,9 @@
     "dns": {
       "helpers": [
         "_mbedtls"
+      ],
+      "requires": [
+        "crypto"
       ]
     },
     "totp": {

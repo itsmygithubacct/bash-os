@@ -148,6 +148,7 @@
 #include "_mbedtls_error.h"
 #include "_mbedtls_crypto.h"
 #include "_mbedtls_md.h"
+#include "signatures.h"
 #include "byte-order.h"
 #include "dns-wire.h"
 
@@ -1046,10 +1047,7 @@ bd_unhex (const char *s, unsigned char *out, size_t out_sz, size_t *out_len)
   while (*s)
     {
       /* Skip every flavour of whitespace, including the trailing
-         newline that `crypto sha256 -x` (and most hex-emitters)
-         append. The previous form skipped only space/tab and made
-         bd_run_hash_match falsely report digest mismatch on otherwise
-         correct hashes. */
+         newline that most hex-emitters append. */
       while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
       if (!*s) break;
       int hi = bos_hex_value ((unsigned char) s[0]);
@@ -3951,7 +3949,7 @@ bd_build_signed_msg (const bd_rr_t *rrsig,
   return 0;
 }
 
-/* ---- crypto fork-and-pipe verifier --------------------------- */
+/* ---- checking a signature --------------------------------------- */
 
 /* Decompose an RFC 3110 RSA DNSKEY public-key field into modulus +
  * exponent. Layout: e_len(1 or 3 bytes) || exponent || modulus. */
@@ -3981,98 +3979,15 @@ bd_rsa_split (const unsigned char *pubkey, size_t pklen,
   return 0;
 }
 
-/* Run `builtin <argv...>` with msg piped on stdin. The bash-os build
- * bakes crypto into the bash binary as a builtin, so reaching it
- * needs a bash shell. The inline `-c` script body is the constant
- * literal `builtin "$@"`; argv elements arrive as POSITIONAL parameters
- * via "$@" so bash never re-parses caller-supplied hex strings as
- * shell. The argv arities produced by bd_verify_sig are 6 (ECDSA /
- * EdDSA: verifier verb -k pk -s sig) or 10 (RSA: verifier rsa-verify
- * -n mod -e exp -s sig -a hash); we dispatch via two arity-specific
- * execlps so the per-line audit annotation stays narrow.
- *
- * Override hook: BASHDNS_VERIFIER_CMD, if set, replaces the entire
- * crypto invocation. Tests use this to inject a fake verifier
- * that always succeeds or fails. Operator-controlled env var; not
- * part of the production execution path. The override script body
- * is executed as `bash -c $override _ <verb> <args...>` — the verifier
- * verb and its hex args are forwarded as positional parameters ("$@")
- * so a real out-of-binary verifier can dispatch on them; fixed-body
- * always-pass/always-fail stubs simply ignore "$@" and behave as before.
- *
- * Returns 0 if child exits 0, -1 otherwise. */
-static int
-bd_run_verifier (char *const argv[], const unsigned char *msg, size_t msg_len)
+/* The hash of an RSA algorithm number. */
+static const char *
+bd_rsa_hash (uint8_t algo)
 {
-  const char *override = bd_env ("BASHDNS_VERIFIER_CMD");
-  int argc = 0;
-  if (!override || !*override)
-    {
-      while (argv[argc]) argc++;
-      if (argc != 6 && argc != 10) return -1;
-    }
-
-  int p[2];
-  if (pipe (p) < 0) { builtin_warning ("validate: pipe: %s", strerror (errno)); return -1; }
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    { close (p[0]); close (p[1]); return -1; }
-  pid_t pid = fork ();
-  if (pid < 0)
-    { builtin_warning ("validate: fork: %s", strerror (errno));
-      bos_child_wait_end (&guard);
-      close (p[0]); close (p[1]); return -1; }
-  if (pid == 0)
-    {
-      bd_child_start (&guard);
-      close (p[1]);
-      if (dup2 (p[0], 0) < 0) _exit (127);
-      close (p[0]);
-      int dn = open ("/dev/null", O_WRONLY);
-      if (dn >= 0) { dup2 (dn, 1); dup2 (dn, 2); close (dn); }
-      if (override && *override)
-        {
-          /* Forward the verifier verb + its hex args as positional
-           * parameters ("$@") so a real out-of-binary verifier (e.g. the
-           * signzone self-check harness) can dispatch on them. Fixed-body
-           * stubs that ignore "$@" (always-pass/always-fail) keep working
-           * unchanged. The script body still never sees caller hex inline. */
-          char *ov[16]; int oi = 0;
-          ov[oi++] = (char *) "bash"; ov[oi++] = (char *) "-c";
-          ov[oi++] = (char *) override; ov[oi++] = (char *) "_";
-          for (int i = 0; argv[i] && oi < 15; i++) ov[oi++] = argv[i];
-          ov[oi] = NULL;
-          execvp ("bash", ov);
-        }
-      else
-        {
-          /* Preserve the enabled builtin in the forked shell; a new Bash
-             found through PATH need not be this candidate or have its modules. */
-          bos_prepare_child ();
-          bos_run_builtin (argv[0], (char **) argv, NULL);
-        }
-      _exit (127);
-    }
-  close (p[0]);
-  if (bd_write_all (p[1], msg, msg_len) < 0)
-    { builtin_warning ("validate: write to verifier: %s", strerror (errno));
-      close (p[1]);
-      int st; while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-      bos_child_wait_end (&guard);
-      return -1; }
-  close (p[1]);
-  int st = 0;
-  int wrc;
-  while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&guard);
-  if (wrc < 0) return -1;
-  if (!WIFEXITED (st)) return -1;
-  return WEXITSTATUS (st) == 0 ? 0 : -1;
+  return algo == BD_ALG_RSASHA256 ? "sha256" : algo == BD_ALG_RSASHA512 ? "sha512" : "sha1";
 }
 
-/* Verify SIG bytes over MSG bytes using DNSKEY rdata + algo via the
- * crypto verb. Returns 0 on success, -1 on failure (verifier
- * disagrees / bad params / unsupported algo). */
+/* Verify SIG bytes over MSG bytes using DNSKEY rdata + algo. Returns 0 on
+ * success, -1 on failure (bad signature / bad params / unsupported algo). */
 static int
 bd_verify_sig (uint8_t algo,
                const unsigned char *dnskey_rdata, size_t dnskey_rdlen,
@@ -4083,8 +3998,6 @@ bd_verify_sig (uint8_t algo,
   if (dnskey_rdlen < 4) return -1;
   const unsigned char *pk = dnskey_rdata + 4;
   size_t pklen = dnskey_rdlen - 4;
-  const char *verifier = bd_env ("BASHDNS_VERIFIER");
-  if (!verifier || !*verifier) verifier = "crypto";
 
   switch (algo)
     {
@@ -4096,86 +4009,21 @@ bd_verify_sig (uint8_t algo,
         const unsigned char *mod = NULL, *exp = NULL;
         size_t mod_len = 0, exp_len = 0;
         if (bd_rsa_split (pk, pklen, &mod, &mod_len, &exp, &exp_len) < 0) return -1;
-        char *mod_hex = malloc (2 * mod_len + 1);
-        char *exp_hex = malloc (2 * exp_len + 1);
-        char *sig_hex = malloc (2 * sig_len + 1);
-        if (!mod_hex || !exp_hex || !sig_hex)
-          { free (mod_hex); free (exp_hex); free (sig_hex); return -1; }
-        bos_hex_text (mod, mod_len, mod_hex);
-        bos_hex_text (exp, exp_len, exp_hex);
-        bos_hex_text (sig, sig_len, sig_hex);
-        const char *hash = (algo == BD_ALG_RSASHA1 || algo == BD_ALG_RSASHA1_NSEC3) ? "sha1"
-                         : (algo == BD_ALG_RSASHA256) ? "sha256"
-                         : "sha512";
-        char *argv[] = {
-          (char *) verifier, (char *) "rsa-verify",
-          (char *) "-n", mod_hex,
-          (char *) "-e", exp_hex,
-          (char *) "-s", sig_hex,
-          (char *) "-a", (char *) hash,
-          NULL
-        };
-        int rc = bd_run_verifier (argv, msg, msg_len);
-        free (mod_hex); free (exp_hex); free (sig_hex);
-        return rc;
+        return bos_rsa_verify (mod, mod_len, exp, exp_len, bd_rsa_hash (algo), msg, msg_len, sig, sig_len);
       }
     case BD_ALG_ECDSAP256SHA256:
-      {
-        if (pklen != 64 || sig_len != 64) return -1;
-        unsigned char pk65[65]; pk65[0] = 0x04; memcpy (pk65 + 1, pk, 64);
-        char pk_hex[131], sig_hex[129];
-        bos_hex_text (pk65, 65, pk_hex);
-        bos_hex_text (sig, 64, sig_hex);
-        char *argv[] = {
-          (char *) verifier, (char *) "ecdsa-p256-verify",
-          (char *) "-k", pk_hex,
-          (char *) "-s", sig_hex,
-          NULL
-        };
-        return bd_run_verifier (argv, msg, msg_len);
-      }
     case BD_ALG_ECDSAP384SHA384:
       {
-        if (pklen != 96 || sig_len != 96) return -1;
-        char pk_hex[193], sig_hex[193];
-        bos_hex_text (pk, 96, pk_hex);
-        bos_hex_text (sig, 96, sig_hex);
-        char *argv[] = {
-          (char *) verifier, (char *) "ecdsa-p384-verify",
-          (char *) "-k", pk_hex,
-          (char *) "-s", sig_hex,
-          NULL
-        };
-        return bd_run_verifier (argv, msg, msg_len);
+        size_t half = algo == BD_ALG_ECDSAP256SHA256 ? 32 : 48;
+        unsigned char point[97] = { 0x04 };
+        if (pklen != 2 * half || sig_len != 2 * half) return -1;
+        memcpy (point + 1, pk, pklen);
+        return bos_ecdsa_verify (half == 32 ? 256 : 384, point, msg, msg_len, sig);
       }
     case BD_ALG_ED25519:
-      {
-        if (pklen != 32 || sig_len != 64) return -1;
-        char pk_hex[65], sig_hex[129];
-        bos_hex_text (pk, 32, pk_hex);
-        bos_hex_text (sig, 64, sig_hex);
-        char *argv[] = {
-          (char *) verifier, (char *) "ed25519-verify",
-          (char *) "-k", pk_hex,
-          (char *) "-s", sig_hex,
-          NULL
-        };
-        return bd_run_verifier (argv, msg, msg_len);
-      }
+      return pklen == 32 && sig_len == 64 ? bos_ed25519_verify (pk, msg, msg_len, sig) : -1;
     case BD_ALG_ED448:
-      {
-        if (pklen != 57 || sig_len != 114) return -1;
-        char pk_hex[115], sig_hex[229];
-        bos_hex_text (pk, 57, pk_hex);
-        bos_hex_text (sig, 114, sig_hex);
-        char *argv[] = {
-          (char *) verifier, (char *) "ed448-verify",
-          (char *) "-k", pk_hex,
-          (char *) "-s", sig_hex,
-          NULL
-        };
-        return bd_run_verifier (argv, msg, msg_len);
-      }
+      return pklen == 57 && sig_len == 114 ? bos_ed448_verify (pk, msg, msg_len, sig) : -1;
     default:
       builtin_warning ("validate: unsupported algorithm %u", (unsigned) algo);
       return -1;
@@ -4184,149 +4032,20 @@ bd_verify_sig (uint8_t algo,
 
 /* ---- DS digest check (RFC 4509) ---------------------------------- */
 
-/* Run `crypto sha1 -x` / `crypto sha256 -x` over the DS-input
- * bytes (DNSKEY owner wire + DNSKEY rdata) and compare the resulting
- * digest to the DS rdata digest field. Returns 0 on match, -1
- * otherwise. We dispatch via `bash -c "builtin crypto \"$@\""` so
- * the in-binary builtin is reachable from any bash-os runtime; the
- * dynamic hashverb flows in as a positional parameter so bash never
- * re-parses it as a shell expression.
- *
- * BASHDNS_HASH_CMD (operator/test hook): when set, the env value
- * becomes the `bash -c` script body verbatim and hashverb/-x are
- * delivered to it as $1/$2 via "$@". This preserves shell mediation
- * for tests but keeps hashverb out of the script-body string. */
+/* The digest of MSG by the hash called NAME, which has to fit into OUT. */
 static int
-bd_run_hash_match (const char *hashverb,
-                   const unsigned char *msg, size_t msg_len,
-                   const unsigned char *want_digest, size_t want_len)
+bd_hash (const char *name, const unsigned char *msg, size_t msg_len,
+         unsigned char *out, size_t out_sz, size_t *out_len)
 {
-  const char *override = bd_env ("BASHDNS_HASH_CMD");
-  if (fflush (stdout) == EOF) return -1;
-  int p[2]; int q[2];
-  if (pipe (p) < 0) return -1;
-  if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
-  pid_t pid = fork ();
-  if (pid < 0) {
-    bos_child_wait_end (&guard);
-    close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1;
-  }
-  if (pid == 0)
-    {
-      bd_child_start (&guard);
-      close (p[1]); close (q[0]);
-      if (dup2 (p[0], 0) < 0) _exit (127);
-      if (dup2 (q[1], 1) < 0) _exit (127);
-      close (p[0]); close (q[1]);
-      int dn = open ("/dev/null", O_WRONLY);
-      if (dn >= 0) { dup2 (dn, 2); close (dn); }
-      if (override && *override)
-        execlp ("bash", "bash", "-c", override, "_", hashverb, "-x", (char *) NULL);
-      else
-        {
-          char *av[] = { "crypto", (char *) hashverb, "-x", NULL };
-          bos_prepare_child ();
-          bos_run_builtin ("crypto", av, NULL);
-        }
-      _exit (127);
-    }
-  close (p[0]); close (q[1]);
-  if (bd_write_all (p[1], msg, msg_len) < 0)
-    {
-      close (p[1]); close (q[0]);
-      int st;
-      while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
-        ;
-      bos_child_wait_end (&guard);
-      return -1;
-    }
-  close (p[1]);
-  /* Read up to 1024 bytes of hex (sha384 output is 96 chars + nl). */
-  char hex[1024]; size_t hexlen = 0;
-  ssize_t n;
-  while ((n = read (q[0], hex + hexlen, sizeof hex - 1 - hexlen)) > 0)
-    { hexlen += (size_t) n; if (hexlen >= sizeof hex - 1) break; }
-  close (q[0]);
-  hex[hexlen] = '\0';
-  int st = 0; int wrc;
-  while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&guard);
-  if (wrc < 0) return -1;
-  if (!WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
-  /* Strip whitespace, decode hex. */
-  unsigned char got[64]; size_t got_len = 0;
-  if (bd_unhex (hex, got, sizeof got, &got_len) < 0) return -1;
-  if (got_len != want_len) return -1;
-  return memcmp (got, want_digest, want_len) == 0 ? 0 : -1;
-}
-
-/* See bd_run_hash_match comment for the trampoline + positional-arg
- * contract; bd_run_hash_bytes shares the same hardening. */
-static int
-bd_run_hash_bytes (const char *hashverb,
-                   const unsigned char *msg, size_t msg_len,
-                   unsigned char *out, size_t out_sz, size_t *out_len)
-{
-  const char *override = bd_env ("BASHDNS_HASH_CMD");
-  if (fflush (stdout) == EOF) return -1;
-
-  int p[2]; int q[2];
-  if (pipe (p) < 0) return -1;
-  if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
-  pid_t pid = fork ();
-  if (pid < 0) {
-    bos_child_wait_end (&guard);
-    close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1;
-  }
-  if (pid == 0)
-    {
-      bd_child_start (&guard);
-      close (p[1]); close (q[0]);
-      if (dup2 (p[0], 0) < 0) _exit (127);
-      if (dup2 (q[1], 1) < 0) _exit (127);
-      close (p[0]); close (q[1]);
-      int dn = open ("/dev/null", O_WRONLY);
-      if (dn >= 0) { dup2 (dn, 2); close (dn); }
-      if (override && *override)
-        execlp ("bash", "bash", "-c", override, "_", hashverb, "-x", (char *) NULL);
-      else
-        {
-          char *av[] = { "crypto", (char *) hashverb, "-x", NULL };
-          bos_prepare_child ();
-          bos_run_builtin ("crypto", av, NULL);
-        }
-      _exit (127);
-    }
-  close (p[0]); close (q[1]);
-  if (bd_write_all (p[1], msg, msg_len) < 0)
-    {
-      close (p[1]); close (q[0]);
-      int st;
-      while (waitpid (pid, &st, 0) < 0 && errno == EINTR)
-        ;
-      bos_child_wait_end (&guard);
-      return -1;
-    }
-  close (p[1]);
-
-  char hex[1024]; size_t hexlen = 0;
-  ssize_t n;
-  while ((n = read (q[0], hex + hexlen, sizeof hex - 1 - hexlen)) > 0)
-    { hexlen += (size_t) n; if (hexlen >= sizeof hex - 1) break; }
-  close (q[0]);
-  hex[hexlen] = '\0';
-  int st = 0; int wrc;
-  while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&guard);
-  if (wrc < 0) return -1;
-  if (!WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
-  return bd_unhex (hex, out, out_sz, out_len);
+  mbedtls_md_type_t type = !strcmp (name, "sha1") ? MBEDTLS_MD_SHA1
+                           : !strcmp (name, "sha256") ? MBEDTLS_MD_SHA256
+                           : !strcmp (name, "sha384") ? MBEDTLS_MD_SHA384
+                           : MBEDTLS_MD_SHA512;
+  const mbedtls_md_info_t *info = mbedtls_md_info_from_type (type);
+  if (!info || mbedtls_md_get_size (info) > out_sz || mbedtls_md (info, msg, msg_len, out) != 0)
+    return -1;
+  *out_len = mbedtls_md_get_size (info);
+  return 0;
 }
 
 /* For each DS in the trust set targeting this DNSKEY's owner+keytag,
@@ -4364,7 +4083,10 @@ bd_ds_check (const char *dnskey_owner,
       else if (t->digest_type == BD_DS_DIGEST_SHA256) hv = "sha256";
       else if (t->digest_type == BD_DS_DIGEST_SHA384) hv = "sha384";
       else continue;  /* unknown DS digest type: fail closed */
-      if (bd_run_hash_match (hv, in, in_len, t->digest, t->digest_len) == 0)
+      unsigned char got[64];
+      size_t got_len;
+      if (bd_hash (hv, in, in_len, got, sizeof got, &got_len) == 0
+          && got_len == t->digest_len && memcmp (got, t->digest, got_len) == 0)
         return 0;
     }
   return -1;
@@ -4935,8 +4657,8 @@ bd_nsec3_hash_name (const char *name, uint8_t alg,
   memcpy (buf, wire, (size_t) wn);
   memcpy (buf + wn, salt, salt_len);
   size_t digest_len = 0;
-  if (bd_run_hash_bytes (hashverb, buf, (size_t) wn + salt_len,
-                         digest, sizeof digest, &digest_len) < 0)
+  if (bd_hash (hashverb, buf, (size_t) wn + salt_len,
+               digest, sizeof digest, &digest_len) < 0)
     return -1;
   if (digest_len != expect_len) return -1;
   for (uint16_t i = 0; i < iterations; i++)
@@ -4944,8 +4666,8 @@ bd_nsec3_hash_name (const char *name, uint8_t alg,
       if (digest_len + salt_len > sizeof buf) return -1;
       memcpy (buf, digest, digest_len);
       memcpy (buf + digest_len, salt, salt_len);
-      if (bd_run_hash_bytes (hashverb, buf, digest_len + salt_len,
-                             digest, sizeof digest, &digest_len) < 0)
+      if (bd_hash (hashverb, buf, digest_len + salt_len,
+                   digest, sizeof digest, &digest_len) < 0)
         return -1;
       if (digest_len != expect_len) return -1;
     }
@@ -6802,14 +6524,10 @@ bd_checkconf_cmd (WORD_LIST *args)
  * NSEC3 with --nsec3) denial-of-existence chains, and writes the signed
  * zone to stdout.
  *
- * Crypto is delegated to the in-binary `crypto` builtin via the
- * SAME `bash -c 'builtin ...'` trampoline that bd_run_verifier /
- * bd_run_hash_bytes use for the validator — dns does not link the
- * mbedtls/monocypher C primitives in-process; it shells to crypto's
- * rsa-pkcs1-sign / ecdsa-p256-sign / ecdsa-p384-sign / ed25519-sign
- * verbs. The signing input is the EXACT byte string bd_build_signed_msg
- * produces for the validator, so signing is the structural inverse of
- * verification.
+ * The signatures come from crypto.c (signatures.h), in this process: a
+ * private key never reaches the arguments of another one. The signing input
+ * is the EXACT byte string bd_build_signed_msg produces for the validator,
+ * so signing is the structural inverse of verification.
  *
  * --self-check re-runs every produced RRSIG through bd_verify_rrset
  * (the validator) against the matching DNSKEY before emitting the zone;
@@ -7161,23 +6879,15 @@ typedef struct {
   uint16_t key_tag;
   unsigned char dnskey_rdata[2048];   /* flags||proto||alg||pubkey */
   size_t        dnskey_rdlen;
-  /* private material, as lowercase hex ready for crypto verbs */
-  char     priv_scalar[8192];  /* ECDSA/EdDSA raw scalar/seed hex */
-  char     rsa_n[8192], rsa_e[256], rsa_d[8192], rsa_p[8192], rsa_q[8192];
+  /* More room than any key needs: a file with a field of another kind of key
+     is still read, and sz_sign looks at the lengths. */
+  unsigned char scalar[4095];         /* ECDSA scalar or EdDSA seed */
+  size_t        scalar_len;
+  unsigned char rsa_n[4095], rsa_e[127], rsa_d[4095], rsa_p[4095], rsa_q[4095];
+  struct bos_rsa_key rsa;             /* their lengths, and where they are */
 } sz_key_t;
 
 #define SZ_KEY_MAX 8
-
-/* base64 one field value into hex. Returns 0/-1. */
-static int
-sz_b64_to_hex (const char *b64, char *hex_out, size_t hex_sz)
-{
-  unsigned char buf[4096]; size_t blen = 0;
-  if (bd_unb64 (b64, buf, sizeof buf, &blen) < 0) return -1;
-  if (2 * blen + 1 > hex_sz) return -1;
-  bos_hex_text (buf, blen, hex_out);
-  return 0;
-}
 
 /* Read one BIND .private file into key (algorithm + private material). */
 static int
@@ -7185,10 +6895,19 @@ sz_load_private (const char *path, sz_key_t *key)
 {
   FILE *f = fopen (path, "r");
   if (!f) { builtin_error ("signzone: %s: %s", path, strerror (errno)); return -1; }
-  char line[16384];
-  key->priv_scalar[0] = key->rsa_n[0] = key->rsa_e[0] = key->rsa_d[0]
-    = key->rsa_p[0] = key->rsa_q[0] = '\0';
-  while (fgets (line, sizeof line, f))
+  char line[16384], buffer[4096];
+  setvbuf (f, buffer, _IOFBF, sizeof buffer);
+  int bad = 0;
+  key->scalar_len = 0;
+  key->rsa = (struct bos_rsa_key) { key->rsa_n, key->rsa_e, key->rsa_d, key->rsa_p, key->rsa_q, 0, 0, 0, 0, 0 };
+  const struct { const char *name; unsigned char *to; size_t room, *len; } fields[] = {
+    { "PrivateKey", key->scalar, sizeof key->scalar, &key->scalar_len },
+    { "Modulus", key->rsa_n, sizeof key->rsa_n, &key->rsa.n_len },
+    { "PublicExponent", key->rsa_e, sizeof key->rsa_e, &key->rsa.e_len },
+    { "PrivateExponent", key->rsa_d, sizeof key->rsa_d, &key->rsa.d_len },
+    { "Prime1", key->rsa_p, sizeof key->rsa_p, &key->rsa.p_len },
+    { "Prime2", key->rsa_q, sizeof key->rsa_q, &key->rsa.q_len } };
+  while (!bad && fgets (line, sizeof line, f))
     {
       line[strcspn (line, "\r\n")] = '\0';
       char *colon = strchr (line, ':');
@@ -7198,21 +6917,14 @@ sz_load_private (const char *path, sz_key_t *key)
       while (*val == ' ' || *val == '\t') val++;
       if (strcasecmp (line, "Algorithm") == 0)
         key->algorithm = (uint8_t) atoi (val);
-      else if (strcasecmp (line, "PrivateKey") == 0)
-        { if (sz_b64_to_hex (val, key->priv_scalar, sizeof key->priv_scalar) < 0) { fclose (f); return -1; } }
-      else if (strcasecmp (line, "Modulus") == 0)
-        { if (sz_b64_to_hex (val, key->rsa_n, sizeof key->rsa_n) < 0) { fclose (f); return -1; } }
-      else if (strcasecmp (line, "PublicExponent") == 0)
-        { if (sz_b64_to_hex (val, key->rsa_e, sizeof key->rsa_e) < 0) { fclose (f); return -1; } }
-      else if (strcasecmp (line, "PrivateExponent") == 0)
-        { if (sz_b64_to_hex (val, key->rsa_d, sizeof key->rsa_d) < 0) { fclose (f); return -1; } }
-      else if (strcasecmp (line, "Prime1") == 0)
-        { if (sz_b64_to_hex (val, key->rsa_p, sizeof key->rsa_p) < 0) { fclose (f); return -1; } }
-      else if (strcasecmp (line, "Prime2") == 0)
-        { if (sz_b64_to_hex (val, key->rsa_q, sizeof key->rsa_q) < 0) { fclose (f); return -1; } }
+      for (size_t i = 0; i < sizeof fields / sizeof *fields; i++)
+        if (strcasecmp (line, fields[i].name) == 0 && bd_unb64 (val, fields[i].to, fields[i].room, fields[i].len) < 0)
+          bad = 1;
     }
   fclose (f);
-  return 0;
+  explicit_bzero (line, sizeof line);
+  explicit_bzero (buffer, sizeof buffer);
+  return bad ? -1 : 0;
 }
 
 /* Read one BIND .key file (DNSKEY master-file line) into key. */
@@ -7308,116 +7020,34 @@ sz_load_keys (const char *keydir, const char *apex,
   return n;
 }
 
-/* ---- signer: run crypto sign verb, capture raw signature -------
- * Mirrors bd_run_hash_bytes: pipe MSG to the child on stdin, read hex
- * signature from stdout. ARGV holds the private key, so the child runs the
- * builtin itself. In the arguments of a new program every user could read
- * the key. BASHDNS_SIGNER (test/override) swaps the builtin name. */
-static int
-sz_run_signer (char *const argv[], const unsigned char *msg, size_t msg_len,
-               unsigned char *sig_out, size_t sig_sz, size_t *sig_len)
-{
-  if (fflush (stdout) == EOF) return -1;
-  int p[2], q[2];
-  if (pipe (p) < 0) return -1;
-  if (pipe (q) < 0) { close (p[0]); close (p[1]); return -1; }
-  bos_child_wait guard;
-  if (bos_child_wait_begin (&guard) < 0)
-    { close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
-  pid_t pid = fork ();
-  if (pid < 0)
-    { bos_child_wait_end (&guard);
-      close (p[0]); close (p[1]); close (q[0]); close (q[1]); return -1; }
-  if (pid == 0)
-    {
-      bd_child_start (&guard);
-      close (p[1]); close (q[0]);
-      if (dup2 (p[0], 0) < 0) _exit (127);
-      if (dup2 (q[1], 1) < 0) _exit (127);
-      close (p[0]); close (q[1]);
-      int dn = open ("/dev/null", O_WRONLY);
-      if (dn >= 0) { dup2 (dn, 2); close (dn); }
-      bos_prepare_child ();
-      bos_run_builtin (argv[0], (char **) argv, NULL);
-      _exit (127);
-    }
-  close (p[0]); close (q[1]);
-  if (bd_write_all (p[1], msg, msg_len) < 0)
-    { close (p[1]); close (q[0]); int st;
-      while (waitpid (pid, &st, 0) < 0 && errno == EINTR) ;
-      bos_child_wait_end (&guard); return -1; }
-  close (p[1]);
-  char hex[16384]; size_t hexlen = 0; ssize_t rn;
-  while ((rn = read (q[0], hex + hexlen, sizeof hex - 1 - hexlen)) > 0)
-    { hexlen += (size_t) rn; if (hexlen >= sizeof hex - 1) break; }
-  close (q[0]);
-  hex[hexlen] = '\0';
-  int st = 0, wrc;
-  while ((wrc = waitpid (pid, &st, 0)) < 0 && errno == EINTR) ;
-  bos_child_wait_end (&guard);
-  if (wrc < 0 || !WIFEXITED (st) || WEXITSTATUS (st) != 0) return -1;
-  return bd_unhex (hex, sig_out, sig_sz, sig_len);
-}
-
-/* Sign MSG with KEY (its algorithm selects the crypto verb), write
- * the raw DNSSEC signature into sig_out. Returns 0/-1. */
+/* Sign MSG with KEY by its algorithm, write the raw DNSSEC signature into
+ * sig_out. Returns 0/-1. */
 static int
 sz_sign (const sz_key_t *key, const unsigned char *msg, size_t msg_len,
          unsigned char *sig_out, size_t sig_sz, size_t *sig_len)
 {
-  const char *signer = bd_env ("BASHDNS_SIGNER");
-  if (!signer || !*signer) signer = "crypto";
   switch (key->algorithm)
     {
     case BD_ALG_RSASHA1:
     case BD_ALG_RSASHA1_NSEC3:
     case BD_ALG_RSASHA256:
     case BD_ALG_RSASHA512:
-      {
-        if (!key->rsa_n[0] || !key->rsa_e[0] || !key->rsa_d[0]
-            || !key->rsa_p[0] || !key->rsa_q[0]) return -1;
-        const char *hash = (key->algorithm == BD_ALG_RSASHA1
-                            || key->algorithm == BD_ALG_RSASHA1_NSEC3) ? "sha1"
-                         : (key->algorithm == BD_ALG_RSASHA256) ? "sha256"
-                         : "sha512";
-        char *argv[] = {
-          (char *) signer, (char *) "rsa-pkcs1-sign",
-          (char *) "-n", (char *) key->rsa_n,
-          (char *) "-e", (char *) key->rsa_e,
-          (char *) "-d", (char *) key->rsa_d,
-          (char *) "-p", (char *) key->rsa_p,
-          (char *) "-q", (char *) key->rsa_q,
-          (char *) "-H", (char *) hash,
-          (char *) "-x", NULL };
-        return sz_run_signer (argv, msg, msg_len, sig_out, sig_sz, sig_len);
-      }
+      if (!key->rsa.n_len || !key->rsa.e_len || !key->rsa.d_len || !key->rsa.p_len || !key->rsa.q_len) return -1;
+      if (key->rsa.n_len > 1024 || key->rsa.e_len > 16 || key->rsa.d_len > 1024 || key->rsa.p_len > 768 || key->rsa.q_len > 768) return -1;
+      return bos_rsa_sign (&key->rsa, bd_rsa_hash (key->algorithm), msg, msg_len, sig_out, sig_sz, sig_len);
     case BD_ALG_ECDSAP256SHA256:
-      {
-        if (!key->priv_scalar[0]) return -1;
-        char *argv[] = {
-          (char *) signer, (char *) "ecdsa-p256-sign",
-          (char *) "-k", (char *) key->priv_scalar,
-          (char *) "-x", NULL };
-        return sz_run_signer (argv, msg, msg_len, sig_out, sig_sz, sig_len);
-      }
     case BD_ALG_ECDSAP384SHA384:
       {
-        if (!key->priv_scalar[0]) return -1;
-        char *argv[] = {
-          (char *) signer, (char *) "ecdsa-p384-sign",
-          (char *) "-k", (char *) key->priv_scalar,
-          (char *) "-x", NULL };
-        return sz_run_signer (argv, msg, msg_len, sig_out, sig_sz, sig_len);
+        size_t half = key->algorithm == BD_ALG_ECDSAP256SHA256 ? 32 : 48;
+        if (key->scalar_len != half || sig_sz < 2 * half) return -1;
+        *sig_len = 2 * half;
+        return bos_ecdsa_sign (half == 32 ? 256 : 384, key->scalar, msg, msg_len, sig_out);
       }
     case BD_ALG_ED25519:
-      {
-        if (!key->priv_scalar[0]) return -1;
-        char *argv[] = {
-          (char *) signer, (char *) "ed25519-sign",
-          (char *) "-k", (char *) key->priv_scalar,
-          (char *) "-x", NULL };
-        return sz_run_signer (argv, msg, msg_len, sig_out, sig_sz, sig_len);
-      }
+      if (key->scalar_len != 32 || sig_sz < 64) return -1;
+      bos_ed25519_sign (key->scalar, msg, msg_len, sig_out);
+      *sig_len = 64;
+      return 0;
     default:
       builtin_error ("signzone: unsupported signing algorithm %u", (unsigned) key->algorithm);
       return -1;
@@ -7671,14 +7301,13 @@ sz_emit_record (const bd_rr_t *r)
    `signzone` uses, factored out so the daemon can sign at zone-load without an
    emit/reparse round-trip (the master-file parser cannot read RRSIG back). */
 static int
-sz_sign_zone_inplace (bd_rr_t *rrs, int *np, const char *apex,
-                      const char *keydir, long valid_secs, int use_nsec3,
-                      const char *salt_hex, int nsec3_iters,
-                      int *orig_n_out, char *err, size_t errsz)
+sz_sign_with_keys (sz_key_t keys[SZ_KEY_MAX], bd_rr_t *rrs, int *np, const char *apex,
+                   const char *keydir, long valid_secs, int use_nsec3,
+                   const char *salt_hex, int nsec3_iters,
+                   int *orig_n_out, char *err, size_t errsz)
 {
   int n = *np;
 
-  sz_key_t keys[SZ_KEY_MAX];
   int nk = sz_load_keys (keydir, apex, keys, SZ_KEY_MAX);
   if (nk < 0) { snprintf (err, errsz, "loading keys from %s failed", keydir); return -1; }
   if (nk == 0) { snprintf (err, errsz, "no keys K%s.+* found in %s", apex, keydir); return -1; }
@@ -7913,6 +7542,18 @@ sz_sign_zone_inplace (bd_rr_t *rrs, int *np, const char *apex,
   return 0;
 }
 
+static int
+sz_sign_zone_inplace (bd_rr_t *rrs, int *np, const char *apex,
+                      const char *keydir, long valid_secs, int use_nsec3,
+                      const char *salt_hex, int nsec3_iters,
+                      int *orig_n_out, char *err, size_t errsz)
+{
+  sz_key_t keys[SZ_KEY_MAX];
+  int rc = sz_sign_with_keys (keys, rrs, np, apex, keydir, valid_secs, use_nsec3, salt_hex, nsec3_iters, orig_n_out, err, errsz);
+  explicit_bzero (keys, sizeof keys);
+  return rc;
+}
+
 /* ---- the signzone command ------------------------------------------ */
 
 static int
@@ -8034,7 +7675,7 @@ bd_ds_from_dnskey_cmd (WORD_LIST *args)
   memcpy (buf + blen, key.dnskey_rdata, key.dnskey_rdlen); blen += key.dnskey_rdlen;
 
   unsigned char dg[64]; size_t dglen = 0;
-  if (bd_run_hash_bytes (hashverb, buf, blen, dg, sizeof dg, &dglen) < 0)
+  if (bd_hash (hashverb, buf, blen, dg, sizeof dg, &dglen) < 0)
     { builtin_error ("ds-from-dnskey: digest failed"); return EXECUTION_FAILURE; }
 
   char hex[129]; bos_hex_text (dg, dglen, hex);
@@ -9075,9 +8716,9 @@ bdr_anchor_digest (unsigned char digest[32])
   }
   if (bd_trust_count <= 0) return -1;
   size_t digest_len = 0;
-  if (bd_run_hash_bytes ("sha256", (const unsigned char *) bd_trust_set,
-                         (size_t) bd_trust_count * sizeof bd_trust_set[0],
-                         digest, 32, &digest_len) < 0 || digest_len != 32) return -1;
+  if (bd_hash ("sha256", (const unsigned char *) bd_trust_set,
+               (size_t) bd_trust_count * sizeof bd_trust_set[0],
+               digest, 32, &digest_len) < 0 || digest_len != 32) return -1;
   return 0;
 }
 
