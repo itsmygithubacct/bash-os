@@ -1712,9 +1712,9 @@ git_history_begin (struct git_history *history)
     return 0;
 }
 
-#include "git-graph.h"
+#include "git/git-graph.h"
 #include "free-list.h"
-#include "git-lines.h"
+#include "git/git-lines.h"
 
 /* Let the commit's own output say what the walk knows of it; with NULL, no
    more of that. */

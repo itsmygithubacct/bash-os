@@ -4,7 +4,7 @@
 #ifndef BASH_OS_GIT_REFLOG_NAME_H
 #define BASH_OS_GIT_REFLOG_NAME_H
 
-#include "git-approxidate.h"
+#include "git/git-approxidate.h"
 
 static int git_reflog_find (git_context *ctx, const char *name, char *full, size_t size);
 static void git_date_mail (long long when, const char *zone, char *out, size_t size);

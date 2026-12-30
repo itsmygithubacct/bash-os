@@ -7,7 +7,7 @@
  * The commands, their options and messages. The formats live in _git/: objects
  * and the store in odb.c and store.c, repository discovery in repo.c, refs and
  * the reflog in refs.c, lock files in lock.c. Parts of this file are in
- * common/git-*.h, each included once further down. docs/git-architecture.md
+ * common/git/*.h, each included once further down. docs/git-architecture.md
  * says how it fits together and who writes what.
  *
  * Each invocation runs in a forked child. git's error model reports a fatal
@@ -751,7 +751,7 @@ static long long git_commit_date (git_context *ctx, const char *sha);
 /* Set where a revision that cannot be read is nothing to speak of. */
 static int git_resolve_quiet;
 
-#include "git-reflog-name.h"
+#include "git/git-reflog-name.h"
 
 /* Put a commit that is not there yet into the list, behind the first DONE:
    in front of the first that is older, or younger when OLDEST go first. */
@@ -2316,7 +2316,7 @@ git_cmd_hash_object (git_context *ctx, WORD_LIST *args)
 
 /* ---- update-ref -------------------------------------------------------- */
 
-#include "git-update-ref.h"
+#include "git/git-update-ref.h"
 
 /* ---- symbolic-ref ------------------------------------------------------ */
 
@@ -2617,7 +2617,7 @@ git_index_path (git_context *ctx, char *out, size_t outsz)
            ? 0 : -1;
 }
 
-#include "git-index-form.h"
+#include "git/git-index-form.h"
 
 /* The index is locked from before it is read until all has been written, by
    every command that may write it: two that read the same one would each
@@ -12242,7 +12242,7 @@ git_show_commit_signature (git_context *ctx, FILE *out, const char *id)
 
 static void git_patch_name (const char *subject, char *out, size_t outsz);
 
-#include "git-pretty.h"
+#include "git/git-pretty.h"
 
 /* The escape sequence for a colour written in words, or NULL. */
 static char *
@@ -12350,7 +12350,7 @@ git_log_look_done (git_context *ctx, struct git_log_look *look,
     return 0;
 }
 
-#include "git-log.h"
+#include "git/git-log.h"
 
 static void
 git_diff_format_init (struct git_diff_format *format)
@@ -12400,11 +12400,11 @@ git_diff_format_done (struct git_diff_format *format)
 static int git_run_in_to (const char *directory, const char *const *args, int n_args,
                           int submodule, FILE *out, int silent);
 static int git_submodule_name_ok (const char *name);
-#include "git-submodule-diff.h"
+#include "git/git-submodule-diff.h"
 
 static int git_diff_score (const char *text);
 static int git_diff_more_option (struct git_diff_format *format, const char *w);
-#include "git-diff-order.h"
+#include "git/git-diff-order.h"
 
 static int
 git_diff_format_option (struct git_diff_format *format, const char *w,
@@ -12747,7 +12747,7 @@ git_diff_options (git_context *ctx, const struct git_diff_format *format,
     return 0;
 }
 
-#include "git-diff.h"
+#include "git/git-diff.h"
 
 /* The folder that --relative keeps to, with a slash behind it, or nothing. */
 static void
@@ -13058,7 +13058,7 @@ git_diff_changed (git_context *ctx, const struct git_diff_format *format,
     return changed;
 }
 
-#include "git-noindex.h"
+#include "git/git-noindex.h"
 
 /* The parts `git diff` is made of are commands too: diff-index and
    diff-files are the same comparisons told in the form a script reads. */
@@ -13787,7 +13787,7 @@ git_show_tag (const unsigned char *data, size_t len, char *tagged,
     fwrite (body, 1, left, stdout);
 }
 
-#include "git-show.h"
+#include "git/git-show.h"
 
 /* `git whatchanged` is `git log --raw` under an older name, which git
    keeps for the fingers that still type it. The differences are that a commit
@@ -14714,7 +14714,7 @@ git_checkout_unborn (git_context *ctx, const char *name, int again, int quiet)
     return 0;
 }
 
-#include "git-sides.h"
+#include "git/git-sides.h"
 
 static int
 git_cmd_switch (git_context *ctx, WORD_LIST *args)
@@ -15977,7 +15977,7 @@ static int git_conflict_style (git_context *ctx);
 /* From git-convert.h: a rule about whitespace as TEXT has it. */
 static unsigned git_space_rule_read (const char *text, unsigned rule);
 
-#include "git-apply.h"
+#include "git/git-apply.h"
 
 /* Set while a patch is applied whose names begin at the top, wherever this was
    started. */
@@ -16116,7 +16116,7 @@ git_apply_binary (git_context *ctx, const struct git_apply_file *file, const cha
     return -1;
 }
 
-#include "git-apply-hunks.h"
+#include "git/git-apply-hunks.h"
 
 /* Is this a path a patch may touch? A patch is read from outside, and
    what it names has to stay inside the repository: nothing that climbs
@@ -16494,7 +16494,7 @@ git_apply_restores (const struct git_state *state, const char *path, const char 
     return entry && !(entry->flags & 0x8000) && !(entry->flags2 & 0x4000) && lstat (full, &st) < 0 && errno == ENOENT;
 }
 
-#include "git-apply-run.h"
+#include "git/git-apply-run.h"
 
 /* ---- words in quotes ---------------------------------------------------- */
 
@@ -16723,10 +16723,10 @@ git_hush_end (const struct git_hush *hush)
     if (hush->err >= 0) { dup2 (hush->err, STDERR_FILENO); close (hush->err); }
 }
 
-#include "git-merge-way.h"
-#include "git-am.h"
-#include "git-by-hand.h"
-#include "git-by-menu.h"
+#include "git/git-merge-way.h"
+#include "git/git-am.h"
+#include "git/git-by-hand.h"
+#include "git/git-by-menu.h"
 
 /* Is a piece of git's advice still wanted? Each hint has a name under
    advice., and setting it false turns that hint off. */
@@ -17554,8 +17554,8 @@ git_file_named (const git_context *ctx, const char *word, char *out, size_t size
     return out;
 }
 
-#include "git-mailmap.h"
-#include "git-blame.h"
+#include "git/git-mailmap.h"
+#include "git/git-blame.h"
 
 /* ---- count-objects ----------------------------------------------------- */
 
@@ -19722,7 +19722,7 @@ git_archive_local (git_context *ctx, WORD_LIST *args, int serving)
     return 0;
 }
 
-#include "git-bisect.h"
+#include "git/git-bisect.h"
 
 /* ---- bundle ------------------------------------------------------------- */
 
@@ -21553,12 +21553,12 @@ git_prune_run (git_context *ctx, int dry_run, int verbose, time_t expire,
 
 /* ---- checkout-index ---------------------------------------------------- */
 
-#include "git-checkout-index.h"
+#include "git/git-checkout-index.h"
 
 /* ---- grep -------------------------------------------------------------- */
 
 #include "regex-text.h"
-#include "git-grep.h"
+#include "git/git-grep.h"
 
 /* Join the files of the working tree the index does not have to ENTRIES, and take
    the marks off: all of them are read where they stand. */
@@ -22598,8 +22598,8 @@ git_cmd_shortlog (git_context *ctx, WORD_LIST *args)
 
 /* ---- format-patch ------------------------------------------------------ */
 
-#include "git-format-patch.h"
-#include "git-range-diff.h"
+#include "git/git-format-patch.h"
+#include "git/git-range-diff.h"
 
 /* How well PATH fits SPEC: 0 not at all, 1 as something inside the directory
    it names, 2 as a pattern, 3 as the name itself. */
@@ -23695,7 +23695,7 @@ static int git_base_tree (git_context *ctx, char (*bases)[41], size_t n_bases,
 static int git_index_unmerged (const struct git_state *state);
 static void git_unmerged_error (const char *doing);
 
-#include "git-merge.h"
+#include "git/git-merge.h"
 
 /* ---- packs -------------------------------------------------------------- */
 
@@ -25201,7 +25201,7 @@ git_gc_expire_reflogs (git_context *ctx, const char *dir, const char *prefix,
     return rc;
 }
 
-#include "git-reflog.h"
+#include "git/git-reflog.h"
 
 /* The housekeeping, in git's order: everything reachable into one pack,
    the loose copies away with it, then what is unreachable and old enough
@@ -25835,7 +25835,7 @@ git_file_url_path (const char *url, char *out, size_t outsz)
 }
 
 static int git_remote_rename (git_context *ctx, WORD_LIST *args);
-#include "git-remote.h"
+#include "git/git-remote.h"
 
 /* Somewhere this build can reach: a path, also as file://, an address over
    HTTP, or a host to run the far end on over ssh. git's own port is not done. */
@@ -26941,7 +26941,7 @@ git_asked_version (void)
     return found;
 }
 
-#include "git-pack-options.h"
+#include "git/git-pack-options.h"
 
 /* git upload-pack: the far end of a fetch. git has asked for v2 by default
    since 2.26, but an sshd passes that on only when it is told to. */
@@ -27126,10 +27126,10 @@ git_url_shown (const char *url)
     return shown = made;
 }
 
-#include "git-url-match.h"
-#include "git-credential.h"
-#include "git-credential-cache.h"
-#include "git-credential-ask.h"
+#include "git/git-url-match.h"
+#include "git/git-credential.h"
+#include "git/git-credential-cache.h"
+#include "git/git-credential-ask.h"
 
 /* The WWW-Authenticate of the last answer whose headers are in FD, as the
    lines a credential helper reads, or NULL. */
@@ -27170,7 +27170,7 @@ git_ip_option (const char *word)
 static int git_transport_check (git_context *ctx, const char *url);
 static int git_config_shown (git_context *ctx, const char *type, const char *key,
                              const char *value, char *out, size_t outsz);
-#include "git-http-settings.h"
+#include "git/git-http-settings.h"
 
 /* What http.ADDRESS.* is compared with for a request to URL: without what the
    request adds to the address, and with the name in it as long as it is the
@@ -28098,7 +28098,7 @@ git_conn_close (git_conn *conn)
     return rc;
 }
 
-#include "git-remote-archive.h"
+#include "git/git-remote-archive.h"
 
 
 /* Open a conversation with the half of the far end that sends objects,
@@ -28330,7 +28330,7 @@ git_store_fetched (git_context *ctx, unsigned char *pack, size_t len, int clone)
                       : "fetch-pack: invalid index-pack output");
 }
 
-#include "git-partial.h"
+#include "git/git-partial.h"
 
 /* What a command line says of how much history is wanted. */
 struct git_depth {
@@ -28611,7 +28611,7 @@ git_ref_short (const char *ref)
 
 
 
-#include "git-incoming.h"
+#include "git/git-incoming.h"
 
 /* Resolve hook paths before changing the child's working directory.  Git
    runs receive hooks from the repository's git directory, and relative
@@ -30471,7 +30471,7 @@ git_cmd_fetch (git_context *ctx, WORD_LIST *args)
    and whether the directory itself is new. */
 static struct git_clone_dir { char path[4096]; int made; } git_clone_at, git_clone_aside;
 
-#include "git-refs-new.h"
+#include "git/git-refs-new.h"
 
 /* Take TARGET for a clone: a new directory or an empty one, and nothing else.
    What is there belongs to somebody. */
@@ -30783,7 +30783,7 @@ git_clone_checkout (git_context *ctx, const char *ref, const char *commit,
 
 static int git_cmd_submodule (git_context *ctx, WORD_LIST *args);
 static int git_repack_run (git_context *ctx, int all, int remove_redundant, time_t expire);
-#include "git-clone-more.h"
+#include "git/git-clone-more.h"
 
 static int
 git_clone_run (git_context *ctx, WORD_LIST *args)
@@ -33207,7 +33207,7 @@ static int git_rebase_todo_parse (const char *line, char *command,
                                   size_t name_size, const char **rest);
 static const char *git_rebase_command (const char *word);
 
-#include "git-rebase-commit.h"
+#include "git/git-rebase-commit.h"
 
 /* Where a label points: a rebase keeps them as refs, and deletes them
    when it is done. */
@@ -34517,7 +34517,7 @@ git_merge_report (git_context *ctx, FILE *out, const bgit_merge_path *paths, siz
     return conflicts;
 }
 
-#include "git-rebase.h"
+#include "git/git-rebase.h"
 
 /* Apply one commit onto HEAD, the way cherry-pick does. Returns 0 when it
    settled, 1 when it did not, -1 on failure. A commit whose changes are all
@@ -34797,8 +34797,8 @@ git_rebase_say_amend (void)
                      "run\n\n  git rebase --continue\n");
 }
 
-#include "git-autosquash.h"
-#include "git-rebase-apply.h"
+#include "git/git-autosquash.h"
+#include "git/git-rebase-apply.h"
 
 static int
 git_rebase_run (git_context *ctx, WORD_LIST *args)
@@ -36608,7 +36608,7 @@ git_submodules (git_context *ctx, struct git_state *state,
     return 0;
 }
 
-#include "git-submodule-merge.h"
+#include "git/git-submodule-merge.h"
 
 /* Was this submodule asked for? With no paths named, all of them were. */
 static int
@@ -36765,21 +36765,21 @@ git_empty_directory (const char *path)
 }
 
 
-#include "git-submodule-move.h"
+#include "git/git-submodule-move.h"
 
-#include "git-submodule-cmd.h"
+#include "git/git-submodule-cmd.h"
 
 /* ---- cherry-pick and revert -------------------------------------------- */
 
-#include "git-refs.h"
-#include "git-remote-rename.h"
-#include "git-pack-refs.h"
-#include "git-worktree.h"
-#include "git-pick.h"
+#include "git/git-refs.h"
+#include "git/git-remote-rename.h"
+#include "git/git-pack-refs.h"
+#include "git/git-worktree.h"
+#include "git/git-pick.h"
 static int git_cmd_clean (git_context *ctx, WORD_LIST *args);
-#include "git-stash.h"
-#include "git-autostash.h"
-#include "git-switch-merge.h"
+#include "git/git-stash.h"
+#include "git/git-autostash.h"
+#include "git/git-switch-merge.h"
 
 /* ---- merge-file -------------------------------------------------------- */
 
@@ -37391,7 +37391,7 @@ git_remove_path (const char *full)
     return rmdir (full) < 0 ? -1 : rc;
 }
 
-#include "git-clean.h"
+#include "git/git-clean.h"
 
 /* ---- check-ignore ------------------------------------------------------ */
 
@@ -37422,11 +37422,11 @@ git_ignore_dirs_for (bgit_ignore *ignore, git_context *ctx, const char *path,
     return 0;
 }
 
-#include "git-check-ignore.h"
+#include "git/git-check-ignore.h"
 
 /* ---- sparse-checkout ----------------------------------------------------- */
 
-#include "git-sparse-cmd.h"
+#include "git/git-sparse-cmd.h"
 
 /* ---- attributes -------------------------------------------------------- */
 
@@ -37782,9 +37782,9 @@ git_attr_load (git_context *ctx, const char *path, int cached,
     return 0;
 }
 
-#include "git-convert.h"
-#include "git-merge-attr.h"
-#include "git-diff-attr.h"
+#include "git/git-convert.h"
+#include "git/git-merge-attr.h"
+#include "git/git-diff-attr.h"
 
 /* ---- attributes of an archive -------------------------------------------- */
 
@@ -38130,12 +38130,12 @@ usage_error:
     return git_usage (usage);
 }
 
-#include "git-config-cmd.h"
-#include "git-plumbing.h"
-#include "git-commit-graph.h"
-#include "git-replay.h"
-#include "git-fast-import.h"
-#include "git-fast-export.h"
+#include "git/git-config-cmd.h"
+#include "git/git-plumbing.h"
+#include "git/git-commit-graph.h"
+#include "git/git-replay.h"
+#include "git/git-fast-import.h"
+#include "git/git-fast-export.h"
 
 /* ---- dispatch ---------------------------------------------------------- */
 
@@ -38612,8 +38612,8 @@ git_split_options (const char *command, WORD_LIST *args)
     return 0;
 }
 
-#include "git-command.h"
-#include "git-similar.h"
+#include "git/git-command.h"
+#include "git/git-similar.h"
 
 static int
 git_run (WORD_LIST *list)

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-merge.h — `git merge`: join another line of history to this one.
+/* common/git/git-merge.h — `git merge`: join another line of history to this one.
  *
  * Written from the manual and from what Debian's git does. It is part of
  * git.c, which includes it once.

@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-update-ref.h — git update-ref: refs by name, one or many at once.
+/* common/git/git-update-ref.h — git update-ref: refs by name, one or many at once.
  *
  * With --stdin each line is an order: update, create, delete, verify, the same
  * for symbolic refs, and start, prepare, commit and abort around them. All of

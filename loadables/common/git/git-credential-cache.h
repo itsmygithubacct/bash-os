@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-credential-cache.h: the helper `cache`, which keeps names and
+/* common/git/git-credential-cache.h: the helper `cache`, which keeps names and
  * passwords in the memory of a process of its own for a while.
  *
  * It listens at a socket in a folder nobody else may enter. A request is lines

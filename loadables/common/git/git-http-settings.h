@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-http-settings.h: what http.* says about one request.
+/* common/git/git-http-settings.h: what http.* says about one request.
  *
  * Every request, also each one that a server sends on to, gets what counts for
  * its own address and nothing else: a check that is switched off, a certificate

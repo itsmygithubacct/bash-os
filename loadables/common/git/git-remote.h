@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-remote.h: remotes as the configuration has them.
+/* common/git/git-remote.h: remotes as the configuration has them.
  *
  * Fetching from several of them in one go, and the parts of `git remote` that
  * change what is written down about one: add, set-url, rename, set-branches,

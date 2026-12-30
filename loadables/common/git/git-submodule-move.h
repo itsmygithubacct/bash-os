@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-submodule-move.h: submodules under `git rm` and `git mv`.
+/* common/git/git-submodule-move.h: submodules under `git rm` and `git mv`.
  *
  * A submodule is three things: the commit in the index, a section in
  * .gitmodules, and a folder whose .git file and git directory name each other

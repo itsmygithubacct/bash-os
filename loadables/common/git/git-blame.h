@@ -338,7 +338,7 @@ git_blame_give_all (struct git_blame *b, struct git_blame_part *parts)
 
 /* ---- which parent had which line ---- */
 
-#include "git-blame-ignore.h"
+#include "git/git-blame-ignore.h"
 
 /* What a parent had is given to it. With PAST the commit is one to look past: its
    changes are given to the lines there that they are most like. */
@@ -1122,4 +1122,4 @@ git_blame_merge_parts (struct git_blame *b)
     }
 }
 
-#include "git-blame-cmd.h"
+#include "git/git-blame-cmd.h"

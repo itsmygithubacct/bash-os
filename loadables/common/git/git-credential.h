@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-credential.h: the name and password for an http address.
+/* common/git/git-credential.h: the name and password for an http address.
  *
  * They come from the address, from the helpers of credential.helper, or from
  * whoever is asked (git-credential-ask.h). This file has the settings and the

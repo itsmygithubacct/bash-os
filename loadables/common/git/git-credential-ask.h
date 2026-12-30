@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-credential-ask.h: who is asked for a name and password.
+/* common/git/git-credential-ask.h: who is asked for a name and password.
  *
  * The helpers of credential.helper come first: `store` and `cache` are done
  * here, any other is a program that is told what to do (get, store, erase) as

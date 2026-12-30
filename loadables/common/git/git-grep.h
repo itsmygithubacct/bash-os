@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-grep.h — the search of git grep: which lines of a file answer to
+/* common/git/git-grep.h — the search of git grep: which lines of a file answer to
  * the patterns, and what is written about them. Included by git.c.
  *
  * Most lines of most files hold nothing of what is looked for, and running the

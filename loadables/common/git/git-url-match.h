@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* common/git-url-match.h: settings that are for some addresses only.
+/* common/git/git-url-match.h: settings that are for some addresses only.
  *
  * `http.<address>.<name>` and `credential.<address>.<name>` count for what lies
  * below that address. Both are brought into one form first, so that spelling

@@ -11,14 +11,14 @@ killed or the disk is full. What every loadable has in common is in
 |---|---|---|
 | `loadables/_git/*.c` | formats and rules: objects, packs, refs, index, configuration, ignore rules, diff, merge, checkout, protocol | reports errors, leaves the exit status to the caller; names begin with `bgit_` |
 | `loadables/git.c` | the commands, their options, git's messages and statuses, the table `git_commands[]`, and `git_builtin` | yes: it runs in a child |
-| `loadables/common/git-*.h` | parts of `git.c` in files of their own, mostly one for a command or a topic | as `git.c` |
+| `loadables/common/git/*.h` | parts of `git.c` in files of their own, mostly one for a command or a topic | as `git.c` |
 
 `_git/` is a library. The build compiles each `.c` in it by itself and
 flattens the names, so that `_git/refs.h` is `_git_refs.h` to `git.c`
 (`config/stage-helpers.py`). The builtins `obj`, `index` and `pack` use it too,
 without a child, so nothing in it may take for granted that the process ends.
 
-The headers in `common/` are not a library. Each is included once, in the
+The headers in `common/git/` are not a library. Each is included once, in the
 middle of `git.c`, uses the `static` functions above that line and cannot be
 compiled alone. Where the `#include` stands matters: a function further down
 has to be declared first. They keep `git.c` from growing without giving its
