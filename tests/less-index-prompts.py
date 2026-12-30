@@ -48,6 +48,15 @@ def check(args, steps, history="-", pipe=False):
             if keys is None:
                 child.stdin.close()
             elif isinstance(keys, str):
+                if marker is None:
+                    # Wait until less has taken this, so that the next text
+                    # comes while it still gathers its first page.
+                    child.stdin.write(keys.encode())
+                    child.stdin.flush()
+                    end = time.monotonic() + 10
+                    while struct.unpack("i", fcntl.ioctl(child.stdin, termios.FIONREAD, b"0000"))[0]:
+                        assert time.monotonic() < end, "less does not read its input"
+                    continue
                 child.stdin.write(keys.encode())
                 child.stdin.flush()
             elif keys:
@@ -106,4 +115,7 @@ with tempfile.TemporaryDirectory() as work:
     check(["--exit-follow-on-close", "+F", "-PsREADY"],
           [("row\n" * 11 + "first\n", b"first", b"row"),
            ("newest\n", b"newest", b"newest"), (None, b"READY", b"READY")], pipe=True)
+    check(["--exit-follow-on-close", "+F", "-PsREADY"],
+          [("row\n", None, None), ("row\n" * 11 + "first\n", b"first", b"row"),
+           (None, b"READY", b"READY")], pipe=True)
 print("less index and prompts passed")

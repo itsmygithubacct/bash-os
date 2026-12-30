@@ -5777,9 +5777,16 @@ bl_interactive (bl_lines *file, bl_less_opts *o, bl_files *files, FILE **streamp
            for while keys are read, as less 668 shows what it has with
            "Waiting for data" (r99-a2-018). */
         if (bl_pending_fd >= 0 && ls == file
-            && bl_view_from (ls, o, body_cols, top, rows).next.line >= ls->n
-            && bl_fill_wait (file, top.line + (size_t) rows, 1, BL_FILL_GRACE) < 0)
-            { change_file = -1; break; }
+            && bl_view_from (ls, o, body_cols, top, rows).next.line >= ls->n)
+        {
+            size_t before = file->n;
+            if (bl_fill_wait (file, top.line + (size_t) rows, 1, BL_FILL_GRACE) < 0
+                || (follow && bl_fill_from (file, SIZE_MAX, 0) < 0))
+                { change_file = -1; break; }
+            /* F goes on to the end of what came, and may have seen the last. */
+            if (follow && file->n != before) top = bl_end_top (ls, rows, o, body_cols);
+            if (follow && o->exit_follow && bl_pending_fd < 0) follow = input_open = 0;
+        }
         /* An interrupt while reading ended the input: its length is known. */
         if (bl_pending_cut) bl_pending_cut = 0, input_open = 0;
         /* --header=N keeps the first lines at the top; the page below

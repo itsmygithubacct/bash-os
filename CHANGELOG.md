@@ -149,6 +149,8 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- `less +F` on a pipe could keep back lines that came while it drew the first
+  page, until more came. It shows them at once.
 - A command with several variables set for it alone, such as `A=1 B=2 command`,
   could take the value of one for that of another: `HOME=... WGETRC= wget` did
   not read `.wgetrc`, and `GNUMAKEFLAGS=-n MAKEFLAGS=-k make` ran the commands
