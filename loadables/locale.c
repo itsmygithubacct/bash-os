@@ -14,6 +14,7 @@
 #include <locale.h>
 
 #include "loadables.h"
+#include "gnu-longopt.h"
 #include "locale-list.h"
 
 static const char *cats[] = {
@@ -503,42 +504,33 @@ locale_all (int verbose)
 static int
 locale_posix (WORD_LIST *list)
 {
-  int all = 0, maps = 0, show_cat = 0, show_key = 0, verbose = 0, rc = EXECUTION_SUCCESS;
-  /* Options may follow a keyword. Scan them first without rearranging
-     the shell's list, then visit the names in their original order. */
-  for (WORD_LIST *p = list; p; p = p->next)
-    {
-      const char *w = p->word->word;
-      if (!strcmp (w, "--")) break;
-      if (!strcmp (w, "-a") || !strcmp (w, "--all-locales")) all = 1;
-      else if (!strcmp (w, "-m") || !strcmp (w, "--charmaps")) maps = 1;
-      else if (!strcmp (w, "-c") || !strcmp (w, "--category-name")) show_cat = 1;
-      else if (!strcmp (w, "-k") || !strcmp (w, "--keyword-name")) show_key = 1;
-      else if (!strcmp (w, "-v") || !strcmp (w, "--verbose")) verbose = 1;
-      else if (!strcmp (w, "-?") || !strcmp (w, "--help"))
-        { fputs (locale_help_text, stdout); return EXECUTION_SUCCESS; }
-      else if (!strcmp (w, "--usage"))
-        { fputs (locale_usage_text, stdout); return EXECUTION_SUCCESS; }
-      else if (!strcmp (w, "-V") || !strcmp (w, "--version"))
-        { puts ("locale (bash-os) 2.41"); return EXECUTION_SUCCESS; }
-      else if (w[0] == '-' && w[1] && w[1] != '-' && strspn (w + 1, "amckv") == strlen (w + 1))
-        {
-          all |= strchr (w, 'a') != NULL; maps |= strchr (w, 'm') != NULL;
-          show_cat |= strchr (w, 'c') != NULL; show_key |= strchr (w, 'k') != NULL;
-          verbose |= strchr (w, 'v') != NULL;
-        }
-      else if (w[0] == '-' && w[1])
-        {
-          fflush (stdout);
-          /* glibc's argp wording (G191). */
-          if (w[1] == '-')
-            fprintf (stderr, "locale: unrecognized option '%s'\n", w);
-          else
-            fprintf (stderr, "locale: invalid option -- '%c'\n", w[1 + strspn (w + 1, "acmkv")]);
-          fprintf (stderr, "Try `locale --help' or `locale --usage' for more information.\n");
-          return 64;   /* argp exits with EX_USAGE (64) */
-        }
-    }
+  static const struct bos_longopt longopts[] = {
+    { "all-locales", BOS_NO_ARG, 'a' }, { "charmaps", BOS_NO_ARG, 'm' },
+    { "category-name", BOS_NO_ARG, 'c' }, { "keyword-name", BOS_NO_ARG, 'k' },
+    { "verbose", BOS_NO_ARG, 'v' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "usage", BOS_NO_ARG, BOS_OPT_FIRST }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 }
+  };
+  __attribute__ ((cleanup (bos_getopt_free))) bos_getopt g;
+  int all = 0, maps = 0, show_cat = 0, show_key = 0, verbose = 0, opt;
+
+  bos_getopt_init (&g, "locale", "amckvV?", longopts, list);
+  g.no_hint = 1;
+  while ((opt = bos_getopt_next (&g)) != -1)
+    switch (opt)
+      {
+      case 'a': all = 1; break;
+      case 'm': maps = 1; break;
+      case 'c': show_cat = 1; break;
+      case 'k': show_key = 1; break;
+      case 'v': verbose = 1; break;
+      case BOS_OPT_FIRST: fputs (locale_usage_text, stdout); return EXECUTION_SUCCESS;
+      case 'V': puts ("locale (bash-os) 2.41"); return EXECUTION_SUCCESS;
+      default:                  /* -? is --help, or it was an error */
+        if (opt == BOS_OPT_HELP || (g.word[1] != '-' && g.optopt == '?'))
+          { fputs (locale_help_text, stdout); return EXECUTION_SUCCESS; }
+        fprintf (stderr, "Try `locale --help' or `locale --usage' for more information.\n");
+        return 64;   /* argp exits with EX_USAGE (64) */
+      }
   /* glibc's locale reports categories it cannot load (setlocale ""). */
   {
     static const char *const warn_cats[] = { "CTYPE", "MESSAGES", NULL };
@@ -572,25 +564,16 @@ locale_posix (WORD_LIST *list)
       puts ("UTF-8");
       return EXECUTION_SUCCESS;
     }
-  int names = 0, options = 1;
-  for (WORD_LIST *p = list; p; p = p->next)
-    {
-      const char *w = p->word->word;
-      if (options && !strcmp (w, "--"))
-        { options = 0; continue; }
-      if (options && w[0] == '-' && w[1])
-        continue;
-      names = 1;
-      if (!locale_keyword (w, show_cat, show_key))
-        {
-          fflush (stdout);
-          fprintf (stderr, "locale: unknown name \"%s\"\n", w);
-          rc = EXECUTION_FAILURE;
-        }
-    }
-  if (!names && !show_key && !show_cat)
+  for (int i = 0; i < g.noperands; i++)
+    if (!locale_keyword (g.operands[i], show_cat, show_key))
+      {
+        fflush (stdout);
+        fprintf (stderr, "locale: unknown name \"%s\"\n", g.operands[i]);
+        return EXECUTION_FAILURE;
+      }
+  if (!g.noperands && !show_key && !show_cat)
     locale_list ();
-  return rc;
+  return EXECUTION_SUCCESS;
 }
 
 int

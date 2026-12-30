@@ -58,8 +58,8 @@
     {
       "id": "unknown_name",
       "kind": "contract",
-      "purpose": "An unknown keyword prints glibc's diagnostic and exits 1; known keywords still print.",
-      "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nlocale bogusname charmap 2>err || echo rc=$?\nsed 's/^[^:]*: //' err",
+      "purpose": "An unknown keyword prints glibc's diagnostic and exits 1 at once; keywords before it are printed, those after it are not.",
+      "script": "unset LC_ALL LANG LANGUAGE LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_MESSAGES LC_PAPER LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION\nlocale charmap bogusname LC_TIME charmap 2>err || echo rc=$?\nsed 's/^[^:]*: //' err",
       "expected_status": 0,
       "stdout": "ANSI_X3.4-1968\nrc=1\nunknown name \"bogusname\"\n",
       "stderr": "empty"
