@@ -2,7 +2,7 @@
 /* ssh.c - the ssh client.
  *
  * `ssh [options] host [command]' is the client of OpenSSH and lives in
- * common/ssh-client.h. The words at the end of this file, such as `connect'
+ * common/ssh/ssh-client.h. The words at the end of this file, such as `connect'
  * and `known-hosts', are the older form.
  *
  * Those words have two transports:
@@ -218,9 +218,9 @@ static int blob_append (blob *b, const void *p, size_t n)
   return 0;
 }
 
-#include "ssh-output.h"
+#include "ssh/ssh-output.h"
 #include "std-files.h"
-#include "ssh-target.h"
+#include "ssh/ssh-target.h"
 
 static int connect_tcp (const char *host, const char *port)
 {
@@ -2810,7 +2810,7 @@ static int bssh_mux_shell (const char *path)
   return rc;
 }
 
-#include "ssh-master-sftp.h"
+#include "ssh/ssh-master-sftp.h"
 #else
 static int libssh_connect_session (const char *host, const char *port,
                                    const char *user, const char *key,
@@ -4670,7 +4670,7 @@ static int forward_cmd (WORD_LIST *args)
 }
 
 #if BASHSSH_HAVE_LIBSSH
-# include "ssh-client.h"
+# include "ssh/ssh-client.h"
 #endif
 
 static int ssh_go (WORD_LIST *list)

@@ -128,9 +128,9 @@
       "notice_sha256": "671cf3c6c354342ca47f23bc4193fa0e0f7d945a2fec19bfe87948dcbe2ac23c"
     },
     {
-      "path": "loadables/common/ssh-config.h",
+      "path": "loadables/common/ssh/ssh-config.h",
       "licence": "MIT AND ISC AND SSH-OpenSSH",
-      "notice": "loadables/common/ssh-config.h",
+      "notice": "loadables/common/ssh/ssh-config.h",
       "source": "OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c, readconf.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 49,
       "notice_sha256": "c000ea4fcbd59bd3518016b7eda297fb4c2413d4ca43bd33c3b7ada26b1218e5"
@@ -608,9 +608,9 @@
       "notice_sha256": "847e39a225c13de855ec96899893497ade56f5ec2cd48530027e869f41da0035"
     },
     {
-      "path": "loadables/common/ssh-client.h",
+      "path": "loadables/common/ssh/ssh-client.h",
       "licence": "MIT AND SSH-OpenSSH AND BSD-2-Clause",
-      "notice": "loadables/common/ssh-client.h",
+      "notice": "loadables/common/ssh/ssh-client.h",
       "source": "OpenSSH 10.0p1 (ssh.c, sshconnect.c, clientloop.c) (parts adapted; notice at the start of the file)",
       "notice_lines": 47,
       "notice_sha256": "ac3e2f96154116b0c121b65cf612ca810cc4dcedfe6fdc3b0e370689ace45dd3"

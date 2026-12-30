@@ -66,7 +66,7 @@
 #include <syslog.h>
 #include <time.h>
 
-#include "ssh-config.h"
+#include "ssh/ssh-config.h"
 #include "child-wait.h"
 #include "command-run.h"
 #include "ssh-private.h"

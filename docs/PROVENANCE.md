@@ -193,8 +193,8 @@ describes the binary and text copies.
 | `loadables/ssh-add.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh-add.c, authfd.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/ssh-agent.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh-agent.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `loadables/sshd.c` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (servconf.c, auth2.c); notice at the start of the file; registered in `config/vendored-files.json` |
-| `loadables/common/ssh-config.h` | MIT, project code with ISC AND SSH-OpenSSH parts adapted from OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c, readconf.c); notice at the start of the file; registered in `config/vendored-files.json` |
-| `loadables/common/ssh-client.h` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh.c, sshconnect.c, clientloop.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/ssh/ssh-config.h` | MIT, project code with ISC AND SSH-OpenSSH parts adapted from OpenSSH 10.0p1 (misc.c, addr.c, addrmatch.c, readconf.c); notice at the start of the file; registered in `config/vendored-files.json` |
+| `loadables/common/ssh/ssh-client.h` | MIT, project code with SSH-OpenSSH AND BSD-2-Clause parts adapted from OpenSSH 10.0p1 (ssh.c, sshconnect.c, clientloop.c); notice at the start of the file; registered in `config/vendored-files.json` |
 | `_ptybroker` native client and service | MIT, original project code |
 | `_perl` embedding and environment helpers | MIT, original project code |
 | `_git` object, index and pack library | MIT, original project code; git's formats implemented from their published descriptions, with no code from git |
