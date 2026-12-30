@@ -58,14 +58,27 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
         free (argv);
         return bos_no_child ? bos_no_child : EXECUTION_FAILURE;
     }
+    /* ^C and ^\ wait until bos_wait_program_masked is ready: MAIN may already
+       ask for something, and has to restore the terminal before the shell ends. */
+    sigset_t mask;
+    sigemptyset (&mask);
+    if (!own) {
+        mask = guard.previous_mask;
+        sigaddset (&mask, SIGCHLD);
+        sigset_t keys = mask;
+        sigaddset (&keys, SIGINT);
+        sigaddset (&keys, SIGQUIT);
+        sigprocmask (SIG_SETMASK, &keys, NULL);
+    }
     pid_t shell = getpid (), pid = own ? 0 : fork ();
     if (!pid) {
         if (!own) {
-            bos_child_wait_child (&guard);
             if (prctl (PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid () != shell)
                 _exit (128 + SIGTERM);
         }
         bos_prepare_child ();
+        if (!own)
+            bos_child_wait_child (&guard);
         bos_pipe_ignored = signal (SIGPIPE, SIG_IGN) == SIG_IGN;
         signal (SIGCHLD, SIG_DFL);
         /* A builtin before this one may have read stdin to its end. */
@@ -82,7 +95,7 @@ bos_run_apart (WORD_LIST *list, void (*main_part) (int, char **))
     if (pid < 0)
         builtin_error ("fork: %s", strerror (errno));
     else
-        bos_wait_program (pid, &status);
+        bos_wait_program_masked (pid, &status, &mask);
     bos_child_wait_end (&guard);
     free (argv);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);
