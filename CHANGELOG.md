@@ -759,6 +759,9 @@ A fourth number is for a release with nothing but an urgent repair.
 - `ssh` reads `Match` with `name=pattern`, repeated options, quoted forwardings and names to complete
   (`CanonicalizeHostname`) as OpenSSH does, also for `-G`. A new log file of `-E` can be read by its owner only.
   Parts are adapted from OpenSSH 10.0p1.
+- `sv start` of a bundle no longer starts a member that got its own `stop` while the
+  bundle still waited for another one. The later order counts, as it does between
+  two orders to one service.
 
 ### Changed
 

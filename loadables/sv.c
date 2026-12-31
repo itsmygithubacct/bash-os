@@ -398,6 +398,22 @@ bsv_order_owed (const char *name)
   return 0;
 }
 
+/* The members of a bundle are started one after the other, and each may have to
+   wait until the one before is ready. What the last order of each was before
+   the first start: a stop that has come since then counts. */
+static struct bsv_order *bsv_starting;
+static int bsv_nstarting;
+
+static int
+bsv_stopped_since (const char *name)
+{
+  char kind;
+  for (int i = 0; i < bsv_nstarting; i++)
+    if (!strcmp (bsv_starting[i].name, name))
+      return bsv_order_last (name, &kind) != bsv_starting[i].number && kind == 'd';
+  return 0;
+}
+
 /* When PID was started, in clock ticks after the boot; 0 when it is not there
    or has ended and only waits to be reaped. */
 static unsigned long long
@@ -3299,6 +3315,8 @@ bsv_up (const char *name)
     { builtin_error ("start %s: order-lock: %s", name, strerror (errno)); return EXECUTION_FAILURE; }
   if (number && bsv_order_last (name, &kind) != number)
     { close (held); return bsv_overtaken (name, kind); }
+  if (!number && bsv_stopped_since (name))
+    { close (held); return bsv_overtaken (name, 'd'); }
   if ((!number && !(number = bsv_order_new (name, 'u'))) ||
       bsv_path (down, sizeof down, bsv_run_dir, name, "once") < 0 ||
       (bsv_start_once ? bsv_writef (down, "1\n") < 0
@@ -3743,6 +3761,28 @@ bsv_order_selected_target (const char *name, struct bsv_service_meta *svcs,
 }
 
 static int
+bsv_up_ordered (const char **ordered, int nordered)
+{
+  struct bsv_order before[BSV_SERVICE_MAX];
+  int rc = EXECUTION_SUCCESS;
+  char kind;
+  for (int i = 0; i < nordered; i++)
+    {
+      snprintf (before[i].name, sizeof before[i].name, "%s", ordered[i]);
+      before[i].number = bsv_order_last (ordered[i], &kind);
+    }
+  bsv_starting = before;
+  bsv_nstarting = nordered;
+  for (int i = 0; i < nordered && rc == EXECUTION_SUCCESS; i++)
+    if (bsv_up (ordered[i]) != EXECUTION_SUCCESS ||
+        bsv_wait_start_barrier (ordered[i]) != EXECUTION_SUCCESS)
+      rc = EXECUTION_FAILURE;
+  bsv_starting = NULL;
+  bsv_nstarting = 0;
+  return rc;
+}
+
+static int
 bsv_up_target (const char *name)
 {
   if (!bsv_service_is_bundle_name (name))
@@ -3754,13 +3794,7 @@ bsv_up_target (const char *name)
   if (bsv_order_selected_target (name, svcs, &nsvcs, ordered, &nordered,
                                  selected) != EXECUTION_SUCCESS)
     return EXECUTION_FAILURE;
-  for (int i = 0; i < nordered; i++)
-    {
-      if (bsv_up (ordered[i]) != EXECUTION_SUCCESS ||
-          bsv_wait_start_barrier (ordered[i]) != EXECUTION_SUCCESS)
-        return EXECUTION_FAILURE;
-    }
-  return EXECUTION_SUCCESS;
+  return bsv_up_ordered (ordered, nordered);
 }
 
 static int
@@ -3873,13 +3907,7 @@ bsv_start_enabled_ordered (void)
         return EXECUTION_FAILURE;
     }
 
-  for (int i = 0; i < nordered; i++)
-    {
-      if (bsv_up (ordered[i]) != EXECUTION_SUCCESS ||
-          bsv_wait_start_barrier (ordered[i]) != EXECUTION_SUCCESS)
-        return EXECUTION_FAILURE;
-    }
-  return EXECUTION_SUCCESS;
+  return bsv_up_ordered (ordered, nordered);
 }
 
 /* Shutdown counterpart of bsv_start_enabled_ordered: stop services in REVERSE
