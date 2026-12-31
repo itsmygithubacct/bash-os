@@ -410,6 +410,7 @@ check 'pgrep -L -F accepts a pidfile locked with flock or fcntl (r97-a1-005)' ba
 check 'pgrep -F reports a missing, empty or non-numeric pidfile (r97-a1-006)' bash tests/r97-a1-006.sh out/bash
 check 'pkill --older with no number signals nothing' bash tests/pkill-older.sh out/bash
 check 'NAME --help lists the long options a builtin accepts (r134-a5-051)' bash tests/help-longopts.sh out/bash
+check 'help NAME and bashNAME --help name the right command' bash tests/help-own-names.sh out/bash
 check 'killall takes options after NAME, as psmisc getopt does (r97-a1-010)' bash tests/r97-a1-010.sh out/bash
 check 'tail -n N / -n +N read a pipe in blocks (r97-a3-002)' bash tests/r97-a3-002.sh out/bash
 check 'head reads pipes in blocks with GNU read-ahead (r97-a3-004)' bash tests/r97-a3-004.sh out/bash

@@ -511,7 +511,9 @@ patch -p0 -s < "$HERE/patches/getenv-values.patch" >>"$LOG" 2>&1 \
 # A command in a process of its own dies of SIGPIPE and SIGQUIT, as a program;
 # a script without "#!" stays in the shell that started it; sh has Debian's
 # limit for functions that call themselves.
-for fix in utility-signal-status script-keeps-shell dash-function-depth; do
+# `help tr' says tr and not bashtr; bashkmod, a command of its own beside kmod,
+# has its own --help.
+for fix in utility-signal-status script-keeps-shell dash-function-depth help-own-names; do
   patch -p0 -s < "$HERE/patches/$fix.patch" >>"$LOG" 2>&1 \
     || die "$fix.patch did not apply (see $LOG)"
 done

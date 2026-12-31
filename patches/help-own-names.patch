@@ -1,0 +1,106 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -5493,13 +5493,35 @@
+    such a call. */
+ #include "bashos-gnu-usage.h"
+ 
+-/* LINE with each internal "bashNAME" written as NAME. */
+-static void
++/* Is NAME, "bashkmod" say, a command of its own beside "kmod", and not another
++   name for it? */
++int
++bashos_own_command (const char *name)
++{
++  struct builtin *own, *other;
++
++  if (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0)
++    return 0;
++  own = builtin_address_internal ((char *) name, 1);
++  other = builtin_address_internal ((char *) name + 4, 1);
++  return own && other && own->function != other->function;
++}
++
++/* LINE of NAME's help with each internal "bashNAME" written as NAME, unless
++   that is a command of its own. For `help NAME' as well (builtins/help.def). */
++void
+ bashos_help_line (const char *line, const char *name)
+ {
+   size_t nl = strlen (name);
+   const char *p = line;
++  char internal[64];
+ 
++  if (bashos_standalone_command (name) == 0
++      || (nl < sizeof internal - 4 && sprintf (internal, "bash%s", name) > 0 && bashos_own_command (internal)))
++    {
++      puts (line);
++      return;
++    }
+   while (*p)
+     {
+       if (strncmp (p, "bash", 4) == 0 && strncmp (p + 4, name, nl) == 0
+@@ -5516,6 +5538,7 @@
+ }
+ 
+ int bashos_gnu_help_print (const char *);
++extern void builtin_help (void);
+ extern int bashos_utility_locale_begin (const char *);
+ extern void bashos_utility_locale_end (int);
+ extern int bashos_restart_begin (const char *);
+@@ -5550,6 +5573,13 @@
+     }
+   {
+     const char *program = name;
++    if (bashos_own_command (name))
++      {
++        if (args->next || strcmp (args->word->word, "--help") != 0)
++          return -1;
++        builtin_help ();
++        return ferror (stdout) ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
++      }
+     if (bashos_standalone_command (program) == 0)
+       {
+         if (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0)
+@@ -5638,6 +5668,8 @@
+   /* An image may carry a builtin as bashNAME (bashwho for who): it is
+      NAME's help, with NAME's synopsis. */
+   program = name;
++  if (bashos_own_command (name))
++    return -1;
+   if (bashos_standalone_command (program) == 0)
+     {
+       if (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0)
+--- builtins/help.def
++++ builtins/help.def
+@@ -230,6 +230,8 @@
+ /* By convention, enforced by mkbuiltins.c, if separate help files are being
+    used, the long_doc array contains one string -- the full pathname of the
+    help file for this builtin.  */
++extern void bashos_help_line (const char *, const char *);
++
+ static void
+ show_longdoc (int i)
+ {
+@@ -249,7 +251,10 @@
+     }
+   else if (doc)
+     for (j = 0; doc[j]; j++)
+-      printf ("%*s%s\n", BASE_INDENT, " ", _(doc[j]));
++      {
++	printf ("%*s", BASE_INDENT, " ");
++	bashos_help_line (_(doc[j]), shell_builtins[i].name);
++      }
+ }
+ 
+ static void
+@@ -346,7 +351,10 @@
+   if (usefile == 0)
+     {
+       for (j = 0; doc[j]; j++)
+-        printf ("%*s%s\n", BASE_INDENT, " ", _(doc[j]));
++	{
++	  printf ("%*s", BASE_INDENT, " ");
++	  bashos_help_line (_(doc[j]), shell_builtins[i].name);
++	}
+     }
+   else
+     {
