@@ -14,7 +14,7 @@
 #include <unistd.h>
 
 typedef struct {
-    pid_t pid;
+    pid_t pid, parent;
     char state;
     char name[64];  /* that of the kernel, which cuts it after 15 bytes */
     char *arguments; /* what it was started with, each with a NUL at its end */
@@ -25,12 +25,13 @@ typedef struct {
 typedef struct {
     Process *processes;
     size_t count;
+    pid_t caller; /* the process that runs the builtin */
     pid_t *omitted;
     size_t omissions;
     char **names;
     size_t named;
     char separator;
-    bool one, quiet, scripts, ended, same_root, help;
+    bool one, quiet, scripts, ended, same_root, help, omits_starter;
 } Pidof;
 
 /* Debian's has these in the system's log. It shows them too if its input is a terminal, with an empty line. */
@@ -67,6 +68,66 @@ static bool link_target(int folder, const char *name, char target[PATH_MAX])
     return length > 0;
 }
 
+static const char *base_of(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+/* The first argument that is no option, for a script that the kernel has started: such a
+ * process has the name of the script. */
+static const char *script_of(const Process *p)
+{
+    const char *end = p->arguments + p->length, *word = p->arguments;
+    do
+        word += strlen(word) + 1;
+    while (word < end && *word == '-');
+    return word < end && *word && !strncmp(p->name, base_of(word), 15) ? word : NULL;
+}
+
+/* A command of Bash OS as a file is a link to one script for all of them, which has the shell
+ * run it. Then PROGRAM gets its path, without other links in it. */
+static bool is_command(const char *path, char program[PATH_MAX])
+{
+    static const char script[] = "_bash_shim";
+    const char *base = base_of(path);
+    char *real = realpath(path, NULL);
+    bool is = real && strcmp(base, script) && !strcmp(base_of(real), script);
+    free(real);
+    if (is) {
+        char *place = savestring(path);
+        place[base - path] = 0;
+        real = realpath(place, NULL);
+        snprintf(program, PATH_MAX, "%s/%s", real && real[1] ? real : "", base);
+        free(real);
+        free(place);
+    }
+    return is;
+}
+
+/* The first process of Bash OS and its services are scripts as well, known by their places. */
+static bool is_service(const char *path, char program[PATH_MAX])
+{
+    bool is = !strcmp(path, "/init") || !strncmp(path, "/bash-os/", 9);
+    if (is)
+        snprintf(program, PATH_MAX, "%s", path);
+    return is;
+}
+
+/* The process of these is that of the shell with a script, but counts as the command. */
+static void find_command(Process *p, int folder)
+{
+    const char *script = script_of(p);
+    char path[2 * PATH_MAX], place[PATH_MAX] = "";
+    if (!script || (*script != '/' && !link_target(folder, "cwd", place)))
+        return;
+    snprintf(path, sizeof path, "%s%s%s", place, *place ? "/" : "", script);
+    if (is_service(script, p->program) || is_command(path, p->program)) {
+        p->length -= (size_t)(script - p->arguments);
+        memmove(p->arguments, script, p->length + 1);
+    }
+}
+
 /* What /proc has of a process. False if it is gone. */
 static bool read_process(Process *p, int folder)
 {
@@ -77,8 +138,10 @@ static bool read_process(Process *p, int folder)
         *end = 0;
         snprintf(p->name, sizeof p->name, "%s", start + 1);
         p->state = end[2];
+        p->parent = (pid_t)strtol(end + 3, NULL, 10);
         p->arguments = read_file(folder, "cmdline", &p->length);
         link_target(folder, "exe", p->program);
+        find_command(p, folder);
     }
     free(stat);
     return good;
@@ -88,6 +151,42 @@ static int by_number(const void *a, const void *b)
 {
     pid_t x = ((const Process *)a)->pid, y = ((const Process *)b)->pid;
     return (x < y) - (x > y);
+}
+
+static void omit(Pidof *p, pid_t pid)
+{
+    p->omitted = xrealloc(p->omitted, (p->omissions + 1) * sizeof *p->omitted);
+    p->omitted[p->omissions++] = pid;
+}
+
+static const Process *process_of(const Pidof *p, pid_t pid)
+{
+    size_t i = 0;
+    while (i < p->count && p->processes[i].pid != pid)
+        i++;
+    return i < p->count ? &p->processes[i] : NULL;
+}
+
+/* Whether a shell is there only to run pidof, as its command as a file */
+static bool is_pidof(const Process *p)
+{
+    const char *title = p->arguments, *next = title + strlen(title) + 1;
+    return !strcmp(base_of(title), "pidof") || (next < title + p->length && !strcmp(next, "--applet"));
+}
+
+/* As a program, pidof is one process, and the one that has started it is the shell. Here the caller
+ * or a child of it looks for the processes. Then the caller counts as pidof, too, if it is a
+ * subshell, which most often exists only for that, or a shell that does nothing else. */
+static void find_starter(Pidof *p)
+{
+    const Process *starter = process_of(p, p->caller);
+    while (starter && (starter->pid == dollar_dollar_pid ? is_pidof(starter) : starter->pid == p->caller)) {
+        if (starter->pid != getpid())
+            omit(p, starter->pid);
+        starter = process_of(p, starter->parent);
+    }
+    if (starter && p->omits_starter)
+        omit(p, starter->pid);
 }
 
 /* All processes, the one with the highest number first */
@@ -111,7 +210,7 @@ static bool read_processes(Pidof *p)
         Process *process = &p->processes[p->count];
         process->pid = (pid_t)strtol(entry->d_name, NULL, 10);
         if (process->pid == getpid()) { /* as a child of the shell it still looks like that */
-            *process = (Process){ .pid = process->pid, .state = 'R', .name = "pidof", .arguments = savestring("pidof"), .length = 5 };
+            *process = (Process){ .pid = process->pid, .parent = getppid(), .state = 'R', .name = "pidof", .arguments = savestring("pidof"), .length = 5 };
             p->count++;
         } else if (!(p->same_root && (!link_target(folder, "root", other) || strcmp(root, other))) && read_process(process, folder)) {
             p->count++;
@@ -125,23 +224,6 @@ static bool read_processes(Pidof *p)
 }
 
 /* --- names ---------------------------------------------------------------- */
-
-static const char *base_of(const char *path)
-{
-    const char *slash = strrchr(path, '/');
-    return slash ? slash + 1 : path;
-}
-
-/* The first argument that is no option, for a script that the kernel has started: such a
- * process has the name of the script. */
-static const char *script_of(const Process *p)
-{
-    const char *end = p->arguments + p->length, *word = p->arguments;
-    do
-        word += strlen(word) + 1;
-    while (word < end && *word == '-');
-    return word < end && *word && !strncmp(p->name, base_of(word), 15) ? word : NULL;
-}
 
 /* Like a login shell: a dash in front of the first argument, and all others are options. */
 static bool like_login(const Process *p)
@@ -224,7 +306,7 @@ static int show(const Pidof *p)
         const char *name = p->names[i];
         if (!*base_of(name))
             continue;
-        char *path = *name == '/' ? realpath(name, NULL) : NULL;
+        char command[PATH_MAX], *path = *name != '/' ? NULL : is_command(name, command) ? savestring(command) : realpath(name, NULL);
         if (!show_name(p, name, path, false, &any) && *name == '/')
             show_name(p, name, path, true, &any);
         free(path);
@@ -236,17 +318,17 @@ static int show(const Pidof *p)
 
 /* --- options -------------------------------------------------------------- */
 
-static void omit(Pidof *p, const char *list)
+static void omit_all(Pidof *p, const char *list)
 {
     char *copy = savestring(list), *rest = copy;
     for (char *word; (word = strsep(&rest, ":,;"));) {
-        pid_t pid = !strcmp(word, "%PPID") ? getppid() : (pid_t)strtol(word, NULL, 10);
-        if (pid < 1) {
+        pid_t pid = (pid_t)strtol(word, NULL, 10);
+        if (!strcmp(word, "%PPID"))
+            p->omits_starter = true;
+        else if (pid < 1)
             say("illegal omit pid value", word);
-            continue;
-        }
-        p->omitted = xrealloc(p->omitted, (p->omissions + 1) * sizeof *p->omitted);
-        p->omitted[p->omissions++] = pid;
+        else
+            omit(p, pid);
     }
     free(copy);
 }
@@ -288,7 +370,7 @@ static bool read_options(Pidof *p, WORD_LIST *list)
                 if (*word == 'd')
                     p->separator = *value;
                 else
-                    omit(p, value);
+                    omit_all(p, value);
                 goto next;
             }
             default: return false;
@@ -301,7 +383,7 @@ static bool read_options(Pidof *p, WORD_LIST *list)
 
 int pidof_builtin(WORD_LIST *list)
 {
-    Pidof p = { .separator = ' ' };
+    Pidof p = { .separator = ' ', .caller = getpid() };
     int status = 1;
     if (!read_options(&p, list)) {
         say("invalid options on command line", NULL);
@@ -313,7 +395,11 @@ int pidof_builtin(WORD_LIST *list)
         bos_child_wait guard;
         pid_t child = bos_program_start(&guard, 1);
         if (!child) {
-            status = read_processes(&p) ? show(&p) : 1;
+            status = 1;
+            if (read_processes(&p)) {
+                find_starter(&p);
+                status = show(&p);
+            }
             fflush(stdout);
             _exit(status);
         }
