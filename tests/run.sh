@@ -507,6 +507,7 @@ check ptybroker-io python3 tests/ptybroker-io.py --bash out/bash
 check 'shell SIGPIPE dispositions' python3 tests/secreview-shell-sigpipe.py out/bash
 check 'shell descriptor cycles' python3 tests/secreview-shell-fds.py out/bash
 check screen-broker python3 tests/screen-broker.py --bash out/bash
+check 'screen waits for the lock of its layout' python3 tests/screen-lock.py out/bash
 check pty-primitives python3 tests/pty-primitives.py out/bash
 check large-smoke python3 tests/large-smoke.py out/bash
 check 'strace of a terminal, a socket pair and poll' python3 tests/strace-terminal.py out/bash

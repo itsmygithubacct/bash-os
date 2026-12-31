@@ -74,6 +74,8 @@
 #endif
 
 #include "loadables.h"
+#include "clock.h"
+#include "utility-signal.h"
 #include "free-list.h"
 #include "env.h"
 #include "next-word.h"
@@ -96,6 +98,8 @@
  */
 #define BSCREEN_DEFAULT_STATE_DIR "/tmp/.screen"
 #define BSCREEN_WINDOW_NAME_MAX 64
+/* Layouts are written to the disk, which can be slow. */
+#define BSCREEN_LOCK_WAIT_MS 15000
 #define BSCREEN_CLUSTER_DEFAULT_DIR "/var/lib/cluster"
 #define BSCREEN_REMOTE_MAGIC "BSCR"
 #define BSCREEN_REMOTE_VERSION 1
@@ -3861,6 +3865,33 @@ bs_dispatch (WORD_LIST *list)
     return EX_USAGE;
 }
 
+extern int first_pending_trap (void);
+
+/* Take the lock on FD, which also comes free when its holder dies. Returns 0,
+   or the status after a message or a signal. What a terminal sends ends the
+   wait, as it would end a program; other traps and signals do not. */
+static int
+bs_take_lock (int fd)
+{
+    long long end = bos_now_ms () + BSCREEN_LOCK_WAIT_MS;
+    while (flock (fd, LOCK_EX | LOCK_NB) < 0) {
+        if (errno != EWOULDBLOCK && errno != EINTR) {
+            builtin_error ("screen: layout lock: %s", strerror (errno));
+            return EXECUTION_FAILURE;
+        }
+        int sig = terminating_signal ? terminating_signal
+                : interrupt_state ? SIGINT : first_pending_trap ();
+        if (bos_stopped () || (sig > 0 && sig <= SIGQUIT))
+            return sig > 0 ? 128 + sig : EXECUTION_FAILURE;
+        if (bos_now_ms () >= end) {
+            builtin_error ("screen: another layout operation is in progress");
+            return EXECUTION_FAILURE;
+        }
+        poll (NULL, 0, 20);
+    }
+    return 0;
+}
+
 int
 screen_builtin (WORD_LIST *list)
 {
@@ -3888,18 +3919,11 @@ screen_builtin (WORD_LIST *list)
         builtin_error ("screen: invalid layout lock file");
         return EXECUTION_FAILURE;
     }
-    int locked = 0;
-    for (int i = 0; i < 150; i++) {
-        if (flock (fd, LOCK_EX | LOCK_NB) == 0) { locked = 1; break; }
-        if ((errno != EAGAIN && errno != EWOULDBLOCK) || poll (NULL, 0, 20) < 0) break;
+    int result = bs_take_lock (fd);
+    if (!result) {
+        result = bs_dispatch (list);
+        (void) flock (fd, LOCK_UN);
     }
-    if (!locked) {
-        close (fd);
-        builtin_error ("screen: another layout operation is in progress");
-        return EXECUTION_FAILURE;
-    }
-    int result = bs_dispatch (list);
-    (void) flock (fd, LOCK_UN);
     close (fd);
     return result;
 }
