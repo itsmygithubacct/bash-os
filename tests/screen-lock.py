@@ -18,6 +18,9 @@ import threading
 import time
 
 BASH = str(Path(sys.argv[1]).resolve())
+# Started with & by a script, this would ignore SIGINT, and a shell cannot trap
+# what it was told to ignore.
+signal.signal(signal.SIGINT, signal.default_int_handler)
 SLOW = 40                       # for whatever the machine does besides
 BUSY = "another layout operation is in progress"
 
