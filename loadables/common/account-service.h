@@ -593,16 +593,10 @@ asv_serve (const asv_service *s)
   volatile unsigned char *started = mmap (NULL, (size_t) size, PROT_READ | PROT_WRITE,
                                           MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   asv_child *child = calloc ((size_t) size, sizeof *child);
-  if (started == MAP_FAILED || !child || (listener = asv_open (s, &lock)) < 0)
-    {
-      if (lock >= 0) close (lock);
-      if (started != MAP_FAILED) munmap ((void *) started, (size_t) size);
-      free (child);
-      return -1;
-    }
 
   /* These signals are delivered only inside ppoll, and to the handler here:
-     Bash's own would collect the children and forget them. */
+     Bash's own would collect the children and forget them.  They come before
+     the socket, which a signal at the start would leave behind otherwise. */
   static const int caught[] = { SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGQUIT };
   enum { CAUGHT = sizeof caught / sizeof *caught };
   struct sigaction action = { .sa_handler = asv_signal }, old[CAUGHT];
@@ -612,12 +606,16 @@ asv_serve (const asv_service *s)
   for (int i = 0; i < CAUGHT; i++) sigaddset (&block, caught[i]);
   sigprocmask (SIG_BLOCK, &block, &before);
   waiting = before;
+  asv_stop = 0;
   for (int i = 0; i < CAUGHT; i++)
     {
       sigdelset (&waiting, caught[i]);
       sigaction (caught[i], &action, &old[i]);
     }
-  asv_stop = 0;
+
+  int status = -1;
+  if (started == MAP_FAILED || !child || (listener = asv_open (s, &lock)) < 0) goto done;
+  status = 0;
 
   struct pollfd ready = { .fd = listener, .events = POLLIN };
   while (!asv_stop)
@@ -634,12 +632,13 @@ asv_serve (const asv_service *s)
       struct timespec pause = { .tv_nsec = 10000000 };
       nanosleep (&pause, NULL);
     }
-  close (lock);
-  munmap ((void *) started, (size_t) size);
+done:
+  if (lock >= 0) close (lock);
+  if (started != MAP_FAILED) munmap ((void *) started, (size_t) size);
   free (child);
   for (int i = 0; i < CAUGHT; i++) sigaction (caught[i], &old[i], NULL);
   sigprocmask (SIG_SETMASK, &before, NULL);
-  return 0;
+  return status;
 }
 
 /* ---- The client ------------------------------------------------------- */

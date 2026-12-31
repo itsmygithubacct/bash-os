@@ -654,6 +654,16 @@ class Service(harness.ServiceTest):
             self.assertEqual(self.spawn().wait(20), 1)
             self.assertFalse(self.socket.exists())
 
+    def test_stop_at_start(self):
+        """A signal just after the socket appeared leaves none behind."""
+        self.stop()
+        for _ in range(25):
+            self.server = self.spawn()
+            while not self.socket.exists() and self.server.poll() is None:
+                pass
+            self.assertEqual(self.stop(), 0)
+            self.assertFalse(self.socket.exists())
+
     def test_only_root_serves(self):
         self.stop()
         r = subprocess.run([self.binary, "--norc", "-c", "passwd serve"], env=self.env, user=ALICE, group=ALICE,

@@ -179,6 +179,8 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- `passwd serve` and `su --serve` left their socket file behind when a signal ended
+  them just as they started.
 - The commands that only this `fdisk` has (`--part-type`, `--delete`,
   `--apply --append` and so on) keep all entries of a GPT with more than 128.
   Every change used to erase entry 129 and those after it.
