@@ -1,9 +1,5 @@
-/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
-/* MIT, but for this: go_to, put_separated and the rule for target_matters in start_colors
-   follow src/ls.c of GNU coreutils 9.7.
-   Copyright (C) 1985-2025 Free Software Foundation, Inc.
-   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
-/* ls, and what dir and vdir call.
+/* SPDX-License-Identifier: MIT */
+/* ls, and what dir and vdir call. Bash OS has an earlier version of this file.
  *
  * Written from general knowledge of ls and from what ls of Debian prints, and compared with the
  * coreutils manual afterwards. */
@@ -44,9 +40,10 @@ typedef enum { LINK_UNSET, LINK_STAYS, LINK_TO_DIR, LINK_OPERAND, LINK_ALWAYS } 
 
 /* In the order of their names in LS_COLORS */
 typedef enum {
-    C_BLOCK, C_CAPABLE, C_CHAR, C_CLEAR, C_DIR, C_DOOR, C_END, C_EXEC, C_FILE, C_LEFT, C_LINK, C_HARD, C_MISSING, C_NORMAL,
-    C_ORPHAN, C_OTHER, C_FIFO, C_RIGHT, C_RESET, C_SETGID, C_SOCKET, C_STICKY, C_SETUID, C_STICKY_OTHER, COLORS
-} Color;
+    HUE_BLOCK_DEVICE, HUE_CAPABILITY, HUE_CHARACTER_DEVICE, HUE_CLEAR_LINE, HUE_FOLDER, HUE_DOOR, HUE_CODE_END, HUE_PROGRAM,
+    HUE_PLAIN_FILE, HUE_CODE_START, HUE_SYMLINK, HUE_MANY_NAMES, HUE_NO_TARGET, HUE_OTHER_TEXT, HUE_BROKEN_LINK, HUE_OPEN_FOLDER,
+    HUE_PIPE, HUE_CODE_STOP, HUE_NOTHING, HUE_AS_GROUP, HUE_SOCKET, HUE_KEEPS_FILES, HUE_AS_OWNER, HUE_OPEN_KEEPS_FILES, HUES
+} Hue;
 
 typedef struct { char *text; size_t length; } Value; /* It can have null bytes. TEXT is NULL if there is none. */
 
@@ -59,6 +56,7 @@ typedef struct Suffix {
 typedef struct {
     char *name, *shown, *target, *context;
     size_t cut;       /* for -v: where the suffix of NAME starts */
+    char *key;        /* of NAME for strcmp, only while they are sorted */
     size_t width;     /* of SHOWN. -1 stays what it is, and takes one away from what is added. */
     struct stat st;   /* st_mode has only the type unless KNOWN */
     struct timespec when;
@@ -76,7 +74,8 @@ typedef struct Dir {
 } Dir;
 
 typedef struct Place { struct Place *outer; dev_t dev; ino_t ino; Dir *until; } Place;
-typedef struct Name { struct Name *next; unsigned id; char text[]; } Name;
+typedef struct { unsigned id; char *name; } Account; /* NAME is NULL if it has none */
+typedef struct { Account *list; size_t count, room; } Accounts; /* sorted by ID */
 typedef struct Pattern { struct Pattern *next; const char *text; } Pattern;
 
 typedef struct {
@@ -94,15 +93,15 @@ typedef struct {
     char *months[12]; /* all as wide as the widest, or none */
     char *dated[2][12]; /* the formats with the months in them, as they are needed */
     Pattern *ignored, *hidden;
-    Value color[COLORS];
+    Value color[HUES], end; /* and what ends a color */
     Suffix *suffixes;
-    bool link_as_target, target_matters;
+    bool link_as_target;
 
     Files files;
     Widths widths;
     Dir *dirs;
     Place *places;
-    Name *users, *groups;
+    Accounts users, groups;
     struct timespec now;
     char *host;
     char *real; /* the folder being shown, for hyperlinks */
@@ -135,7 +134,6 @@ static void blanks(Ls *ls, size_t n)
         put1(ls, ' ');
 }
 
-/* TEXT, which has a WIDTH, in a field. */
 /* N in digits, and how many they are */
 static size_t decimal(char *out, uint64_t n)
 {
@@ -157,6 +155,7 @@ static size_t digits_of(uint64_t n)
     return length;
 }
 
+/* TEXT, which has a WIDTH, in a field. */
 static void field(Ls *ls, const char *text, size_t width, size_t room, bool right)
 {
     size_t rest = room > width ? room - width : 0;
@@ -243,11 +242,11 @@ static void hide_controls(char *text)
 /* --- colors -------------------------------------------------------------- */
 
 static const char color_names[] = "bdcacdcldidoecexfilclnmhminoorowpircrssgsostsutw";
-static const char *const usual_colors[COLORS] = {
-    [C_LEFT] = "\033[", [C_RIGHT] = "m", [C_RESET] = "0", [C_DIR] = "01;34", [C_LINK] = "01;36", [C_FIFO] = "33",
-    [C_SOCKET] = "01;35", [C_BLOCK] = "01;33", [C_CHAR] = "01;33", [C_EXEC] = "01;32", [C_DOOR] = "01;35",
-    [C_SETUID] = "37;41", [C_SETGID] = "30;43", [C_STICKY] = "37;44", [C_OTHER] = "34;42", [C_STICKY_OTHER] = "30;42",
-    [C_CLEAR] = "\033[K",
+static const char *const usual_colors[HUES] = {
+    [HUE_CODE_START] = "\033[", [HUE_CODE_STOP] = "m", [HUE_NOTHING] = "0", [HUE_FOLDER] = "01;34", [HUE_SYMLINK] = "01;36", [HUE_PIPE] = "33",
+    [HUE_SOCKET] = "01;35", [HUE_BLOCK_DEVICE] = "01;33", [HUE_CHARACTER_DEVICE] = "01;33", [HUE_PROGRAM] = "01;32", [HUE_DOOR] = "01;35",
+    [HUE_AS_OWNER] = "37;41", [HUE_AS_GROUP] = "30;43", [HUE_KEEPS_FILES] = "37;44", [HUE_OPEN_FOLDER] = "34;42", [HUE_OPEN_KEEPS_FILES] = "30;42",
+    [HUE_CLEAR_LINE] = "\033[K",
 };
 
 /* One value of LS_COLORS, up to the END character, with its escapes replaced. False if it is wrong. */
@@ -335,12 +334,12 @@ static bool read_colors(Ls *ls, const char *s)
         if (!s[1] || s[2] != '=')
             return false;
         int i = 0;
-        while (i < COLORS && strncmp(color_names + 2 * i, s, 2))
+        while (i < HUES && strncmp(color_names + 2 * i, s, 2))
             i++;
         char name[] = { s[0], s[1], '\0' };
         Value value;
         s += 3;
-        if (i == COLORS || !color_value(&s, '\0', &value)) { /* Debian says this about a wrong value too. */
+        if (i == HUES || !color_value(&s, '\0', &value)) { /* Debian says this about a wrong value too. */
             builtin_error("unrecognized prefix: %s", bos_q(name));
             return false;
         }
@@ -392,10 +391,48 @@ static bool known_terminal(void)
     return false;
 }
 
-static bool has_color(const Ls *ls, Color c)
+static bool has_color(const Ls *ls, Hue c)
 {
     const Value *value = &ls->color[c];
     return value->length && !is_text(value, "0") && !is_text(value, "00");
+}
+
+/* Also one that has_color takes for none, such as 0 */
+static const Value *given_color(const Ls *ls, Hue hue)
+{
+    return ls->color[hue].text ? &ls->color[hue] : NULL;
+}
+
+static bool any_color(const Ls *ls, const Hue *hues, size_t count)
+{
+    while (count)
+        if (has_color(ls, hues[--count]))
+            return true;
+    return false;
+}
+
+/* Whether colors are a reason to look at what a link leads to. If not, the target has no color,
+ * and with ln=target the link has none either. The rule is from what ls of Debian prints with each of 512
+ * combinations of colors that are on and off: a color for broken links does it, if the layout has
+ * a place for that color, and that of programs where links get the color of their target. */
+static bool colors_need_target(const Ls *ls)
+{
+    static const Hue broken[] = { HUE_BROKEN_LINK, HUE_NO_TARGET };
+    return any_color(ls, broken, ls->layout == LONG ? 2 : 1) || (has_color(ls, HUE_PROGRAM) && ls->link_as_target);
+}
+
+/* "ec", or else the color "rs" between the usual codes */
+static void prepare_end(Ls *ls)
+{
+    static const Hue whole[] = { HUE_CODE_END }, made[] = { HUE_CODE_START, HUE_NOTHING, HUE_CODE_STOP };
+    bool given = ls->color[HUE_CODE_END].text;
+    const Hue *hues = given ? whole : made;
+    for (int i = 0; i < (given ? 1 : 3); i++) {
+        const Value *part = &ls->color[hues[i]];
+        ls->end.text = xrealloc(ls->end.text, ls->end.length + part->length + 1);
+        memcpy(ls->end.text + ls->end.length, part->text ? part->text : "", part->length);
+        ls->end.length += part->length;
+    }
 }
 
 static void start_colors(Ls *ls)
@@ -408,7 +445,7 @@ static void start_colors(Ls *ls)
         }
         given = "";
     }
-    for (int i = 0; i < COLORS; i++)
+    for (int i = 0; i < HUES; i++)
         if (usual_colors[i])
             ls->color[i] = (Value){ savestring(usual_colors[i]), strlen(usual_colors[i]) };
     if (!read_colors(ls, given)) {
@@ -416,10 +453,8 @@ static void start_colors(Ls *ls)
         ls->colors = false;
         return;
     }
-    ls->link_as_target = is_text(&ls->color[C_LINK], "target");
-    /* Otherwise links are not followed, and what they lead to has no color. */
-    ls->target_matters = has_color(ls, C_ORPHAN) || (ls->link_as_target && has_color(ls, C_EXEC))
-        || (has_color(ls, C_MISSING) && ls->layout == LONG);
+    ls->link_as_target = is_text(&ls->color[HUE_SYMLINK], "target");
+    prepare_end(ls);
     compare_suffixes(ls);
 }
 
@@ -429,37 +464,30 @@ static void put_value(Ls *ls, const Value *value)
         put(ls, value->text, value->length);
 }
 
-static void put_color(Ls *ls, const Value *value)
+/* For --dired the codes of a color are not there. */
+static void put_code(Ls *ls, const Value *value)
 {
-    size_t start = ls->written + ls->out.n;
-    if (!ls->any_color) {
-        ls->any_color = true;
-        if (ls->color[C_END].text) {
-            put_value(ls, &ls->color[C_END]);
-        } else {
-            put_value(ls, &ls->color[C_LEFT]);
-            put_value(ls, &ls->color[C_RESET]);
-            put_value(ls, &ls->color[C_RIGHT]);
-        }
-    }
-    put_value(ls, &ls->color[C_LEFT]);
     put_value(ls, value);
-    put_value(ls, &ls->color[C_RIGHT]);
-    ls->uncounted += ls->written + ls->out.n - start;
+    ls->uncounted += value->length;
 }
 
-static void end_color(Ls *ls)
+static void end_color(Ls *ls) { put_code(ls, &ls->end); }
+
+/* The first one of all comes after the end of a color, as the terminal can have one from before. */
+static void put_color(Ls *ls, const Value *value)
 {
-    if (ls->color[C_END].text)
-        put_value(ls, &ls->color[C_END]), ls->uncounted += ls->color[C_END].length;
-    else
-        put_color(ls, &ls->color[C_RESET]);
+    if (!ls->any_color)
+        end_color(ls);
+    ls->any_color = true;
+    const Value *parts[] = { &ls->color[HUE_CODE_START], value, &ls->color[HUE_CODE_STOP] };
+    for (int i = 0; i < 3; i++)
+        put_code(ls, parts[i]);
 }
 
 static void normal_color(Ls *ls)
 {
-    if (ls->colors && has_color(ls, C_NORMAL))
-        put_color(ls, &ls->color[C_NORMAL]);
+    if (ls->colors && has_color(ls, HUE_OTHER_TEXT))
+        put_color(ls, &ls->color[HUE_OTHER_TEXT]);
 }
 
 static const Value *suffix_color(const Ls *ls, const char *name)
@@ -476,42 +504,44 @@ static bool can_do_more(const char *path)
     return getxattr(path, "security.capability", NULL, 0) > 0;
 }
 
-/* The color of a file with this name and mode. PATH is where it is. */
+/* What a file is called in LS_COLORS. MODE has only the type if the file is not KNOWN. */
+static Hue hue_of(const Ls *ls, const char *path, mode_t mode, nlink_t links, bool known)
+{
+    static const struct { mode_t type; Hue hue; } kinds[] = {
+        { S_IFBLK, HUE_BLOCK_DEVICE }, { S_IFCHR, HUE_CHARACTER_DEVICE }, { S_IFDIR, HUE_FOLDER }, { S_IFIFO, HUE_PIPE },
+        { S_IFLNK, HUE_SYMLINK }, { S_IFREG, HUE_PLAIN_FILE }, { S_IFSOCK, HUE_SOCKET },
+    };
+    /* What a file can be besides. The first one counts that is so and has a color. */
+    static const Hue ranks[] = {
+        HUE_AS_OWNER, HUE_AS_GROUP, HUE_CAPABILITY, HUE_PROGRAM, HUE_MANY_NAMES, HUE_OPEN_KEEPS_FILES, HUE_OPEN_FOLDER, HUE_KEEPS_FILES,
+    };
+    bool is[HUES] = { false };
+    if (S_ISREG(mode) && known) {
+        is[HUE_AS_OWNER] = mode & S_ISUID;
+        is[HUE_AS_GROUP] = mode & S_ISGID;
+        is[HUE_CAPABILITY] = has_color(ls, HUE_CAPABILITY) && can_do_more(path);
+        is[HUE_PROGRAM] = mode & 0111;
+        is[HUE_MANY_NAMES] = links > 1;
+    } else if (S_ISDIR(mode)) {
+        is[HUE_OPEN_FOLDER] = mode & S_IWOTH;
+        is[HUE_KEEPS_FILES] = mode & S_ISVTX;
+        is[HUE_OPEN_KEEPS_FILES] = is[HUE_OPEN_FOLDER] && is[HUE_KEEPS_FILES];
+    }
+    for (size_t i = 0; i < sizeof ranks / sizeof *ranks; i++)
+        if (is[ranks[i]] && has_color(ls, ranks[i]))
+            return ranks[i];
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++)
+        if (kinds[i].type == (mode & S_IFMT))
+            return kinds[i].hue;
+    return HUE_BROKEN_LINK;
+}
+
+/* The color of a file with this name and mode, or NULL. PATH is where it is. */
 static const Value *mode_color(const Ls *ls, const char *name, const char *path, mode_t mode, nlink_t links, bool known)
 {
-    Color c = C_ORPHAN;
-    if (S_ISREG(mode)) {
-        c = C_FILE;
-        if (known) {
-            if (mode & S_ISUID && has_color(ls, C_SETUID))
-                c = C_SETUID;
-            else if (mode & S_ISGID && has_color(ls, C_SETGID))
-                c = C_SETGID;
-            else if (has_color(ls, C_CAPABLE) && can_do_more(path))
-                c = C_CAPABLE;
-            else if (mode & (S_IXUSR | S_IXGRP | S_IXOTH) && has_color(ls, C_EXEC))
-                c = C_EXEC;
-            else if (links > 1 && has_color(ls, C_HARD))
-                c = C_HARD;
-        }
-        if (c == C_FILE) {
-            const Value *value = suffix_color(ls, name);
-            if (value)
-                return value;
-        }
-    } else if (S_ISDIR(mode)) {
-        c = C_DIR;
-        if (mode & S_ISVTX && mode & S_IWOTH && has_color(ls, C_STICKY_OTHER))
-            c = C_STICKY_OTHER;
-        else if (mode & S_IWOTH && has_color(ls, C_OTHER))
-            c = C_OTHER;
-        else if (mode & S_ISVTX && has_color(ls, C_STICKY))
-            c = C_STICKY;
-    } else {
-        c = S_ISLNK(mode) ? C_LINK : S_ISFIFO(mode) ? C_FIFO : S_ISSOCK(mode) ? C_SOCKET : S_ISBLK(mode) ? C_BLOCK
-            : S_ISCHR(mode) ? C_CHAR : C_ORPHAN;
-    }
-    return ls->color[c].text ? &ls->color[c] : NULL;
+    Hue hue = hue_of(ls, path, mode, links, known);
+    const Value *by_suffix = hue == HUE_PLAIN_FILE ? suffix_color(ls, name) : NULL;
+    return by_suffix ? by_suffix : given_color(ls, hue);
 }
 
 /* --- names --------------------------------------------------------------- */
@@ -562,21 +592,38 @@ static char *shown_name(const Ls *ls, const char *name, bool folder, bool *quote
     return b.p;
 }
 
-/* Names of users and groups, each looked up once */
-static const char *name_of(Name **known, unsigned id, bool group)
+/* The name of a user or group, or NULL. Each is asked for once. */
+static const char *account_name(Accounts *known, unsigned id, bool group)
 {
-    for (Name *n = *known; n; n = n->next)
-        if (n->id == id)
-            return n->text;
-    struct group *g = group ? getgrgid(id) : NULL;
-    struct passwd *p = group ? NULL : getpwuid(id);
-    const char *text = g ? g->gr_name : p ? p->pw_name : "";
-    Name *n = xmalloc(sizeof *n + strlen(text) + 1);
-    n->id = id;
-    strcpy(n->text, text);
-    n->next = *known;
-    *known = n;
-    return n->text;
+    size_t low = 0, high = known->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2;
+        if (known->list[middle].id < id)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    if (low == known->count || known->list[low].id != id) {
+        if (known->count == known->room)
+            known->list = xreallocarray(known->list, known->room = known->room * 2 + 8, sizeof *known->list);
+        Account *place = &known->list[low];
+        memmove(place + 1, place, (known->count++ - low) * sizeof *place);
+        *place = (Account){ .id = id };
+        const struct group *g = group ? getgrgid(id) : NULL;
+        const struct passwd *p = group ? NULL : getpwuid(id);
+        if (g && *g->gr_name)
+            place->name = savestring(g->gr_name);
+        if (p && *p->pw_name)
+            place->name = savestring(p->pw_name);
+    }
+    return known->list[low].name;
+}
+
+static void forget_accounts(Accounts *known)
+{
+    while (known->count)
+        free(known->list[--known->count].name);
+    free(known->list);
 }
 
 /* --- sorting ------------------------------------------------------------- */
@@ -708,8 +755,21 @@ static int compare_files(const void *one, const void *two)
     }
     default: break;
     }
+    if (!result && a->key)
+        result = strcmp(a->key, b->key);
     result = result ? result : compare_names(a->name, b->name);
     return sorting->reverse ? -result : result;
+}
+
+static char *sort_key(const char *name)
+{
+    char room[1024], *key;
+    size_t length = strxfrm(room, name, sizeof room);
+    if (length < sizeof room)
+        return savestring(room);
+    key = xmalloc(length + 1);
+    strxfrm(key, name, length + 1);
+    return key;
 }
 
 static void sort_files(Ls *ls)
@@ -722,9 +782,23 @@ static void sort_files(Ls *ls)
         File *f = order[i] = &files->list[i];
         const char *name = f->name + (*f->name == '.');
         f->cut = ls->order == BY_VERSION ? (size_t)(without_suffix(name) - f->name) : 0;
+        f->key = ls->order == BY_VERSION || ls->order == BY_TIME ? NULL : sort_key(f->name);
     }
     sorting = ls;
     qsort(order, files->count, sizeof *order, compare_files);
+    /* That was fast, but in the C library strcoll does not always agree with strxfrm. Few places
+     * are different, so now each file goes in front of those that strcoll has after it. */
+    for (size_t i = 0; i < files->count; i++) {
+        free(order[i]->key);
+        order[i]->key = NULL;
+    }
+    for (size_t i = 1; i < files->count; i++) {
+        File *f = order[i];
+        size_t to = i;
+        for (; to && compare_files(&order[to - 1], &f) > 0; to--)
+            order[to] = order[to - 1];
+        order[to] = f;
+    }
     for (size_t i = 0; i < files->count; i++)
         list[i] = *order[i];
     free(order);
@@ -743,14 +817,23 @@ static bool wants_details(const Ls *ls)
 /* Whether the type that a folder has for each name is not enough. */
 static bool wants_stat(const Ls *ls, mode_t type)
 {
-    if (wants_details(ls) || !type)
-        return wants_details(ls) || ls->marks || ls->colors || ls->recursive || ls->dirs_first;
-    if (S_ISLNK(type))
-        return ls->links == LINK_ALWAYS && (ls->marks || ls->colors || ls->recursive || ls->dirs_first);
-    if (S_ISDIR(type))
-        return ls->colors && (has_color(ls, C_OTHER) || has_color(ls, C_STICKY) || has_color(ls, C_STICKY_OTHER));
-    return S_ISREG(type) && (ls->marks == CLASSIFY || (ls->colors && (has_color(ls, C_EXEC) || has_color(ls, C_SETUID)
-                             || has_color(ls, C_SETGID) || has_color(ls, C_CAPABLE) || has_color(ls, C_HARD))));
+    static const Hue of_files[] = { HUE_AS_GROUP, HUE_AS_OWNER, HUE_CAPABILITY, HUE_MANY_NAMES, HUE_PROGRAM };
+    static const Hue of_folders[] = { HUE_KEEPS_FILES, HUE_OPEN_FOLDER, HUE_OPEN_KEEPS_FILES };
+    if (wants_details(ls))
+        return true;
+    bool type_shows = ls->recursive || ls->dirs_first || ls->marks || ls->colors;
+    switch (type) {
+    case 0:
+        return type_shows;
+    case S_IFLNK:
+        return type_shows && ls->links == LINK_ALWAYS;
+    case S_IFDIR:
+        return ls->colors && any_color(ls, of_folders, sizeof of_folders / sizeof *of_folders);
+    case S_IFREG:
+        return ls->marks == CLASSIFY || (ls->colors && any_color(ls, of_files, sizeof of_files / sizeof *of_files));
+    default:
+        return false;
+    }
 }
 
 static struct timespec birth(int folder, const char *name, int flags)
@@ -876,11 +959,15 @@ static bool add_file(Ls *ls, int fd, const char *folder, const char *name, mode_
             if (!f->target)
                 wrong(ls, operand, "cannot read symbolic link", path);
         }
-        bool matters = ls->marks > SLASH || (ls->colors && ls->target_matters);
+        bool matters = (ls->marks > SLASH && ls->layout == LONG) || (ls->colors && colors_need_target(ls));
         if ((ls->dirs_first || matters) && !fstatat(fd, name, &st, 0)) {
             f->is_dir = S_ISDIR(st.st_mode) && ls->dirs_first;
             f->target_known = true;
             f->target_mode = st.st_mode;
+            /* A link that has the color of its target can still have the one for more than one name. */
+            if (!f->known && ls->colors && ls->link_as_target && has_color(ls, HUE_MANY_NAMES)
+                && !fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW))
+                f->st.st_nlink = st.st_nlink;
         }
     }
     f->shown = shown_name(ls, name, false, &f->quoted);
@@ -1026,13 +1113,14 @@ static void hyperlink(Ls *ls, const char *path)
 
 typedef enum { NAME, HEADING, TARGET } Role;
 
-/* SHOWN is a name as it is to be printed. LINK is where a hyperlink leads, or NULL. */
+/* SHOWN is a name as it is to be printed. LINK is where a hyperlink leads, or NULL. PAD: other names
+ * have quotes and this one has none. A target counts a blank for that, but does not get it. */
 static void put_name(Ls *ls, const char *shown, const Value *color, const char *link, bool pad, Role role, size_t column)
 {
     size_t width = pad + strlen(shown); /* ls counts bytes here */
-    bool normal = ls->colors && role != HEADING && has_color(ls, C_NORMAL);
+    bool normal = ls->colors && role != HEADING && has_color(ls, HUE_OTHER_TEXT);
     bl_buf *dired = !ls->dired ? NULL : role == HEADING ? &ls->dired_dirs : role == TARGET ? NULL : &ls->dired_names;
-    if (pad)
+    if (pad && role != TARGET)
         put1(ls, ' ');
     if (color && normal)
         put_color(ls, &(Value){ 0 });
@@ -1060,7 +1148,7 @@ static void put_name(Ls *ls, const char *shown, const Value *color, const char *
     if (color || normal) {
         end_color(ls);
         if (ls->width && width && column / (size_t)ls->width != (column + width - 1) / (size_t)ls->width)
-            put_value(ls, &ls->color[C_CLEAR]), ls->uncounted += ls->color[C_CLEAR].length;
+            put_value(ls, &ls->color[HUE_CLEAR_LINE]), ls->uncounted += ls->color[HUE_CLEAR_LINE].length;
     }
 }
 
@@ -1127,19 +1215,20 @@ static void put_file(Ls *ls, const char *folder, const File *f, size_t column)
     const Value *color = NULL;
     if (ls->colors) {
         bool link = S_ISLNK(f->st.st_mode);
-        if (link && !f->target_known && has_color(ls, C_ORPHAN))
-            color = &ls->color[C_ORPHAN];
+        if (link && !f->target_known && has_color(ls, HUE_BROKEN_LINK))
+            color = &ls->color[HUE_BROKEN_LINK];
         else if (link && ls->link_as_target && f->target_known)
-            color = mode_color(ls, f->name, path, f->target_mode, 1, true);
+            color = mode_color(ls, f->name, path, f->target_mode, f->st.st_nlink, true);
         else if (link && ls->link_as_target)
-            color = has_color(ls, C_ORPHAN) ? &ls->color[C_ORPHAN] : NULL;
+            color = given_color(ls, HUE_BROKEN_LINK);
         else if (f->st.st_mode)
             color = mode_color(ls, f->name, path, f->st.st_mode, f->st.st_nlink, f->known);
     }
     char *link = ls->hyperlinks ? real_path(path) : NULL;
     put_name(ls, f->shown, color, link, pads(ls, f), NAME, column);
     if (f->target) {
-        char *shown = shown_name(ls, f->target, false, NULL);
+        bool quoted;
+        char *shown = shown_name(ls, f->target, false, &quoted);
         puts_(ls, " -> ");
         color = NULL;
         if (ls->colors && f->target_known) {
@@ -1149,14 +1238,13 @@ static void put_file(Ls *ls, const char *folder, const File *f, size_t column)
                 place = join(start, f->target);
                 free(start);
             }
-            struct stat st;
-            nlink_t links = stat(path, &st) ? 1 : st.st_nlink;
-            color = mode_color(ls, f->target, place ? place : f->target, f->target_mode, links, true);
+            /* The number of names is that of the link, also for the target. */
+            color = mode_color(ls, f->target, place ? place : f->target, f->target_mode, f->st.st_nlink, true);
             free(place);
         } else if (ls->colors) {
-            color = has_color(ls, C_MISSING) ? &ls->color[C_MISSING] : has_color(ls, C_ORPHAN) ? &ls->color[C_ORPHAN] : NULL;
+            color = given_color(ls, has_color(ls, HUE_NO_TARGET) ? HUE_NO_TARGET : HUE_BROKEN_LINK);
         }
-        put_name(ls, shown, color, link, false, TARGET, column + pads(ls, f) + strlen(f->shown) + 4);
+        put_name(ls, shown, color, link, aligns(ls) && !quoted, TARGET, column + pads(ls, f) + strlen(f->shown) + 4);
         free(shown);
         char mark = f->target_known ? mark_of(ls, f->target_mode, true) : 0;
         if (mark)
@@ -1217,18 +1305,27 @@ static size_t file_width(const Ls *ls, const File *f)
 
 /* --- layouts -------------------------------------------------------------- */
 
-/* A number, or a name at the left side */
 static size_t position(const Ls *ls) { return ls->written + ls->out.n - ls->uncounted; }
 
+/* NULL if the number is to be shown. */
+static const char *owner_name(Ls *ls, const File *f, bool group)
+{
+    if (!f->known)
+        return "?";
+    if (ls->numeric)
+        return NULL;
+    return group ? account_name(&ls->groups, f->st.st_gid, true) : account_name(&ls->users, f->st.st_uid, false);
+}
+
+/* A number, or a name at the left side */
 static void put_owner(Ls *ls, const File *f, bool group, size_t width)
 {
     char number[24];
-    unsigned id = group ? f->st.st_gid : f->st.st_uid;
-    const char *name = !f->known ? "?" : ls->numeric ? "" : name_of(group ? &ls->groups : &ls->users, id, group);
-    if (*name) {
+    const char *name = owner_name(ls, f, group);
+    if (name) {
         field(ls, name, text_width(name), width, false);
     } else {
-        decimal(number, id);
+        decimal(number, group ? f->st.st_gid : f->st.st_uid);
         field(ls, number, strlen(number), width, true);
     }
     put1(ls, ' ');
@@ -1237,9 +1334,8 @@ static void put_owner(Ls *ls, const File *f, bool group, size_t width)
 
 static size_t owner_width(Ls *ls, const File *f, bool group)
 {
-    unsigned id = group ? f->st.st_gid : f->st.st_uid;
-    const char *name = !f->known ? "?" : ls->numeric ? "" : name_of(group ? &ls->groups : &ls->users, id, group);
-    return *name ? text_width(name) : digits_of(id);
+    const char *name = owner_name(ls, f, group);
+    return name ? text_width(name) : digits_of(group ? f->st.st_gid : f->st.st_uid);
 }
 
 static bool is_device(const File *f) { return f->known && (S_ISCHR(f->st.st_mode) || S_ISBLK(f->st.st_mode)); }
@@ -1352,18 +1448,20 @@ static void put_long(Ls *ls, const char *folder, const File *f, bool any_acl)
     end_line(ls);
 }
 
-/* Blanks, and tabs where one takes the place of two blanks or more */
-static void go_to(Ls *ls, size_t from, size_t to)
+/* Goes on to the column GOAL with as many tabs as there are stops on the way, and blanks for the rest.
+ * The last tab is a blank instead if it would be no wider than one. */
+static void fill(Ls *ls, size_t column, size_t goal)
 {
     size_t tab = (size_t)ls->tab;
-    while (from < to)
-        if (tab && to / tab > (from + 1) / tab) {
-            put1(ls, '\t');
-            from += tab - from % tab;
-        } else {
-            put1(ls, ' ');
-            from++;
-        }
+    if (column >= goal)
+        return;
+    size_t tabs = tab ? goal / tab - column / tab : 0;
+    if (tabs == 1 ? goal - goal % tab == column + 1 : tab == 1)
+        tabs--;
+    size_t reached = tabs ? (column / tab + tabs) * tab : column;
+    while (tabs--)
+        put1(ls, '\t');
+    blanks(ls, goal - reached);
 }
 
 /* The most columns that fit. ROOM gets how wide each is. */
@@ -1408,7 +1506,7 @@ static void put_columns(Ls *ls, const char *folder)
             put_head(ls, f);
             put_file(ls, folder, f, start);
             if (next < count && c + 1 < columns)
-                go_to(ls, start + widths[i], start + room[c]);
+                fill(ls, start + widths[i], start + room[c]);
             start += room[c];
         }
         end_line(ls);
@@ -1417,24 +1515,40 @@ static void put_columns(Ls *ls, const char *folder)
     free(room);
 }
 
-/* Between commas, or with -w0 between blanks, as many as fit */
-static void put_separated(Ls *ls, const char *folder, char mark)
+/* The file with which the line after that of FIRST starts. Two more characters are between names. */
+static size_t next_line(const Ls *ls, size_t first)
 {
-    size_t column = 0;
-    for (size_t i = 0; i < ls->files.count; i++) {
-        const File *f = &ls->files.list[i];
-        size_t width = ls->width ? file_width(ls, f) : 0;
-        if (i) {
-            /* Nothing follows a first name without a width. */
-            bool same = !ls->width || (column != (size_t)-1 && column + width + 2 < (size_t)ls->width);
-            put1(ls, mark);
-            put1(ls, same ? ' ' : ls->zero ? '\0' : '\n');
-            column = same ? column + 2 : 0;
+    size_t i = first + 1, used = file_width(ls, &ls->files.list[first]);
+    if (!ls->width)
+        return ls->files.count;
+    if (used == (size_t)-1)
+        return i; /* Nothing follows a first name without a width. */
+    for (; i < ls->files.count; i++) {
+        used += 2 + file_width(ls, &ls->files.list[i]);
+        if (used >= (size_t)ls->width)
+            break;
+    }
+    return i;
+}
+
+/* One after the other, with MARK behind each but the last */
+static void put_row(Ls *ls, const char *folder, char mark)
+{
+    for (size_t i = 0, stop; i < ls->files.count; i = stop) {
+        stop = next_line(ls, i);
+        for (size_t at = i, column = 0; at < stop; at++) {
+            const File *f = &ls->files.list[at];
+            normal_color(ls);
+            put_head(ls, f);
+            put_file(ls, folder, f, column);
+            column += file_width(ls, f) + 2;
+            if (at + 1 < ls->files.count)
+                put1(ls, mark);
+            if (at + 1 < stop)
+                put1(ls, ' ');
         }
-        normal_color(ls);
-        put_head(ls, f);
-        put_file(ls, folder, f, column);
-        column += width;
+        if (stop < ls->files.count)
+            put1(ls, ls->zero ? '\0' : '\n');
     }
     end_line(ls);
 }
@@ -1444,12 +1558,12 @@ static void put_files(Ls *ls, const char *folder)
     if (!ls->files.count)
         return;
     if (ls->layout == COMMAS) {
-        put_separated(ls, folder, ',');
+        put_row(ls, folder, ',');
     } else if (ls->layout == DOWN || ls->layout == ACROSS) {
         if (ls->width)
             put_columns(ls, folder);
         else
-            put_separated(ls, folder, ' ');
+            put_row(ls, folder, ' ');
     } else {
         bool any_acl = false;
         for (size_t i = 0; i < ls->files.count; i++)
@@ -1997,10 +2111,8 @@ static void forget(Ls *ls)
     }
     for (Place *p; (p = ls->places); free(p))
         ls->places = p->outer;
-    for (Name *n; (n = ls->users); free(n))
-        ls->users = n->next;
-    for (Name *n; (n = ls->groups); free(n))
-        ls->groups = n->next;
+    forget_accounts(&ls->users);
+    forget_accounts(&ls->groups);
     for (Pattern *p; (p = ls->ignored); free(p))
         ls->ignored = p->next;
     for (Pattern *p; (p = ls->hidden); free(p))
@@ -2010,8 +2122,9 @@ static void forget(Ls *ls)
         free(s->name.text);
         free(s->value.text);
     }
-    for (int i = 0; i < COLORS; i++)
+    for (int i = 0; i < HUES; i++)
         free(ls->color[i].text);
+    free(ls->end.text);
     for (int i = 0; i < 12; i++)
         free(ls->months[i]), free(ls->dated[0][i]), free(ls->dated[1][i]);
     free(ls->old_time);
@@ -2051,9 +2164,9 @@ static int list_files(WORD_LIST *words, int as)
             free(d);
         }
         /* Those of LS_COLORS can have another meaning than that of a terminal. */
-        if (ls.any_color && !(is_text(&ls.color[C_LEFT], "\033[") && is_text(&ls.color[C_RIGHT], "m"))) {
-            put_value(&ls, &ls.color[C_LEFT]);
-            put_value(&ls, &ls.color[C_RIGHT]);
+        if (ls.any_color && !(is_text(&ls.color[HUE_CODE_START], "\033[") && is_text(&ls.color[HUE_CODE_STOP], "m"))) {
+            put_value(&ls, &ls.color[HUE_CODE_START]);
+            put_value(&ls, &ls.color[HUE_CODE_STOP]);
         }
         if (ls.dired) {
             put_offsets(&ls, "//DIRED//", &ls.dired_names);

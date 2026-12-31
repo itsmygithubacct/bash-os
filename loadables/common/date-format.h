@@ -125,10 +125,9 @@ bos_date_year (bos_date_out *o, const bos_date_field *f, int negative, long long
 {
     char text[32];
     int width = f->width < 0 ? digits : f->width;
-    int plus = f->pad == '+' && !negative
-               && (width > digits || magnitude > (digits == 2 ? 99 : 9999));
+    int length = snprintf (text, sizeof text, "%lld", magnitude);
+    int plus = f->pad == '+' && !negative && (length > digits || width > digits);
 
-    snprintf (text, sizeof text, "%lld", magnitude);
     bos_date_digits (o, f->pad ? f->pad : '0', negative ? '-' : plus ? '+' : 0, text, width);
 }
 

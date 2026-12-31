@@ -38,7 +38,7 @@ struct bos_block_size {
 static inline int
 bos_parse_block_size (const char *arg, struct bos_block_size *o)
 {
-    static const char units[] = "eEgGkKmMpPtTyYzZ";
+    static const char units[] = "kKmMgGtTpPeEzZyY";
     uintmax_t n;
 
     if (!arg)

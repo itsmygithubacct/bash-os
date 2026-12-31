@@ -121,7 +121,6 @@ describes the binary and text copies.
 |---|---|
 | command sources and `loadables/common/` except the entries below and the v2 kernel ABI mirrors | MIT (`LICENSE`) |
 | `loadables/common/sed-regex.h` | LGPL-2.1-or-later, GNU sed 4.9 gnulib regex; notice `docs/sol-sed-regex-LGPL-2.1.txt`; registered in `config/vendored-files.json` |
-| `loadables/ls.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU coreutils 9.7 (src/ls.c); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
 | `loadables/bc.c` | MIT, project code with GPL-3.0-or-later parts that follow GNU bc 1.07.1 (bc/libmath.b); notice `loadables/common/COPYING.GPL-3.0.txt`; registered in `config/vendored-files.json` |
 | `loadables/bsdgames.c` | MIT, project code with BSD-3-Clause parts that follow bsd-games 2.17; notice `loadables/common/COPYING.bsd-games.txt`; registered in `config/vendored-files.json` |
 | `loadables/diffstat.c` | MIT, project code with parts adapted from diffstat 1.67 by Thomas E. Dickey; notice at the start of the file; registered in `config/vendored-files.json` |
