@@ -6,7 +6,7 @@
 
 Each command runs in a mount namespace of its own.
 """
-import concurrent.futures, difflib, os, pathlib, re, shutil, subprocess, sys, tempfile
+import concurrent.futures, difflib, os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 COMMANDS = """
 mpstat
@@ -180,26 +180,73 @@ def make(root, late):
 
 INSIDE = r"""
 set -e
-cp -r "$1/0" "$2"; ln -s 777 "$2/proc/self"
-mount --bind "$2/sys" /sys; new=$1/1; to=$2
-exec 3> "$2/started"
-(exec > /dev/null 2>&1 3>&-; sleep 0.4; cd "$new/proc"; cp stat uptime diskstats interrupts softirqs "$to/proc/"; cp -r [0-9]* "$to/proc/"; cp -r "$new/sys/." "$to/sys/") &
-mount --bind "$2/proc" /proc
-shift 2; exec "$@" 3>&-
+mount --bind "$1/sys" /sys; mount --bind "$1/proc" /proc
+shift; exec "$@"
 """
 
 
+def tree(pid):
+    """PID and what it has started, each with its state, its voluntary waits and its words."""
+    found = []
+    try:
+        status = pathlib.Path(f"/proc/{pid}/status").read_text()
+        found.append((pid, re.search(r"State:\t(.)", status)[1], re.search(r"\nvoluntary\w*:\t(\d+)", status)[1],
+                      pathlib.Path(f"/proc/{pid}/cmdline").read_bytes()))
+        for child in pathlib.Path(f"/proc/{pid}/task/{pid}/children").read_text().split():
+            found += tree(child)
+    except (OSError, TypeError):            # it has ended meanwhile
+        found.append((pid, "gone", 0, b""))
+    return found
+
+
+def waits(running, name):
+    """The state in which the command waits for its next look at the files, when all of it sleeps for a while; else None."""
+    old, same = None, 0
+    while running.poll() is None:
+        now = tree(running.pid)
+        ready = now[0][3].startswith(name.encode() + b"\0") and all(state == "S" for _, state, _, _ in now)
+        same = same + 1 if ready and now == old else 0
+        if same == 5:
+            return now
+        old = now
+        time.sleep(0.03)
+    return None
+
+
 def run(root, number, command, shell):
+    """What the command prints, when the files change between its first and its second look at them."""
     words = command.split()
+    looks_again = " ".join(words[-2:]).replace(" ", "").isdigit()
     if shell:
         words = [shell, "--norc", "--noprofile", "-c", 'builtin "$@"', "-"] + words
     env = {"PATH": os.environ["PATH"], "LC_ALL": "C.UTF-8", "TZ": "UTC"}
-    done = subprocess.run(["unshare", "-Urm", "--propagation", "private", "bash", "-c", INSIDE, "-", str(root), str(root / f"run{number}"), *words],
-                          stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=30)
-    text = re.sub(r"(?m)^Linux .*\t", "Linux ... ", done.stdout)
+    for again in range(20):
+        here = root / f"run{number}-{again}"
+        shutil.copytree(root / "0", here)
+        (here / "proc/self").symlink_to("777")
+        with open(here / "out", "w+") as out, open(here / "err", "w+") as err:
+            running = subprocess.Popen(["unshare", "-Urm", "--propagation", "private", "bash", "-c", INSIDE, "-", str(here), *words],
+                                       stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env)
+            try:
+                state = waits(running, words[0])
+                if state:
+                    for part in ("proc", "sys"):
+                        shutil.copytree(root / "1" / part, here / part, dirs_exist_ok=True)
+                    in_time = tree(running.pid) == state
+                status = running.wait(60)
+            finally:
+                running.kill()
+            out.seek(0)
+            err.seek(0)
+            text, errors = out.read(), err.read()
+        if in_time if state else not looks_again:
+            break                           # else the machine is so busy that the change came late
+    else:
+        errors += "the files never changed in time\n"
+    text = re.sub(r"(?m)^Linux .*\t", "Linux ... ", text)
     text = re.sub(r"(?m)^\d\d:\d\d:\d\d", "HH:MM:SS", text)
     text = re.sub(r'"(nodename|release|machine|date|timestamp)": "[^"]*"', r'"\1": "..."', text)
-    return f"--- {command}\n{text}{done.stderr}status {done.returncode}\n"
+    return f"--- {command}\n{text}{errors}status {status}\n"
 
 
 def main():
@@ -219,9 +266,6 @@ def main():
         want = {part.split("\n", 1)[0]: "--- " + part for part in re.split(r"(?m)^--- ", text)[1:]}
         wrong = 0
         for i, command in enumerate(COMMANDS):
-            for again in range(2):          # a busy machine can miss the moment the files change
-                if got[i] != want[command]:
-                    got[i] = run(root, f"{i}-{again}", command, shell)
             if got[i] != want[command]:
                 wrong += 1
                 print("".join(difflib.unified_diff(want[command].splitlines(True), got[i].splitlines(True), "Debian", "bash-os", n=1)))

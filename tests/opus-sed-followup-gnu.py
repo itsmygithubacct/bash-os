@@ -15,6 +15,7 @@ GNU = '/usr/bin/sed'
 env = dict(os.environ, PATH='', LC_ALL='C', TZ='UTC')
 prefix = 'if [[ -n ${HEAD_SED_MODULE:-} ]]; then enable -f "$HEAD_SED_MODULE" sed || exit; fi\n'
 checks = failures = 0
+LIMIT = 120     # seconds for a script: with the sanitizers on a busy machine 15 were not enough
 
 
 def check(label, actual, expected):
@@ -26,9 +27,13 @@ def check(label, actual, expected):
 
 
 def run(args, data=b'', script='sed "$@"', extra_env=None, cwd=None):
-    p = subprocess.run([binary, '--noprofile', '--norc', '-c', prefix+script, '_', *map(str, args)],
-                       input=data, capture_output=True, env={**env, **(extra_env or {})},
-                       timeout=15, cwd=cwd)
+    try:
+        p = subprocess.run([binary, '--noprofile', '--norc', '-c', prefix+script, '_', *map(str, args)],
+                           input=data, capture_output=True, env={**env, **(extra_env or {})},
+                           timeout=LIMIT, cwd=cwd)
+    except subprocess.TimeoutExpired as stopped:
+        print(f'STOPPED after {LIMIT} s:', script[:60], args, 'last message:', (stopped.stderr or b'')[-200:], flush=True)
+        raise
     assert b'AddressSanitizer' not in p.stderr and b'runtime error:' not in p.stderr, p.stderr
     return p
 
@@ -284,7 +289,7 @@ ulimit -n 32
 sed --debug p t >/dev/null || exit 25
 sed --debug 's/foo' t >/dev/null 2>&1 && exit 26
 [[ $(sed -n 1p t) == a ]] || exit 27
-for ((i=0;i<64;i++)); do
+for ((i=0;i<64;i++)); do echo "turn $i" >&2
   printf 'a\\0b\\0' | sed -z '$!d' > z || exit 10
   [[ $(sed -n l z) == 'b\\000$' ]] || exit 11
   [[ $(printf 'a\\nb\\n' | sed '$!d') == b ]] || exit 12
