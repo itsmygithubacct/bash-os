@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: MIT AND LGPL-2.1-or-later */
-/* MIT, but for this: bs_strverscmp follows string/strverscmp.c of the GNU C Library.
-   Copyright (C) 1997-2025 Free Software Foundation, Inc.
-   Licence of those parts: LGPL-2.1-or-later, text in docs/sol-sed-regex-LGPL-2.1.txt. */
+/* SPDX-License-Identifier: MIT */
 /* bashsed.c — POSIX-shape sed(1) as a bash builtin.
  *
  * Phase A of bash-os shell-ergonomics. v1 covers the patterns that
@@ -114,6 +111,7 @@
 #include "utility-signal.h"
 #include "own-stdin.h"
 #include "plain-search.h"
+#include "version-order.h"
 
 /* Address kinds. */
 typedef enum { BS_ADDR_NONE, BS_ADDR_LINE, BS_ADDR_LAST, BS_ADDR_REGEX,
@@ -1940,43 +1938,6 @@ bs_cmd_free (bs_cmd *c)
     memset (c, 0, sizeof *c);
 }
 
-/* GNU sed accepts a v token when strverscmp(token, "4.9") is not positive.
-   A local copy keeps the same order on libcs that have no strverscmp. */
-static int
-bs_strverscmp (const char *s1, const char *s2)
-{
-    const unsigned char *p1 = (const unsigned char *) s1;
-    const unsigned char *p2 = (const unsigned char *) s2;
-    static const uint8_t next_state[] = {
-        0x0, 0x3, 0x9, 0x0, 0x3, 0x3, 0x0, 0x6, 0x6, 0x0, 0x6, 0x9
-    };
-    static const int8_t result_type[] = {
-        2, 2, 2, 2, 3, 2, 2, 2, 2,
-        2, -1, -1, 1, 3, 3, 1, 3, 3,
-        2, 2, 2, 2, 2, 2, 2, 2, 2,
-        2, 1, 1, -1, 2, 2, -1, 2, 2
-    };
-    if (p1 == p2) return 0;
-    unsigned char c1 = *p1++, c2 = *p2++;
-    int state = (c1 == '0') + (isdigit (c1) != 0);
-    int diff;
-    while ((diff = c1 - c2) == 0) {
-        if (c1 == '\0') return diff;
-        state = next_state[state];
-        c1 = *p1++; c2 = *p2++;
-        state += (c1 == '0') + (isdigit (c1) != 0);
-    }
-    state = result_type[state * 3 + ((c2 == '0') + (isdigit (c2) != 0))];
-    switch (state) {
-        case 2: return diff;
-        case 3:
-            while (isdigit (*p1++))
-                if (!isdigit (*p2++)) return 1;
-            return isdigit (*p2) ? -1 : diff;
-        default: return state;
-    }
-}
-
 /* Parse the entire script into a flat command list. Returns malloc'd
    array; *out_n is the count. Returns -1 on parse error. */
 static int
@@ -2291,7 +2252,7 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                 if (p == s) break;
                 char *tok = strndup (s, (size_t) (p - s));
                 if (!tok) goto err;
-                int newer = bs_strverscmp (tok, "4.9") > 0;
+                int newer = version_order (tok, "4.9") > 0;
                 free (tok);
                 if (newer) {
                     bs_perr (p, "expected newer version of sed"); goto err;

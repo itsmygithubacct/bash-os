@@ -637,27 +637,6 @@
       "notice_sha256": "9b6ceb87392c05a8e4efaba2bf25165fe21de29870f3d9a1b2f71ce2e82249ff"
     },
     {
-      "path": "loadables/git.c",
-      "licence": "MIT AND LGPL-2.1-or-later",
-      "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
-      "source": "GNU C Library (string/strverscmp.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "b8e26d4e72739508193294f08c269f9393b5cafb4a3af5f4eae02d164bd87b62"
-    },
-    {
-      "path": "loadables/sed.c",
-      "licence": "MIT AND LGPL-2.1-or-later",
-      "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
-      "source": "GNU C Library (string/strverscmp.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "a92190f40e64c616cd26af57de81dd2fcde0d4254f6f0e5261a8b7720fa08ceb"
-    },
-    {
-      "path": "loadables/fstrim.c",
-      "licence": "MIT AND LGPL-2.1-or-later",
-      "notice": "docs/sol-sed-regex-LGPL-2.1.txt",
-      "source": "util-linux 2.41 (lib/match.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "a39e05345a4e18cafa3efa9b05bdfcb77671ec08a5c80622dae331697b649f13"
-    },
-    {
       "path": "loadables/pidof.c",
       "licence": "MIT AND GPL-2.0-or-later",
       "notice": "loadables/common/COPYING.GPL-2.0.txt",

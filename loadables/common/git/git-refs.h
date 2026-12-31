@@ -1261,7 +1261,7 @@ git_version_order (const char *a, const char *b)
         int one = git_version_suffix (a, at), other = git_version_suffix (b, at);
         if (one != other) return one < 0 ? 1 : other < 0 ? -1 : one - other;
     }
-    return git_version_cmp (a, b);
+    return version_order (a, b);
 }
 
 static int

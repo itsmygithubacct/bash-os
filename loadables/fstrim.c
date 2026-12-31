@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: MIT AND LGPL-2.1-or-later */
-/* MIT, but for this: bf_match_fstype follows lib/match.c of util-linux 2.41.
-   Copyright (C) 2011 Karel Zak
-   Licence of those parts: LGPL-2.1-or-later, text in docs/sol-sed-regex-LGPL-2.1.txt. */
+/* SPDX-License-Identifier: MIT */
 /* fstrim.c — discard unused filesystem blocks via FITRIM.
  *
  * util-linux fstrim(8):
@@ -76,6 +73,7 @@
 #define KERNEL_ROOT_DEVDISK FSTRIM_DEVDISK_ROOT
 #include "kernel-root.h"
 #include "mount-table.h"
+#include "fstype-list.h"
 
 #define BF_AUTOFS_MAGIC 0x0187
 
@@ -356,38 +354,6 @@ static const char *const bf_netfs[] = {
     "ncpfs", "nfs", "nfs4", "smb3", "smbfs", NULL
 };
 
-/* libmount match_fstype(): comma list, a leading "no" negates the whole
- * list and "noTYPE" items exclude one type; comparison ignores case. */
-static int
-bf_match_fstype (const char *type, const char *pattern)
-{
-    int no = 0;
-    size_t len;
-    const char *p;
-
-    if (!pattern)
-        return 1;
-    if (!type)
-        type = "";
-    if (!strncmp (pattern, "no", 2)) {
-        no = 1;
-        pattern += 2;
-    }
-    len = strlen (type);
-    for (p = pattern;;) {
-        if (!strncmp (p, "no", 2) && !strncasecmp (p + 2, type, len)
-            && (p[len + 2] == '\0' || p[len + 2] == ','))
-            return 0;
-        if (!strncasecmp (p, type, len) && (p[len] == '\0' || p[len] == ','))
-            return !no;
-        p = strchr (p, ',');
-        if (!p)
-            break;
-        p++;
-    }
-    return no;
-}
-
 /* option NAME present in one of the lists, with or without a value */
 static int
 bf_has_option (const struct mt_row *fs, const char *name)
@@ -544,7 +510,7 @@ bf_unwanted (const bf_opts *o, const struct mt_row *fs)
         return 1;
     if (bf_has_option (fs, "ro") || bf_has_option (fs, "X-fstrim.notrim"))
         return 1;
-    if (o->types && !bf_match_fstype (fs->type, o->types))
+    if (o->types && !fstype_in_list (fs->type ? fs->type : "", o->types))
         return 1;
     if (statfs (fs->target, &vfs) != 0 || vfs.f_type == BF_AUTOFS_MAGIC)
         return 1;
