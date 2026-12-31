@@ -871,7 +871,7 @@ pd_main (int argc, char **argv)
     ss_head (ss_processors ());
     if (program && pd_start (program) < 0)
         return 4;
-    return pd_reports ();
+    return ss_finish (pd_reports ());
 }
 
 static void

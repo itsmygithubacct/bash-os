@@ -765,6 +765,10 @@ A fourth number is for a release with nothing but an urgent repair.
 - `cluster leave` waits up to five seconds for the listener to end after its answer.
   On a busy machine it gave up after the time for an answer, with status 1 and
   without a word, though the listener ended a moment later.
+- `script` says when a part of its timing file could not be written, and `script record`
+  also when that is so for its recording; both noticed only a loss at the very end.
+- `iostat`, `mpstat`, `pidstat`, `sar` and `cifsiostat` end with 6, as in Debian,
+  when a report could not be written, `rename -v`, `arping` and `mkfs -V` with 1.
 - `--help` of 51 commands ended with status 0 when its text could not be written, as on
   a full disk. They now report it, with the status of the program in Debian where there
   is one: `wget`, `blkid`, `parallel`, `zic`, the `msg` commands, the small disk

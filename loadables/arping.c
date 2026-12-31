@@ -2,6 +2,7 @@
 /* IPv4 neighbour probes on Linux packet sockets. */
 #include <config.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "gnu-longopt.h"
 #include "run-apart.h"
 
@@ -33,8 +34,7 @@ struct probe {
 static void __attribute__ ((noreturn))
 finish (int status)
 {
-    fflush (stdout);
-    _exit (status);
+    _exit (bos_finish_output (status));
 }
 
 static void

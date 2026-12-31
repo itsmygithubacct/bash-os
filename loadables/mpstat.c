@@ -568,7 +568,7 @@ mp_main (int argc, char **argv)
     if (ss.json)
         ss.decimals = 2;
     ss_head (mp.cpus);
-    return mp_reports ();
+    return ss_finish (mp_reports ());
 }
 
 static void

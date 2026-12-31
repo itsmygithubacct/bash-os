@@ -152,7 +152,7 @@ storage_main (int argc, char **argv, int tape)
         old = now;
         now = swap;
     } while (ss.interval > 0 && ss_wait ());
-    return 0;
+    return ss_finish (0);
 usage:
     fprintf (stderr, "Usage: %s [ options ] [ <interval> [ <count> ] ]\n%s\n",
              tape ? "tapestat" : "cifsiostat", tape ? "  -k | -m  -t -V -y -z --human" :

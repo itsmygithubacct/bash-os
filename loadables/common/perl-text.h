@@ -18,13 +18,19 @@
 #include <time.h>
 #include <wchar.h>
 #include <wctype.h>
+#include "finish-output.h"
 
 /* End with STATUS. Perl writes what it has printed last of all. */
 static void __attribute__ ((noreturn))
 pt_exit (int status)
 {
     fflush (stderr);
-    fflush (stdout);
+    int error = bos_output_error ();
+    if (error) {
+        fprintf (stderr, "Unable to flush stdout: %s\n", strerror (error));
+        if (!status)
+            status = 1;
+    }
     _exit (status);
 }
 

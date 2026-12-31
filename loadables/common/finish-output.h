@@ -13,6 +13,8 @@
 
 BOS_SHARED int bos_finish_output (int rc);
 
+BOS_SHARED int bos_output_error (void);
+
 BOS_STATE void (*bos_output_main) (int, char **);
 BOS_STATE char bos_output_space[1 << 16];
 
@@ -40,6 +42,19 @@ bos_finish_output (int rc)
     else
         builtin_error ("write error");
     return EXECUTION_FAILURE;
+}
+
+/* Write out what was printed: 0, or why some of it was lost. A write that
+   failed earlier has left only its mark; one more byte fails the same way. */
+BOS_SHARED int
+bos_output_error (void)
+{
+    errno = 0;
+    if (!fflush (stdout) && !ferror (stdout))
+        return 0;
+    if (!errno && write (STDOUT_FILENO, "\n", 1) >= 0)
+        return EIO;
+    return errno;
 }
 
 BOS_SHARED void

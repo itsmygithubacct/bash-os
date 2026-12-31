@@ -131,6 +131,31 @@ bsc_apply_echo (int fd, int mode)
     return tcsetattr (fd, TCSANOW, &tio);
 }
 
+static int bsc_lost_why;        /* the errno of the first write to a log that failed */
+
+/* After every write to a log. Its stream keeps only the mark of a failure. */
+static void
+bsc_wrote (FILE *fp, int flush_mode)
+{
+    if (ferror (fp) && !bsc_lost_why) bsc_lost_why = errno;
+    if (!flush_mode) return;
+    if (fflush (fp) != 0 && !bsc_lost_why) bsc_lost_why = errno;
+    fdatasync (fileno (fp));
+}
+
+/* Close a log. 1, with a message, when it does not have everything. */
+static int
+bsc_close_log (FILE *fp, const char *path)
+{
+    int lost = ferror (fp);
+    if (fclose (fp) != 0) {
+        lost = 1;
+        if (!bsc_lost_why) bsc_lost_why = errno;
+    }
+    if (lost) builtin_error ("write failed: %s: %s", path, strerror (bsc_lost_why ? bsc_lost_why : EIO));
+    return lost;
+}
+
 static void
 bsc_timing_event (FILE *ftim, int advanced, char tag, double delta, long bytes)
 {
@@ -157,6 +182,7 @@ bsc_timing_header (FILE *ftim, int advanced, const char *key, const char *value)
 {
     if (!ftim || !advanced || !key || !value) return;
     fprintf (ftim, "H 0.000000 %s %s\n", key, value);
+    bsc_wrote (ftim, 0);
 }
 
 /* Save current termios; switch to raw. */
@@ -259,6 +285,7 @@ bsc_session_marker (FILE *fp, int start, int status, const char *cmd)
         fprintf (fp, "\nScript done on %s [<max output size exceeded>]\n", stamp);
     else
         fprintf (fp, "\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", stamp, status);
+    bsc_wrote (fp, 0);
 }
 
 /* util-linux script keeps every -I, -O and -B log: one file per name,
@@ -289,7 +316,7 @@ bsc_close_logs (struct bsc_log *logs, int n)
 {
     int err = 0;
     for (int i = 0; i < n; i++) {
-        if (logs[i].fp && fclose (logs[i].fp) != 0) err = 1;
+        if (logs[i].fp && bsc_close_log (logs[i].fp, logs[i].path)) err = 1;
         logs[i].fp = NULL;
     }
     return err;
@@ -302,7 +329,7 @@ bsc_log_write (struct bsc_log *logs, int n, int input, const char *buf,
     for (int i = 0; i < n; i++) {
         if (!logs[i].fp || !(input ? logs[i].in : logs[i].out)) continue;
         fwrite (buf, 1, len, logs[i].fp);
-        if (flush_mode) { fflush (logs[i].fp); fdatasync (fileno (logs[i].fp)); }
+        bsc_wrote (logs[i].fp, flush_mode);
     }
 }
 
@@ -311,6 +338,7 @@ bsc_record_cmd (WORD_LIST *args)
 {
     struct bsc_log logs[BSC_MAX_LOGS];
     int nlogs = 0;
+    bsc_lost_why = 0;
     const char *user_cmd = NULL;
     const char *out_path = NULL, *in_path = NULL, *tim_path = NULL, *cast_path = NULL;
     int timing_advanced = 0, session_log = 0, return_child = 1;
@@ -442,6 +470,7 @@ bsc_record_cmd (WORD_LIST *args)
             fprintf (fcast,
                      "{\"version\":2,\"width\":%u,\"height\":%u,\"timestamp\":%lld}\n",
                      cols, rows, (long long) time (NULL));
+            bsc_wrote (fcast, 0);
         }
     }
     if (ftim && timing_advanced) {
@@ -558,14 +587,14 @@ bsc_record_cmd (WORD_LIST *args)
                 if (ftim) {
                     bsc_timing_resize (ftim, timing_advanced, now - last_tick,
                                        ws2.ws_row, ws2.ws_col);
-                    if (flush_mode) { fflush (ftim); fdatasync (fileno (ftim)); }
+                    bsc_wrote (ftim, flush_mode);
                 }
                 if (fcast) {
                     /* Asciinema v2 first-class resize event:
                      *   [TIME, "r", "COLSxROWS"] */
                     fprintf (fcast, "[%.6f, \"r\", \"%ux%u\"]\n",
                              now - start_tick, ws2.ws_col, ws2.ws_row);
-                    if (flush_mode) { fflush (fcast); fdatasync (fileno (fcast)); }
+                    bsc_wrote (fcast, flush_mode);
                 }
                 last_tick = now;
             }
@@ -602,7 +631,7 @@ bsc_record_cmd (WORD_LIST *args)
             bsc_log_write (logs, nlogs, 1, buf, (size_t) n, flush_mode);
             if (ftim && timing_advanced) {
                 bsc_timing_event (ftim, timing_advanced, 'I', now - last_tick, n);
-                if (flush_mode) { fflush (ftim); fdatasync (fileno (ftim)); }
+                bsc_wrote (ftim, flush_mode);
             }
             if (fcast) {
                 char *enc = bsc_json_encode ((unsigned char *) buf, (size_t) n);
@@ -610,7 +639,7 @@ bsc_record_cmd (WORD_LIST *args)
                     fprintf (fcast, "[%.6f, \"i\", \"%s\"]\n", now - start_tick, enc);
                     free (enc);
                 }
-                if (flush_mode) { fflush (fcast); fdatasync (fileno (fcast)); }
+                bsc_wrote (fcast, flush_mode);
             }
             if (ftim && timing_advanced)
                 last_tick = now;
@@ -638,7 +667,7 @@ bsc_record_cmd (WORD_LIST *args)
                the input, as util-linux's does (a4-094). */
             if (ftim && (!have_in || have_out)) {
                 bsc_timing_event (ftim, timing_advanced, 'O', now - last_tick, n);
-                if (flush_mode) { fflush (ftim); fdatasync (fileno (ftim)); }
+                bsc_wrote (ftim, flush_mode);
             }
             if (fcast) {
                 char *enc = bsc_json_encode ((unsigned char *) buf, (size_t) n);
@@ -646,7 +675,7 @@ bsc_record_cmd (WORD_LIST *args)
                     fprintf (fcast, "[%.6f, \"o\", \"%s\"]\n", now - start_tick, enc);
                     free (enc);
                 }
-                if (flush_mode) { fflush (fcast); fdatasync (fileno (fcast)); }
+                bsc_wrote (fcast, flush_mode);
             }
             if (!ftim || !have_in || have_out)
                 last_tick = now;
@@ -692,11 +721,13 @@ bsc_record_cmd (WORD_LIST *args)
     }
     int log_error = 0;
     if (bsc_close_logs (logs, nlogs)) log_error = 1;
-    if (ftim && fclose (ftim) != 0) log_error = 1;
-    if (fcast && fclose (fcast) != 0) log_error = 1;
-    if (limit_hit || log_error || w != pid)
+    if (ftim && bsc_close_log (ftim, tim_path)) log_error = 1;
+    if (fcast && bsc_close_log (fcast, cast_path)) log_error = 1;
+    if (limit_hit || w != pid)
         return EXECUTION_FAILURE;
-    return return_child ? code : EXECUTION_SUCCESS;
+    if (return_child && code)
+        return code;
+    return log_error ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
 }
 
 static const char *

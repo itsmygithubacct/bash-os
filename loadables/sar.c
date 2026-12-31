@@ -1238,7 +1238,7 @@ sar_main (int argc, char **argv)
             return 2;
         }
     }
-    if (!opt.read) return live ();
+    if (!opt.read) return ss_finish (live ());
     if (!available ()) {
         fprintf (stderr, "Requested activities not available in file %s\n", opt.path);
         return 1;
@@ -1256,7 +1256,7 @@ sar_main (int argc, char **argv)
         if (restarted > 0 && restarted <= NCPU + 1) cpus = restarted > 1 ? restarted - 1 : 1;
         first_record = next;
     } while (!ss_stopped);
-    return 0;
+    return ss_finish (0);
 }
 
 static void

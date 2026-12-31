@@ -41,6 +41,7 @@ struct ss_state
     struct ss_log *logs;
     int n_logs;
     const char *in_path, *out_path, *timing_path;       /* the last of each */
+    int timing_failed;          /* the errno of the first write to it that failed */
     FILE *timing;
     int format, append, flush, quiet, force, echo, give_status;
     const char *command;
@@ -128,6 +129,17 @@ ss_put_line (FILE *fp, const char *text)
 
 /* ---- the logs ---- */
 
+/* After something was written to a log: flush it with -f, and keep in FAILED
+   why it could not be written. The stream itself has only a mark for that. */
+static void
+ss_wrote (struct ss_state *s, FILE *fp, int *failed)
+{
+    if (s->flush)
+        fflush (fp);
+    if (ferror (fp) && !*failed)
+        *failed = errno ? errno : EIO;
+}
+
 static void
 ss_info (struct ss_state *s, const char *name, const char *value)
 {
@@ -150,8 +162,7 @@ ss_signal_line (struct ss_state *s, const char *name, const struct winsize *size
     if (size)
         fprintf (s->timing, " ROWS=%u COLS=%u", size->ws_row, size->ws_col);
     putc ('\n', s->timing);
-    if (s->flush)
-        fflush (s->timing);
+    ss_wrote (s, s->timing, &s->timing_failed);
 }
 
 static int
@@ -186,8 +197,7 @@ ss_open_log (struct ss_state *s, struct ss_log *log)
     } else
         fprintf (log->fp, "%s<not executed on terminal>", gap);
     fputs ("]\n", log->fp);
-    if (s->flush)
-        fflush (log->fp);
+    ss_wrote (s, log->fp, &log->failed);
     return 0;
 }
 
@@ -222,8 +232,7 @@ ss_open_timing (struct ss_state *s)
         ss_info (s, "OUTPUT_LOG", s->out_path);
     if (s->in_path)
         ss_info (s, "INPUT_LOG", s->in_path);
-    if (s->flush)
-        fflush (s->timing);
+    ss_wrote (s, s->timing, &s->timing_failed);
     return 0;
 }
 
@@ -248,7 +257,7 @@ ss_close_logs (struct ss_state *s)
             fprintf (log->fp, "\nScript done on %s [<max output size exceeded>]\n", stamp);
         else
             fprintf (log->fp, "\nScript done on %s [COMMAND_EXIT_CODE=\"%d\"]\n", stamp, ss_exit_code (s->status));
-        errno = 0;
+        ss_wrote (s, log->fp, &log->failed);
         if (fclose (log->fp) != 0 && !log->failed)
             log->failed = errno ? errno : EIO;
         log->fp = NULL;
@@ -262,9 +271,11 @@ ss_close_logs (struct ss_state *s)
         ss_info (s, "DURATION", text);
         snprintf (text, sizeof text, "%d", ss_exit_code (s->status));
         ss_info (s, "EXIT_CODE", text);
-        errno = 0;
-        if (fclose (s->timing) != 0)
-            builtin_error ("write failed: %s: %s", s->timing_path, strerror (errno ? errno : EIO));
+        ss_wrote (s, s->timing, &s->timing_failed);
+        if (fclose (s->timing) != 0 && !s->timing_failed)
+            s->timing_failed = errno ? errno : EIO;
+        if (s->timing_failed)
+            builtin_error ("write failed: %s: %s", s->timing_path, strerror (s->timing_failed));
         s->timing = NULL;
     }
 }
@@ -279,11 +290,8 @@ ss_record (struct ss_state *s, char stream, const char *data, size_t n)
         struct ss_log *log = &s->logs[i];
         if (!(stream == 'I' ? log->in : log->out))
             continue;
-        errno = 0;
-        if (fwrite (data, 1, n, log->fp) != n || (s->flush && fflush (log->fp) != 0)) {
-            if (!log->failed)
-                log->failed = errno ? errno : EIO;
-        }
+        fwrite (data, 1, n, log->fp);
+        ss_wrote (s, log->fp, &log->failed);
         s->written += n;
         kept = 1;
     }
@@ -293,8 +301,7 @@ ss_record (struct ss_state *s, char stream, const char *data, size_t n)
                 : fprintf (s->timing, "%f %zu\n", ss_since_last (s), n);
         if (k > 0)
             s->written += (uint64_t) k;
-        if (s->flush)
-            fflush (s->timing);
+        ss_wrote (s, s->timing, &s->timing_failed);
     }
     if (kept && s->limit && s->written >= s->limit)
         s->over_limit = 1;

@@ -831,7 +831,7 @@ io_main (int argc, char **argv)
     ss_head (ss_processors ());
     if (!ss.json)
         putchar ('\n');
-    return io_reports ();
+    return ss_finish (io_reports ());
 }
 
 static void

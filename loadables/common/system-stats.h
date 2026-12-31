@@ -21,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "finish-output.h"
 #include "json-text.h"
 
 typedef unsigned long long ss_count;
@@ -373,6 +374,18 @@ ss_wait (void)
     while (!ss_stopped && clock_nanosleep (CLOCK_MONOTONIC, TIMER_ABSTIME, &ss_next, NULL) == EINTR)
         ;
     return !ss_stopped;
+}
+
+/* The end of the reports: STATUS, or 6 when some of them could not be written.
+   Lost text of -V and --help does not count. */
+static int
+ss_finish (int status)
+{
+    int error = bos_output_error ();
+    if (!error)
+        return status;
+    fprintf (stderr, "stdout: %s\n", strerror (error));
+    return 6;
 }
 
 /* How many lines go between two headings of one table. */

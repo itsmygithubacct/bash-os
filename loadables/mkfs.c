@@ -18,7 +18,7 @@ mkfs_main (int argc, char **argv)
     bos_pipe_as_given ();
     if (argc == 2 && !strcmp (argv[1], "-V")) {
         puts (version);
-        return;
+        _exit (bos_finish_output (0));
     }
     /* Once a builder option is seen, the entire remaining tail belongs
        to the builder, including any subsequent -t or -V. */
