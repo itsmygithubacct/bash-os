@@ -616,6 +616,13 @@
       "notice_sha256": "ac3e2f96154116b0c121b65cf612ca810cc4dcedfe6fdc3b0e370689ace45dd3"
     },
     {
+      "path": "loadables/ls.c",
+      "licence": "MIT AND GPL-3.0-or-later",
+      "notice": "loadables/common/COPYING.GPL-3.0.txt",
+      "source": "GNU coreutils 9.7 (src/ls.c) (parts followed; notice at the start of the file)",
+      "notice_sha256": "fa8d18cb9729ec890ad59c02c7f9a68ec0391735f8b6b187cd78b5449823ef25"
+    },
+    {
       "path": "loadables/bc.c",
       "licence": "MIT AND GPL-3.0-or-later",
       "notice": "loadables/common/COPYING.GPL-3.0.txt",

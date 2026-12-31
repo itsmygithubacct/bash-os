@@ -168,6 +168,9 @@ A fourth number is for a release with nothing but an urgent repair.
   written anew under the MIT licence. In earlier releases `ls.c` and
   `common/gnu-quotearg.h` were marked as MIT although parts of them follow GNU
   coreutils and are under GPL-3.0-or-later.
+  Correction of 2026-12-31: a few short parts of the new `ls.c` still follow `ls`
+  of GNU coreutils and are under GPL-3.0-or-later. In the release 0.1.13 the file
+  does not say so.
 - `ls --hyperlink` prints no hyperlink for links that lead in a circle or over more
   than 40 links; Debian's prints one.
 - `bc.c`, `prlimit.c`, `pidof.c`, `git.c`, `sed.c`, `fstrim.c` and `bsdgames.c` were

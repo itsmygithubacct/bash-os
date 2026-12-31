@@ -1,4 +1,8 @@
-/* SPDX-License-Identifier: MIT */
+/* SPDX-License-Identifier: MIT AND GPL-3.0-or-later */
+/* MIT, but for this: go_to, put_separated and the rule for target_matters in start_colors
+   follow src/ls.c of GNU coreutils 9.7.
+   Copyright (C) 1985-2025 Free Software Foundation, Inc.
+   Licence of those parts: GPL-3.0-or-later, text in loadables/common/COPYING.GPL-3.0.txt. */
 /* ls, and what dir and vdir call.
  *
  * Written from general knowledge of ls and from what ls of Debian prints, and compared with the
