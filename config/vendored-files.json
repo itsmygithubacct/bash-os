@@ -630,20 +630,6 @@
       "notice_sha256": "aebea03010b2812b6354587bc3cb454368587d0043a5d9ec441923546048586a"
     },
     {
-      "path": "loadables/prlimit.c",
-      "licence": "MIT AND GPL-2.0-or-later",
-      "notice": "loadables/common/COPYING.GPL-2.0.txt",
-      "source": "util-linux 2.41 (sys-utils/prlimit.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "9b6ceb87392c05a8e4efaba2bf25165fe21de29870f3d9a1b2f71ce2e82249ff"
-    },
-    {
-      "path": "loadables/pidof.c",
-      "licence": "MIT AND GPL-2.0-or-later",
-      "notice": "loadables/common/COPYING.GPL-2.0.txt",
-      "source": "sysvinit 3.14 (src/killall5.c) (parts followed; notice at the start of the file)",
-      "notice_sha256": "df4ad52e127c6f59dafb196e6b3350c1da88630ad8fe6997a6962bee6f18b843"
-    },
-    {
       "path": "loadables/bsdgames.c",
       "licence": "MIT AND BSD-3-Clause",
       "notice": "loadables/common/COPYING.bsd-games.txt",

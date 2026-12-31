@@ -1,767 +1,350 @@
-/* SPDX-License-Identifier: MIT AND GPL-2.0-or-later */
-/* MIT, but for this: the reading of /proc and the search follow src/killall5.c of sysvinit 3.14.
-   Copyright (C) 1991-2004 Miquel van Smoorenburg
-   Licence of those parts: GPL-2.0-or-later, text in loadables/common/COPYING.GPL-2.0.txt. */
-/* pidof.c — find process IDs by name, as a bash builtin.
+/* rash: pidof. SPDX-License-Identifier: MIT
  *
- * Behavior follows sysvinit-utils 3.14 pidof (killall5.c main_pidof,
- * pidof, and readproc). Matching, option letters, separator, omit
- * parsing, quiet, single-shot, zombies, and root filtering follow that
- * source.
- *
- * Two adaptations keep the builtin observable from the shell:
- *   %PPID omits this shell (getpid). An external pidof is a child of
- *   the shell, so its getppid is this same process.
- *   Diagnostics use the sysvinit ttyname(0) gate and the same text, but
- *   a missing tty does not call syslog, and the builtin never exits
- *   the shell. /proc is read by absolute path; the builtin does not
- *   chdir.
- *
- * The network-filesystem match in that pidof() is unreachable: its
- * local nfs flag stays zero, and -n / PIDOF_NETFS do not change which
- * PIDs are selected. Those options are accepted and ignored.
- *
- * --- LICENSE --- MIT, same boilerplate as binhex.c.
- */
-
+ * Written from what pidof of Debian prints, and compared with the manual pidof(8) afterwards. */
 #include <config.h>
-#if defined (HAVE_UNISTD_H)
-#  include <unistd.h>
-#endif
 
-#include <stdio.h>
+#include "own.h"
+#include "command-run.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
-#include <limits.h>
-#include <stdarg.h>
-#include <fcntl.h>
-#include <dirent.h>
-#include <sys/types.h>
-#include <sys/stat.h>
+#include <unistd.h>
 
-#include "loadables.h"
-
-#ifndef PATH_MAX
-#  ifdef MAXPATHLEN
-#    define PATH_MAX MAXPATHLEN
-#  else
-#    define PATH_MAX 2048
-#  endif
-#endif
-
-#define PIDOF_STATNAME_LEN 15
-
-#define PIDOF_SINGLE 0x01
-#define PIDOF_OMIT   0x02
-#define PIDOF_NETFS  0x04
-#define PIDOF_QUIET  0x08
-
-/* libc getopt. bashgetopt.h does not define these. */
-extern char *optarg;
-extern int optind, opterr, optopt;
-extern int getopt (int, char *const *, const char *);
-
-struct pidof_proc {
-    char *pathname;
-    char *argv0;
-    char *argv0base;
-    char *argv1;
-    char *argv1base;
-    char *statname;
+typedef struct {
     pid_t pid;
-    struct pidof_proc *next;
-};
+    char state;
+    char name[64];  /* that of the kernel, which cuts it after 15 bytes */
+    char *arguments; /* what it was started with, each with a NUL at its end */
+    size_t length;
+    char program[PATH_MAX];
+} Process;
 
-struct pidof_omit {
-    pid_t pid;
-    struct pidof_omit *next;
-};
+typedef struct {
+    Process *processes;
+    size_t count;
+    pid_t *omitted;
+    size_t omissions;
+    char **names;
+    size_t named;
+    char separator;
+    bool one, quiet, scripts, ended, same_root, help;
+} Pidof;
 
-static void
-pidof_warn (const char *fmt, ...)
+/* Debian's has these in the system's log. It shows them too if its input is a terminal, with an empty line. */
+static void say(const char *what, const char *value)
 {
-    va_list ap;
-
-    /* sysvinit nsyslog writes stderr only when stdin is a terminal. */
-    if (ttyname (0) == NULL)
-        return;
-
-    va_start (ap, fmt);
-    fprintf (stderr, "pidof: ");
-    vfprintf (stderr, fmt, ap);
-    fprintf (stderr, "\n");
-    va_end (ap);
+    if (isatty(STDIN_FILENO))
+        value ? builtin_error("%s (%s)!\n", what, value) : builtin_error("%s!\n", what);
 }
 
-static void
-pidof_usage (void)
-{
-    printf ("pidof usage: [options] <program-name>\n\n");
-    printf (" -c           Return PIDs with the same root directory\n");
-    printf (" -d <sep>     Use the provided character as output separator\n");
-    printf (" -h           Display this help text\n");
-    printf (" -n           Avoid using stat system function on network shares\n");
-    printf (" -o <pid>     Omit results with a given PID\n");
-    printf (" -q           Quiet mode. Do not display output\n");
-    printf (" -s           Only return one PID\n");
-    printf (" -x           Return PIDs of shells running scripts with a matching name\n");
-    printf (" -z           List zombie and I/O waiting processes. May cause pidof to hang.\n");
-    printf ("\n");
-}
+/* --- processes ------------------------------------------------------------ */
 
-static void
-pidof_free_proc (struct pidof_proc *p)
+static char *read_file(int folder, const char *name, size_t *length)
 {
-    if (p == NULL)
-        return;
-    free (p->pathname);
-    free (p->argv0);
-    free (p->argv1);
-    free (p->statname);
-    free (p);
-}
-
-static void
-pidof_free_list (struct pidof_proc *list)
-{
-    while (list != NULL) {
-        struct pidof_proc *next = list->next;
-        pidof_free_proc (list);
-        list = next;
+    size_t room = 1024;
+    ssize_t got = 0;
+    char *text = xmalloc(room);
+    int file = openat(folder, name, O_RDONLY | O_CLOEXEC);
+    *length = 0;
+    while (file >= 0 && (got = read(file, text + *length, room - *length - 1)) > 0) {
+        *length += (size_t)got;
+        if (room - *length < 2)
+            text = xrealloc(text, room *= 2);
     }
+    if (file >= 0)
+        close(file);
+    text[*length] = 0;
+    return text;
 }
 
-static void
-pidof_free_omit (struct pidof_omit *omit)
+static bool link_target(int folder, const char *name, char target[PATH_MAX])
 {
-    while (omit != NULL) {
-        struct pidof_omit *next = omit->next;
-        free (omit);
-        omit = next;
+    ssize_t length = readlinkat(folder, name, target, PATH_MAX - 1);
+    target[length > 0 ? length : 0] = 0;
+    return length > 0;
+}
+
+/* What /proc has of a process. False if it is gone. */
+static bool read_process(Process *p, int folder)
+{
+    size_t length;
+    char *stat = read_file(folder, "stat", &length), *start = strchr(stat, '('), *end = strrchr(stat, ')');
+    bool good = start && end && end > start && end[1] == ' ';
+    if (good) {
+        *end = 0;
+        snprintf(p->name, sizeof p->name, "%s", start + 1);
+        p->state = end[2];
+        p->arguments = read_file(folder, "cmdline", &p->length);
+        link_target(folder, "exe", p->program);
     }
+    free(stat);
+    return good;
 }
 
-/* Stop at PATH_MAX-1 bytes or a NUL, and do not consume the rest of a
-   longer argument. A following read sees those leftover bytes. On an
-   immediate EOF the buffer is cleared. */
-static int
-pidof_readarg (FILE *fp, char *buf, int sz)
+static int by_number(const void *a, const void *b)
 {
-    int c = 0;
-    int f = 0;
-
-    while (f < (sz - 1) && (c = fgetc (fp)) != EOF && c)
-        buf[f++] = (char) c;
-    buf[f] = '\0';
-    return (c == EOF && f == 0) ? c : f;
+    pid_t x = ((const Process *)a)->pid, y = ((const Process *)b)->pid;
+    return (x < y) - (x > y);
 }
 
-static char *
-pidof_dup_arg (const char *buf, int len)
+/* All processes, the one with the highest number first */
+static bool read_processes(Pidof *p)
 {
-    char *copy;
-
-    if (len < 0)
-        return NULL;
-    copy = (char *) malloc ((size_t) len + 1);
-    if (copy == NULL)
-        return NULL;
-    memcpy (copy, buf, (size_t) len + 1);
-    return copy;
-}
-
-static int
-pidof_readproc (int list_zombies, struct pidof_proc **out)
-{
-    DIR *dir;
-    struct dirent *d;
-    struct pidof_proc *list = NULL;
-    int failed = 0;
-
-    *out = NULL;
-    dir = opendir ("/proc");
-    if (dir == NULL) {
-        pidof_warn ("cannot opendir(/proc)");
-        return -1;
+    char root[PATH_MAX], other[PATH_MAX];
+    DIR *proc = opendir("/proc");
+    if (!proc) {
+        builtin_error("/proc: %s", strerror(errno));
+        return false;
     }
-
-    while ((d = readdir (dir)) != NULL) {
-        struct pidof_proc *p;
-        FILE *fp;
-        char path[PATH_MAX + 1];
-        char buf[PATH_MAX + 1];
-        char status[11];
-        char *s;
-        char *q;
-        unsigned long startcode, endcode;
-        int pid, sid, f, nread;
-        size_t len;
-
-        pid = atoi (d->d_name);
-        if (pid == 0)
+    if (p->same_root && (geteuid() || !link_target(dirfd(proc), "self/root", root)))
+        p->same_root = false; /* only root sees that of others */
+    for (struct dirent *entry; (entry = readdir(proc));) {
+        if (!isdigit((unsigned char)*entry->d_name))
             continue;
-
-        p = (struct pidof_proc *) calloc (1, sizeof *p);
-        if (p == NULL) {
-            pidof_warn ("out of memory");
-            failed = 1;
-            break;
-        }
-        p->pid = (pid_t) pid;
-
-        snprintf (path, sizeof path, "/proc/%s/stat", d->d_name);
-        fp = fopen (path, "r");
-        if (fp == NULL) {
-            pidof_free_proc (p);
+        int folder = openat(dirfd(proc), entry->d_name, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (folder < 0)
             continue;
+        p->processes = xrealloc(p->processes, (p->count + 1) * sizeof *p->processes);
+        Process *process = &p->processes[p->count];
+        process->pid = (pid_t)strtol(entry->d_name, NULL, 10);
+        if (process->pid == getpid()) { /* as a child of the shell it still looks like that */
+            *process = (Process){ .pid = process->pid, .state = 'R', .name = "pidof", .arguments = savestring("pidof"), .length = 5 };
+            p->count++;
+        } else if (!(p->same_root && (!link_target(folder, "root", other) || strcmp(root, other))) && read_process(process, folder)) {
+            p->count++;
         }
-        len = fread (buf, 1, sizeof buf - 1, fp);
-        buf[len] = '\0';
-        fclose (fp);
-        if (buf[0] == '\0') {
-            pidof_warn ("can't read from %s\n", path);
-            pidof_free_proc (p);
+        close(folder);
+    }
+    closedir(proc);
+    if (p->count)
+        qsort(p->processes, p->count, sizeof *p->processes, by_number);
+    return true;
+}
+
+/* --- names ---------------------------------------------------------------- */
+
+static const char *base_of(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+/* The first argument that is no option, for a script that the kernel has started: such a
+ * process has the name of the script. */
+static const char *script_of(const Process *p)
+{
+    const char *end = p->arguments + p->length, *word = p->arguments;
+    do
+        word += strlen(word) + 1;
+    while (word < end && *word == '-');
+    return word < end && *word && !strncmp(p->name, base_of(word), 15) ? word : NULL;
+}
+
+/* Like a login shell: a dash in front of the first argument, and all others are options. */
+static bool like_login(const Process *p)
+{
+    size_t at = 0;
+    while (at < p->length && p->arguments[at] == '-')
+        at += strlen(p->arguments + at) + 1;
+    return at && (at >= p->length || !p->arguments[at]);
+}
+
+/* A name, or a path that is not an absolute one */
+static bool fits_name(const Process *p, const char *name)
+{
+    const char *base = base_of(name), *title = p->arguments;
+    /* The name of the process counts only if its first argument is empty, has a blank in it
+     * or is like that of a login shell. */
+    if ((!*title || strchr(title, ' ') || like_login(p)) && !strcmp(p->name, base))
+        return true;
+    return !strcmp(title, base) || !strcmp(base == name ? base_of(title) : title, name);
+}
+
+/* An absolute path: PATH is without links what NAME is, or NULL if it is not there. */
+static bool fits_path(const Process *p, const char *name, const char *path)
+{
+    return path && (!strcmp(p->program, path) || !strcmp(p->arguments, name));
+}
+
+/* An absolute path of a program that was deleted or replaced since, or that is not to be
+ * seen, as those of other users. Then its name has to do. */
+static bool fits_old_path(const Process *p, const char *name)
+{
+    size_t length = strlen(name);
+    if (!*p->program)
+        return fits_name(p, name);
+    return !strncmp(p->program, name, length) && (!p->program[length] || !strcmp(p->program + length, " (deleted)"));
+}
+
+static bool fits_script(const Process *p, const char *name)
+{
+    const char *script = script_of(p);
+    return script && !strcmp(strchr(name, '/') ? script : base_of(script), name);
+}
+
+/* Whether PROCESS may be shown at all: -z and -o decide that. */
+static bool admitted(const Pidof *p, const Process *process)
+{
+    size_t left = p->omissions;
+    while (left && p->omitted[left - 1] != process->pid)
+        left--;
+    return !left && (p->ended || process->state != 'Z');
+}
+
+/* Shows the processes for NAME, with OLD those that are left if there are no others. */
+static bool show_name(const Pidof *p, const char *name, const char *path, bool old, bool *any)
+{
+    bool found = false;
+    for (size_t i = 0; i < p->count && !(found && p->one); i++) {
+        const Process *process = &p->processes[i];
+        if (!admitted(p, process))
             continue;
-        }
-
-        s = buf;
-        while (*s && *s != ' ')
-            s++;
-        if (*s)
-            s++;
-        if (*s == '(') {
-            q = strrchr (buf, ')');
-            if (q == NULL) {
-                pidof_warn ("can't get program name from /proc/%s\n", path);
-                pidof_free_proc (p);
-                continue;
-            }
-            s++;
-        } else {
-            q = s;
-            while (*q && *q != ' ')
-                q++;
-        }
-        if (*q)
-            *q++ = '\0';
-        while (*q == ' ')
-            q++;
-
-        startcode = endcode = 0;
-        sid = 0;
-        nread = sscanf (q, "%10s %*d %*d %d %*d %*d %*u %*u "
-                           "%*u %*u %*u %*u %*u %*d %*d "
-                           "%*d %*d %*d %*d %*u %*u %*d "
-                           "%*u %lu %lu",
-                           status, &sid, &startcode, &endcode);
-        if (nread != 4) {
-            pidof_warn ("can't read sid from %s\n", path);
-            pidof_free_proc (p);
+        bool fits = *name != '/' ? fits_name(process, name)
+            : !old ? fits_path(process, name, path)
+            : fits_old_path(process, name) || (p->scripts && fits_name(process, name));
+        if (!fits && !(p->scripts && fits_script(process, name)))
             continue;
+        if (!p->quiet) {
+            if (*any)
+                putchar(p->separator);
+            printf("%d", (int)process->pid);
         }
-        (void) sid;
-        (void) startcode;
-        (void) endcode;
-        if (!list_zombies && strchr (status, 'Z') != NULL) {
-            pidof_free_proc (p);
+        found = *any = true;
+    }
+    return found;
+}
+
+static int show(const Pidof *p)
+{
+    bool any = false;
+    for (size_t i = 0; i < p->named; i++) {
+        const char *name = p->names[i];
+        if (!*base_of(name))
             continue;
-        }
-
-        p->statname = strdup (s);
-        if (p->statname == NULL) {
-            pidof_warn ("out of memory");
-            pidof_free_proc (p);
-            failed = 1;
-            break;
-        }
-
-        snprintf (path, sizeof path, "/proc/%s/cmdline", d->d_name);
-        fp = fopen (path, "r");
-        if (fp == NULL) {
-            pidof_free_proc (p);
-            continue;
-        }
-        f = pidof_readarg (fp, buf, (int) sizeof buf);
-        if (buf[0] != '\0') {
-            p->argv0 = pidof_dup_arg (buf, f);
-            if (p->argv0 == NULL) {
-                fclose (fp);
-                pidof_warn ("out of memory");
-                pidof_free_proc (p);
-                failed = 1;
-                break;
-            }
-            p->argv0base = strrchr (p->argv0, '/');
-            if (p->argv0base != NULL)
-                p->argv0base++;
-            else
-                p->argv0base = p->argv0;
-        }
-        while ((f = pidof_readarg (fp, buf, (int) sizeof buf)) != EOF)
-            if (buf[0] != '-')
-                break;
-        if (buf[0] != '\0') {
-            p->argv1 = pidof_dup_arg (buf, f);
-            if (p->argv1 == NULL) {
-                fclose (fp);
-                pidof_warn ("out of memory");
-                pidof_free_proc (p);
-                failed = 1;
-                break;
-            }
-            p->argv1base = strrchr (p->argv1, '/');
-            if (p->argv1base != NULL)
-                p->argv1base++;
-            else
-                p->argv1base = p->argv1;
-        }
-        fclose (fp);
-
-        snprintf (path, sizeof path, "/proc/%s/exe", d->d_name);
-        p->pathname = (char *) calloc (PATH_MAX + 1, 1);
-        if (p->pathname == NULL) {
-            pidof_warn ("out of memory");
-            pidof_free_proc (p);
-            failed = 1;
-            break;
-        }
-        if (readlink (path, p->pathname, PATH_MAX) < 0) {
-            free (p->pathname);
-            p->pathname = NULL;
-        }
-
-        /* Prepend, so a later walk is reverse readdir order. */
-        p->next = list;
-        list = p;
+        char *path = *name == '/' ? realpath(name, NULL) : NULL;
+        if (!show_name(p, name, path, false, &any) && *name == '/')
+            show_name(p, name, path, true, &any);
+        free(path);
     }
-    closedir (dir);
-
-    if (failed) {
-        pidof_free_list (list);
-        return -1;
-    }
-    *out = list;
-    return 0;
+    if (any && !p->quiet)
+        putchar('\n');
+    return !any;
 }
 
-/* bash-os runs its commands as bash scripts: /bin/sleep is a link to
-   /bin/_bash_shim, so the process is "/bin/bash /bin/sleep" with comm
-   "sleep", and PID 1 is "/bin/bash /init". Such a process is that command,
-   as an ELF program would be elsewhere, so pidof matches it without -x.
-   The kernel must have named the process after the script (comm equals
-   the script's basename), and the script must be a bash-os system
-   command rather than a user's script, which still needs -x. */
-static int
-pidof_system_script (const struct pidof_proc *p)
+/* --- options -------------------------------------------------------------- */
+
+static void omit(Pidof *p, const char *list)
 {
-    char real[PATH_MAX + 1];
-    const char *tail;
-
-    if (p->statname == NULL || p->argv1 == NULL || p->argv1base == NULL
-        || p->argv1[0] != '/'
-        || strncmp (p->statname, p->argv1base, PIDOF_STATNAME_LEN) != 0)
-        return 0;
-    if (strcmp (p->argv1, "/init") == 0 || strncmp (p->argv1, "/bash-os/", 9) == 0)
-        return 1;
-    if (realpath (p->argv1, real) == NULL)
-        return 0;
-    tail = strrchr (real, '/');
-    return tail != NULL && strcmp (tail, "/_bash_shim") == 0;
-}
-
-static int
-pidof_name_match (const struct pidof_proc *p, const char *prog,
-                  const char *base, int scripts_too)
-{
-    int ok = 0;
-
-    if (!scripts_too && pidof_system_script (p))
-        ok |= (strcmp (p->argv1, prog) == 0)
-            || (base != prog && strcmp (p->argv1, base) == 0)
-            || (strcmp (p->argv1base, prog) == 0);
-
-    ok |= (p->argv0 && strcmp (p->argv0, prog) == 0)
-        || (p->argv0 && base != prog && strcmp (p->argv0, base) == 0)
-        || (p->argv0base && strcmp (p->argv0base, prog) == 0);
-
-    if (scripts_too && p->statname && p->argv1base
-        && strncmp (p->statname, p->argv1base, PIDOF_STATNAME_LEN) == 0) {
-        ok |= (p->argv1 && strcmp (p->argv1, prog) == 0)
-            || (p->argv1 && base != prog && strcmp (p->argv1, base) == 0)
-            || (p->argv1base && strcmp (p->argv1base, prog) == 0);
-    }
-
-    /* setproctitle leaves a space in argv[0], or an empty command line. */
-    if (p->statname && strlen (base) <= PIDOF_STATNAME_LEN
-        && (p->argv0 == NULL || p->argv0[0] == '\0' || strchr (p->argv0, ' ')))
-        ok |= (strcmp (p->statname, base) == 0);
-
-    /* Login shells keep the leading '-' on argv[0]. Do not strip it.
-       This clause is only reached when no later argument was stored. */
-    if (p->statname && strlen (base) <= PIDOF_STATNAME_LEN
-        && p->argv1 == NULL && p->argv0 != NULL && p->argv0[0] == '-')
-        ok |= (strcmp (p->statname, base) == 0);
-
-    return ok;
-}
-
-/* 1 = pathname match, 0 = skip, -1 = fall through to the name match. */
-static int
-pidof_absolute_match (const struct pidof_proc *p, const char *prog,
-                      int root, int scripts_too)
-{
-    size_t len;
-
-    if (p->pathname == NULL) {
-        if (root)
-            return 0;
-        return -1;
-    }
-    if (strcmp (prog, p->pathname) == 0)
-        return 1;
-
-    len = strlen (prog);
-    if (strncmp (prog, p->pathname, len) != 0
-        || strcmp (" (deleted)", p->pathname + len) != 0) {
-        if (scripts_too)
-            return -1;
-        return 0;
-    }
-    return 1;
-}
-
-static int
-pidof_push (struct pidof_proc ***arr, size_t *n, size_t *cap,
-            struct pidof_proc *p)
-{
-    if (*n == *cap) {
-        size_t next = *cap ? *cap * 2 : 16;
-        struct pidof_proc **grown;
-
-        if (next < *cap || next > (size_t) -1 / sizeof **arr)
-            return -1;
-        grown = (struct pidof_proc **) realloc (*arr, next * sizeof **arr);
-        if (grown == NULL)
-            return -1;
-        *arr = grown;
-        *cap = next;
-    }
-    (*arr)[(*n)++] = p;
-    return 0;
-}
-
-static int
-pidof_collect (struct pidof_proc *list, const char *prog, int scripts_too,
-               struct pidof_proc ***out, size_t *nmatch)
-{
-    struct pidof_proc *p;
-    struct pidof_proc **arr = NULL;
-    size_t n = 0, cap = 0;
-    char real_path[PATH_MAX + 1];
-    const char *base;
-    int dostat = 0;
-    int foundone = 0;
-    int root = (getuid () == 0);
-
-    *out = NULL;
-    *nmatch = 0;
-    if (prog == NULL)
-        return 0;
-
-    memset (real_path, 0, sizeof real_path);
-    if (prog[0] == '/' && realpath (prog, real_path) != NULL)
-        dostat = 1;
-
-    base = strrchr (prog, '/');
-    if (base == NULL)
-        base = prog;
-    else
-        base++;
-    if (*base == '\0')
-        return 0;
-
-    if (dostat) {
-        for (p = list; p != NULL; p = p->next) {
-            int hit = 0;
-
-            if (p->pathname && strcmp (real_path, p->pathname) == 0)
-                hit = 1;
-            else if (p->argv0 && strcmp (p->argv0, prog) == 0)
-                hit = 1;
-            else if (pidof_system_script (p) && strcmp (p->argv1, prog) == 0)
-                hit = 1;
-            if (!hit)
-                continue;
-            if (pidof_push (&arr, &n, &cap, p) < 0) {
-                free (arr);
-                pidof_warn ("out of memory");
-                return -1;
-            }
-            foundone = 1;
-        }
-    }
-
-    /* The sysvinit network-fs pass is dead because its nfs flag is 0. */
-    if (!foundone) {
-        for (p = list; p != NULL; p = p->next) {
-            int hit = 0;
-
-            if (prog[0] == '/') {
-                int absolute = pidof_absolute_match (p, prog, root, scripts_too);
-
-                if (absolute == 0)
-                    continue;
-                if (absolute == 1)
-                    hit = 1;
-            }
-            if (!hit && !pidof_name_match (p, prog, base, scripts_too))
-                continue;
-            if (pidof_push (&arr, &n, &cap, p) < 0) {
-                free (arr);
-                pidof_warn ("out of memory");
-                return -1;
-            }
-        }
-    }
-
-    *out = arr;
-    *nmatch = n;
-    return 0;
-}
-
-static int
-pidof_is_omitted (const struct pidof_omit *omit, pid_t pid)
-{
-    for (; omit != NULL; omit = omit->next)
-        if (omit->pid == pid)
-            return 1;
-    return 0;
-}
-
-static int
-pidof_add_omit (struct pidof_omit **omit, const char *arg)
-{
-    char *copy;
-    char *here;
-    char *token;
-
-    if (arg == NULL)
-        return 0;
-    copy = strdup (arg);
-    if (copy == NULL) {
-        pidof_warn ("out of memory");
-        return -1;
-    }
-    here = copy;
-    while ((token = strsep (&here, ",;:")) != NULL) {
-        struct pidof_omit *op;
-        pid_t opid;
-
-        if (strcmp (token, "%PPID") == 0)
-            opid = getpid ();
-        else
-            opid = (pid_t) atoi (token);
-        if (opid < 1) {
-            pidof_warn ("illegal omit pid value (%s)!\n", token);
+    char *copy = savestring(list), *rest = copy;
+    for (char *word; (word = strsep(&rest, ":,;"));) {
+        pid_t pid = !strcmp(word, "%PPID") ? getppid() : (pid_t)strtol(word, NULL, 10);
+        if (pid < 1) {
+            say("illegal omit pid value", word);
             continue;
         }
-        op = (struct pidof_omit *) malloc (sizeof *op);
-        if (op == NULL) {
-            free (copy);
-            pidof_warn ("out of memory");
-            return -1;
-        }
-        op->pid = opid;
-        op->next = *omit;
-        *omit = op;
+        p->omitted = xrealloc(p->omitted, (p->omissions + 1) * sizeof *p->omitted);
+        p->omitted[p->omissions++] = pid;
     }
-    free (copy);
-    return 0;
+    free(copy);
 }
 
-int
-pidof_builtin (WORD_LIST *list)
+/* False after a wrong one */
+static bool read_options(Pidof *p, WORD_LIST *list)
 {
-    WORD_LIST *w;
-    char **argv = NULL;
-    struct pidof_proc *procs = NULL;
-    struct pidof_omit *omit = NULL;
-    struct stat self_root;
-    int save_optind, save_opterr, save_optopt;
-    char *save_optarg;
-    int argc = 1;
-    int opt, flags = 0;
-    int scripts_too = 0;
-    int list_zombies = 0;
-    int chroot_check = 0;
-    int first = 1;
-    int ret = EXECUTION_FAILURE;
-    int noperands, i;
-    char sep = ' ';
-    char *netfs;
-    char self_path[64];
-
-    for (w = list; w != NULL; w = w->next)
-        argc++;
-    argv = (char **) malloc (((size_t) argc + 1) * sizeof *argv);
-    if (argv == NULL) {
-        pidof_warn ("out of memory");
-        return EXECUTION_FAILURE;
-    }
-    argv[0] = (char *) "pidof";
-    i = 1;
-    for (w = list; w != NULL; w = w->next)
-        argv[i++] = w->word->word;
-    argv[i] = NULL;
-
-    save_optind = optind;
-    save_opterr = opterr;
-    save_optopt = optopt;
-    save_optarg = optarg;
-    optind = 0;
-    opterr = 0;
-
-    netfs = getenv ("PIDOF_NETFS");
-    if (netfs != NULL && strcmp (netfs, "no") != 0)
-        flags |= PIDOF_NETFS;
-
-    while ((opt = getopt (argc, argv, "qhco:d:sxzn")) != -1) {
-        switch (opt) {
-        case '?':
-            pidof_warn ("invalid options on command line!\n");
-            goto done;
-        case 'c':
-            if (geteuid () == 0)
-                chroot_check = 1;
-            break;
-        case 'h':
-            pidof_usage ();
-            ret = EXECUTION_SUCCESS;
-            goto done;
-        case 'd':
-            sep = optarg[0];
-            break;
-        case 'o':
-            if (pidof_add_omit (&omit, optarg) < 0)
-                goto done;
-            flags |= PIDOF_OMIT;
-            break;
-        case 'q':
-            flags |= PIDOF_QUIET;
-            break;
-        case 's':
-            flags |= PIDOF_SINGLE;
-            break;
-        case 'x':
-            scripts_too = 1;
-            break;
-        case 'z':
-            list_zombies = 1;
-            break;
-        case 'n':
-            flags |= PIDOF_NETFS;
-            break;
-        default:
-            break;
+    bool operands = false;
+    for (; list; list = list->next) {
+        char *word = list->word->word;
+        if (operands || *word != '-' || !word[1]) {
+            p->names = xrealloc(p->names, (p->named + 1) * sizeof *p->names);
+            p->names[p->named++] = word;
+            continue;
         }
-    }
-
-    if (chroot_check) {
-        snprintf (self_path, sizeof self_path, "/proc/%d/root", (int) getpid ());
-        if (stat (self_path, &self_root) < 0) {
-            pidof_warn ("stat failed for %s!\n", self_path);
-            goto done;
+        if (word[1] == '-') {
+            if (word[2])
+                return false;
+            operands = true;
+            continue;
         }
-    }
-
-    if (pidof_readproc (list_zombies, &procs) < 0)
-        goto done;
-
-    noperands = argc - optind;
-    for (i = 0; i < noperands; i++) {
-        struct pidof_proc **matches = NULL;
-        size_t nmatch = 0;
-        size_t m;
-        int spid = 0;
-
-        if (pidof_collect (procs, argv[optind + i], scripts_too,
-                           &matches, &nmatch) < 0) {
-            free (matches);
-            goto done;
-        }
-        for (m = 0; m < nmatch; m++) {
-            struct pidof_proc *p = matches[m];
-
-            if ((flags & PIDOF_OMIT) && omit != NULL
-                && pidof_is_omitted (omit, p->pid))
-                continue;
-            /* Consumed before the root check, and reset for each name. */
-            if (flags & PIDOF_SINGLE) {
-                if (spid)
-                    continue;
-                spid = 1;
+        while (*++word) {
+            switch (*word) {
+            case 'c': p->same_root = true; break;
+            case 'h': p->help = true; break;
+            case 'n': break; /* no file is looked at that can be on another machine */
+            case 'q': p->quiet = true; break;
+            case 's': p->one = true; break;
+            case 'x': p->scripts = true; break;
+            case 'z': p->ended = true; break;
+            case 'd':
+            case 'o': {
+                const char *value = word + 1;
+                if (!*value) {
+                    if (!(list = list->next))
+                        return false;
+                    value = list->word->word;
+                }
+                if (*word == 'd')
+                    p->separator = *value;
+                else
+                    omit(p, value);
+                goto next;
             }
-            if (chroot_check) {
-                struct stat st2;
-                char root_path[64];
-
-                snprintf (root_path, sizeof root_path, "/proc/%d/root",
-                          (int) p->pid);
-                if (stat (root_path, &st2) < 0
-                    || self_root.st_dev != st2.st_dev
-                    || self_root.st_ino != st2.st_ino)
-                    continue;
+            default: return false;
             }
-            if ((flags & PIDOF_QUIET) == 0) {
-                if (!first)
-                    printf ("%c", sep);
-                printf ("%d", (int) p->pid);
-            }
-            first = 0;
         }
-        free (matches);
+    next:;
     }
+    return true;
+}
 
-    if (!first && (flags & PIDOF_QUIET) == 0)
-        printf ("\n");
-    ret = first ? EXECUTION_FAILURE : EXECUTION_SUCCESS;
-
-done:
-    optind = save_optind;
-    opterr = save_opterr;
-    optopt = save_optopt;
-    optarg = save_optarg;
-    pidof_free_list (procs);
-    pidof_free_omit (omit);
-    free (argv);
-    return ret;
+int pidof_builtin(WORD_LIST *list)
+{
+    Pidof p = { .separator = ' ' };
+    int status = 1;
+    if (!read_options(&p, list)) {
+        say("invalid options on command line", NULL);
+    } else if (p.help) {
+        builtin_help();
+        status = 0;
+    } else if (p.named) {
+        /* In a process of its own, as the shell is one of those that can be asked for. */
+        bos_child_wait guard;
+        pid_t child = bos_program_start(&guard, 1);
+        if (!child) {
+            status = read_processes(&p) ? show(&p) : 1;
+            fflush(stdout);
+            _exit(status);
+        }
+        if (child > 0)
+            status = bos_program_end(&guard, child, 1);
+    }
+    free(p.omitted);
+    free(p.names);
+    return status;
 }
 
 char *pidof_doc[] = {
-    "Find process IDs by name (sysvinit-utils pidof).",
+    "Show the numbers of the processes of each PROGRAM, the newest first.",
     "",
-    "    pidof [-c] [-d sep] [-h] [-n] [-o pid] [-q] [-s] [-x] [-z] name...",
+    "PROGRAM is a name, or a path. An absolute one also finds processes that were started",
+    "by another name.",
     "",
-    "    -c   same root directory; ignored unless the effective user is root",
-    "    -d   separator between PIDs (the first character only)",
-    "    -h   print help and succeed",
-    "    -n   accepted; does not change which PIDs match",
-    "    -o   omit PIDs (comma, semicolon, or colon) and %PPID",
-    "    -q   do not print PIDs; the status still reports whether any matched",
-    "    -s   print one PID for each name",
-    "    -x   also match a script name in the arguments",
-    "    -z   include zombie processes",
+    "  -c          only those with the same root directory; for root only",
+    "  -d CHAR     put CHAR between the numbers, not a blank",
+    "  -n          accepted: no file is looked at that could be on another machine",
+    "  -o PID,...  leave these out. %PPID is the process that has started pidof.",
+    "  -q          show nothing",
+    "  -s          only one for each PROGRAM",
+    "  -x          also scripts with this name, if they were started by it",
+    "  -z          also those that have ended and still wait for their parent",
+    "  -h          show this help",
     "",
-    "Returns 0 when any PID is listed, and 1 otherwise.",
-    (char *) NULL
+    "Exit status: 0 if there is one, otherwise 1.",
+    NULL
 };
 
-struct builtin bashpidof_struct = {
-    "bashpidof",
-    pidof_builtin,
-    BUILTIN_ENABLED,
-    pidof_doc,
-    "pidof [-c] [-d sep] [-h] [-n] [-o pid] [-q] [-s] [-x] [-z] name...",
-    0
+struct builtin pidof_struct = {
+    "pidof", pidof_builtin, BUILTIN_ENABLED, pidof_doc, "pidof [-cnqsxz] [-d CHAR] [-o PID,...]... PROGRAM...", NULL
 };
