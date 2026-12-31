@@ -130,9 +130,9 @@
       "id": "version-and-help-options",
       "kind": "contract",
       "purpose": "Check both version aliases against the documented bash-os version banner and ensure --help succeeds without producing terminal control output.",
-      "script": "clear --help >help-capture.txt\nclear -V\nclear --version",
+      "script": "clear --help >help-capture.txt\nfor o in -V --version; do v=$(clear $o); [[ $v =~ ^clear\\ \\(bash-os\\)\\ [0-9]+(\\.[0-9]+){2,3}$ ]] && echo good; done",
       "expected_status": 0,
-      "stdout": "clear (bash-os) 0.1.1\nclear (bash-os) 0.1.1\n",
+      "stdout": "good\ngood\n",
       "stderr": "empty"
     },
     {

@@ -402,7 +402,10 @@ gx_run(){ # AR SETUP ARGS...
     ( cd "$w" && TZ=UTC exec -a ar "$ar" "$@" ) > "$d/gx.out" 2> "$d/gx.err"; rc=$?
   fi
   out=$(<"$d/gx.out"); err=$(<"$d/gx.err")
-  [[ $out == "$GX_VERSION" ]] && out='<version>'
+  # The first line is GNU's. What follows says whose code it is.
+  if [[ $ar == builtin ]]; then
+    [[ $out == "${GX_VERSION%%$'\n'*}"$'\nThis is the command of Bash OS '* && $out != *Foundation* ]] && out='<version>'
+  else [[ $out == "$GX_VERSION" ]] && out='<version>'; fi
   [[ $err == *"$GX_USAGE" ]] && err="${err%"$GX_USAGE"}<usage>"
   arch=-; [[ -e $w/l.a ]] && arch="$(head -c 7 "$w/l.a") $(stat -c %s "$w/l.a")"
   printf '%s | %s | %s | %s | %s' "${out//$'\n'/ }" "${err//$'\n'/ }" "$rc" "$arch" "$(cd "$w" && echo *)"

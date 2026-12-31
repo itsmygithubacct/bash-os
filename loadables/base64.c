@@ -131,7 +131,7 @@ int base64_builtin(WORD_LIST *list)
             return fflush(stdout) ? 1 : 0;
         case BOS_OPT_VERSION:
             bos_getopt_free(&g);
-            puts("base64 (bash-os) 0.1.1"); return fflush(stdout) ? 1 : 0;
+            puts("base64 (bash-os) " BASHOS_VERSION); return fflush(stdout) ? 1 : 0;
         default:
             bos_getopt_free(&g);
             return 1;

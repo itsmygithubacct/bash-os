@@ -601,7 +601,7 @@ PY
 
 # --- 6. configure ----------------------------------------------------------
 say "configure"
-printf '\n%s\n' "$GNU_REFERENCE" >> config-bot.h
+printf '\n%s\n#define BASHOS_VERSION "%s"\n' "$GNU_REFERENCE" "$BASHOS_VERSION" >> config-bot.h
 ./configure --disable-nls --without-bash-malloc ${CONFIGURE_EXTRA:-} "${CFGX[@]}" \
     CC="$CC" CFLAGS="$CFLAGS" CPPFLAGS="$CPPFLAGS" LDFLAGS="$LDFLAGS" LOCAL_LIBS="$LOCAL_LIBS" \
     >>"$LOG" 2>&1 || { tail -30 "$LOG"; die "configure failed (see $LOG)"; }

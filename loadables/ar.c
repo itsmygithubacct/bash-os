@@ -770,13 +770,12 @@ out:
 
 /* ---- Operations ---- */
 
-/* GNU ar 2.44's texts for V and for a command line it cannot use. */
+/* The first line for V is GNU ar 2.44's, for scripts that look at it, as is the
+   text for a command line that it cannot use. */
 static const char ar_gnu_version[] =
     "GNU ar (GNU Binutils for Debian) 2.44\n"
-    "Copyright (C) 2025 Free Software Foundation, Inc.\n"
-    "This program is free software; you may redistribute it under the terms of\n"
-    "the GNU General Public License version 3 or (at your option) any later version.\n"
-    "This program has absolutely no warranty.\n";
+    "This is the command of Bash OS " BASHOS_VERSION ", which works like the version above.\n"
+    "Its source has the MIT licence. It comes without any warranty.\n";
 static const char ar_gnu_usage[] =
     "Usage: ar [emulation options] [-]{dmpqrstx}[abcDfilMNoOPsSTuvV] [--plugin <name>] [member-name] [count] archive-file file...\n"
     "       ar -M [<mri-script]\n"

@@ -276,7 +276,7 @@ static int sum_main(WORD_LIST *list)
         case BOS_OPT_HELP:
             printf("Usage: %s [-bctwz] [--tag] [FILE...]\nCheck options: --quiet --status --strict --warn --ignore-missing\nWith no FILE, or FILE '-', read standard input.\n", SUM_NAME);
             goto done;
-        case BOS_OPT_VERSION: printf("%s (bash-os) 0.1.1\n", SUM_NAME); goto done;
+        case BOS_OPT_VERSION: printf("%s (bash-os) " BASHOS_VERSION "\n", SUM_NAME); goto done;
         default: rc = 1; goto done;
     }
     if (g.noperands) { files = g.operands; used = (size_t)g.noperands; }

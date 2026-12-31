@@ -171,7 +171,7 @@ int cat_builtin(WORD_LIST *list)
         case BOS_OPT_HELP:
             puts("Usage: cat [-AbEnstTuv] [FILE...]\nConcatenate FILEs, or standard input. Use -- before option-like filenames.");
             goto done;
-        case BOS_OPT_VERSION: puts("cat (bash-os) 0.1.1"); goto done;
+        case BOS_OPT_VERSION: puts("cat (bash-os) " BASHOS_VERSION); goto done;
         default: rc = 1; goto done;
     }
     struct stat out;

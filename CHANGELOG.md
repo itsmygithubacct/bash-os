@@ -188,6 +188,9 @@ A fourth number is for a release with nothing but an urgent repair.
   stops too. The shell crashed.
 - `stat -c %m` of a link prints where the link itself is, also when it leads
   nowhere. An unknown directive prints `?` whatever precision it has.
+- `--version` of `cat`, `tar`, `base64`, `clear` and the checksum commands names the
+  version of Bash OS; it always said 0.1.1. `ar`, `ranlib` and `c++filt` no longer
+  name the Free Software Foundation as the owner of code that is ours.
 - `passwd serve` and `su --serve` left their socket file behind when a signal ended
   them just as they started.
 - The commands that only this `fdisk` has (`--part-type`, `--delete`,

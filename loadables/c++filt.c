@@ -160,10 +160,8 @@ filt_main (int argc, char **argv)
         }
         case 'v':
             puts ("GNU c++filt (GNU Binutils for Debian) 2.44\n"
-                  "Copyright (C) 2025 Free Software Foundation, Inc.\n"
-                  "This program is free software; you may redistribute it under the terms of\n"
-                  "the GNU General Public License version 3 or (at your option) any later version.\n"
-                  "This program has absolutely no warranty.");
+                  "This is the command of Bash OS " BASHOS_VERSION ", which works like the version above.\n"
+                  "Its source has the MIT licence. It comes without any warranty.");
             return;
         case 'h': filt_usage (stdout); return;
         default: filt_usage (stderr); _exit (1);
