@@ -4,6 +4,8 @@ All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 A fourth number is for a release with nothing but an urgent repair.
 
+## 0.1.14 — unreleased
+
 ## 0.1.13 — 2026-12-31
 
 ### Security
