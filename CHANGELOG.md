@@ -6,6 +6,23 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ## 0.1.14 — unreleased
 
+### Fixed
+
+- `help NAME` names the command that you asked for. For 27 commands, among them
+  `tr`, `wc`, `date` and `ps`, it wrote the name of the module behind them, such
+  as `bashtr`.
+- `bashbase64 --help`, `bashgettext --help`, `bashkmod --help`,
+  `bashlogger --help` and `bashmount --help` explain these commands. They showed
+  the help of `base64`, `gettext`, `kmod`, `logger` and `mount`.
+
+### Licences
+
+- `ls` is under the MIT licence in full: the parts that still followed GNU
+  coreutils are written anew, as is the text of file modes that `stat`, `find`,
+  `cpio`, `tree` and others share.
+- `prlimit` and `pidof` are written anew under the MIT licence, as are the order
+  of versions in `git` and `sed` and the list of file system types in `fstrim`.
+
 ## 0.1.13 — 2026-12-31
 
 ### Security
