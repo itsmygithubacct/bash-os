@@ -16,6 +16,11 @@ A fourth number is for a release with nothing but an urgent repair.
   the help of `base64`, `gettext`, `kmod`, `logger` and `mount`.
 - `type` and `type -a` no longer add a use too many to the table of `hash` for a
   command that a builtin stands in for.
+- `pidof bash` in `$(...)` no longer lists the subshell that runs `pidof` itself,
+  and `pidof -o %PPID` leaves out the right shell there.
+- `prlimit` takes any number of options, and numbers with a plus or blanks before
+  them, as Debian's does. It refused more than 64 options and `+50`.
+- The short help of `prlimit` names `--resource`. It said `-r`, which is `--rtprio`.
 
 ### Licences
 
