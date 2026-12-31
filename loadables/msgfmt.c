@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include "loadables.h"
 #include "gnu-longopt.h"
+#include "finish-output.h"
 #include "run-apart.h"
 
 enum {
@@ -175,9 +176,9 @@ parse_options (int argc)
               "  -k, --keyword[=KEY]   -L, --language=NAME\n"
               "  -v, --verbose --statistics   report translation counts\n"
               "  -h, --help   -V, --version");
-        return 0;
+        _exit (bos_finish_output (0));
     }
-    if (version) { puts ("msgfmt (GNU gettext-tools) 0.23.1\nbash-os implementation (MIT)"); return 0; }
+    if (version) { puts ("msgfmt (GNU gettext-tools) 0.23.1\nbash-os implementation (MIT)"); _exit (bos_finish_output (0)); }
     for (int i=JAVA;i<=XML;i++) if (selected[i]) {
         if (opt.mode) fail (0,"--%s and --%s are mutually exclusive",modes[opt.mode-JAVA],modes[i-JAVA]);
         opt.mode=i;

@@ -58,6 +58,7 @@
 #include <sys/resource.h>
 
 #include "loadables.h"
+#include "doc-help.h"
 
 static void
 bm_print_rlimit_value (char *buf, size_t bufsz, rlim_t v)
@@ -311,9 +312,7 @@ mlock_builtin (WORD_LIST *list)
   if (!list) { builtin_usage (); return EX_USAGE; }
   const char *cmd = list->word->word;
   if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0) {
-      char **d;
-      for (d = mlock_doc; *d; d++) puts (*d);
-      return EXECUTION_SUCCESS;
+      return bos_doc_help (mlock_doc);
   }
   WORD_LIST *args = list->next;
   if (strcmp (cmd, "all")           == 0) return bm_all_cmd           (args);

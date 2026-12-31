@@ -23,6 +23,7 @@ static WORD_LIST *words;
 static const char *prog;
 static bos_getopt opts;
 static int usage_status = 1;
+static int lost_status = 1;     /* when the output could not be written */
 
 static void __attribute__((noreturn,format(printf,2,3)))
 fail (int status, const char *fmt, ...)
@@ -57,8 +58,10 @@ option (const char *help)
     else if (c != '?')
         return c;
     else if (opts.silent) return c;
+    if (c != '?')
+        _exit (bos_finish_output (0) ? lost_status : 0);
     fflush (NULL);
-    _exit (c == '?' ? usage_status : 0);
+    _exit (usage_status);
 }
 
 #define STANDARD {"help",0,'h'}, {"version",0,'V'}, {NULL,0,0}

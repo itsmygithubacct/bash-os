@@ -816,7 +816,7 @@ integrity_builtin (WORD_LIST *list)
       puts ("integrity emit-manifest [--root DIR] [--exclude PAT] [PATH...]");
       puts ("integrity snapshot [--root DIR] [--exclude PAT] [PATH...]");
       puts ("integrity verify MANIFEST [--root DIR] [--exclude PAT] [PATH...]");
-      return EXECUTION_SUCCESS;
+      return sh_chkwrite (EXECUTION_SUCCESS);
     }
   if (strcmp (cmd, "--version") == 0)
     {

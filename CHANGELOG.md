@@ -765,6 +765,12 @@ A fourth number is for a release with nothing but an urgent repair.
 - `cluster leave` waits up to five seconds for the listener to end after its answer.
   On a busy machine it gave up after the time for an answer, with status 1 and
   without a word, though the listener ended a moment later.
+- `--help` of 51 commands ended with status 0 when its text could not be written, as on
+  a full disk. They now report it, with the status of the program in Debian where there
+  is one: `wget`, `blkid`, `parallel`, `zic`, the `msg` commands, the small disk
+  tools and others. Programs that do not look either keep their 0.
+- `blkid` and the `debconf` commands notice lost output also when more than one line
+  was written.
 
 ### Changed
 

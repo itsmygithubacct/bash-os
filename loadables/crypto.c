@@ -174,6 +174,7 @@
 
 #include "_bashcrypto_aead.h"
 #include "loadables.h"
+#include "doc-help.h"
 #include "read-all.h"
 #include "signatures.h"
 #include "hex.h"
@@ -5334,9 +5335,7 @@ crypto_builtin (WORD_LIST *list)
      doc array (same surface `help crypto' uses) instead. */
   if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0
       || strcmp (cmd, "help") == 0) {
-    for (char **lp = crypto_doc; *lp; lp++)
-      puts (*lp);
-    return EXECUTION_SUCCESS;
+    return bos_doc_help (crypto_doc);
   }
 
   /* Stage 19.C — mbedTLS is the only crypto crypto/TLS backend. */

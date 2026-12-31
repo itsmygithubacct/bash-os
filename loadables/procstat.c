@@ -877,7 +877,7 @@ int procstat_builtin (WORD_LIST *list)
     return bashos_pmap (args);
   }
   if (!strcmp (verb, "--help") || (args && (!strcmp (args->word->word, "--help") || !strcmp (args->word->word, "-h")))) {
-    proc_help (); return 0;
+    proc_help (); return sh_chkwrite (EXECUTION_SUCCESS);
   }
   int result = EX_USAGE;
   if (!strcmp (verb, "iostat")) {

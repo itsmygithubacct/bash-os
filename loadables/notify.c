@@ -147,7 +147,7 @@ notify_builtin (WORD_LIST *list)
     {
       puts ("notify send SOCKET PAYLOAD");
       puts ("notify --help | --version");
-      return EXECUTION_SUCCESS;
+      return sh_chkwrite (EXECUTION_SUCCESS);
     }
   if (strcmp (cmd, "--version") == 0)
     {

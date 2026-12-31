@@ -1039,7 +1039,7 @@ bcl_cmd_help (void)
     "     (default 2; retries 429/5xx + transient network errors with backoff,\n"
     "      honoring a server Retry-After header on 429/529, clamped to 60s)\n",
     stdout);
-  return EXECUTION_SUCCESS;
+  return sh_chkwrite (EXECUTION_SUCCESS);
 }
 
 static int

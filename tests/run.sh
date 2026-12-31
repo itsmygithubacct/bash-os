@@ -223,6 +223,7 @@ check 'payload isolated installer protocol' python3 tests/opus-payload-installer
 check 'cluster owned membership and recovery' python3 tests/sol-cluster-membership.py out/bash
 check 'join redirected stdin recovery' python3 tests/review-join-streams.py out/bash
 check 'nl binary BRE contracts' python3 tests/sol-nl-check.py out/bash
+check 'every --help says when its text was lost' bash tests/help-lost-output.sh out/bash
 check 'nl empty backreference branches' python3 tests/review-nl-backrefs.py out/bash
 check 'patterns of nl and csplit' python3 tests/regex-line.py out/bash
 check 'head options and input ownership' python3 tests/sol-head-options.py out/bash

@@ -618,7 +618,7 @@ kitty_builtin (WORD_LIST *list)
 
     prc = bk_parse_args (list, &opt);
     if (prc > 0)
-        return EXECUTION_SUCCESS;
+        return sh_chkwrite (EXECUTION_SUCCESS);
     if (prc < 0)
         return EX_USAGE;
 

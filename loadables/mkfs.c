@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "finish-output.h"
 #include "run-apart.h"
 
 static void
@@ -25,7 +26,7 @@ mkfs_main (int argc, char **argv)
         char *w = argv[i];
         if (!pass && w[0] == '-' && w[1]) {
             if (!strcmp (w, "--")) { pass = 1; continue; }
-            if (!strcmp (w, "--version")) { puts (version); return; }
+            if (!strcmp (w, "--version")) { puts (version); _exit (bos_finish_output (0)); }
             if (!strcmp (w, "--verbose")) { verbose++; continue; }
             if (!strncmp (w, "--type=", 7)) { type = w + 7; continue; }
             if (!strcmp (w, "--type") && i + 1 < argc) { type = argv[++i]; continue; }
@@ -37,7 +38,7 @@ mkfs_main (int argc, char **argv)
                       "\n -t, --type=<type>  select mkfs.TYPE (default ext2)\n"
                       " -V, --verbose      show the command, repeat to skip execution\n"
                       " -h, --help         show usage\n     --version      show the release");
-                return;
+                _exit (bos_finish_output (0));
             }
             if (*p == 't' && (p[1] || i + 1 < argc)) {
                 type = p[1] ? p + 1 : argv[++i];

@@ -55,6 +55,7 @@
 #include <readline/history.h>
 
 #include "loadables.h"
+#include "doc-help.h"
 
 #define BSC_MAX_PATTERNS 64
 
@@ -515,9 +516,7 @@ scrub_builtin (WORD_LIST *list)
     if (!list) { builtin_usage (); return EX_USAGE; }
     const char *cmd = list->word->word;
     if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0) {
-        char **d;
-        for (d = scrub_doc; *d; d++) puts (*d);
-        return EXECUTION_SUCCESS;
+        return bos_doc_help (scrub_doc);
     }
     WORD_LIST *args = list->next;
     if (!strcmp (cmd, "enable"))          return bsc_enable_cmd          (args);

@@ -41,6 +41,7 @@
 #include "_stb_stb_image.h"
 #include "_bashtiv_blocks.h"        /* btv_half/quad/sext/oct glyph tables */
 #include "loadables.h"
+#include "doc-help.h"
 #include "read-all.h"
 #include "base64.h"
 
@@ -52,7 +53,6 @@
 #define TIV_MAX_INPUT_BYTES (64ULL * 1024 * 1024)
 
 extern char *tiv_doc[];
-static void tiv_help (void) { for (int i = 0; tiv_doc[i]; i++) puts (tiv_doc[i]); }
 
 typedef enum { M_RGB, M_256, M_ANSI, M_GREY, M_ASCII } tiv_mode;
 /* sub-cell glyph density: more sub-pixels per cell = more detail at the SAME
@@ -238,7 +238,7 @@ tiv_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (!end_opts && !strcmp (w, "--")) { end_opts = 1; continue; }
-        if (!end_opts && (!strcmp (w, "-h") || !strcmp (w, "--help"))) { tiv_help (); return EXECUTION_SUCCESS; }
+        if (!end_opts && (!strcmp (w, "-h") || !strcmp (w, "--help"))) return bos_doc_help (tiv_doc);
         if (!end_opts && (!strcmp (w, "-V") || !strcmp (w, "--version"))) {
             puts ("tiv 1.1 (bash-os terminal image viewer, stb_image)"); return EXECUTION_SUCCESS;
         }

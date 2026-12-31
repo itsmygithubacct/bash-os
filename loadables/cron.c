@@ -55,6 +55,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "doc-help.h"
 #include "env.h"
 #include "make-dirs.h"
 #include "write-all.h"
@@ -1673,9 +1674,7 @@ int
 cron_builtin (WORD_LIST *list)
 {
     if (list && !strcmp (list->word->word, "--help")) {
-        for (char **lp = cron_doc; *lp; lp++)
-            puts (*lp);
-        return EXECUTION_SUCCESS;
+        return bos_doc_help (cron_doc);
     }
     if (list && !strcmp (list->word->word, "next")) {
         struct bc_source source = { 0 };

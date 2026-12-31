@@ -25,6 +25,7 @@
 
 #include "_stb_stb_image.h"
 #include "loadables.h"
+#include "doc-help.h"
 #include "read-all.h"
 #include "base64.h"
 #include "term-size.h"
@@ -33,7 +34,6 @@
 #define BSX_MAX_DIM 4096
 
 extern char *sixel_doc[];
-static void bsx_help (void) { for (int i = 0; sixel_doc[i]; i++) puts (sixel_doc[i]); }
 
 /* --- area-average resize (RGB, 3 bytes/px) --------------------------- */
 static unsigned char *
@@ -84,7 +84,7 @@ sixel_builtin (WORD_LIST *list)
     for (WORD_LIST *p = list; p; p = p->next) {
         const char *w = p->word->word;
         if (!end_opts && !strcmp (w, "--")) { end_opts = 1; continue; }
-        if (!end_opts && (!strcmp (w, "-h") || !strcmp (w, "--help"))) { bsx_help (); return EXECUTION_SUCCESS; }
+        if (!end_opts && (!strcmp (w, "-h") || !strcmp (w, "--help"))) return bos_doc_help (sixel_doc);
         if (!end_opts && (!strcmp (w, "-V") || !strcmp (w, "--version"))) {
             puts ("sixel 1.0 (bash-os sixel image emitter, stb_image)"); return EXECUTION_SUCCESS; }
         if (!end_opts && !strcmp (w, "--base64")) { b64 = 1; continue; }

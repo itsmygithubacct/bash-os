@@ -2803,7 +2803,9 @@ wg_options_and_run (WORD_LIST *list)
     while ((c = bos_getopt_next (&g)) != -1) {
         if (c == 'h') {
             builtin_help ();
-            return 0;
+            if (fflush (stdout) == 0 && !ferror (stdout)) return 0;
+            clearerr (stdout);  /* without a word, as Wget does */
+            return WG_FILE;
         }
         if (c == 'V') {
             puts ("wget (bash-os), with the options of Wget 1.25.0");

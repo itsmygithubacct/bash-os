@@ -16,6 +16,7 @@
 #include <termios.h>
 #include <sys/ioctl.h>
 #include "gnu-longopt.h"
+#include "finish-output.h"
 #include "run-apart.h"
 #include "trace-net.h"
 
@@ -171,9 +172,8 @@ parse (int argc, char **argv)
         switch (c) {
         case 'h': case '?':
             fputs (usage, c == 'h' ? stdout : stderr);
-            fflush (stdout);
-            _exit (c == '?');
-        case 'v': puts ("mtr 0.95"); fflush (stdout); _exit (0);
+            _exit (c == '?' ? 1 : bos_finish_output (0));
+        case 'v': puts ("mtr 0.95"); _exit (bos_finish_output (0));
         case 'F': read_hosts (s); break;
         case '4': case '6': cfg.family = c == '4' ? AF_INET : AF_INET6; break;
         case 'u': case 'S': case 'T':

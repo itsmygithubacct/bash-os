@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "run-apart.h"
 #include "gnu-longopt.h"
 
@@ -815,8 +816,8 @@ static void run(int argc, char **argv)
 {
     bos_pipe_as_given();
     for (int i=1;i<argc;i++) {
-        if (!strcmp(argv[i],"--help")) { usage(stdout); return; }
-        if (!strcmp(argv[i],"--version")) { puts("zic (Debian GLIBC 2.41-12+deb13u6) 2.41"); return; }
+        if (!strcmp(argv[i],"--help")) { usage(stdout); _exit(bos_finish_output(0)); }
+        if (!strcmp(argv[i],"--version")) { puts("zic (Debian GLIBC 2.41-12+deb13u6) 2.41"); _exit(bos_finish_output(0)); }
     }
     bos_getopt g;
     bos_getopt_init(&g,"zic","b:d:l:L:p:r:R:st:vy:",NULL,args);

@@ -18,6 +18,7 @@ a.output.mkdir(parents=True, exist_ok=True)
 (a.output/'config.h').write_text('#define HAVE_UNISTD_H 1\n')
 (a.output/'loadables.h').write_text('''#ifndef SOL_SUDO_LOADABLES_H
 #define SOL_SUDO_LOADABLES_H
+#include <stdio.h>
 typedef struct word_desc { char *word; int flags; } WORD_DESC;
 typedef struct word_list { struct word_list *next; WORD_DESC *word; } WORD_LIST;
 struct builtin { char *name; int (*function)(WORD_LIST *); int flags; char **doc; char *usage; void *handle; };
@@ -29,6 +30,8 @@ void builtin_error(const char *, ...);
 void builtin_warning(const char *, ...);
 void builtin_usage(void);
 void *builtin_bind_variable(char *, char *, int);
+/* As in Bash: output that could not be written is a failure. */
+static inline int sh_chkwrite(int s) { return fflush(stdout) || ferror(stdout) ? EXECUTION_FAILURE : s; }
 #endif
 ''')
 (a.output/'unwind_prot.h').write_text('''#ifndef SOL_UNWIND_PROT_H

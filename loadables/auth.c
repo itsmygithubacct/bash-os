@@ -84,6 +84,7 @@
 #include "authority-route.h"
 #include "argon2-phc-record.h"
 #include "loadables.h"
+#include "doc-help.h"
 #include "hex.h"
 #include "child-wait.h"
 #include "unwind_prot.h"
@@ -2892,9 +2893,7 @@ auth_builtin (WORD_LIST *list)
 	const char *cmd = list->word->word;
 	if (strcmp (cmd, "--help") == 0 || strcmp (cmd, "-h") == 0 ||
 	    strcmp (cmd, "help") == 0) {
-	    char **d;
-	    for (d = auth_doc; *d; d++) puts (*d);
-	    return EXECUTION_SUCCESS;
+	    return bos_doc_help (auth_doc);
 	}
 	WORD_LIST *args = list->next;
 	if (ba_legacy_privcmd_verb_refused (cmd)) return EXECUTION_FAILURE;

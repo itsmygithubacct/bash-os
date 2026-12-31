@@ -18,6 +18,7 @@
 #include <time.h>
 #include <fcntl.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "run-apart.h"
 
 static void stop_jobs (void);
@@ -147,8 +148,8 @@ par_usage (int rc)
            "  --dry-run            Show expanded shell commands\n"
            "  --pipe               Feed record blocks to job standard input\n"
            "  {} {1} {/} {//} {.} {/.} {#} {%} select input, fields, paths or job numbers.\n", f);
-    fflush (f);
-    _exit (rc);
+    int lost = bos_finish_output (0);
+    _exit (rc ? rc : lost);
 }
 
 enum { PAR_FULL, PAR_BASE, PAR_DIR, PAR_STEM, PAR_BASESTEM, PAR_SEQ, PAR_SLOT, PAR_NTOKENS };

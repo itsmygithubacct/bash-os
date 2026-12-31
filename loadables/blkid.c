@@ -581,7 +581,7 @@ bblk_main(int argc, char **argv)
 {
     const char **args = calloc((size_t)argc, 2 * sizeof(*args));
     int status = args ? bblk_command(argc, argv, args, args + argc) : 4;
-    if (fflush(stdout)) status = 4;
+    if (fflush(stdout) || ferror(stdout)) status = 4;
     fflush(stderr);
     _exit(status);
 }

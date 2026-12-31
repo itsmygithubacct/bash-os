@@ -42,6 +42,7 @@
 #include "_bashldap_tls.h"
 
 #include "loadables.h"
+#include "doc-help.h"
 #include "ask-secret.h"
 #include "read-all.h"
 #include "hex.h"
@@ -1501,10 +1502,9 @@ ldap_builtin (WORD_LIST *list)
   if (bl_words_to_argv (list, &argc, &argv) < 0)
     return EXECUTION_FAILURE;
   if (argc == 0 || strcmp (argv[0], "--help") == 0) {
-    for (char **lp = ldap_doc; *lp; lp++)
-      puts (*lp);
     free (argv);
-    return argc == 0 ? EX_USAGE : EXECUTION_SUCCESS;
+    rc = bos_doc_help (ldap_doc);
+    return argc == 0 ? EX_USAGE : rc;
   }
 
   if (strcmp (argv[0], "search") == 0)

@@ -693,7 +693,7 @@ lpr_builtin (WORD_LIST *list)
     WORD_LIST *args = list->next;
     if (!strcmp (cmd, "--help") || !strcmp (cmd, "-h")) {
         builtin_help ();
-        return EXECUTION_SUCCESS;
+        return sh_chkwrite (EXECUTION_SUCCESS);
     }
     if (!strcmp (cmd, "submit")) return blpr_cmd_submit (args, 0);
     if (!strcmp (cmd, "list"))   return blpr_cmd_list (args);

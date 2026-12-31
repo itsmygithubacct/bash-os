@@ -37,11 +37,11 @@ parse_options (int argc)
                 else printf ("      ");
                 printf ("--%s%s\n",options[j].name,options[j].has_arg==1?"=VALUE":options[j].has_arg?"[=VALUE]":"");
             }
-            fflush (stdout); _exit (0);
+            _exit (bos_finish_output (0));
         }
         if (IS ("version")) {
             printf ("%s (GNU gettext-tools) 0.23.1\n",po_program);
-            fflush (stdout); _exit (0);
+            _exit (bos_finish_output (0));
         }
         if (command=='m' && c=='s') fprintf (stderr,"msgmerge: The option '--sort-output' is deprecated.\n");
         if (command=='g' && grep_option (key,arg,c)) continue;

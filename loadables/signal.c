@@ -27,6 +27,7 @@
 #include <ctype.h>
 
 #include "loadables.h"
+#include "doc-help.h"
 
 typedef struct { const char *name; int num; } sig_entry;
 
@@ -160,9 +161,7 @@ signal_builtin (WORD_LIST *list)
     }
     /* --help / -h */
     if (!strcmp (w, "--help") || !strcmp (w, "-h")) {
-        char **d;
-        for (d = signal_doc; *d; d++) puts (*d);
-        return EXECUTION_SUCCESS;
+        return bos_doc_help (signal_doc);
     }
 
     /* Bare argument: numeric → name, else name → number. */

@@ -151,6 +151,7 @@ run (int argc, char **argv)
     const char *name = "Compressed", *insert = NULL;
     int c, lock = 0;
     usage_status = 16;
+    lost_status = 8;
     block_size (NULL);
     parse ("vEb:e:N:i:n:pszl::hV",options);
     opts.short_only = !(argc >= 2 && (!strcmp (argv[1],"--help") || !strcmp (argv[1],"--version")));

@@ -2,12 +2,12 @@
 #include <config.h>
 #include "loadables.h"
 
-extern int opt_builtin (WORD_LIST *);
+extern int bashos_opt_run (WORD_LIST *);
 
 int
 getopt_builtin (WORD_LIST *list)
 {
-  return opt_builtin (list);
+  return bashos_opt_run (list);
 }
 
 char *getopt_doc[] = {

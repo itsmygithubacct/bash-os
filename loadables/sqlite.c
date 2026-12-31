@@ -20,6 +20,7 @@
 #include <limits.h>
 
 #include "loadables.h"
+#include "doc-help.h"
 #include "_sqlite_sqlite3.h"
 
 #define BSQL_MAX_DB 32
@@ -407,9 +408,7 @@ sqlite_builtin (WORD_LIST *list)
      `help sqlite' uses); the verb dispatcher otherwise treated
      --help as an unknown subcommand, confusing for a verb-grammar tool. */
   if (!strcmp (cmd, "--help") || !strcmp (cmd, "-h") || !strcmp (cmd, "help")) {
-    for (char **lp = sqlite_doc; *lp; lp++)
-      puts (*lp);
-    return EXECUTION_SUCCESS;
+    return bos_doc_help (sqlite_doc);
   }
   if (!strcmp (cmd, "--stats") || !strcmp (cmd, "stats"))
     return stats_cmd ();

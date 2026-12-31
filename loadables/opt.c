@@ -384,8 +384,9 @@ opt_parse_controls (struct settings *s, struct cursor *c)
     return normalize (s, c);
 }
 
+/* For opt, and for getopt. */
 int
-opt_builtin (WORD_LIST *list)
+bashos_opt_run (WORD_LIST *list)
 {
     struct settings s = { 0 };
     struct cursor c = { .rest = list };
@@ -398,6 +399,14 @@ opt_builtin (WORD_LIST *list)
         free ((char *) s.names[i].name);
     free (s.names);
     return rc;
+}
+
+/* For getopt the shell looks whether its output was written. */
+int
+opt_builtin (WORD_LIST *list)
+{
+    int rc = bashos_opt_run (list);
+    return rc ? rc : sh_chkwrite (EXECUTION_SUCCESS);
 }
 
 struct builtin opt_struct = {

@@ -41,7 +41,7 @@ trace_enabled (const char *area)
 static void
 finish (int rc)
 {
-    if (fflush (stdout) && !rc) rc = 1;
+    if ((fflush (stdout) || ferror (stdout)) && !rc) rc = 1;
     fflush (stderr);
     _exit (rc);
 }

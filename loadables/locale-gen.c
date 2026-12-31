@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "run-apart.h"
 #include "gnu-longopt.h"
 
@@ -51,6 +52,7 @@ static void run(int argc, char **argv)
         _exit(1);
     }
     puts("Generating locales (this might take a while)...");
+    if (bos_finish_output(0)) _exit(1);
     char line[8192];
     while (fgets(line, sizeof line, file)) {
         if (!strchr(line, '\n') && !feof(file)) _exit(1);
@@ -67,6 +69,7 @@ static void run(int argc, char **argv)
     }
     fclose(file);
     puts("Generation complete.");
+    _exit(bos_finish_output(0));
 }
 
 int locale_gen_builtin(WORD_LIST *list)

@@ -87,6 +87,7 @@
 #endif
 
 #include "loadables.h"
+#include "doc-help.h"
 #include "hex.h"
 #include "_bashcrypto_aead.h"
 #ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
@@ -2795,13 +2796,6 @@ bntp_serve_cmd (WORD_LIST *args)
 
 extern char *ntp_doc[];
 
-static void
-bntp_print_help (void)
-{
-  for (char **line = ntp_doc; *line; line++)
-    printf ("%s\n", *line);
-}
-
 int
 ntp_builtin (WORD_LIST *list)
 {
@@ -2811,10 +2805,7 @@ ntp_builtin (WORD_LIST *list)
 
   if (strcmp (cmd, "help") == 0 || strcmp (cmd, "-h") == 0 ||
       strcmp (cmd, "--help") == 0)
-    {
-      bntp_print_help ();
-      return EXECUTION_SUCCESS;
-    }
+    return bos_doc_help (ntp_doc);
   if (strcmp (cmd, "query") == 0) return bntp_query_cmd (args);
   if (strcmp (cmd, "sync")  == 0) return bntp_sync_cmd (args);
   if (strcmp (cmd, "run")   == 0) return bntp_run_cmd (args);
