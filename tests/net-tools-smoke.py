@@ -49,7 +49,9 @@ f () { ip addr add 10.1.0.1/24 brd + dev eth0; ip addr add 10.1.0.7/16 dev eth0 
   ip -6 route add 2001:db8:5::/48 via 2001:db8::2; ip -6 route add unreachable 2001:db8:6::/48
   ip neigh add 10.1.0.50 lladdr 02:aa:bb:cc:dd:ee dev eth0; ip neigh add proxy 10.1.0.60 dev eth0; ip neigh add 192.168.77.9 lladdr 02:aa:bb:cc:dd:01 dev dum0; } 2> /dev/null
 b () { link br1 10 bridge vlan_filtering 1 mcast_snooping 1; for i in 1 2; do link p$i 1$i veth peer name q$i; ip link set p$i master br1; ip link set q$i address 02:00:00:00:00:2$i; done; link vx0 20 vxlan id 100 dstport 4789 dev dum0 local 192.168.77.1 nolearning
-  for i in br1 p1 p2 q1 q2 vx0; do ip link set $i up; done; dump () { bridge0 -d link; bridge0 -d fdb show br br1 | grep -v 33:33 | sort; bridge0 fdb show dev vx0 | sort; bridge0 -d vlan; bridge0 vlan tunnelshow; bridge0 -d mdb | grep -v ff02 | sort; } 2> /dev/null; }
+  for i in br1 p1 p2 q1 q2 vx0; do ip link set $i up; done
+  # The kernel brings the ports up a moment later.
+  for i in {1..100}; do [ $(bridge0 link show | grep 'p[12]@' | grep -c 'state forwarding') = 2 ] && break; sleep 0.1; done; dump () { bridge0 -d link; bridge0 -d fdb show br br1 | grep -v 33:33 | sort; bridge0 fdb show dev vx0 | sort; bridge0 -d vlan; bridge0 vlan tunnelshow; bridge0 -d mdb | grep -v ff02 | sort; } 2> /dev/null; }
 bridge0 () { /usr/sbin/bridge "$@"; }
 f; dump > old
 . /mnt/script

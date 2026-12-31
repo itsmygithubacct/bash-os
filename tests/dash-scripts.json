@@ -2131,7 +2131,7 @@
 ],
 "i:basic": [
 3,
-"$ (sleep 0.3; exit 7) & wait $!; echo $?\n7\n[1] + Done(7)                    (sleep 0.3; exit 7)\n$ (exit 5) & wait %1; echo $?\n5\n[1] + Done(5)                    (exit 5)\n$ jobs\n$ sleep 0.1 & sleep 0.4\n[1] + Done                       sleep 0.1\n$ echo a\na\n$ sleep 5 &\n$ sleep 6 &\n$ jobs\n[2] + Running                    sleep 6\n[1] - Running                    sleep 5\n$ kill %1; sleep 0.1\n[1] - Terminated                 sleep 5\n$ kill %2; wait; echo $?\n0\n[2] + Terminated                 sleep 6\n$ jobs\n$ exit 3\n",
+"$ (sleep 0.3; exit 7) & wait $!; echo $?\n7\n[1] + Done(7)                    (sleep 0.3; exit 7)\n$ (exit 5) & wait %1; echo $?\n5\n[1] + Done(5)                    (exit 5)\n$ jobs\n$ sleep 0.1 & sleep 0.4\n[1] + Done                       sleep 0.1\n$ echo a\na\n$ sleep 5 &\n$ sleep 6 &\n$ jobs\n[2] + Running                    sleep 6\n[1] - Running                    sleep 5\n$ kill %1; sleep 0.1\n[1] - Terminated                 sleep 5\n$ kill %2; wait; echo $?\n0\n[2] + Terminated                 sleep 6\n$ jobs\n",
 ""
 ],
 "i:stop": [

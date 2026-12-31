@@ -93,7 +93,7 @@ def run_terminal(shell, work, env, typed):
     # The terminal may echo a key after the output it led to, and may lose the
     # echo of the last line when sh leaves.
     out = re.sub(rb"\^[CDZ]", b"", out)
-    out = re.sub(rb"(?<=\n)\$ (exit\r\n)?$", b"", out)
+    out = re.sub(rb"(?<=\n)\$ (exit( \d+)?\r\n)?$", b"", out)
     return "timeout" if alive else status, out.decode(errors="backslashreplace").replace("\r\n", "\n")
 
 
