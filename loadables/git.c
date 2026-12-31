@@ -60,6 +60,7 @@ extern char **environ;
 #include "command-run.h"
 #include "child-wait.h"
 #include "version-order.h"
+#include "finish-output.h"
 
 #include "_git_checkout.h"
 #include "_git_config.h"
@@ -105,6 +106,30 @@ git_fatal (const char *format, ...)
     va_end (args);
     fputc ('\n', stderr);
     return GIT_EXIT_FATAL;
+}
+
+/* 0, or 128 with the reason when what was printed to WHERE is lost. */
+static int
+git_output_lost (const char *where)
+{
+    int error = bos_output_error ();
+    if (!error) return 0;
+    clearerr (stdout);
+    return git_fatal ("write failure on %s: %s", where, strerror (error));
+}
+
+static void git_convert_finish (void);
+
+/* The same where git goes no further: what is on disk by now stays. */
+static void
+git_must_print (const char *where)
+{
+    int status = git_output_lost (where);
+    if (!status) return;
+    bgit_lock_release_all ();
+    git_convert_finish ();
+    fflush (stderr);
+    _exit (status);
 }
 
 /* Room for every word of a command: how many there are, and at least the two
@@ -10041,6 +10066,7 @@ git_cmd_commit (git_context *ctx, WORD_LIST *args)
                 bgit_diff_free (entries, n_entries);
             }
         }
+        status = git_output_lost ("'stdout'");
     }
     status = git_commit_done (&job, status);
     /* Also after a merge with --squash, which leaves no other trace. */
@@ -13538,6 +13564,7 @@ git_diff_tree_commit (git_context *ctx, struct git_diff_tree *how, const char *n
         else rc = git_diff_tree_pair (ctx, how, tree, commit.tree, &commit);
     }
     git_commit_release (&commit);
+    git_must_print ("'stdout'");
     return rc;
 }
 
@@ -35287,6 +35314,11 @@ git_rebase_run (git_context *ctx, WORD_LIST *args)
                 git_rebase_say_commit (ctx, written, edited, author, committer, 0,
                                        *merge_head ? NULL : old_tree, tree);
             free (edited);
+            if (git_output_lost ("'stdout'")) {
+                git_state_release (&state);
+                fprintf (stderr, "error: could not commit staged changes.\n");
+                return 1;
+            }
         finished:;
             if (git_state_follow (ctx, &state) < 0) return GIT_EXIT_FATAL;
         }
@@ -36907,8 +36939,15 @@ git_cmd_merge_file (git_context *ctx, WORD_LIST *args)
     for (int i = 0; i < 3; i++) free (content[i]);
     if (status) return status;
 
-    if (to_stdout) fwrite (merged.text, 1, merged.len, stdout);
-    else if (objects) {
+    if (to_stdout) {
+        fwrite (merged.text, 1, merged.len, stdout);
+        int lost = bos_output_error ();
+        if (lost) {
+            clearerr (stdout);
+            fprintf (stderr, "error: Could not close %s: %s\n", files[0], strerror (lost));
+            status = 255;
+        }
+    } else if (objects) {
         char id[41];
         if (bgit_write_object (ctx->odb.object_dirs[0], "blob", (const unsigned char *) merged.text,
                                merged.len, 1, id) < 0) status = 255;
@@ -38831,12 +38870,8 @@ git_builtin (WORD_LIST *list)
         int status = git_run (list);
         bgit_lock_release_all ();
         git_convert_finish ();
-        errno = 0;
-        if ((fflush (stdout) == EOF || ferror (stdout)) && status == 0) {
-            fprintf (stderr, "fatal: write failure on standard output: %s\n",
-                     strerror (errno ? errno : EIO));
-            status = GIT_EXIT_FATAL;
-        }
+        if (!status) status = git_output_lost ("standard output");
+        else fflush (stdout);
         fflush (stderr);
         _exit (status);
     }

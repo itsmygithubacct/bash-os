@@ -116,6 +116,7 @@ git_cmd_check_ignore (git_context *ctx, WORD_LIST *args)
     if (!no_index && git_index_load (ctx, &ask.index, &ask.n_index) < 0) return GIT_EXIT_FATAL;
     ask.loaded = xmalloc (GIT_IGNORE_FOLDERS * sizeof *ask.loaded);
     for (int i = 0; i < n && !status; i++) status = git_ignore_answer (&ask, paths[i]);
+    if (n) git_must_print ("'ignore to stdout'");
     char *line = NULL;
     size_t size = 0;
     ssize_t got;
@@ -130,7 +131,7 @@ git_cmd_check_ignore (git_context *ctx, WORD_LIST *args)
             }
         }
         status = git_ignore_answer (&ask, line);
-        if (ask.others) fflush (stdout);
+        git_must_print ("'check-ignore to stdout'");
     }
     free (line);
     free (ask.loaded);

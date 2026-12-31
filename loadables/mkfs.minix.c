@@ -51,8 +51,7 @@ mm_die (const char *format, ...)
     vsnprintf (text, sizeof text, format, ap);
     va_end (ap);
     builtin_error ("%s", text);
-    fflush (stdout);
-    _exit (MM_FAILED);
+    _exit (bos_finish_output (MM_FAILED));
 }
 
 /* A decimal number up to MOST, or the end with a message about WHAT. */

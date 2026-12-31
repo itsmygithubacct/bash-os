@@ -47,6 +47,11 @@ int wait_for(pid_t, int);
 bos_run_apart(WORD_LIST *list, void (*main_part)(int, char **))
 { (void) list; (void) main_part; abort(); }
 ''')
+(a.output/'finish-output.h').write_text('''#include <stdio.h>
+static int
+bos_finish_output(int rc)
+{ return fflush(stdout) == EOF || ferror(stdout) ? EXECUTION_FAILURE : rc; }
+''')
 for directory in ['_bashauth', '_bashos_authcrypto', '_monocypher']:
     for header in Path('loadables', directory).glob('*.h'):
         (a.output/(directory+'_'+header.name)).write_text('#include "'+str(header.resolve())+'"\n')

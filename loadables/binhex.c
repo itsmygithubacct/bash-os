@@ -1629,7 +1629,9 @@ binhex_builtin (WORD_LIST *list)
         case 'O':
           outpath = list_optarg;
           break;
-        CASE_HELPOPT;
+        case GETOPT_HELP:
+          builtin_help ();
+          return sh_chkwrite (EX_USAGE);
         default:
           builtin_usage ();
           return (EX_USAGE);

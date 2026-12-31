@@ -207,7 +207,7 @@ for ((i=0;i<400;i++)); do
   pgrep -u2002 -G3002 -c alpha || exit 13
   pgrep -fc 'TAIL-END$' || exit 17
 done
-pgrep alpha >/dev/full 2>/dev/null; [[ $? == 3 ]] || exit 14
+pgrep alpha >/dev/full 2>/dev/null; [[ $? == 1 ]] || exit 14
 pgrep -x 'alpha[0-9]+' || exit 15
 after=(/proc/$$/fd/*)
 [[ ${#base[@]} == ${#after[@]} ]] || exit 16

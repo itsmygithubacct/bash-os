@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "order.h"
 #include "child-wait.h"
 #include "command-run.h"
@@ -46,6 +47,8 @@ struct mk_dep;
 static void mk_shuffle_deps (struct mk_dep **deps);
 static int mk_command_is_bourne (void);
 static void mk_flags_changed (void);
+MK_STATE int mk_lost;           /* output of a command could not be passed on */
+static int mk_mute;             /* standard output was closed from the start */
 
 #include "make/make-expand.h"
 #include "make/make-read.h"
@@ -761,8 +764,8 @@ mk_exit (int status)
                 mk_say_dir (0);
         }
     }
-    int bad = fflush (stdout) == EOF || ferror (stdout);
-    if (bad && mk.pid == getpid () && !status) {
+    int bad = fflush (stdout) == EOF || ferror (stdout) || mk_lost;
+    if (bad && mk.pid == getpid () && !mk_mute) {
         fprintf (stderr, "%s: write error: stdout\n", mk_name ());
         status = 1;
     }
@@ -1176,6 +1179,8 @@ mk_builtin (WORD_LIST *list)
         bos_child_wait_end (&guard);
         return 2;
     }
+    mk_mute = fcntl (STDOUT_FILENO, F_GETFD) < 0;
+    int held[3], n_held = bos_hold_closed (held);
     mk_input = memfd_create ("makefile", MFD_CLOEXEC);
     /* Where this is a process of its own, ^\ would end it before the one below
        it has cleaned up and said how it went. */
@@ -1205,6 +1210,7 @@ mk_builtin (WORD_LIST *list)
     } while (mk_shared->again && WIFEXITED (status));
     sigaction (SIGQUIT, &quit, NULL);
     close (mk_input);
+    bos_release_closed (held, n_held);
     munmap (mk_shared, sizeof *mk_shared);
     bos_child_wait_end (&guard);
     return WIFSIGNALED (status) ? 128 + WTERMSIG (status) : WEXITSTATUS (status);

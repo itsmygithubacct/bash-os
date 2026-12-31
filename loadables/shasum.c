@@ -150,7 +150,8 @@ shas_file (const char *name, int mode, const struct shas_kind *kind, char *hex)
     return rc;
 }
 
-static void
+/* Returns in how many pieces the line was printed. */
+static int
 shas_print (const char *name, const char *hex, int mode, const char *tag)
 {
     int escape = strpbrk (name, "\\\n") != NULL;
@@ -163,6 +164,7 @@ shas_print (const char *name, const char *hex, int mode, const char *tag)
         else putchar ((unsigned char)*name);
     if (tag) printf (") = %s", hex);
     putchar ('\n');
+    return 1 + escape;
 }
 
 struct shas_checks { int ignore, quiet, status, strict, warn; };
@@ -376,13 +378,14 @@ shasum_builtin (WORD_LIST *list)
             } else {
                 int trouble = shas_file (*names, mode, kind, hex);
                 if (bos_program_is_dead ()) break;
-                if (!trouble) { shas_print (*names, hex, mode, tag ? kind->tag : NULL); shas_lines++; }
+                if (!trouble) shas_lines += shas_print (*names, hex, mode, tag ? kind->tag : NULL);
                 else { shas_say ("%s: %s", *names, strerror (trouble)); rc = 1; }
             }
         }
     }
     bos_getopt_free (&g);
-    /* Perl finds a lost write at its end, but not that of a single line. */
+    /* Perl finds a lost write at its end, but not that of a single piece: a
+       line, or the mark before a name with escapes. */
     errno = 0;
     if ((fflush (stdout) == EOF || ferror (stdout)) && shas_lines > 1 && errno != EPIPE) {
         int why = fcntl (STDOUT_FILENO, F_GETFD) < 0 ? EBADF : errno ? errno : ENOSPC;

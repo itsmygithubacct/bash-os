@@ -593,6 +593,7 @@ git_pick_commit (git_context *ctx, struct git_pick *pick, struct git_state *stat
         git_hook_ran = 0;
         git_pick_summary (ctx, pick, state, commit, title, author, committer,
                           before, tree);
+        git_must_print ("'stdout'");
         rc = 0;
     }
     free (title);

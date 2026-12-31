@@ -37,6 +37,7 @@
 #include "child-wait.h"
 #include "close-from.h"
 #include "loadables.h"
+#include "finish-output.h"
 #include "env.h"
 #include "command-run.h"
 #include "auth-v2-client.h"
@@ -650,10 +651,10 @@ bsu_run (WORD_LIST *list, const char *name)
       if (pid) { stop_pipeline (0, NULL); return wait_for (pid, 0); }
       bos_prepare_child ();
       rc = su_main (list);
-      _exit (fflush (stdout) == EOF || ferror (stdout) ? EXECUTION_FAILURE : rc);
+      _exit (rc ? rc : bos_finish_output (0));
     }
   rc = su_main (list);
-  return !rc && (fflush (stdout) == EOF || ferror (stdout)) ? EXECUTION_FAILURE : rc;
+  return rc ? rc : bos_finish_output (0);
 }
 
 /* newgrp and sg as commands. The shell stays; what it starts has a process of
@@ -666,7 +667,7 @@ bsu_group_main (int argc, char **argv)
   (void) argc, (void) argv;
   prctl (PR_SET_PDEATHSIG, 0);
   int rc = bsu_newgrp (bsu_name, bsu_words);
-  _exit (fflush (stdout) == EOF || ferror (stdout) ? EXECUTION_FAILURE : rc);
+  _exit (rc ? rc : bos_finish_output (0));
 }
 
 int

@@ -1032,8 +1032,8 @@ write_output (const char *path, Buffer b)
 {
     FILE *f=!strcmp(path,"-")?stdout:fopen (path,"wb");
     if (!f) fail (OUTPUT_ERROR,"error while opening \"%s\" for writing: %s",path,strerror(errno));
-    if ((b.n && fwrite (b.s,1,b.n,f)!=b.n) || fflush (f) || (f!=stdout && fclose (f)))
-        fail (OUTPUT_ERROR,"error while writing \"%s\": %s",path,strerror(errno));
+    if ((b.n && fwrite (b.s,1,b.n,f)!=b.n) || (f==stdout ? (errno=bos_output_error ())!=0 : fclose (f)!=0))
+        fail (OUTPUT_ERROR,"error while writing \"%s\" file: %s",path,strerror(errno));
 }
 
 static void

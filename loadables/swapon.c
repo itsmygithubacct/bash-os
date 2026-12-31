@@ -26,6 +26,7 @@
 #include <linux/fs.h>
 
 #include "loadables.h"
+#include "finish-output.h"
 #include "bos-gnu-help.h"
 #include "child-wait.h"
 #include "command-run.h"
@@ -625,7 +626,7 @@ swapon_builtin (WORD_LIST *list)
 done:
     free (tags);
     bos_getopt_free (&g);
-    return rc ? rc : sh_chkwrite (EXECUTION_SUCCESS);
+    return bos_finish_output (rc);
 }
 
 char *swapon_doc[] = {

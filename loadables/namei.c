@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/xattr.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
 #include "file-mode-string.h"
@@ -197,8 +198,7 @@ int namei_builtin(WORD_LIST *list)
     for (size_t i = 0; i < g.noperands; i++) rc |= ni_print(g.operands[i], &opt);
 done:
     bos_getopt_free(&g);
-    if (fflush(stdout) || ferror(stdout)) { clearerr(stdout); rc = 1; }
-    return rc;
+    return bos_finish_output(rc);
 }
 
 char *namei_doc[] = {

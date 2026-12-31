@@ -6,6 +6,7 @@
 
 #include "runtime.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +15,14 @@
 BOS_SHARED int bos_finish_output (int rc);
 
 BOS_SHARED int bos_output_error (void);
+
+BOS_SHARED int bos_finish_perl (int rc);
+
+/* Closed standard files stay unusable, but no other file can take their number
+   and with it what is meant for them. HELD is for bos_release_closed. */
+BOS_SHARED int bos_hold_closed (int held[3]);
+
+BOS_SHARED void bos_release_closed (const int held[3], int n);
 
 BOS_STATE void (*bos_output_main) (int, char **);
 BOS_STATE char bos_output_space[1 << 16];
@@ -30,17 +39,13 @@ BOS_SHARED int bos_run_apart_output (WORD_LIST *list, void (*main_part) (int, ch
 BOS_SHARED int
 bos_finish_output (int rc)
 {
-    errno = 0;
-    if (!fflush (stdout) && !ferror (stdout))
+    int error = bos_output_error ();
+    if (!error)
         return rc;
-    int error = errno;
     clearerr (stdout);
     if (error == EPIPE || error == EBADF)
         return rc;
-    if (error)
-        builtin_error ("write error: %s", strerror (error));
-    else
-        builtin_error ("write error");
+    builtin_error ("write error: %s", strerror (error));
     return EXECUTION_FAILURE;
 }
 
@@ -55,6 +60,37 @@ bos_output_error (void)
     if (!errno && write (STDOUT_FILENO, "\n", 1) >= 0)
         return EIO;
     return errno;
+}
+
+/* The end of a program of Perl: lost output is status 1 when all else went
+   well. */
+BOS_SHARED int
+bos_finish_perl (int rc)
+{
+    int error = bos_output_error ();
+    if (!error)
+        return rc;
+    clearerr (stdout);
+    fprintf (stderr, "Unable to flush stdout: %s\n", strerror (error));
+    return rc ? rc : EXECUTION_FAILURE;
+}
+
+BOS_SHARED int
+bos_hold_closed (int held[3])
+{
+    int n = 0;
+    for (int fd = 0; fd < 3; fd++)
+        if (fcntl (fd, F_GETFD) < 0 && errno == EBADF
+            && (held[n] = open ("/dev/null", (fd ? O_RDONLY : O_WRONLY) | O_CLOEXEC)) >= 0)
+            n++;
+    return n;
+}
+
+BOS_SHARED void
+bos_release_closed (const int held[3], int n)
+{
+    while (n)
+        close (held[--n]);
 }
 
 BOS_SHARED void

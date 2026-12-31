@@ -1,13 +1,15 @@
 /* SPDX-License-Identifier: MIT */
 #include <config.h>
 #include "loadables.h"
+#include "finish-output.h"
 
 extern int bashos_opt_run (WORD_LIST *);
 
 int
 getopt_builtin (WORD_LIST *list)
 {
-  return bashos_opt_run (list);
+  int rc = bashos_opt_run (list);
+  return bos_finish_output (0) ? 3 : rc;
 }
 
 char *getopt_doc[] = {

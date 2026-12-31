@@ -1118,7 +1118,9 @@ zlib_builtin (WORD_LIST *list)
         case '5': case '6': case '7': case '8': case '9':
           level = opt - '0';
           break;
-        CASE_HELPOPT;
+        case GETOPT_HELP:
+          builtin_help ();
+          return sh_chkwrite (EX_USAGE);
         default:
           builtin_usage ();
           return (EX_USAGE);

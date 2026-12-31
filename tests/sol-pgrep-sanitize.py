@@ -46,5 +46,5 @@ with tempfile.TemporaryDirectory(prefix='sol-pgrep-asan-') as tmp:
         assert 'AddressSanitizer' not in p.stderr and 'runtime error:' not in p.stderr,p.stderr
     with open('/dev/full','w') as full:
         p=subprocess.run([binary,'pgrep','-c','worker'],env=env,stdout=full,stderr=subprocess.PIPE,text=True,timeout=60)
-        assert p.returncode==3 and 'AddressSanitizer' not in p.stderr and 'runtime error:' not in p.stderr,p
+        assert p.returncode==1 and 'AddressSanitizer' not in p.stderr and 'runtime error:' not in p.stderr,p
 print(f'PASS: {len(cases)+1} ASan/UBSan cases, each repeated 100 times with leak detection')

@@ -272,6 +272,10 @@ zs_load (void)
   return 0;
 }
 
+/* An output that several files share, and why a small write to it failed: that
+   is found when it is closed. */
+static int zs_shared, zs_lost;
+
 /* Returns 0, -1, or -70: zstd ends with its error 70 when it cannot write a
    block, but only fails the file when the last, small write is refused. */
 static int
@@ -279,6 +283,7 @@ zs_write_all (int fd, const unsigned char *b, size_t n, const char *name)
 {
   if (bos_write_all (fd, b, n) == 0) return 0;
   const char *why = strerror (errno);
+  if (n < 4096 && zs_shared) { zs_lost = errno; return 0; }
   if (n < 4096) { ZS_ERR ("%s: %s \n", name, why); return -1; }
   ZS_ERR ("error 70 : Write error : cannot write block : %s \n", why);
   return -70;
@@ -1712,6 +1717,17 @@ out:
   return rc;
 }
 
+/* The error of an output that several files share: its number is the status. */
+static int
+zs_close_failed (const struct zs_opts *o, const char *name)
+{
+  if (o->decompress)
+    ZS_ERR ("error 72 : Write error : %s : cannot properly close output file \n", strerror (zs_lost));
+  else
+    ZS_ERR ("error 29 : Write error (%s) : cannot properly close %s \n", strerror (zs_lost), name);
+  return o->decompress ? 72 : 29;
+}
+
 /* Several inputs and -o: their frames one after another in OUT, after the
    question zstd asks without -f. Returns the run's status. */
 static int
@@ -1760,6 +1776,7 @@ zs_concat (const struct zs_opts *o)
       if (r < 0) status = EXECUTION_FAILURE;
       else zs_summary_one (src, o->decompress, out.name);
     }
+  if (zs_lost && status <= 1) { zs_out_drop (&out); return zs_close_failed (o, out.name); }
   /* With no input to read, an old OUT stays. */
   if (!done || zs_out_commit (&out, NULL) < 0) { zs_out_drop (&out); return status > 1 ? status : EXECUTION_FAILURE; }
   if (status <= 1) zs_summary_total (o->decompress);
@@ -3048,6 +3065,8 @@ zs_run (WORD_LIST *list, int cat_mode)
       if (display >= 4) fprintf (stderr, "Loading %s as dictionary \n", dict_file);
       if (zs_slurp (dict_file, &zs_dict, &zs_dict_size) < 0) return EXECUTION_FAILURE;
     }
+  zs_lost = 0;
+  zs_shared = nfiles > 1 && !o.test && (o.to_stdout || o.outname);
   if (o.to_stdout && nfiles > 1 && !o.test)
     {
       if (zs_display >= 3)
@@ -3066,7 +3085,8 @@ zs_run (WORD_LIST *list, int cat_mode)
           if ((r = zs_one (nfiles ? zs_names[i] : zs_stdin_arg, &o)) < 0) status = -r;
         }
       if (r >= -1 && o.output_dir && !o.mirror && nfiles > 1) zs_same_names (nfiles);
-      if (r >= -1) zs_summary_total (o.decompress || o.test);
+      if (r >= -1 && zs_lost) status = zs_close_failed (&o, ZS_STDOUT);
+      else if (r >= -1) zs_summary_total (o.decompress || o.test);
     }
   if (fflush (stdout) == EOF) status = EXECUTION_FAILURE;
   return status;
@@ -3076,6 +3096,7 @@ int
 bashos_zstd_run (WORD_LIST *list, int cat_mode)
 {
   int status = zs_run (list, cat_mode);
+  zs_shared = zs_lost = 0;
   free (zs_dict); zs_dict = NULL; zs_dict_size = 0;
   zs_free_names ();
   free (zs_names); zs_names = NULL; zs_names_size = 0;

@@ -496,7 +496,7 @@ compress_one (const char *src, const char *dst, const struct lzopt *o)
         {
           size_t c = LZ4F_compressBegin_usingCDict (ctx, obuf, ocap, lz_cdict, &prefs);
           if (LZ4F_isError (c)) { rc = lz_die (44, "File header generation failed : %s", LZ4F_getErrorName (c)); goto done; }
-          if (write_all (out, obuf, c) < 0) { rc = lz_die (45, "Write error : cannot write header"); goto done; }
+          if (write_all (out, obuf, c) < 0) { rc = lz_die (38, "Write error : cannot write compressed block"); goto done; }
           outsize = c;
           rc = lz_parallel (in, out, o, &prefs, ibuf, obuf, ocap, &insize, &outsize);
           if (rc) goto done;

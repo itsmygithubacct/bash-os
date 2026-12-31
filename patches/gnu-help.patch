@@ -257,16 +257,16 @@
 +}
 +
 +/* The status GNU gives a failed write: the program's failure status where
-+   it has its own (2 for ls, grep, diff, sort and printenv; 3 for xxd, its
-+   output-file status; 125 for env, nice, nohup, timeout, stdbuf and chroot,
-+   their own errors), else 1. */
++   it has its own (2 for ls, grep, diff, patch, sort and printenv; 3 for xxd,
++   its output-file status; 125 for env, nice, nohup, timeout, stdbuf, chroot and
++   runcon, their own errors), else 1. */
 +int
 +bashos_write_failure_status (const char *name)
 +{
 +  static const char *const two[] = { "ls", "dir", "vdir", "grep", "egrep", "fgrep",
-+                                     "diff", "diff3", "sdiff", "cmp", "printenv", "sort", 0 };
++                                     "diff", "diff3", "sdiff", "cmp", "printenv", "sort", "patch", 0 };
 +  static const char *const canceled[] = { "env", "nice", "nohup", "timeout", "stdbuf",
-+                                          "chroot", 0 };
++                                          "chroot", "runcon", 0 };
 +  int i;
 +
 +  if (strncmp (name, "bash", 4) == 0 && bashos_standalone_command (name + 4))

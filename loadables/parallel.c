@@ -148,8 +148,7 @@ par_usage (int rc)
            "  --dry-run            Show expanded shell commands\n"
            "  --pipe               Feed record blocks to job standard input\n"
            "  {} {1} {/} {//} {.} {/.} {#} {%} select input, fields, paths or job numbers.\n", f);
-    int lost = bos_finish_output (0);
-    _exit (rc ? rc : lost);
+    _exit (bos_finish_perl (rc));
 }
 
 enum { PAR_FULL, PAR_BASE, PAR_DIR, PAR_STEM, PAR_BASESTEM, PAR_SEQ, PAR_SLOT, PAR_NTOKENS };
@@ -374,7 +373,7 @@ parse_options (int argc, char **argv)
             switch (code) {
             case 'h': par_usage (0); break;
             case 'V': puts ("GNU parallel " PAR_VERSION_NUM); return -1;
-            case PAR_MINVER: puts (PAR_VERSION_NUM); fflush (stdout); _exit (n > 20240222 ? 255 : 0);
+            case PAR_MINVER: puts (PAR_VERSION_NUM); _exit (bos_finish_perl (n > 20240222 ? 255 : 0));
             case PAR_THREADS: case PAR_CORES: case PAR_SOCKETS:
                 printf ("%d\n", code == PAR_THREADS ? cpus : cpu_count (code)); return -1;
             case 'j': case 'P': {
@@ -1864,7 +1863,7 @@ parallel_main (int argc, char **argv)
 {
     defaults (&argc, &argv);
     int first = parse_options (argc, argv);
-    if (first < 0) return;
+    if (first < 0) _exit (bos_finish_perl (0));
     /* Keep capture descriptors distinct from standard streams even
      * when the caller closed a descriptor before invoking parallel. */
     for (int fd = 0; fd < 3; fd++)
@@ -1884,7 +1883,7 @@ parallel_main (int argc, char **argv)
     inputs (first, argc, argv);
     scheduler_pid = getpid ();
     int rc = schedule ();
-    fflush (stdout);
+    fflush (stdout);        /* what is lost of the jobs' output does not count */
     fflush (stderr);
     _exit (rc);
 }

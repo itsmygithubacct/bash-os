@@ -1249,7 +1249,8 @@ bos_apt_cache_main (int argc, char **argv)
         ac_end (0);
     }
     bos_pipe_as_given ();          /* a reader that has enough ends it */
-    ac_records = AP_IS ("show") || AP_IS ("dumpavail") || AP_IS ("showsrc");
+    ac_records = AP_IS ("show") || AP_IS ("dumpavail") || AP_IS ("showsrc")
+                 || (AP_IS ("search") && ac_bool ("APT::Cache::ShowFull", 0));
     if (AP_IS ("showsrc"))
         ac_message_count = al_listed;   /* it does not read the packages */
     ok = AP_IS ("show") ? ap_cmd_show (words)

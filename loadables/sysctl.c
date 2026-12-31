@@ -581,7 +581,7 @@ sysctl_builtin (WORD_LIST *list)
         case OPT_DRY_RUN: flags |= BSC_F_DRY_RUN; break;
         case 'V': puts ("sysctl from procps-ng 4.0.4"); rc = EXECUTION_SUCCESS; goto done;
         case 'h': case 'd': bsc_usage (stdout); rc = EXECUTION_SUCCESS; goto done;
-        default: bsc_usage (stderr); rc = EXECUTION_SUCCESS; goto done;   /* procps' status */
+        default: bsc_usage (stdout); rc = EXECUTION_SUCCESS; goto done;   /* as procps does */
         }
     if (!list) {
         bsc_usage (stderr);

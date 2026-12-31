@@ -132,6 +132,7 @@ git_hand_run (const char *const *words, FILE *in, char **out, size_t *len)
             end = &(*end)->next;
         }
         git_index_locks = 0;
+        clearerr (stdout);      /* an earlier loss is not this command's */
         git_apply_top = git_apply_synced = 1;
         if (git_hand_index) git_child_variable ("GIT_INDEX_FILE", git_hand_index);
         int status = git_run (list);

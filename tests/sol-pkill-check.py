@@ -216,8 +216,8 @@ for ((i=0;i<100;i++)); do
   pkill -0 -c -u2002 -x worker001 || exit 13
   pkill -c -x nomatch; [[ $? == 1 ]] || exit 14
 done
-pkill -USR2 -c -x worker000 >/dev/full 2>/dev/null; [[ $? == 3 ]] || exit 15
-pkill -USR2 -c -x worker000 >&- 2>/dev/null; [[ $? == 3 ]] || exit 16
+pkill -USR2 -c -x worker000 >/dev/full 2>/dev/null; [[ $? == 1 ]] || exit 15
+pkill -USR2 -c -x worker000 >&- 2>/dev/null; [[ $? == 1 ]] || exit 16
 pkill -TERM -c -x worker000 || exit 17
 pkill -c -x self-fixture; [[ $? == 1 ]] || exit 18
 after=(/dev/fd/*)

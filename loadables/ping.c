@@ -102,6 +102,16 @@ extern char *this_command_name;
 
 /* ---- common helpers ------------------------------------------------- */
 
+/* Whether the report is lost, which ends ping. */
+static int
+bp_unsaid (void)
+{
+  if (!fflush (stdout) && !ferror (stdout)) return 0;
+  clearerr (stdout);
+  builtin_error ("write error");
+  return 1;
+}
+
 static unsigned short
 bp_checksum (const void *vbuf, int len)
 {
@@ -644,7 +654,7 @@ bp_echo_main (unsigned long count, double interval_ms, double timeout_ms,
     printf ("%d(%d) bytes of data.\n", datalen, datalen + 28 + (o->rr || o->ts_type >= 0 ? 40 : 0));
   else
     printf ("%d data bytes\n", datalen);
-  if (fflush (stdout) || ferror (stdout)) return 1;
+  if (bp_unsaid ()) return 1;
   if (interval_ms < 2 && geteuid ()) {
     builtin_error ("cannot flood, minimal interval for user must be >= 2 ms, use -i 0.002 (or higher)");
     return 2;
@@ -739,7 +749,7 @@ bp_echo_main (unsigned long count, double interval_ms, double timeout_ms,
       }
       ++s.sent;
       if (!quiet && o->flood) putchar (n < 0 ? 'E' : '.');
-      if (fflush (stdout) || ferror (stdout)) return 1;
+      if (bp_unsaid ()) return 1;
       next = now + (interval_ms > 0 ? interval_ms : 10);
       if (!deadline_ms && s.sent == count) {
         next = INFINITY;
@@ -861,7 +871,7 @@ bp_echo_main (unsigned long count, double interval_ms, double timeout_ms,
       if (o->audible) putchar ('\a');
       putchar ('\n');
     }
-    if (fflush (stdout) || ferror (stdout)) return 1;
+    if (bp_unsaid ()) return 1;
   }
   printf ("\n--- %s ping statistics ---\n", host);
   printf ("%lu packets transmitted, %lu received", s.sent, s.received);
@@ -886,8 +896,7 @@ bp_echo_main (unsigned long count, double interval_ms, double timeout_ms,
     printf ("%sipg/ewma %.3f/%.3f ms", sep, floor ((last - start) * 1000 / (s.sent - 1)) / 1000,
             floor (s.ewma / 8) / 1000);
   putchar ('\n');
-  return failed || !s.received || (deadline_ms && o->count_set && s.received < count) ||
-         fflush (stdout) || ferror (stdout);
+  return bp_unsaid () || failed || !s.received || (deadline_ms && o->count_set && s.received < count);
 }
 
 static int

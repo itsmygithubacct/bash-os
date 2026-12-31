@@ -23,6 +23,7 @@
 #include <unistd.h>
 #include <blkid/blkid.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "free-list.h"
 #include "gnu-longopt.h"
 #include "shim-prog-name.h"
@@ -1907,9 +1908,7 @@ done:
     free (fm.real_target);
     free (held);
     bos_getopt_free (&g);
-    if (fflush (stdout) != 0 && errno != EPIPE)
-        rc = EXECUTION_FAILURE;
-    clearerr (stdout);
+    rc = bos_finish_output (rc);
     QUIT;
     return rc;
 }

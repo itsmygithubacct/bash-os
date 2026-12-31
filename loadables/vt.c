@@ -2625,7 +2625,7 @@ vt_builtin (WORD_LIST *list)
         char *const *dp;
         for (dp = vt_doc; *dp; dp++)
             puts (*dp);
-        return (EX_USAGE);
+        return sh_chkwrite (EX_USAGE);
     }
     bvt_cmd_osc52_mode = -1;
     while (list && !strncmp (list->word->word, "--osc52=", 8)) {

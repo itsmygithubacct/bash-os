@@ -25,13 +25,7 @@ static void __attribute__ ((noreturn))
 pt_exit (int status)
 {
     fflush (stderr);
-    int error = bos_output_error ();
-    if (error) {
-        fprintf (stderr, "Unable to flush stdout: %s\n", strerror (error));
-        if (!status)
-            status = 1;
-    }
-    _exit (status);
+    _exit (bos_finish_perl (status));
 }
 
 /* ---- memory: what lives until the next text ---- */

@@ -111,6 +111,7 @@ extern int executing_builtin;
 
 /* Bash preserves $$ across pipeline and subshell forks. */
 extern pid_t dollar_dollar_pid;
+#include "finish-output.h"
 #include "shell-copies.h"
 #include "signal-names.h"
 #include "utility-signal.h"
@@ -1208,9 +1209,10 @@ bp_walk (WORD_LIST *patterns, int pattern_count, int by_cmdline,
         printf ("%d\n", matched);
     else if (!delivers && matched > 0 && mode != BP_MODE_WAIT)
         putchar ('\n');
-    if (fflush (stdout) == EOF || ferror (stdout)) {
-        builtin_error ("write error: %s", strerror (errno));
-        return 3;
+    int error = bos_output_error ();
+    if (error) {
+        builtin_error ("write error: %s", strerror (error));
+        return EXECUTION_FAILURE;
     }
     if (mode == BP_MODE_WAIT)
         bp_wait_all ();

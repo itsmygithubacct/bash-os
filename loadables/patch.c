@@ -73,6 +73,7 @@
 #include <time.h>
 
 #include "loadables.h"
+#include "finish-output.h"
 #include "free-list.h"
 #include "make-dirs.h"
 #include "utility-signal.h"
@@ -152,6 +153,18 @@ static FILE *
 bp_messages (const bp_opts *o)
 {
     return o->output && !strcmp (o->output, "-") ? stderr : stdout;
+}
+
+/* Whether the messages so far are lost, which ends patch. */
+static int
+bp_unsaid (void)
+{
+    int error = bos_output_error ();
+    if (!error) return 0;
+    clearerr (stdout);
+    builtin_error ("**** write error : %s", strerror (error));
+    builtin_error ("write error");
+    return 1;
 }
 
 static void
@@ -3070,6 +3083,7 @@ bp_patch_file (const bp_opts *o, bp_file *f)
         int again = !o->output && bp_noted (o->patched, name);
         /* No hunk fits: the file is left alone, also when it is a link or has other names. */
         int untouched = f->nh && failed == f->nh && existed && !transfer && !gone && !is_link && !f->new_mode && !remove && !o->output;
+        if (bp_unsaid ()) { kept = 0; rc = 2; goto out; }
         if (moving && !o->output) bp_noted (o->patched, dest);
         if ((o->backup || (mismatch && o->backup_mismatch)) && !o->output && !again) {
             if (bp_backup (o, name, untouched) < 0) { kept = 0; builtin_error ("**** Can't back up %s : %s", bp_qname (o, 0, name), strerror (errno)); rc = 2; goto out; }
@@ -3732,12 +3746,13 @@ patch_builtin (WORD_LIST *list)
         }
     }
 
-    int saved_cwd = -1;
+    int held[3], n_held = bos_hold_closed (held), saved_cwd = -1;
     if (dir) {
         saved_cwd = open (".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
         if (saved_cwd < 0 || chdir (dir) < 0) {
             builtin_error ("**** Can't change to directory %s : %s", bp_qname (&o, 0, dir), strerror (errno));
             if (saved_cwd >= 0) close (saved_cwd);
+            bos_release_closed (held, n_held);
             return 2;
         }
     }
@@ -3835,11 +3850,12 @@ done:
     free (quoted[0]); free (quoted[1]);
     free (o.ifdef_line); free (o.ifndef_line);
     free (text);
-    if (fflush (stdout) == EOF || ferror (stdout)) { clearerr (stdout); if (!rc) rc = 2; }
+    if (bp_unsaid ()) rc = 2;
     if (saved_cwd >= 0) {
         if (fchdir (saved_cwd) < 0) { builtin_error ("cannot return to the previous directory: %s", strerror (errno)); rc = 2; }
         close (saved_cwd);
     }
+    bos_release_closed (held, n_held);
     return rc;
 }
 

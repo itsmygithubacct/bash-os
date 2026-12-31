@@ -1708,7 +1708,7 @@ bashtermraw_builtin (WORD_LIST *list)
       char *const *dp;
       for (dp = bashtermraw_doc; *dp; dp++)
         puts (*dp);
-      return (EX_USAGE);
+      return sh_chkwrite (EX_USAGE);
     }
 
   const char *cmd = list->word->word;

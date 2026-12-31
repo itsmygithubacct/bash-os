@@ -3,6 +3,7 @@
    /usr/share/debianutils/shells.d, see common/etc-shells.h. */
 #include "etc-shells.h"
 #include "free-list.h"
+#include "finish-output.h"
 #include <dirent.h>
 
 #define US_LIST  "/usr/share/debianutils/shells"
@@ -93,6 +94,13 @@ us_update (const char *root, int no_act, int verbose)
             es_push (&keep, want.v[i]);
             changed = 1;
         }
+    /* What cannot be said is not done. */
+    int lost = bos_output_error ();
+    if (lost) {
+        clearerr (stdout);
+        builtin_error ("write error: %s", strerror (lost));
+        goto done;
+    }
     /* Status 2 when the files cannot be written; --no-act finds that out too. */
     rc = 2;
     if (no_act) {

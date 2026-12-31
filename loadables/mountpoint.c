@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "loadables.h"
+#include "finish-output.h"
 #include "gnu-longopt.h"
 #include "mount-table.h"
 #include "shim-prog-name.h"
@@ -120,8 +121,7 @@ mountpoint_builtin (WORD_LIST *list)
     }
 done:
     bos_getopt_free (&g);
-    fflush (stdout);
-    return rc;
+    return bos_finish_output (rc);
 }
 
 char *mountpoint_doc[] = {

@@ -460,6 +460,17 @@ git_worktree_make (git_context *ctx, const char *where, const struct git_worktre
         bgit_index_free_entries (entries, n_entries);
     }
     bgit_repo_release (&linked);
+    if (!status && !want->orphan && want->checkout && !want->quiet) {
+        char abbreviated[41], subject[1024] = "";
+        struct git_commit parsed;
+        git_abbrev (ctx, want->commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
+        if (git_commit_read (ctx, want->commit, &parsed) == 0) {
+            git_subject (&parsed, subject, sizeof subject);
+            git_commit_release (&parsed);
+        }
+        printf ("HEAD is now at %s %s\n", abbreviated, subject);
+        status = git_output_lost ("standard output");
+    }
     if (status) {
         /* Whoever wrote the .git file has made all that is in there; a
            directory that somebody else was quicker to make is left alone. */
@@ -470,16 +481,6 @@ git_worktree_make (git_context *ctx, const char *where, const struct git_worktre
         git_remove_path (admin);
         git_worktree_tidy (ctx);
         return status;
-    }
-    if (!want->orphan && want->checkout && !want->quiet) {
-        char abbreviated[41], subject[1024] = "";
-        struct git_commit parsed;
-        git_abbrev (ctx, want->commit, GIT_ABBREV, abbreviated, sizeof abbreviated);
-        if (git_commit_read (ctx, want->commit, &parsed) == 0) {
-            git_subject (&parsed, subject, sizeof subject);
-            git_commit_release (&parsed);
-        }
-        printf ("HEAD is now at %s %s\n", abbreviated, subject);
     }
     if (!want->lock) {
         snprintf (text, sizeof text, "%s/locked", admin);

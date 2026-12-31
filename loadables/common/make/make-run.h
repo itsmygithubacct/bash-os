@@ -1209,8 +1209,13 @@ mk_copy_out (int from, int to)
         return;
     while ((got = read (from, block, sizeof block)) > 0)
         for (ssize_t done = 0, n; done < got; done += n)
-            if ((n = write (to, block + done, got - done)) <= 0)
+            if ((n = write (to, block + done, got - done)) <= 0) {
+                if (to == STDOUT_FILENO && !mk_lost) {  /* said once */
+                    fprintf (stderr, "fwrite(): %s\n", strerror (errno));
+                    mk_lost = 1;
+                }
                 return;
+            }
     if (ftruncate (from, 0) == 0)
         lseek (from, 0, SEEK_SET);
 }
@@ -1735,7 +1740,7 @@ mk_run_recipe (struct mk_file *f)
     mk.at = NULL;
     mk_scope = &mk_globals;
     job->lines[r->n] = NULL;
-    if (mk.sync && mk.jobs != 1) {
+    if (mk.sync && mk.jobs != 1 && !mk_mute) {
         struct stat a, b;
         job->out = mk_output_file ();
         job->err = fstat (1, &a) == 0 && fstat (2, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino

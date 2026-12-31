@@ -21,6 +21,7 @@
 #include <sys/swap.h>
 
 #include "loadables.h"
+#include "finish-output.h"
 #include "bos-gnu-help.h"
 #include "gnu-longopt.h"
 #include "swap-areas.h"
@@ -197,7 +198,7 @@ done:
     free (tags);
     sa_free_areas (&so.areas);
     bos_getopt_free (&g);
-    return status ? status : sh_chkwrite (EXECUTION_SUCCESS);
+    return bos_finish_output (status);
 }
 
 char *swapoff_doc[] = {

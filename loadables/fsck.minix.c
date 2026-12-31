@@ -78,8 +78,7 @@ fm_die (const char *format, ...)
     va_end (ap);
     fputc ('\n', stderr);
     fflush (stderr);
-    fflush (stdout);
-    _exit (FM_FAILED);
+    _exit (bos_finish_output (0) ? EXECUTION_FAILURE : FM_FAILED);
 }
 
 /* Where the walk is: /a/b. */
@@ -731,10 +730,7 @@ fm_main (int argc, char **argv)
         fm_die ("write failed");
     if (close (fm.fd))
         fm_die ("write failed");
-    fflush (stdout);
-    int status = (fm.changed ? FM_CORRECTED : 0) | (fm.left ? FM_LEFT : 0);
-    if (status)
-        _exit (status);
+    _exit (bos_finish_output ((fm.changed ? FM_CORRECTED : 0) | (fm.left ? FM_LEFT : 0)));
 }
 
 int

@@ -1975,6 +1975,7 @@ apt_main (int argc, char **argv)
         ac_end (1);
     }
     int query = apt_style && (IS ("list") || IS ("show") || IS ("search"));
+    ac_records = query && IS ("show");
     if (!mark && simulate && (IS ("clean") || IS ("distclean") || IS ("dist-clean"))) {
         clean_preview ();
         ac_end (1);

@@ -27,6 +27,9 @@ extern int bashos_sole_depth;
 #pragma weak bashos_sole_depth
 /* What the wrapper has set for the signals holds for the command. */
 extern void bashos_signals_at_entry (void) __attribute__ ((weak));
+/* What the shell says and returns when the output of a command is lost. */
+extern int bashos_lost_output (const char *, int) __attribute__ ((weak));
+extern int bashos_write_failure_status (const char *) __attribute__ ((weak));
 
 BOS_SHARED int bos_owns_process (void);
 
@@ -302,8 +305,15 @@ bos_run_builtin (const char *program, char **argv, char **envp)
         status = entry->function (words);
         dispose_words (words);
     }
-    if (fflush (stdout) == EOF && status == EXECUTION_SUCCESS)
-        status = EXECUTION_FAILURE;
+    errno = 0;
+    if ((fflush (stdout) == EOF || ferror (stdout)) && status == EXECUTION_SUCCESS) {
+        int why = errno, said = bashos_lost_output ? bashos_lost_output (program, why) : -1;
+        if (said < 0) {
+            fprintf (stderr, why ? "%s: write error: %s\n" : "%s: write error\n", program, strerror (why));
+            said = bashos_write_failure_status ? bashos_write_failure_status (program) : EXECUTION_FAILURE;
+        }
+        status = said;
+    }
     fflush (stderr);
     _exit (status == EX_USAGE ? EX_BADUSAGE : status);
 }
