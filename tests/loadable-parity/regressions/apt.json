@@ -44,6 +44,15 @@
       "expected_status": 0,
       "stdout": "apt 3.0.4 (amd64)\nUsage: apt [options] command\nrc=1\napt 3.0.4 (amd64)\nUsage: apt [options] command\nrc=0\napt 3.0.4 (amd64)\nUsage: apt [options] command\nrc=0\napt 3.0.4 (amd64)\nUsage: apt [options] command\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\nError: Command line option 'V' [from -V] is not understood in combination with the other options.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\nError: Option --option=bad: Configuration item specification must have an =<val>.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\nError: Sense wrong is not understood, try true or false.\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\nError: Command line option 'f' [from -f] is not understood in combination with the other options.\n\nrc=100\nError: Command line option --purge is not understood in combination with the other options\n\nrc=100\nError: Command line option --reinstall is not understood in combination with the other options\n\nrc=100\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\napt 3.0.4 (amd64)\n\nrc=0\nError: Command line option --list-cleanup is not understood in combination with the other options\n\nrc=100\n",
       "stderr": "empty"
+    },
+    {
+      "id": "search_full",
+      "kind": "contract",
+      "purpose": "The long description with search --full, also by its short name and as a setting",
+      "script": "set +e\nexec 2>&1\nexport LC_ALL=C\nexport APT_CONFIG=$PWD/config\nmkdir none\n: >empty\nprintf '%s\\n' 'Dir::Etc::Parts \"./none\";' 'Dir::Etc::Main \"-\";' 'Dir::Etc::sourcelist \"./empty\";' 'Dir::Etc::sourceparts \"./none\";' 'Dir::State::status \"./status\";' 'Dir::State::extended_states \"./states\";' 'Dir::Cache::pkgcache \"\";' 'Dir::Cache::srcpkgcache \"\";' 'APT::Color \"false\";' 'Apt::Cmd::Disable-Script-Warning \"false\";' >config\nprintf '%s\\n' 'Package: bos-one' 'Status: install ok installed' 'Priority: optional' 'Section: misc' 'Installed-Size: 10' 'Architecture: all' 'Version: 2' 'Description: First item' ' continued' '' 'Package: bos-two' 'Status: hold ok installed' 'Architecture: amd64' 'Version: 1' 'Depends: bos-one' 'Description: Second item' '' >status\nprintf '%s\\n' 'Package: bos-one' 'Architecture: amd64' 'Auto-Installed: 1' '' >states\nfor how in '' --full -f '-o APT::Cache::ShowFull=true'; do\n  apt -qq $how search '^bos-one$' 2>/dev/null\n  echo rc=$?\ndone\n",
+      "expected_status": 0,
+      "stdout": "bos-one/now 2 all [installed,local]\n  First item\n\nrc=0\nbos-one/now 2 all [installed,local]\n  First item\n  continued\n\nrc=0\nbos-one/now 2 all [installed,local]\n  First item\n  continued\n\nrc=0\nbos-one/now 2 all [installed,local]\n  First item\n  continued\n\nrc=0\n",
+      "stderr": "empty"
     }
   ]
 }

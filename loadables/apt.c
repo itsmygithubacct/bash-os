@@ -44,7 +44,7 @@ static const struct ac_option options[] = {
     { 0, "upgradable", "APT::Cmd::Upgradable", AO_YES, " list " },
     { 0, "manual-installed", "APT::Cmd::Manual-Installed", AO_YES, " list " },
     { 'n', "names-only", "APT::Cache::NamesOnly", AO_YES, " search " },
-    { 0, "full", "APT::Cache::Full", AO_YES, " search " },
+    { 'f', "full", "APT::Cache::ShowFull", AO_YES, " search " },
     { 0, "color", "APT::Color", AO_YES, NULL }, { 0 }
 };
 static const struct ac_option marks[] = {
@@ -236,6 +236,7 @@ static void
 listing (void)
 {
     int search = IS ("search"), show = IS ("show"), found = 0;
+    int full = ac_bool ("APT::Cache::ShowFull", 0);     /* the long description too */
     regex_t *patterns = xmalloc (args.count * sizeof *patterns);
     if (show && args.count == 1)
         fail ("No packages found");
@@ -271,7 +272,7 @@ listing (void)
             if (v != best && !ac_bool ("APT::Cache::AllVersions", 0))
                 continue;
             struct al_place *r = origin (v);
-            if (show || ac_bool ("APT::Cache::Full", 0)) {
+            if (show) {
                 show_record (v);
                 continue;
             }
@@ -285,8 +286,12 @@ listing (void)
             putchar ('\n');
             if (!search && ac_bool ("APT::Cache::AllVersions", 0))
                 puts ("");
-            if (search)
-                printf ("  %.*s\n\n", (int) strcspn (desc, "\n"), desc);
+            if (!search)
+                continue;
+            printf ("  ");
+            for (const char *c = desc; *c && (*c != '\n' || full); c++)
+                fputs (*c == '\n' ? "\n " : (char[2]) { *c }, stdout);
+            puts ("\n");
         }
     }
     if (show && !found)
