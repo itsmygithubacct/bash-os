@@ -1,0 +1,39 @@
+--- shell.c
++++ shell.c
+@@ -491,7 +491,7 @@
+ 
+   shell_environment = env;
+   set_shell_name (argv[0]);
+-  if (act_like_sh)
++  if (bashos_dash_mode)
+     {
+       bashos_sh_mode = 1;
+       xpg_echo = 1;
+@@ -1932,6 +1932,11 @@
+ {
+   /* Here's a hack.  If the name of this shell is "sh", then don't do
+      any startup files; just try to be more like /bin/sh. */
++  /* bash-os: a second time for a script without "#!". It runs in the shell that
++     started it: bash whose $0 is "sh" (bash -c './script' sh) does not turn
++     into dash, but into its own Posix mode, as in Debian. */
++  int again = shell_name != 0;
++
+   shell_name = argv0 ? base_pathname (argv0) : PROGRAM;
+ 
+   if (argv0 && *argv0 == '-')
+@@ -1944,12 +1949,13 @@
+   if (shell_name[0] == 's' && shell_name[1] == 'h' && shell_name[2] == '\0')
+     act_like_sh++;
+   /* dash.sh also starts bash with argv[0] set to dash. */
+-  bashos_dash_mode = act_like_sh || STREQ (shell_name, "dash");
++  if (again == 0)
++    bashos_dash_mode = act_like_sh || STREQ (shell_name, "dash");
+   if (shell_name[0] == 's' && shell_name[1] == 'u' && shell_name[2] == '\0')
+     su_shell++;
+ 
+   /* A binary named dash is Debian's /bin/dash: the same startup as sh. */
+-  if (STREQ (shell_name, "dash"))
++  if (again == 0 && STREQ (shell_name, "dash"))
+     act_like_sh++;
+   shell_name = argv0 ? argv0 : PROGRAM;
+   FREE (dollar_vars[0]);

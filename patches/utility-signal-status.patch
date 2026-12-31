@@ -1,0 +1,13 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -7093,6 +7093,10 @@
+       else
+ 	{
+ 	  r = execute_builtin (builtin, words, flags, 1);
++	  /* bash-os: this process is the program, so the signal ends it, and
++	     `jobs' and `wait' name the signal. */
++	  if (bashos_utility_ended)
++	    bashos_utility_gone (1);
+ 	  fflush (stdout);
+ 	  if (r == EX_USAGE)
+ 	    r = EX_BADUSAGE;

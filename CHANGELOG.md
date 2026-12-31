@@ -179,6 +179,13 @@ A fourth number is for a release with nothing but an urgent repair.
 
 ### Fixes
 
+- `jobs` shows "Broken pipe" and "Quit" for a command in the background that such
+  a signal ended, as after a program. It showed "Exit 141" and "Exit 131".
+- A script without a `#!` line that is started from `bash -c '...' sh` runs in bash,
+  as in Debian. It ran in `dash`, where `[[` and arrays are unknown.
+- In `sh`, functions that call themselves without end stop with the message and the
+  status of Debian's `dash` at a depth of 1000, and a file that reads itself with `.`
+  stops too. The shell crashed.
 - `passwd serve` and `su --serve` left their socket file behind when a signal ended
   them just as they started.
 - The commands that only this `fdisk` has (`--part-type`, `--delete`,

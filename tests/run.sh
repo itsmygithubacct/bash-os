@@ -159,6 +159,7 @@ check 'dash dot operands (r74-c2-002)' bash tests/dash-dot-args.sh out/bash
 check 'sh -c keeps the shell for its last command' bash tests/sh-last-command.sh out/bash
 check 'dash special built-in redirection exit (r76-a3-007)' bash tests/dash-special-redir.sh out/bash
 check 'dash signal report (r76-a3-002)' bash tests/dash-signal-report.sh out/bash
+check 'signals in the background, scripts without #!, functions without end' bash tests/shell-start-and-end.sh out/bash
 check 'SIGQUIT as an exec leaves it (r76-a3-006)' bash tests/exec-sigquit.sh out/bash
 check 'nice, env and others become their program' bash tests/program-wrappers.sh out/bash
 check 'a job that ends while a command waits is known to be done' bash tests/jobs-after-commands.sh out/bash

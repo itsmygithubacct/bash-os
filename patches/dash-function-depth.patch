@@ -1,0 +1,34 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -6464,6 +6464,14 @@
+     }
+   else if (subshell == 0 && builtin == source_builtin)
+     {
++      /* bash-os: dash keeps the files open and has no more after some 1000. */
++      if (bashos_dash_mode && sourcenest >= 1000)
++	{
++	  internal_error ("%s", strerror (EMFILE));
++	  sourcenest = 0;
++	  last_command_exit_value = EX_BADUSAGE;
++	  jump_to_top_level (interactive_shell ? DISCARD : EXITPROG);
++	}
+       if (sourcenest_max > 0 && sourcenest >= sourcenest_max)
+ 	{
+ 	  internal_error (_("%s: maximum source nesting level exceeded (%d)"), this_command_name, sourcenest);
+@@ -6652,6 +6660,16 @@
+ 
+   USE_VAR(fc);
+ 
++  /* bash-os: Debian's dash ends a script whose functions call each other more
++     than 1000 deep. The shell would run out of stack and crash. */
++  if (bashos_dash_mode && funcnest >= 1000)
++    {
++      internal_error ("Maximum function recursion depth (%d) reached", 1000);
++      funcnest = 0;
++      last_command_exit_value = EX_BADUSAGE;
++      jump_to_top_level (interactive_shell ? DISCARD : EXITPROG);
++    }
++
+   if (funcnest_max > 0 && funcnest >= funcnest_max)
+     {
+       internal_error (_("%s: maximum function nesting level exceeded (%d)"), var->name, funcnest);

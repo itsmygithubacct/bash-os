@@ -508,6 +508,13 @@ patch -p0 -s < "$HERE/patches/utility-stderr-status.patch" >>"$LOG" 2>&1 \
 # both: getenv had one place for all of them and freed the value before.
 patch -p0 -s < "$HERE/patches/getenv-values.patch" >>"$LOG" 2>&1 \
   || die "getenv-values.patch did not apply (see $LOG)"
+# A command in a process of its own dies of SIGPIPE and SIGQUIT, as a program;
+# a script without "#!" stays in the shell that started it; sh has Debian's
+# limit for functions that call themselves.
+for fix in utility-signal-status script-keeps-shell dash-function-depth; do
+  patch -p0 -s < "$HERE/patches/$fix.patch" >>"$LOG" 2>&1 \
+    || die "$fix.patch did not apply (see $LOG)"
+done
 python3 - "$HERE/config/gnu-usage" > bashos-gnu-usage.h <<'PYUSAGE' || die "gnu-usage table failed"
 import json, os, sys
 d = sys.argv[1]
