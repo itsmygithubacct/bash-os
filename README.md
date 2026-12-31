@@ -27,10 +27,10 @@ Three uses drive it:
 
 ## Build
 
-The `full` profile in the 0.1.13 source tree adds **799 builtins** to Bash.
-The [profile guide](docs/build-profiles.md#commands-added-in-0112) lists the
-100 names added since 0.1.11, including `dpkg`, `logrotate`, `modprobe`, `unzip`
-and `zip`. See the [changelog](CHANGELOG.md) for the change to
+The `full` profile in the 0.1.14 source tree adds **799 builtins** to Bash.
+The [profile guide](docs/build-profiles.md#commands-added-in-0113) lists the
+129 names added since 0.1.12, including `apt`, `parted`, `gdisk`, `parallel` and
+`readelf`. See the [changelog](CHANGELOG.md) for the change to
 `less` when reading a named pipe or device.
 
 Find prebuilt Linux x86-64 binaries in the

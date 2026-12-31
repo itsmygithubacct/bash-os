@@ -48,8 +48,17 @@ tested behavior, known limitations and individual comparison timings. Use its
 
 ## Commands added in 0.1.13
 
-`rfkill` is in `device`, `server` and `full`.
-`manpath` is in `desktop` and `full`, beside `man`.
+The `full` profile grows from 670 to 799 commands. The table lists every profile
+that includes each new name. `nmcli` is optional and in none of them.
+
+| New commands | Profiles |
+|---|---|
+| `addr2line`, `c++filt`, `iconvconfig`, `objcopy`, `objdump`, `parallel`, `readelf`, `strip`, `xzdec` | `core`, `device`, `server`, `desktop`, `full` |
+| `dmidecode`, `hdparm`, `mtr`, `rfkill`, `tc`, `tcptraceroute`, `telnet` | `device`, `server`, `full` |
+| `accessdb`, `catman`, `figlet`, `gencat`, `htop`, `lexgrog`, `locale-gen`, `localedef`, `man-recode`, `mandb`, `manpath`, `mesg`, `update-locale`, `validlocale` | `desktop`, `full` |
+| `apt`, `apt-cdrom`, `apt-get`, `apt-mark`, `arping`, `blkpr`, `blkzone`, `cfdisk`, `cgdisk`, `chcpu`, `chmem`, `chpst`, `cifsiostat`, `cvtsudoers`, `debconf`, `debconf-apt-progress`, `debconf-communicate`, `debconf-copydb`, `debconf-escape`, `debconf-get-selections`, `debconf-loadtemplate`, `debconf-set-selections`, `debconf-show`, `debugfs`, `dosfsck`, `dosfslabel`, `dpkg-preconfigure`, `dpkg-reconfigure`, `e2freefrag`, `e2image`, `e2mmpstatus`, `e2undo`, `e4defrag`, `ethtool`, `fatlabel`, `fixparts`, `fsck.cramfs`, `fsck.fat`, `fsck.msdos`, `fsck.vfat`, `ftp`, `gdisk`, `git-receive-pack`, `git-shell`, `git-upload-archive`, `git-upload-pack`, `gpg`, `gpgv`, `ldconfig`, `logsave`, `lpc`, `lpq`, `lprm`, `lptest`, `lspci`, `lsusb`, `mkdosfs`, `mkfs.bfs`, `mkfs.cramfs`, `mkfs.fat`, `mkfs.msdos`, `mkfs.vfat`, `mklost+found`, `msgattrib`, `msgcat`, `msgcmp`, `msgcomm`, `msgconv`, `msgen`, `msgexec`, `msgfilter`, `msgfmt`, `msggrep`, `msginit`, `msgmerge`, `msgunfmt`, `msguniq`, `parted`, `partprobe`, `readprofile`, `recode-sr-latin`, `resizepart`, `runsv`, `runsvchdir`, `runsvdir`, `sadf`, `sar`, `scalar`, `sgdisk`, `socat`, `sudoedit`, `svlogd`, `tapestat`, `tftp`, `utmpset`, `visudo`, `wg-quick`, `xgettext`, `zic` | `server`, `full` |
+
+0.1.14 adds none.
 
 ## Commands added in 0.1.12
 
