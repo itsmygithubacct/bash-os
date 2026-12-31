@@ -66,6 +66,13 @@ check "type, command -v, hash name the stub" \
   env PATH="$SP" "$BX" --norc -c 'type head; type -t head; command -v head; type -P head; head; hash'
 check "type -a lists the stub first, no builtin" $'head is D/stub/head\nrc=0' \
   env PATH="$SP" "$BX" --norc -c 'type -a head | { read -r l; echo "$l"; }'
+# As in bash, `type NAME' counts as a use in the hash table, `type -a' does not.
+check "type counts one use of the stub" $'STUB-head\nhead is hashed (D/stub/head)\nhits\tcommand\n   2\tD/stub/head\nrc=0' \
+  env PATH="$SP" "$BX" --norc -c 'head; type head; hash'
+check "type -a counts no use of the stub" $'STUB-head\nhits\tcommand\n   1\tD/stub/head\nrc=0' \
+  env PATH="$SP" "$BX" --norc -c 'head; type -a head >/dev/null; hash'
+check "type and type -a with the builtin" $'l1\nhits\tcommand\n   2\t/usr/bin/head\nhits\tcommand\n   2\t/usr/bin/head\nrc=0' \
+  env PATH=/usr/bin:/bin "$BX" --norc -c 'head -n1 data; type head >/dev/null; hash; type -a head >/dev/null; hash'
 check "hash NAME hashes the stub" $'hits\tcommand\n   0\tD/stub/head\nrc=0' \
   env PATH="$SP" "$BX" --norc -c 'hash head; hash'
 check "system PATH: builtin in process" $'head is a shell builtin\nl1\nrc=0' \

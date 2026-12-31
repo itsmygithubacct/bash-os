@@ -15,14 +15,17 @@
        full_path = find_user_command (w);
 --- builtins/type.def
 +++ builtins/type.def
-@@ -309,6 +309,12 @@
+@@ -309,6 +309,15 @@
 	return (1);
      }
 
 +  /* bash-os: a builtin that stands in for a program is reported only when
-+     running NAME would run it; otherwise PATH decides, below (findcmd.c). */
++     running NAME would run it; otherwise PATH decides, below (findcmd.c).
++     bash's `type NAME' counts as a use in the hash table, `type -a' does not. */
 +  if (skipbuiltin == 0 && ((dflags & CDESC_FORCE_PATH) == 0) &&
-+      bashos_utility_lookup (command, (dflags & CDESC_STDPATH) ? CMDSRCH_STDPATH : 0, (char **)NULL) != BASHOS_UTIL_BUILTIN)
++      bashos_utility_lookup (command, ((dflags & CDESC_STDPATH) ? CMDSRCH_STDPATH : 0) |
++			     ((dflags & CDESC_ALL) ? BASHOS_UTIL_NOCOUNT : 0),
++			     (char **)NULL) != BASHOS_UTIL_BUILTIN)
 +    skipbuiltin = 1;
 +
    /* Command is a builtin? */
@@ -110,7 +113,7 @@
 
 --- findcmd.c
 +++ findcmd.c
-@@ -344,6 +344,127 @@
+@@ -344,6 +344,131 @@
     If (FLAGS&CMDSRCH_STDPATH) is non-zero, we are running in a `command -p'
     environment and should use the Posix standard path.
     Returns a newly-allocated string. */
@@ -201,14 +204,18 @@
 +      (index = bashos_standalone_index (name)) < 0)
 +    return (BASHOS_UTIL_BUILTIN);
 +
-+  /* With CMDSRCH_HASH the caller runs what is found, and that lookup
-+     counts the hash table hit; note the count to undo this search's. */
++  /* This search counts as a hit in the hash table. A caller that is sent to
++     the file looks it up again and counts that: note the count, to undo
++     this one. For the builtin it stays, but with BASHOS_UTIL_NOCOUNT. */
 +  hits = -1;
-+  if ((flags & CMDSRCH_HASH) && hashing_enabled && hashed_filenames &&
++  if (hashing_enabled && hashed_filenames &&
 +      (item = hash_search (name, hashed_filenames, 0)))
 +    hits = --item->times_found;
 +
-+  path = search_for_command (name, flags);
++  path = search_for_command (name, flags & ~BASHOS_UTIL_NOCOUNT);
++  if ((flags & BASHOS_UTIL_NOCOUNT) && hits >= 0 &&
++      (item = hash_search (name, hashed_filenames, 0)))
++    item->times_found = hits;
 +  if (path && bashos_system_entry (path, name))
 +    {
 +      free (path);
@@ -225,7 +232,7 @@
 +    }
 +  if (path == 0)
 +    return (bashos_image_shim_installed (name, index) ? BASHOS_UTIL_NONE : BASHOS_UTIL_BUILTIN);
-+  if ((flags & CMDSRCH_HASH) && hashing_enabled && hashed_filenames &&
++  if (hashing_enabled && hashed_filenames &&
 +      (item = hash_search (name, hashed_filenames, 0)))
 +    item->times_found = hits > 0 ? hits : 0;
 +  if (pathp)
@@ -240,7 +247,7 @@
  {
 --- findcmd.h
 +++ findcmd.h
-@@ -42,6 +42,16 @@
+@@ -42,6 +42,18 @@
 
  extern int dot_found_in_search;
 
@@ -249,6 +256,8 @@
 +#define BASHOS_UTIL_BUILTIN	0	/* run the builtin */
 +#define BASHOS_UTIL_FILE	1	/* run the file PATH finds instead */
 +#define BASHOS_UTIL_NONE	2	/* command not found */
++/* a flag beside those of search_for_command: leave the hash table's counts */
++#define BASHOS_UTIL_NOCOUNT	0x100
 +extern int bashos_utility_lookup (const char *, int, char **);
 +/* error.c: position in the sorted table of those names, or -1. */
 +extern int bashos_standalone_index (const char *);

@@ -14,6 +14,8 @@ A fourth number is for a release with nothing but an urgent repair.
 - `bashbase64 --help`, `bashgettext --help`, `bashkmod --help`,
   `bashlogger --help` and `bashmount --help` explain these commands. They showed
   the help of `base64`, `gettext`, `kmod`, `logger` and `mount`.
+- `type` and `type -a` no longer add a use too many to the table of `hash` for a
+  command that a builtin stands in for.
 
 ### Licences
 
