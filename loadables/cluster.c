@@ -28,6 +28,7 @@
 #include "_monocypher_monocypher.h"
 
 #define BC_MAX 32
+#define BC_LEAVE_MS 5000 /* how long a listener may take to end after its answer */
 #define BC_DEFAULT_DIR "/var/lib/cluster"
 #define BC_FILES "cluster_id", "node_id", "port", "listener_pid", "private_key", "members", "state"
 enum { BC_JOIN = 1, BC_BEAT, BC_LEAVE, BC_PING, BC_STOP, BC_ROSTER, BC_PONG, BC_ERROR };
@@ -636,11 +637,14 @@ bc_contact (bc_state *s, const char *target, int stop)
   close (s->fd); s->fd = -1;
   if (!ok) { builtin_error ("membership request timed out: %s", target); return EXECUTION_FAILURE; }
   if (stop) {
-    int64_t end = bos_now_ms () + s->timeout;
+    /* The answer comes first, then the listener takes leave of the seed and
+       removes its files. On a busy machine that lasts longer than an answer. */
+    int64_t end = bos_now_ms () + BC_LEAVE_MS;
     while (bos_now_ms () < end) {
       if (bc_lock (s, 0) == 0) { bc_cleanup (s); close (s->lock); s->lock = -1; puts ("left cluster"); return 0; }
       struct timespec delay = { 0, 1000000 }; nanosleep (&delay, NULL);
     }
+    builtin_error ("the listener has answered, but still runs");
     return EXECUTION_FAILURE;
   }
   printf ("ok %s\n", target); return 0;

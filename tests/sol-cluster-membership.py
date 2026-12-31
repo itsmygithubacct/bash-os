@@ -7,6 +7,7 @@ also supplies the same validated fixture to bench/sol-cluster.py.
 import argparse
 import concurrent.futures
 import contextlib
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import threading
 import time
 
 
@@ -138,7 +140,11 @@ def test_membership(binary):
         a.init()
         expected = {a.info['node_id']: a.endpoint}
         assert a.members() == expected
-        inherited = [os.readlink(fd) for fd in Path('/proc',a.info['listener_pid'],'fd').iterdir()]
+        def descriptors():
+            return [os.readlink(fd) for fd in Path('/proc',a.info['listener_pid'],'fd').iterdir()]
+        # It closes the pipe that says it is ready just after it has written to it.
+        eventually(lambda: not any(target.startswith('pipe:') for target in descriptors()))
+        inherited = descriptors()
         assert len(inherited) == 5, inherited
         assert inherited.count('/dev/null') == 3, inherited
         assert sum(target.startswith('socket:') for target in inherited) == 1, inherited
@@ -373,6 +379,53 @@ def test_child_ownership(binary):
     print('PASS guarded failure/readiness EOF/child exit/SIGCHLD trap/unrelated jobs+statuses/masks/forged state PID')
 
 
+@contextlib.contextmanager
+def slow_listener(directory, rest):
+    """A listener that answers at once and ends REST seconds later (None: when told), like
+    one on a busy machine. It holds the lock of the state directory all that time."""
+    key = bytes(range(32))
+    lock = open(directory / 'lock', 'w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as wire:
+        wire.bind(('127.0.0.1', 0))
+        wire.settimeout(5)
+        for name, value in (('cluster_id', '2'*32), ('node_id', '3'*32), ('private_key', key.hex()),
+                            ('port', str(wire.getsockname()[1]))):
+            (directory / name).write_text(value)
+        ended = threading.Event()
+        def listen():
+            data, sender = wire.recvfrom(2048)
+            assert data[8] == 5, data[8]        # stop
+            body = data[:8] + bytes([7]) + data[9:-32]
+            wire.sendto(body + hashlib.blake2b(body, key=key, digest_size=32).digest(), sender)
+            ended.wait(rest)
+            lock.close()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as worker:
+            work = worker.submit(listen)
+            try:
+                yield
+            finally:
+                ended.set()
+            work.result(timeout=6)
+
+
+def test_slow_leave(binary):
+    with tempfile.TemporaryDirectory(prefix='sol-cluster-slow-') as tmp, peers(binary, tmp, count=2) as (a, b):
+        # Its end may take longer than the 200 ms for an answer.
+        with slow_listener(a.directory, .7):
+            begun = time.monotonic()
+            assert a.command('leave') == 'left cluster\n'
+            assert time.monotonic() - begun >= .6
+        assert sorted(p.name for p in a.directory.iterdir()) == ['lock']
+        # One that never ends is an error, and is named.
+        with slow_listener(b.directory, None):
+            out = b.command('leave', rc=1, timeout=10)
+            assert 'still runs' in out, out
+        assert (b.directory / 'cluster_id').exists()
+        b.command('leave')
+    print('PASS leave with a listener that ends late, or not at all')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
@@ -381,6 +434,7 @@ def main():
     test_membership(binary)
     test_failures(binary)
     test_child_ownership(binary)
+    test_slow_leave(binary)
     print('sol-cluster: all real membership checks passed')
 
 

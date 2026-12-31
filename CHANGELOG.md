@@ -762,6 +762,9 @@ A fourth number is for a release with nothing but an urgent repair.
 - `sv start` of a bundle no longer starts a member that got its own `stop` while the
   bundle still waited for another one. The later order counts, as it does between
   two orders to one service.
+- `cluster leave` waits up to five seconds for the listener to end after its answer.
+  On a busy machine it gave up after the time for an answer, with status 1 and
+  without a word, though the listener ended a moment later.
 
 ### Changed
 
