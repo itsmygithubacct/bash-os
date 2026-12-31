@@ -3827,7 +3827,7 @@ git_cmd_commit_tree (git_context *ctx, WORD_LIST *args)
                         "[(-m <message>)...] [-F <file>]";
     const char *tree_name = NULL;
     const char *parents[BGIT_MAX_PARENTS];
-    int n_parents = 0;
+    int n_trees = 0, n_parents = 0;
     const char *messages[16];
     int n_messages = 0;
     const char *message_file = NULL;
@@ -3847,10 +3847,13 @@ git_cmd_commit_tree (git_context *ctx, WORD_LIST *args)
             message_file = p->next->word->word;
             p = p->next;
         } else if (w[0] == '-' && w[1]) return git_usage (usage);
-        else if (!tree_name) tree_name = w;
-        else return git_usage (usage);
+        else {
+            tree_name = w;
+            n_trees++;
+        }
     }
-    if (!tree_name) return git_usage (usage);
+    if (!args) return git_usage (usage);
+    if (n_trees != 1) return git_fatal ("must give exactly one tree");
     if (git_context_open (ctx) != 0) return GIT_EXIT_FATAL;
 
     char tree_id[41], tree[41];

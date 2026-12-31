@@ -4575,6 +4575,15 @@
       "stdout": "graph 128\noccupied\n3618f5e348b279183118864c90a6f554b52a3ce0\nimport 1\noccupied\nrefs 1\n",
       "stderr": "empty",
       "timeout": 15
+    },
+    {
+      "id": "commit_tree_operands",
+      "kind": "contract",
+      "purpose": "commit-tree takes exactly one tree, and says so",
+      "script": "set +e\nexec 2>&1\nexport GIT_CONFIG_NOSYSTEM=1 HOME=$PWD GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.com GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.com\ngit init -q -b main .\ntree=$(git write-tree)\ngit commit-tree -m none; echo $?\ngit commit-tree -m two $tree $tree; echo $?\ngit commit-tree -m one $tree >/dev/null; echo $?\n",
+      "expected_status": 0,
+      "stdout": "fatal: must give exactly one tree\n128\nfatal: must give exactly one tree\n128\n0\n",
+      "stderr": "empty"
     }
   ]
 }
