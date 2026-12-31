@@ -338,17 +338,16 @@ def require_target(name, path, bit, want_ignored, out, err):
     return text
 
 
+def status_script(output):
+    """Shell commands that copy the status of their shell to OUTPUT: with one
+    read, for the text moves when the state of the shell changes, and complete
+    from the moment at which OUTPUT exists."""
+    part = shlex.quote(f"{output}.part")
+    return f"/bin/cat /proc/$$/status > {part} && /bin/mv {part} {shlex.quote(str(output))}\n"
+
+
 def write_reader(path, output):
-    path.write_text(
-        "#!/bin/bash\n"
-        "while IFS= read -r line; do\n"
-        "  case $line in\n"
-        "    SigIgn:*|SigCgt:*) printf '%s\\n' \"$line\" ;;\n"
-        "  esac\n"
-        "done < /proc/self/status > "
-        + shlex.quote(str(output))
-        + "\n"
-    )
+    path.write_text("#!/bin/bash\n" + status_script(output))
     path.chmod(0o755)
 
 
@@ -388,13 +387,7 @@ def test_sv_target():
             run.write_text(
                 "#!/bin/bash\n"
                 "# type: oneshot\n"
-                "while IFS= read -r line; do\n"
-                "  case $line in\n"
-                "    SigIgn:*|SigCgt:*) printf '%s\\n' \"$line\" ;;\n"
-                "  esac\n"
-                "done < /proc/self/status > "
-                + shlex.quote(str(output))
-                + "\n"
+                + status_script(output)
             )
             run.chmod(0o755)
             (root / "run").mkdir()
@@ -437,15 +430,7 @@ def test_git_target():
             root = Path(temporary)
             output = root / "status"
             dump = root / "dump"
-            dump.write_text(
-                "while IFS= read -r line; do\n"
-                "  case $line in\n"
-                "    SigIgn:*|SigCgt:*) printf '%s\\n' \"$line\" ;;\n"
-                "  esac\n"
-                "done < /proc/self/status > "
-                + shlex.quote(str(output))
-                + "\n"
-            )
+            dump.write_text(status_script(output))
             command = f". {dump}"
             body = (
                 f"GIT_SSH_COMMAND={shlex.quote(command)} "
