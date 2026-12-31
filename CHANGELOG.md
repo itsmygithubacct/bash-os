@@ -21,6 +21,38 @@ A fourth number is for a release with nothing but an urgent repair.
 - `prlimit` takes any number of options, and numbers with a plus or blanks before
   them, as Debian's does. It refused more than 64 options and `+50`.
 - The short help of `prlimit` names `--resource`. It said `-r`, which is `--rtprio`.
+- Output that is lost, because the disk is full or standard output is closed, is
+  no longer passed over. These gave status 0, or the status they had without the
+  loss, and now have the message and status of Debian's programs: `make` with
+  `-O`, and where a makefile or folder is missing; `parallel --version`,
+  `--minversion`, `--number-of-cores` and `--number-of-threads`; `zipgrep`;
+  `apt show`; `apt-cache search -f`; `msgfmt -o -`; `shasum` for a name with a
+  newline or backslash; `sysctl` after a wrong option; `mountpoint`; `swapon` and
+  `swapoff`; `fsck.minix` and `mkfs.minix`; `git merge-file -p`, `git diff-tree`
+  and `git check-ignore -v -n`. `getopt` and `runcon` (3 and 125), `patch` (2),
+  `pgrep -c` (1), `lz4` with several threads (38) and `zstd` with several files
+  (29 and 72) had another number.
+- What cannot be reported is not done, as in Debian: `patch` leaves the file as
+  it is and writes no rejects, `update-shells --verbose` leaves `/etc/shells`,
+  `git worktree add` takes the new folder away, and `git cherry-pick`,
+  `git revert` and `git rebase --continue` stop at the commit whose report was
+  lost, so that `--continue` or `--abort` can follow.
+- A command that another one starts, as in `env nice` or `find -exec id`, says
+  that its output was lost and gives its own status for that. It gave 1 without a
+  word.
+- `findmnt`, `blkid`, `namei`, and `su`, `newgrp` and `sg` with `--help` or
+  `--version`, failed without a word when their output was lost. They say why.
+- `make` and `patch` with a closed standard output could write what was meant for it
+  into a file of their own. The commands of a makefile now get the error, and
+  `patch` ends with status 2.
+- `git add -p` no longer says that `git apply` failed when only an earlier message
+  was lost.
+- `git commit-tree` without a tree, or with two, says so (status 128).
+- `apt search --full` prints the long description, not the whole record, and `-f`
+  is short for it.
+- `sysctl` prints its usage after a wrong option on standard output, like procps.
+- `vt`, `zlib`, `binhex`, `bashproctitle` and `bashtermraw` say so when the text
+  of `--help` is lost.
 
 ### Licences
 
@@ -29,6 +61,12 @@ A fourth number is for a release with nothing but an urgent repair.
   `cpio`, `tree` and others share.
 - `prlimit` and `pidof` are written anew under the MIT licence, as are the order
   of versions in `git` and `sed` and the list of file system types in `fstrim`.
+
+### Tests
+
+- The tests of `entr`, `pidstat` and its relatives, and `sed` with the sanitizers
+  no longer depend on fixed waits. They wait until the command is at rest, and the
+  one of `sed` shows how far it came when its time is up.
 
 ## 0.1.13 — 2026-12-31
 
