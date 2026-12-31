@@ -4,7 +4,7 @@ All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 A fourth number is for a release with nothing but an urgent repair.
 
-## 0.1.13 — unreleased
+## 0.1.13 — 2026-12-31
 
 ### Security
 
@@ -850,6 +850,50 @@ A fourth number is for a release with nothing but an urgent repair.
   is a tenth faster.
 - The random numbers, terminal handling and word lists of the games are written once;
   a game with `--seed` is the same as before.
+
+## 0.1.12.3 — 2026-12-30
+
+### Security
+
+- Mbed TLS 4.1.2 with TF-PSA-Crypto 1.1.2 takes the place of 4.1.0 and 1.1.0 and
+  brings their security repairs. Commands that open TLS connections no longer accept
+  an answer that gives TLS 1.3 as the version of a TLS 1.2 connection
+  (CVE-2026-115490), or a retry with a group that they did not offer. An IP address
+  written as a DNS name in a certificate, and a certificate with only a path length
+  in its basic constraints, no longer count for more than in OpenSSL. A TLS 1.3
+  client refuses extensions that it did not ask for.
+- `crypto x509-chain-verify-mbedtls` called a certificate valid that signs itself
+  and has the name of the trusted one, whatever its key, and took any trusted
+  certificate for a CA. All releases from 0.1.0 to 0.1.12.2 are affected. The
+  verifier of TLS connections decides now. `--time` takes nothing but a number of
+  seconds: another word left the times of validity out. TLS connections were not
+  affected.
+- `crypto x509-parse-mbedtls -v` no longer takes an RSA signature of the wrong
+  length for valid.
+
+### Fixes
+
+- `openssl enc -chacha20` counts on in the next 4 bytes of the IV when the first 4
+  are used up, as OpenSSL does.
+
+### Removed
+
+- `mkfs`, which wrote a small ext2 file system. Parts of it followed a source of
+  BusyBox that is under version 2 of the GPL only, and that does not go together
+  with the licence of Bash. Use `mkfs.ext2`, `mkfs.ext3`, `mkfs.ext4` or `mke2fs`:
+  the label is given with `-L`, the block size with `-b` and the reserved part with
+  `-m`, as before.
+
+### Licences
+
+- Some files were marked as MIT although parts of them follow GNU coreutils, GNU bc,
+  the GNU C Library, util-linux, sysvinit or the BSD games. They now name those
+  parts, their authors and their licence: GPL-3.0-or-later in `ls.c`, `bc.c`,
+  `tac.c`, `coreutils.c`, `common/gnu-quotearg.h` (which `stat` and `paste` use too)
+  and `common/numfmt-core.h`; GPL-2.0-or-later in `opt.c`, `pidof.c` and
+  `prlimit.c`; LGPL-2.1-or-later in `git.c`, `sed.c` and `fstrim.c`; BSD-3-Clause in
+  `bsdgames.c`. The program as a whole was and is under GPL-3.0-or-later. If you
+  took one of these files alone from an earlier release, these terms hold for it too.
 
 ## 0.1.12.2 — 2026-12-29
 
