@@ -12,6 +12,7 @@
 #include <fnmatch.h>
 #include <grp.h>
 #include <langinfo.h>
+#include <linux/limits.h> /* XATTR_LIST_MAX */
 #include <pwd.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -781,8 +782,11 @@ static char *read_target(int folder, const char *name, off_t size)
 /* Whether there is an access list, and the security context. */
 static void read_attributes(const Ls *ls, File *f, const char *path, bool follow)
 {
-    char list[4096];
-    ssize_t n = follow ? listxattr(path, list, sizeof list) : llistxattr(path, list, sizeof list);
+    char list[XATTR_LIST_MAX]; /* no file has more, xattr(7) */
+    size_t room = 1024; /* The kernel takes as much memory as it is told, which costs time. */
+    ssize_t n = follow ? listxattr(path, list, room) : llistxattr(path, list, room);
+    if (n < 0 && errno == ERANGE)
+        n = follow ? listxattr(path, list, sizeof list) : llistxattr(path, list, sizeof list);
     for (char *s = list; n > 0 && s < list + n; s += strlen(s) + 1) {
         f->acl |= !strcmp(s, "system.posix_acl_access") || !strcmp(s, "system.posix_acl_default");
         f->labelled |= !strcmp(s, "security.selinux");
@@ -898,7 +902,7 @@ static void human(char *out, size_t room, uint64_t bytes, uint64_t base)
     }
     uint64_t whole = bytes / unit, rest = bytes % unit;
     if (whole < 10) {
-        uint64_t tenths = whole * 10 + (uint64_t)(((unsigned __int128)rest * 10 + unit - 1) / unit);
+        uint64_t tenths = whole * 10 + (rest * 10 + unit - 1) / unit; /* UNIT is 2^60 at most, so 64 bits do */
         if (tenths < 100) {
             struct lconv *local = localeconv();
             snprintf(out, room, "%d%s%d%c", (int)(tenths / 10), local && *local->decimal_point ? local->decimal_point : ".",
@@ -1663,11 +1667,11 @@ static bool number_option(const char *text, long *value)
 {
     char *end;
     errno = 0;
-    unsigned long n = strtoul(text, &end, 0);
+    unsigned long long n = strtoull(text, &end, 0);
     if (end == text || *end || strchr(text, '-') || (errno && errno != ERANGE))
         return false;
-    *value = errno || n > LONG_MAX ? 0 : (long)n;
-    errno = errno ? errno : n > LONG_MAX ? EOVERFLOW : 0;
+    errno = errno ? errno : n > INT64_MAX ? EOVERFLOW : 0;
+    *value = errno ? 0 : n > LONG_MAX ? LONG_MAX : (long)n; /* a long can have 32 bits */
     return true;
 }
 
@@ -1952,16 +1956,16 @@ static int settle(Ls *ls, const Given *given, int as)
         ls->unit = (struct bos_block_size){ .size = 1024 };
     if (ls->links == LINK_UNSET)
         ls->links = ls->as_files || ls->marks == CLASSIFY || ls->layout == LONG ? LINK_STAYS : LINK_TO_DIR;
-    if (ls->colors)
-        start_colors(ls);
-    if (ls->colors)
-        ls->tab = 0; /* a tab after a color would not have it */
     if (ls->layout == LONG) {
         const char *times = given->time_style ? given->time_style : getenv("TIME_STYLE");
         if (!time_formats(ls, times ? times : "locale", called(as)))
             return 2;
         read_months(ls);
     }
+    if (ls->colors)
+        start_colors(ls);
+    if (ls->colors)
+        ls->tab = 0; /* a tab after a color would not have it */
     if (ls->hyperlinks) {
         char host[256] = "";
         gethostname(host, sizeof host - 1);
