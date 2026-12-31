@@ -30,7 +30,7 @@
       "id": "help-documented-forms",
       "purpose": "Check Bash help against the declared documented query, command, range, and output forms without invoking prlimit itself.",
       "kind": "contract",
-      "script": "doc=$(help prlimit)\n[[ $doc == *'Show or change the limits on what a process can use.'* ]] || exit 1\n[[ $doc == *'--resource NAME [LIMIT]'* ]] || exit 1\n[[ $doc == *'[-p PID | COMMAND [ARG]...]'* ]] || exit 1\n[[ $doc == *'LIMIT is SOFT:HARD, one number for both, SOFT: or :HARD.'* ]] || exit 1\n[[ $doc == *'these columns: RESOURCE, DESCRIPTION, SOFT, HARD, UNITS'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
+      "script": "doc=$(help prlimit)\n[[ $doc == *'Show or change the limits on what a process can use.'* ]] || exit 1\n[[ $doc == *'--resource NAME [LIMIT]'* ]] || exit 1\n[[ $doc == *'or starts COMMAND with them.'* ]] || exit 1\n[[ $doc == *'LIMIT is SOFT:HARD, one number for both, SOFT: or :HARD.'* ]] || exit 1\n[[ $doc == *'these columns: RESOURCE, DESCRIPTION, SOFT, HARD, UNITS'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
       "expected_status": 0,
       "stdout": "pid query/set, command mode, ranges, and output formats documented\n",
       "stderr": "empty"

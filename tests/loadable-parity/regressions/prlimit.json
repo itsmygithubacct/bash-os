@@ -28,7 +28,7 @@
       "id": "help-documented-forms",
       "purpose": "Check Bash help against the declared documented query, command, range, and output forms without invoking prlimit itself.",
       "kind": "contract",
-      "script": "doc=$(help prlimit)\n[[ $doc == *'Show or set the resource limits of a process.'* ]] || exit 1\n[[ $doc == *'prlimit --pid PID --resource RES SOFT[:HARD]'* ]] || exit 1\n[[ $doc == *'prlimit [--nofile=SOFT[:HARD]]... COMMAND [ARG...]'* ]] || exit 1\n[[ $doc == *'A value is SOFT, SOFT:HARD, SOFT: (keep hard) or :HARD (keep soft);'* ]] || exit 1\n[[ $doc == *'columns: RESOURCE, DESCRIPTION, SOFT, HARD, UNITS'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
+      "script": "doc=$(help prlimit)\n[[ $doc == *'Show or change the limits on what a process can use.'* ]] || exit 1\n[[ $doc == *'--resource NAME [LIMIT]'* ]] || exit 1\n[[ $doc == *'or starts COMMAND with them.'* ]] || exit 1\n[[ $doc == *'LIMIT is SOFT:HARD, one number for both, SOFT: or :HARD.'* ]] || exit 1\n[[ $doc == *'these columns: RESOURCE, DESCRIPTION, SOFT, HARD, UNITS'* ]] || exit 1\nprintf '%s\\n' 'pid query/set, command mode, ranges, and output formats documented'",
       "expected_status": 0,
       "stdout": "pid query/set, command mode, ranges, and output formats documented\n",
       "stderr": "empty"
@@ -55,10 +55,10 @@
     {
       "id": "limit-set-and-validation",
       "kind": "contract",
-      "purpose": "Exactly 64 options fit. The next one must fail without applying the earlier changes.",
+      "purpose": "Any number of options fits, as in Debian, and the last one for a limit counts.",
       "script": "set +e\nprlimit -p \"$$\" --nofile=70:90\nargs=()\nfor ((i=0; i<64; i++)); do args+=(--nofile=65:); done\nprlimit -p \"$$\" \"${args[@]}\"\nulimit -Sn\nprlimit -p \"$$\" --nofile=60: \"${args[@]}\" 2>/dev/null || echo rejected\nulimit -Sn\nulimit -Hn",
       "expected_status": 0,
-      "stdout": "65\nrejected\n65\n90\n",
+      "stdout": "65\n65\n90\n",
       "stderr": "empty",
       "timeout": 15
     },
@@ -153,14 +153,25 @@
       "stderr": "empty"
     },
     {
+      "id": "signs-blanks-and-many-options",
+      "kind": "parity",
+      "purpose": "A number may have blanks or a plus before it, and more than 64 options are taken.",
+      "requires": [
+        "prlimit"
+      ],
+      "script": "prlimit -p $$ --nofile=40:80\nfor v in ' 50' +50 50: 0x20 '' 50:60:; do\n  prlimit -p $$ --nofile=40:50 \"--nofile=$v\" || echo \"rc=$?\"\n  echo \"[$v] $(ulimit -Sn) $(ulimit -Hn)\"\ndone\nargs=()\nfor ((i=0; i<70; i++)); do args+=(--nofile=45:); done\nprlimit -p $$ \"${args[@]}\" || echo \"rc=$?\"\nulimit -Sn",
+      "expected_status": 0,
+      "stderr": "exact"
+    },
+    {
       "id": "reject-before-setting",
       "kind": "contract",
       "purpose": "A malformed later option must prevent an earlier valid change, including overflow on either side of a colon.",
-      "script": "prlimit -p \"$$\" --nofile=64:96\nfor bad in : 1:2:3 ' -1' 48:64x Unlimited 18446744073709551616: :18446744073709551616; do\n  rc=0\n  prlimit -p \"$$\" --nofile=40:80 \"--nofile=$bad\" || rc=$?\n  [[ $rc == 1 ]] || exit 1\ndone\nulimit -Sn\nulimit -Hn",
+      "script": "prlimit -p \"$$\" --nofile=64:96\nfor bad in : 1:2:3 48:64x Unlimited 18446744073709551616: :18446744073709551616; do\n  rc=0\n  prlimit -p \"$$\" --nofile=40:80 \"--nofile=$bad\" || rc=$?\n  [[ $rc == 1 ]] || exit 1\ndone\nulimit -Sn\nulimit -Hn",
       "expected_status": 0,
       "stdout": "64\n96\n",
       "stderr": "exact",
-      "stderr_text": "prlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\n"
+      "stderr_text": "prlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\nprlimit: failed to parse NOFILE limit\n"
     },
     {
       "id": "range-after-completion",
