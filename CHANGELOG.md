@@ -47,6 +47,10 @@ A fourth number is for a release with nothing but an urgent repair.
   `patch` ends with status 2.
 - `git add -p` no longer says that `git apply` failed when only an earlier message
   was lost.
+- `screen` waits up to 15 seconds while another `screen` command changes the
+  layout. It gave up after about 3 seconds, which a slow disk could take, and at
+  any signal, such as a change of the size of the window or one with a trap.
+  Ctrl-C ends the wait at once, with status 130.
 - `git commit-tree` without a tree, or with two, says so (status 128).
 - `apt search --full` prints the long description, not the whole record, and `-f`
   is short for it.
