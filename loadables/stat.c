@@ -213,11 +213,20 @@ stat_quote_name (bl_buf *b, const char *name, int quote)
     bl_quotearg_append (b, name, quote, NULL);
 }
 
-/* The mount point of PATH: walk up until the parent is on another device. */
+/* The mount point of PATH: walk up until the parent is on another device.
+   A link itself (LINK) is where its folder is, wherever it leads to. */
 static int
-stat_mount_point (const char *path, char *out, size_t n)
+stat_mount_point (const char *path, int link, char *out, size_t n)
 {
   char cur[PATH_MAX], parent[PATH_MAX]; struct stat a, b; char *sl;
+  if (link)
+    {
+      if (strlen (path) >= sizeof parent) { errno = ENAMETOOLONG; return -1; }
+      strcpy (parent, path);
+      sl = strrchr (parent, '/');
+      if (sl) sl[1] = 0; else strcpy (parent, ".");
+      path = parent;
+    }
   if (realpath (path, cur) == 0) return -1;
   for (;;)
     {
@@ -262,7 +271,7 @@ stat_directive (const struct stat_file *f, int prefix, int c, char *val, size_t 
     case 'h': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_nlink); break;
     case 'i': snprintf (val, n, "%" PRIuMAX, (uintmax_t) st->st_ino); break;
     case 'm':
-      if (stat_mount_point (f->name, val, n) < 0)
+      if (stat_mount_point (f->name, f->is_link, val, n) < 0)
         {
           int e = errno;
           char *q = bos_quoteaf (f->name);
@@ -558,7 +567,8 @@ stat_print (const struct stat_file *f, const char *fmt, int escapes)
               continue;
             }
           int numeric = strchr (f->is_fs ? "abcdflsS" : "abBdhiorRstuDfgTtWXYZ", *p) != NULL;
-          if (strcmp (val, "?") == 0 && !numeric) width = 0;
+          /* Also for a directive that does not exist. */
+          if (strcmp (val, "?") == 0 && !numeric) { width = 0; precision = -1; }
           if (flag['\''] && numeric && strchr (f->is_fs ? "abcdflsS" : "bBdhiorsugWXYZ", *p))
             {
               char *digits = val + (val[0] == '-');

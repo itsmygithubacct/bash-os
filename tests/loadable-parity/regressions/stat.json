@@ -24,7 +24,9 @@
       "id": "owner-names-and-ids",
       "kind": "parity",
       "purpose": "Compare owner names and numeric IDs in the isolated execution environment.",
-      "requires": ["stat"],
+      "requires": [
+        "stat"
+      ],
       "script": "printf abc > sample; stat -c '%u %g %U %G' sample",
       "expected_status": 0,
       "stderr": "empty"
@@ -371,6 +373,20 @@
         "cat"
       ],
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'stat --form %s a'\nt 'stat a -c%s'\nt 'stat --printf=%s a'\nt 'stat --printf %n'\nt 'stat --format'\nt 'stat -c'\nt 'stat --cached=x a'\nt 'stat --cached=never -c%n a'\nt 'stat -Lc%F l'\nt 'stat --deref -c%F l'\nt 'stat --terse=x a'\nt 'stat -Y a'\nt 'stat --nosuch a'\nt 'stat --=x'\nt 'stat -c%n -- -c'\nt 'stat'\nt 'POSIXLY_CORRECT=1 stat -c%n a -L'\n",
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "mount-of-links-and-unknown-directives",
+      "kind": "parity",
+      "purpose": "%m of a link that is not followed is where the link is, also when it leads nowhere or in a circle; a directive that does not exist prints ? whatever its precision.",
+      "requires": [
+        "stat",
+        "rm",
+        "mkdir",
+        "ln"
+      ],
+      "script": "set +e\nmkdir d\nln -s nosuch l; ln -s loop loop; ln -s /proc p; ln -s ../nosuch d/l; ln -s d dl\nfor f in l loop p d/l ./l d/../l dl dl/ dl/l /proc/self; do stat -c %m \"$f\" >/dev/null 2>&1; echo \"$? $f\"; stat -Lc %m \"$f\" >/dev/null 2>&1; echo \"$? $f\"; [[ $(stat -c %m \"$f\" 2>&1) == \"$(stat -c %m . )\" ]] && echo here; done\nstat -c %m /proc/self p /proc /\nstat -Lc %m /proc/self p\n: >f\nfor x in %.0HU %.S %.0J %5J %-5J %.3J %J %HU %.1HU %.; do stat -c \"[$x]\" f; echo \"$?\"; done\n",
       "expected_status": 0,
       "stderr": "empty"
     }

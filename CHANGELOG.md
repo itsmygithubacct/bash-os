@@ -186,6 +186,8 @@ A fourth number is for a release with nothing but an urgent repair.
 - In `sh`, functions that call themselves without end stop with the message and the
   status of Debian's `dash` at a depth of 1000, and a file that reads itself with `.`
   stops too. The shell crashed.
+- `stat -c %m` of a link prints where the link itself is, also when it leads
+  nowhere. An unknown directive prints `?` whatever precision it has.
 - `passwd serve` and `su --serve` left their socket file behind when a signal ended
   them just as they started.
 - The commands that only this `fdisk` has (`--part-type`, `--delete`,
