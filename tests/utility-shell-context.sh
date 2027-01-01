@@ -41,4 +41,22 @@ echo end
 EOF
 )
 [[ $got == $'hi\nwrapper\nchild\nend' ]]
+
+# Bash and the compiled commands share C locale system diagnostics.
+ln -s loop loop
+for lang in C C.UTF-8; do
+    got=$(LC_ALL=$lang "$shell" -c '
+        PATH=
+        cat loop
+        cat missing
+        printf abc | hexdump -s 1 -n 1
+        printf "%d\n" 9223372036854775808 >/dev/null
+        echo "$?"
+    ' bash 2>&1)
+    [[ $got == 'cat: loop: Too many levels of symbolic links
+cat: missing: No such file or directory
+hexdump: stdin: Illegal seek
+bash: line 6: printf: 9223372036854775808: Numerical result out of range
+1' ]]
+done
 echo 'utility-shell-context: pass'

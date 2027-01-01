@@ -1,0 +1,45 @@
+--- builtins/common.h
++++ builtins/common.h
+@@ -24,1 +24,5 @@
+ #include "stdc.h"
++#include <string.h>
++
++extern char *bashos_strerror (int);
++#define strerror(code) bashos_strerror (code)
+--- builtins/common.c
++++ builtins/common.c
+@@ -56,1 +56,34 @@
+ #include <tilde/tilde.h>
++#include <langinfo.h>
++#include <locale.h>
++
++/* Use Debian's wording for these four diagnostics in the C locale.
++   Other errors and translated messages come directly from libc. */
++char *
++bashos_strerror (int code)
++{
++  char *text;
++  const char *locale;
++  int saved;
++
++  switch (code)
++    {
++    case ELOOP: text = "Too many levels of symbolic links"; break;
++    case ERANGE: text = "Numerical result out of range"; break;
++    case ESPIPE: text = "Illegal seek"; break;
++    case EOVERFLOW: text = "Value too large for defined data type"; break;
++    default: return (strerror) (code);
++    }
++
++  saved = errno;
++#if defined (NL_LOCALE_NAME)
++  locale = nl_langinfo (NL_LOCALE_NAME (LC_MESSAGES));
++#else
++  locale = setlocale (LC_MESSAGES, NULL);
++#endif
++  errno = saved;
++  if (locale && (STREQ (locale, "C") || STREQ (locale, "POSIX") ||
++                 STREQ (locale, "C.UTF-8") || STREQ (locale, "C.utf8")))
++    return text;
++  return (strerror) (code);
++}
