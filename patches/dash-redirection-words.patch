@@ -320,6 +320,30 @@
 +            close (temp->redirector.dest);
 +          if (!first || temp->redirector.dest != 2)
 +            redirection_error (temp, error, fn);
+@@ -319,2 +342,3 @@
+-  WORD_LIST *tlist1, *tlist2;
+-  WORD_DESC *w;
++  /* expand_words_no_vars makes its own copy. Keep only the flags private. */
++  WORD_DESC w = *word;
++  WORD_LIST input = { (WORD_LIST *)NULL, &w }, *tlist2;
+@@ -323 +346,0 @@
+-  w = copy_word (word);
+@@ -325,3 +348,2 @@
+-    w->flags |= W_NOSPLIT;
+-
+-  tlist1 = make_word_list (w, (WORD_LIST *)NULL);
++    w.flags |= W_NOSPLIT;
++
+@@ -332 +354 @@
+-  tlist2 = expand_words_no_vars (tlist1);
++  tlist2 = expand_words_no_vars (&input);
+@@ -342 +363,0 @@
+-  dispose_words (tlist1);
+@@ -352 +373,3 @@
+-  result = string_list (tlist2);  /* XXX savestring (tlist2->word->word)? */
++  /* Transfer the one output string before disposing of its wrapper. */
++  result = tlist2->word->word;
++  tlist2->word->word = (char *)NULL;
 --- redir.h
 +++ redir.h
 @@ -29,1 +29,3 @@
