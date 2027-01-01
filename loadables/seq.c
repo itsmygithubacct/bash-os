@@ -32,7 +32,9 @@
 #include <string.h>
 #include <ctype.h>
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
+#include <stdint.h>
 #include <locale.h>
 #include <math.h>
 #include "loadables.h"
@@ -375,6 +377,251 @@ seq_fmt (struct seq_str *g, const char *fmt, long double x)
   return 0;
 }
 
+struct seq_wide;
+
+#if LDBL_MANT_DIG < 64
+/* A narrow long double cannot count consecutive integers past 2^53.
+   Keep 12 fractional bits and enough integer bits to round as a 64-bit
+   mantissa would even across 2^64. The two words also work on 32-bit
+   targets without a compiler type wider than long long. */
+enum { SEQ_FRAC = 12, SEQ_UNIT = 1 << SEQ_FRAC, SEQ_HIGH = 32 - SEQ_FRAC };
+struct seq_wide { int64_t hi; uint32_t lo; };
+
+static struct seq_wide
+seq_add (struct seq_wide a, struct seq_wide b)
+{
+  uint32_t lo = a.lo + b.lo;
+  return (struct seq_wide) { a.hi + b.hi + (lo < a.lo), lo };
+}
+
+static struct seq_wide
+seq_negate (struct seq_wide a)
+{
+  return (struct seq_wide) { -a.hi - (a.lo != 0), 0U - a.lo };
+}
+
+static struct seq_wide
+seq_round (struct seq_wide a)
+{
+  int neg = a.hi < 0;
+  if (neg) a = seq_negate (a);
+  if (a.hi > UINT32_MAX)
+    {
+      /* Drop the excess low bits, rounding ties to even. */
+      unsigned int shift = 32 - __builtin_clz ((unsigned int) (a.hi >> 32));
+      uint32_t unit = 1U << shift, tail = a.lo & (unit - 1);
+      a.lo -= tail;
+      if (tail > unit / 2 || (tail == unit / 2 && (a.lo & unit)))
+        a = seq_add (a, (struct seq_wide) { 0, unit });
+    }
+  return neg ? seq_negate (a) : a;
+}
+
+/* Operands have passed seq_scan. Keep up to 24 integer digits and exact
+   binary fractions. Even four such magnitudes fit in the signed high word
+   (4 * 10^24 / 2^20 < 2^62), including a step beyond the last value. */
+static int
+seq_read_wide (const char *s, struct seq_wide *result)
+{
+  struct seq_wide a = { 0, 0 };
+  unsigned char digits[40];
+  int n = 0, point = -1, neg;
+  while (isspace ((unsigned char) *s)) s++;
+  neg = *s == '-';
+  s += neg || *s == '+';
+  while (*s == '0') s++;
+  for (; *s && *s != 'e' && *s != 'E'; s++)
+    {
+      if (*s == '.') { point = n; continue; }
+      if (!isdigit ((unsigned char) *s) || n == (int) sizeof digits) return 0;
+      digits[n++] = *s - '0';
+    }
+  if (point < 0) point = n;
+  if (*s)
+    {
+      char *end;
+      long e = strtol (s + 1, &end, 10);
+      if (*end || e < -52 || e > 24) return 0;
+      point += (int) e;
+    }
+  while (n && digits[n - 1] == 0) n--;
+  if (point > 24 || n - point > SEQ_FRAC || (neg && n == 0)) return 0;
+  for (int i = 0; i < point; i++)
+    {
+      uint64_t lo = (uint64_t) a.lo * 10 + (i < n ? digits[i] * SEQ_UNIT : 0);
+      a.hi = a.hi * 10 + (lo >> 32);
+      a.lo = (uint32_t) lo;
+    }
+  if (point < n)
+    {
+      uint64_t frac = 0, divisor = 1;
+      for (int i = point; i < n; i++)
+        {
+          frac = frac * 10 + (i < 0 ? 0 : digits[i]);
+          divisor *= 5;
+        }
+      if (frac % divisor) return 0;
+      a.lo |= (uint32_t) (frac / divisor) << (SEQ_FRAC - (n - point));
+    }
+  *result = seq_round (neg ? seq_negate (a) : a);
+  return 1;
+}
+#endif
+
+/* GNU seq can emit one extra line if the next value prints as LAST,
+   provided that the previous line did not already print that value. */
+static int
+seq_prints_last (const struct seq_str *a, struct seq_str *b, size_t pre, size_t suf,
+                 long double last, const struct seq_wide *wide)
+{
+  if (b->len <= pre + suf || (a->len == b->len && !memcmp (a->s, b->s, b->len))) return 0;
+  char *tail = b->s + b->len - suf, save = *tail;
+  int match;
+  *tail = 0;
+#if LDBL_MANT_DIG < 64
+  if (wide)
+    {
+      struct seq_wide v;
+      match = seq_read_wide (b->s + pre, &v) && v.hi == wide->hi && v.lo == wide->lo;
+    }
+  else
+#else
+  (void) wide;
+#endif
+    {
+      char *end;
+      long double v = strtold (b->s + pre, &end);
+      match = end == tail && v == last;
+    }
+  *tail = save;
+  return match;
+}
+
+#if LDBL_MANT_DIG < 64
+/* Let printf lay out the sign, padding, punctuation and exponent of a
+   number of the same size. Fill in the rounded digits of the
+   actual number. This also preserves literal %% in the prefix and suffix. */
+static int
+seq_wide_fmt (struct seq_str *line, const char *fmt, size_t pre, size_t suf, struct seq_wide a,
+              const char *dot, const char *conv, int prec, int alternate, char *layout)
+{
+  int neg = a.hi < 0;
+  if (neg) a = seq_negate (a);
+  if (a.hi < (1 << 21))
+    {
+      long double x = a.hi * (long double) (1U << SEQ_HIGH) + (long double) a.lo / SEQ_UNIT;
+      return seq_fmt (line, fmt, neg ? -x : x);
+    }
+
+  /* Divide the integer part by ten a word at a time. */
+  char buf[26 + SEQ_FRAC], *units = buf + 26, *p = units;
+  uint32_t top = a.lo >> SEQ_FRAC, frac = a.lo % SEQ_UNIT;
+  uint64_t hi = a.hi;
+  do
+    {
+      top += (uint32_t) (hi % 10) << SEQ_HIGH;
+      hi /= 10;
+      *--p = '0' + top % 10;
+      top /= 10;
+    }
+  while (hi || top);
+  int len = (int) (units - p), n = len;
+  while (frac)
+    {
+      frac *= 10;
+      p[n++] = '0' + (frac >> SEQ_FRAC);
+      frac %= SEQ_UNIT;
+    }
+
+  while (n > 1 && p[n - 1] == '0') n--;
+  int kind = tolower ((unsigned char) *conv);
+  int keep = kind == 'f' ? len + prec : kind == 'e' ? prec + 1 : prec ? prec : 1;
+  if (keep < n)
+    {
+      int up = p[keep] > '5' || (p[keep] == '5' &&
+               (keep + 1 < n || ((p[keep - 1] - '0') & 1)));
+      n = keep;
+      if (up)
+        {
+          int i = keep;
+          while (i && p[i - 1] == '9') p[--i] = '0';
+          if (i) p[i - 1]++;
+          else { *--p = '1'; len++; n = 1; }
+        }
+    }
+  if (kind == 'g')
+    {
+      /* %g selects the form after rounding, then trims fractional zeros. */
+      int scientific = len > keep;
+      if (!alternate)
+        {
+          while (n > 1 && p[n - 1] == '0') n--;
+          keep = n;
+        }
+      int places = keep - (scientific ? 1 : len);
+      char code = scientific ? (*conv == 'g' ? 'e' : 'E') : 'f';
+      sprintf (layout + (dot - fmt), ".%dL%c%s", places > 0 ? places : 0, code, conv + 1);
+      fmt = layout;
+    }
+  /* A leading 1 even after rounding to a single significant digit. */
+  long double scale = 1.25L;
+  for (int i = 1; i < len; i++) scale *= 10;
+  if (seq_fmt (line, fmt, neg ? -scale : scale) < 0) return -1;
+  char *dst = strchr (line->s + pre, '1'), *end = line->s + line->len - suf;
+  if (!dst) return -1;
+  for (int i = 0; dst < end && *dst != 'e' && *dst != 'E'; dst++)
+    if (isdigit ((unsigned char) *dst)) *dst = i < n ? p[i++] : '0';
+  return 0;
+}
+
+static int
+seq_count_wide (struct seq_out *o, const char *fmt, size_t pre, size_t suf, const char *sep, size_t seplen,
+                struct seq_wide first, struct seq_wide step, struct seq_wide last, int exact)
+{
+  const char *s = fmt;
+  while (*s != '%' || s[1] == '%') s += *s == '%' ? 2 : 1;
+  const char *dot = s + 1 + strspn (s + 1, "-+ #0'0123456789");
+  const char *conv = strchr (dot, 'L') + 1;
+  int alternate = memchr (s, '#', (size_t) (dot - s)) != NULL;
+  long prec = *dot == '.' ? strtol (dot + 1, NULL, 10) : 6;
+  if (*conv == 'a' || *conv == 'A' || prec > INT_MAX - 64) return 1;
+  char *layout = NULL;
+  if (*conv == 'g' || *conv == 'G')
+    {
+      layout = xmalloc (strlen (fmt) + 16);
+      memcpy (layout, fmt, (size_t) (dot - fmt));
+    }
+  int rc = -1, printed = 0;
+  struct seq_str a = { xmalloc (64), 0, 64 }, b = { xmalloc (64), 0, 64 };
+  struct seq_wide delta = { 0, 0 };
+  for (;;)
+    {
+      /* Round i * STEP and the sum separately. The decimal counter instead
+         adds the rounded operands exactly after the initial conversion. */
+      struct seq_wide x = exact ? seq_add (first, delta)
+                          : seq_round (seq_add (first, seq_round (delta)));
+      int order = x.hi != last.hi ? (x.hi > last.hi ? 1 : -1)
+                  : (x.lo > last.lo) - (x.lo < last.lo);
+      int past = step.hi < 0 ? order < 0 : order > 0;
+      if (past && (exact || !printed)) break;
+      struct seq_str *line = past ? &b : &a;
+      if (seq_wide_fmt (line, fmt, pre, suf, x, dot, conv, (int) prec, alternate, layout) < 0) goto out;
+      if (past && !seq_prints_last (&a, &b, pre, suf, 0, &last)) break;
+      if (printed && seq_put (o, sep, seplen) < 0) goto out;
+      if (seq_put (o, line->s, line->len) < 0) goto out;
+      if (past) break;
+      printed = 1;
+      delta = seq_add (delta, step);
+    }
+  rc = printed ? seq_put (o, "\n", 1) : 0;
+out:
+  free (layout);
+  free (a.s);
+  free (b.s);
+  return rc;
+}
+#endif
+
 /* Everything else: each value is FIRST + i * STEP in long double, printed
    with FMT. The value one step past LAST is printed too when it prints as
    LAST — 0.3 after `seq 0 0.1 0.2`, which arithmetic put a hair above 0.3 —
@@ -393,24 +640,14 @@ seq_count_float (struct seq_out *o, const char *fmt, size_t pre, size_t suf,
   b.s = xmalloc (b.cap);
   for (i = 1; ; i++)
     {
-      long double x0 = x, v; char *end;
+      long double x0 = x;
       if (seq_fmt (&a, fmt, x0) < 0 || seq_put (o, a.s, a.len) < 0) goto out;
       x = first + i * step;
       if (step < 0 ? x < last : last < x)
         {
           if (seq_fmt (&b, fmt, x) < 0) goto out;
-          if (b.len >= pre + suf)
-            {
-              char save = b.s[b.len - suf];
-              b.s[b.len - suf] = 0;
-              v = strtold (b.s + pre, &end);
-              if (end == b.s + b.len - suf && end != b.s + pre && v == last
-                  && !(a.len == b.len && memcmp (a.s + pre, b.s + pre, b.len - pre - suf) == 0))
-                {
-                  b.s[b.len - suf] = save;
-                  if (seq_put (o, sep, seplen) < 0 || seq_put (o, b.s, b.len) < 0) goto out;
-                }
-            }
+          if (seq_prints_last (&a, &b, pre, suf, last, NULL) &&
+              (seq_put (o, sep, seplen) < 0 || seq_put (o, b.s, b.len) < 0)) goto out;
           break;
         }
       if (seq_put (o, sep, seplen) < 0) goto out;
@@ -512,6 +749,25 @@ seq_builtin (WORD_LIST *list)
   if (seq_scan (args[k], &last) < 0) goto usage;
   seplen = strlen (sep);
 
+#if LDBL_MANT_DIG < 64
+  if (fabsl (first.v) >= 0x1p53L || fabsl (last.v) >= 0x1p53L || fabsl (step.v) >= 0x1p53L)
+    {
+      struct seq_wide a = { 0, SEQ_UNIT }, st = { 0, SEQ_UNIT }, b;
+      int counting = !lfmt && !wflag && seplen == 1;
+      int plain = counting && (nargs == 1 || seq_is_digits (args[0])) &&
+                  (nargs < 3 || seq_is_digits (args[1])) && seq_is_digits (args[nargs - 1]);
+      if (!plain && (nargs == 1 || seq_read_wide (args[0], &a)) &&
+          (nargs < 3 || seq_read_wide (args[1], &st)) && seq_read_wide (args[nargs - 1], &b))
+        {
+          int exact = counting && !first.prec && !step.prec && !last.prec &&
+                      a.hi >= 0 && st.hi >= 0 && b.hi >= 0;
+          const char *spec = lfmt ? lfmt : seq_default_format (&first, &step, &last, wflag, fmtbuf, sizeof fmtbuf);
+          rc = seq_count_wide (&o, spec, pre, suf, sep, seplen, a, st, b, exact);
+          if (rc != 1) goto finish;
+        }
+    }
+#endif
+
   if (lfmt == 0)
     {
       const char *b = args[nargs - 1];
@@ -561,6 +817,9 @@ seq_builtin (WORD_LIST *list)
   else
     rc = seq_count_float (&o, lfmt, pre, suf, first.v, step.v, last.v, sep, seplen);
 
+#if LDBL_MANT_DIG < 64
+finish:
+#endif
   if (rc == 0) rc = seq_flush (&o);
   free (lfmt);
   return sh_chkwrite (rc < 0 ? EXECUTION_FAILURE : EXECUTION_SUCCESS);
