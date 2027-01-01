@@ -102,6 +102,11 @@ sys.exit(os.waitstatus_to_exitcode(status))
         self.assertEqual((r.returncode, r.stdout, r.stderr),
                          (0, b"parent-reset=1\nchild-reset=0\nrc=0\n", b""))
 
+    def test_exit_needs_an_explicit_shell(self):
+        r = self.run_sh('uclampset -m 1 exit 7; echo "rc=$?"', shim="emulate")
+        self.assertEqual(r.stdout, b"rc=127\n")
+        self.assertIn(b"exit", r.stderr)
+
     def test_repeated_setters_and_command_leave_parent_jobs_and_traps_intact(self):
         pid = self.child()
         self.write_sysctl(0, 1024)
@@ -111,7 +116,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
                         'uclampset -m 0 -M 512 -p "$1" || exit 8; '
                         'uclampset -p "$1" >/dev/null || exit 11; '
                         'uclampset -m "$((i%2 ? 100 : 200))" -s || exit 9; '
-                        'done; for i in {1..5}; do uclampset -m 1 exit 7; [[ $? == 7 ]] || exit 10; done; '
+                        'done; for i in {1..5}; do uclampset -m 1 /bin/sh -c "exit 7"; [[ $? == 7 ]] || exit 10; done; '
                         'wait "$bg"; echo "job=$? seen=$seen"; '
                         'fds; echo "fds=$before:$nfd"; uclampset -p $$', pid, shim="emulate")
         self.assertEqual(r.returncode, 0, r.stderr)
