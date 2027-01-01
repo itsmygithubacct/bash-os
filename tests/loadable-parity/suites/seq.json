@@ -103,6 +103,39 @@
       "stderr": "empty"
     },
     {
+      "id": "seq-literal-option-values",
+      "kind": "parity",
+      "purpose": "Interpret abbreviations only as options. A separator or format containing a long option prefix keeps its spelling.",
+      "script": "seq -ws --e=x 1 2\nseq -f '--fo=%.1f' 2\nseq --s --ver -1 1\nseq -wws, -.5 .5 1",
+      "requires": [
+        "seq"
+      ],
+      "expected_status": 0,
+      "stderr": "empty"
+    },
+    {
+      "id": "seq-operand-spelling",
+      "kind": "parity",
+      "purpose": "After a negative first operand, report an invalid increment as it was typed.",
+      "script": "seq -1 --e 3",
+      "requires": [
+        "seq"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
+      "id": "seq-ambiguous-option",
+      "kind": "parity",
+      "purpose": "An empty long option name is ambiguous. List the alternatives in GNU order.",
+      "script": "seq --=x",
+      "requires": [
+        "seq"
+      ],
+      "expected_status": 1,
+      "stderr": "exact"
+    },
+    {
       "id": "seq-zero-increment",
       "kind": "parity",
       "purpose": "A zero increment is invalid. Require GNU's status 1, empty stdout, and a diagnostic without pinning implementation-specific wording.",

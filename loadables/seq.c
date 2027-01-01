@@ -38,7 +38,7 @@
 #include <locale.h>
 #include <math.h>
 #include "loadables.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
 
 #include "shim-prog-name.h"
 #include "utility-signal.h"
@@ -664,66 +664,47 @@ out:
 int
 seq_builtin (WORD_LIST *list)
 {
-  WORD_LIST *l; char *w, *p;
+  bos_getopt g;
   const char *sep = "\n", *fmt = 0, *args[3];
   int wflag = 0, nargs = 0, rc, k;
   struct seq_num first = { 1.0L, 0, 1 }, step = { 1.0L, 0, 1 }, last;
   struct seq_out o = { seq_block, 0, SEQ_BLOCK };
   char *lfmt = 0, fmtbuf[64]; size_t pre = 0, suf = 0, seplen;
 
-  /* Options come first, as getopt's POSIX mode: the first operand ends
-     them, and an operand may be a negative number. */
-  for (l = list; l; l = l->next)
+  static const struct bos_longopt options[] = {
+    { "equal-width", BOS_NO_ARG, 'w' },
+    { "format", BOS_REQ_ARG, 'f' },
+    { "separator", BOS_REQ_ARG, 's' },
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+  };
+  bos_getopt_init (&g, "seq", "wf:s:", options, list);
+  g.in_order = g.no_hint = 1;
+  for (;;)
     {
-      w = l->word->word;
-      if (w[0] != '-' || w[1] == 0) break;
-      if (isdigit ((unsigned char) w[1]) || w[1] == '.') break;
-      if (strcmp (w, "--") == 0) { l = l->next; break; }
-      if (w[1] == '-')
+      /* A negative number starts the operands. Finish any cluster in
+         the preceding word before looking at the next one. */
+      if ((!g.cluster || !*g.cluster) && g.next)
         {
-          const char *name = w + 2, *eq = strchr (name, '='); size_t n = eq ? (size_t) (eq - name) : strlen (name);
-          const char *val = 0;
-          const char *flag = n && strncmp ("equal-width", name, n) == 0 ? "equal-width"
-                             : n && strncmp ("help", name, n) == 0 ? "help"
-                             : n && strncmp ("version", name, n) == 0 ? "version" : 0;
-          if (flag)
-            {
-              if (eq)
-                {
-                  builtin_error ("option '--%s' doesn't allow an argument", flag);
-                  seq_try_help ();
-                  return EXECUTION_FAILURE;
-                }
-              if (flag[0] == 'h') { builtin_help (); return EXECUTION_SUCCESS; }
-              if (flag[0] == 'v') { puts ("seq (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS); }
-              wflag = 1; continue;
-            }
-          if (n && (strncmp ("format", name, n) == 0 || strncmp ("separator", name, n) == 0))
-            {
-              if (eq) val = eq + 1;
-              else if (l->next) { l = l->next; val = l->word->word; }
-              else { builtin_error ("option '%s' requires an argument", w); seq_try_help (); return EXECUTION_FAILURE; }
-              if (name[0] == 'f') fmt = val; else sep = val;
-              continue;
-            }
-          builtin_error ("unrecognized option '%s'", w); seq_try_help (); return EXECUTION_FAILURE;
+          const char *w = g.next->word->word;
+          if (w[0] == '-' && (isdigit ((unsigned char) w[1]) || w[1] == '.'))
+            break;
         }
-      for (p = w + 1; *p; p++)
+      int opt = bos_getopt_next (&g);
+      if (opt < 0) break;
+      if (opt == BOS_OPERAND) { args[nargs++] = g.optarg; break; }
+      switch (opt)
         {
-          if (*p == 'w') { wflag = 1; continue; }
-          if (*p == 'f' || *p == 's')
-            {
-              const char *val;
-              if (p[1]) val = p + 1;
-              else if (l->next) { l = l->next; val = l->word->word; }
-              else { builtin_error ("option requires an argument -- '%c'", *p); seq_try_help (); return EXECUTION_FAILURE; }
-              if (*p == 'f') fmt = val; else sep = val;
-              break;
-            }
-          builtin_error ("invalid option -- '%c'", *p); seq_try_help (); return EXECUTION_FAILURE;
+        case 'w': wflag = 1; break;
+        case 's': sep = g.optarg; break;
+        case 'f': fmt = g.optarg; break;
+        case BOS_OPT_HELP: builtin_help (); return EXECUTION_SUCCESS;
+        case BOS_OPT_VERSION: puts ("seq (bash-os) 1.0"); return sh_chkwrite (EXECUTION_SUCCESS);
+        default: seq_try_help (); return EXECUTION_FAILURE;
         }
     }
-  for (; l; l = l->next)
+  for (WORD_LIST *l = g.next; l; l = l->next)
     {
       if (nargs == 3) { builtin_error ("extra operand %s", bos_q (l->word->word)); seq_try_help (); return EXECUTION_FAILURE; }
       args[nargs++] = l->word->word;

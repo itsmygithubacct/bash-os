@@ -80,6 +80,8 @@ t -f 'v1%%:%#0.16E%%:1' -1152921504606846054 2 -1152921504606846044
 # --- the error cases: a bad number, a zero step, a bad format, bad options, operand count
 t; t 1 2 3 4; t 1 0 5; t 1 0.0 5; t 1 -0 5; t x; t 1x; t 1 2 x; t '1 '; t nan; t 1 -nan; t -- -nan 1; t - 3; t 1e5000; t 1 1e5000; t -inf 1
 t -f %d 1; t -f x 1; t -f % 1; t -f '%g %g' 1; t -f %lf 1 2; t -f; t -s; t -f %g; t -w -f %g 1 3; t 1 -s, 5; t 1 -f %g 3; t 0.5 -w 1; t -q 1; t --bogus 1; t --equal-width=1 3
+# Long option prefixes used as data must not expand.
+t -ws --e=x 1 2; t -f '--fo=%.1f' 2; t --s --ver -1 1; t -wws, -.5 .5 1
 # --- a pipe closed early, and a write error
 n=$((n+1)); a=$("$G" 1000000 | head -1); b=$("$BX" -c 'PATH=; seq 1000000 | head -1'); [[ "$a" == "$b" ]] || { fail=$((fail+1)); echo "  DIFF seq 1000000 | head -1"; }
 if [[ -w /dev/full ]]; then
