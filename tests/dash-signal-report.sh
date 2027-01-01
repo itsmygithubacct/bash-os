@@ -62,6 +62,18 @@ for name in sh dash; do
     "$(printf "$die" TERM) | $(printf "$die" HUP); echo rc=\$?"
   check "$name command substitution" $'rc=143\n' $'Terminated\n' "$sh_" -c \
     "x=\$($(printf "$die" TERM)); echo rc=\$?"
+  # The shell reports a foreground child's signal on the child's stderr.
+  # The following simple command and an exit trap see the shell's stderr.
+  check "$name redirected signal" $'rc=143\nTerminated\n' $'after\n' "$sh_" -c \
+    "$(printf "$die" TERM) 2>report; echo rc=\$?; cat report; echo after >&2"
+  check "$name signal to stdout" $'Killed\nrc=137\n' '' "$sh_" -c \
+    "$(printf "$die" KILL) 2>&1; echo rc=\$?"
+  check "$name signal in substitution" $'rc=137\n' '' "$sh_" -c \
+    "x=\$($(printf "$die" KILL) 2>/dev/null; echo \$?); echo rc=\$x"
+  check "$name closed report" $'rc=143\n' $'exit\n' "$sh_" -c \
+    "trap 'echo exit >&2' EXIT; $(printf "$die" TERM) 2>&-; echo rc=\$?"
+  check "$name redirected pipeline" $'rc=143\n' $'Terminated\n' "$sh_" -c \
+    "true | $(printf "$die" TERM) 2>/dev/null; echo rc=\$?"
   check "$name function" $'rc=137\n' $'Killed\n' "$sh_" -c \
     "f() { $(printf "$die" KILL); }; f; echo rc=\$?"
   check "$name background" $'rc=0\n' '' "$sh_" -c \

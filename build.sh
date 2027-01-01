@@ -523,7 +523,7 @@ patch -p0 -s < "$HERE/patches/getenv-values.patch" >>"$LOG" 2>&1 \
 # limit for functions that call themselves.
 # `help tr' says tr and not bashtr; bashkmod, a command of its own beside kmod,
 # has its own --help.
-for fix in utility-signal-status script-keeps-shell dash-function-depth help-own-names; do
+for fix in utility-signal-status script-keeps-shell dash-function-depth help-own-names dash-redirection-words; do
   patch -p0 -s < "$HERE/patches/$fix.patch" >>"$LOG" 2>&1 \
     || die "$fix.patch did not apply (see $LOG)"
 done

@@ -227,6 +227,423 @@ f() { local x=1; x=2; return 3; }; f; echo "$? [$x]"; f() { local x=`false`; ech
 readonly r=1; f() { local r; echo "[$r]"; local r=2; echo no; }; f; echo after
 #### typeset
 typeset x=1; echo $?; declare y; echo $?
+#### dup-failed-stderr
+exec 7>&-
+true 2>&7; echo first:$?
+echo nope 2>&2 2>&7; echo second:$?
+/bin/true 2>log 2>&7; echo third:$?
+cat log; echo after >&2
+#### dup-failed-source
+exec 7>&-
+n=7; echo no >&"$n"; echo first:$?
+/bin/true 3<&$(echo seen >>mark; echo "$n"); echo second:$?
+cat mark
+#### dup-failed-special
+exec 7>&-
+: 2>&7; echo continued
+#### dup-failed-subshell
+exec 7>&-
+( : ) 2>&7; echo status:$?
+#### redirect-words-order
+echo input >in
+/bin/true 2>outer >"$(echo trace >&2; echo inner)"
+echo one:$(cat outer)
+true <in >"$(read x; echo out-$x)"
+test -f out-; echo read:$?
+true 2>missing/err >"$(echo seen >mark; echo last)"; echo status:$?
+cat mark
+#### redirect-words-once
+for f in a b; do
+    echo "$f" 2>outer >"$(echo "$f" >>mark; echo "file-$f")"
+done
+cat mark file-a file-b
+#### redirect-words-command
+unset n a
+echo "${n:=1}" >&"$n"
+/bin/true >"${a:=out}"; echo "$a"
+/bin/true 1>&$(echo 12); echo continued
+#### redirect-words-empty
+unset path
+true >$path; echo rc:$?
+#### redirect-words-compound
+{ echo a; } 2>outer >"$(echo group >&2; echo inner)"
+( echo b ) 2>>outer >>"$(echo sub >&2; echo inner)"
+cat inner outer
+#### redirect-assignment-name
+n=old
+n=out >"$n"
+echo "$? $n"
+test -f old; echo old:$?
+test -f out; echo out:$?
+#### redirect-assignment-error
+n=first
+n=$(echo ran >mark; echo second) >missing/file
+echo "$? $n"
+test -f mark; echo mark:$?
+echo restored >&2
+#### redirect-assignment-stdin
+echo first >input
+x=$(read line; echo got-"$line"; exit 4) <input
+echo "$? $x"
+#### redirect-assignment-order
+x=$(echo last >>trace; echo x; exit 4) >"$(echo first >>trace; echo out; exit 6)"
+echo "$? $x"
+cat trace
+#### redirect-assignment-stderr
+x=$(echo trace >&2; echo output) 2>err
+echo "$? $x"
+cat err
+echo after >&2
+#### redirect-assignment-loop
+for n in one two three; do
+    x="$(echo dst-$n >&2; echo src-$n)" 2>"err-$n"
+    echo "$? $x"
+done
+cat err-one err-two err-three
+#### redirect-assignment-lists
+x=original
+x=$(echo note >&2; echo changed; exit 4) 2>async & wait $!; echo "$? $x"
+x=other >"$x" | cat; echo "$? $x"
+cat async
+test -f original; echo target:$?
+#### redirect-prefix-failure
+x=old
+x=$(echo ran >mark; echo next) true >missing/file
+echo "$? $x"
+test -f mark; echo mark:$?
+echo restored >&2
+#### redirect-prefix-command-exec
+x=start
+x=$(echo note >&2; echo next) command -p -- exec 2>log
+echo "$? $x"
+echo later >&2
+cat log
+#### redirect-prefix-function-command
+command() { echo function "$1" "$x" >&2; }
+x=start
+x=$(echo note >&2; echo next) command exec 2>log
+echo "$? $x"
+cat log
+echo later >&2
+#### redirect-prefix-stderr
+x=start
+x=$(echo message >&2; echo next) /bin/true 2>log
+echo "$? $x"
+cat log
+echo restored >&2
+#### redirect-prefix-order
+x=$(echo assign >>trace; echo next) echo "$(echo arg >>trace; echo value)" >"$(echo redir >>trace; echo out)"
+echo "$?"
+cat trace out
+#### redirect-prefix-input
+f() { echo "$x"; }
+echo text >input
+x=start
+x=$(read line; echo got-"$line") f <input
+echo "$? $x"
+#### redirect-prefix-special
+x=old
+x=$(echo note >&2; echo next) : 2>"$x"
+echo "$? $x"
+cat old
+echo restored >&2
+#### redirect-prefix-no-command
+x=old
+unset empty
+x=$(echo note >&2; echo next; exit 6) $empty 2>"$x"
+echo "$? $x"
+cat old
+echo restored >&2
+#### redirect-prefix-exec
+x=$(echo note >&2; echo next) exec 2>log
+echo "$? $x"
+echo later >&2
+cat log
+#### redirect-prefix-descriptor
+x=old
+x=$(echo ran >mark; echo next) /bin/true 3>&7
+echo "$? $x"
+test -f mark; echo mark:$?
+echo restored >&2
+#### redirect-assignment-xtrace
+set -x
+x=outer 2>err
+set +x
+cat err
+echo "$x"
+#### redirect-prefix-xtrace
+set -x
+x=$(echo note >&2; echo value) true 2>err
+set +x
+cat err
+echo restored >&2
+#### redirect-prefix-xtrace-closed
+set -x
+x=out echo ok 2>&-
+set +x
+echo restored >&2
+#### redirect-prefix-xtrace-error
+set -x
+x=$(echo skipped >&2) true 2>err >missing/file
+set +x
+cat err
+#### redirect-assignment-xtrace-repeat
+set -x
+x=$(echo msg >&2; echo value) 2>one 2>two
+set +x
+cat one two
+echo "$x"
+#### redirect-assignment-closed-input
+x=$(if test -e /proc/self/fd/0; then echo open; else echo closed; fi) 0<&-
+echo "$? $x"
+#### redirect-prefix-closed-input
+show() { echo "$x"; }
+x=$(if test -e /proc/self/fd/0; then echo open; else echo closed; fi) show 0<&-
+echo "$?"
+#### redirect-prefix-async-input
+echo data >input
+x=prefix /bin/cat <input >out &
+wait "$!"
+echo "$?"
+cat out
+#### redirect-prefix-async-function
+f() { read line; echo "$x $line"; }
+echo data >input
+x=prefix f 3<input <&3 >out &
+wait "$!"
+echo "$?"
+cat out
+#### redirect-prefix-async-closed-input
+f() { if test -e /proc/self/fd/0; then echo open; else echo closed; fi; }
+x=next f 0<&- >out &
+wait "$!"
+echo "$?"
+cat out
+#### assign-substitution-value
+x=original
+x=one y=$(echo "$x" >&2; echo "$x") :
+echo "$? $x $y"
+#### assign-substitution-function
+x=old
+f() { echo "$x"; }
+g() { echo "$x $y"; }
+x=new y=$(f; f) g
+echo "$? $x"
+#### assign-substitution-child
+unset xx yy
+xx=active yy=$(:; /bin/sh -c 'echo "$xx"') /bin/sh -c 'echo "$xx:$yy"'
+echo "${xx-unset}:${yy-unset}"
+#### assign-readonly-substitution
+readonly x=old
+trap 'cat mark' 0
+x=$(echo called >mark; echo note >&2; echo next) true
+echo after
+#### assign-readonly-effect
+i=2
+readonly x=original
+trap 'echo "$? $i $x"' 0
+x=$((i+=3)) /bin/true
+echo after
+#### assign-readonly-failed-redirect
+readonly x=old
+x=$(echo called >mark; echo next) true >missing/file
+echo "$? $x"
+test -f mark; echo mark:$?
+#### assign-unset
+x=first
+x=second unset x
+echo "$? ${x-unset}"
+x=first
+x=second eval 'unset x'
+echo "$? ${x-unset}"
+#### assign-unset-local
+x=outer
+f() {
+    local x=inner
+    x=next unset x
+    echo "$? ${x-unset}"
+}
+f
+echo "$x"
+#### assign-special-export
+unset xx yy
+xx=value yy=$xx :
+echo "$xx $yy"
+/bin/sh -c 'echo "${xx-unset}:${yy-unset}"'
+export xx
+xx=changed yy=new eval '/bin/sh -c "echo \${xx-unset}:\${yy-unset}"'
+echo "$xx $yy"
+#### assign-special-exec
+unset xx yy
+xx=value exec
+echo "$xx"
+/bin/sh -c 'echo "${xx-unset}"'
+yy=other exec /bin/sh -c 'echo "${xx-unset}:${yy-unset}"'
+#### assign-command-export
+unset xx
+xx=old
+xx=next command export xx
+echo "$? $xx"
+/bin/sh -c 'echo "${xx-unset}"'
+#### assign-command-readonly
+xx=old
+xx=next command readonly xx
+echo "$? $xx"
+xx=last
+echo "$? $xx"
+#### assign-child-export
+unset xx
+xx=first :
+/bin/sh -c 'echo "${xx-unset}"'
+export xx
+xx=second :
+/bin/sh -c 'echo "${xx-unset}"'
+set -a
+yy=third :
+/bin/sh -c 'echo "${yy-unset}"'
+#### assign-local-export-unset
+export xx=outer
+f() {
+    local xx=inner
+    unset xx
+    echo "${xx-unset}"
+    /bin/sh -c 'echo "${xx-unset}"'
+    xx=again
+    /bin/sh -c 'echo "${xx-unset}"'
+}
+f
+/bin/sh -c 'echo "$xx"'
+#### assign-local-export-nested
+export xx=outer
+g() { /bin/sh -c 'echo "${xx-unset}"'; }
+f() {
+    local xx
+    xx=next unset xx
+    g
+}
+f
+g
+#### redirect-command-exec-failure
+command exec 2>log 3>&7
+echo status:$?
+echo after >&2
+cat log
+#### redirect-command-exec-first-dup
+command -p -- exec 2>&7
+echo status:$?
+echo after >&2
+echo write:$?
+#### redirect-command-exec-next-dup
+command -- exec 3>log 3>&7
+echo status:$?
+echo after >&3
+cat log
+#### redirect-command-exec-input
+echo data >input
+command command exec <input >missing/file
+echo status:$?
+read line
+echo "$? $line"
+#### redirect-command-exec-prefix
+x=old
+x=$(echo sub >>seen; echo value) command exec 2>log <absent
+echo "$? $x"
+echo after >&2
+test -f seen; echo "seen:$?"
+cat log
+#### redirect-exec-readonly
+readonly x=old
+trap 'echo "trap:$? $x" >&2; cat log' 0
+x=$(echo sub >&2; echo value) exec 2>log
+#### redirect-command-exec-readonly
+readonly x=old
+trap 'echo "trap:$? $x" >&2; cat log' 0
+x=new command exec 2>log
+#### redirect-command-exec-shadow
+command() { echo called >&2; }
+command exec 2>log
+echo after >&2
+cat log
+#### redirect-xtrace-failure
+set -x
+true 2>log 3>&7
+echo status:$?
+set +x
+cat log
+#### redirect-xtrace-failure-external
+set -x
+/bin/true >missing/file
+echo status:$?
+set +x
+#### redirect-xtrace-failure-function
+f() { echo called; }
+set -x
+f 2>&7
+echo status:$?
+#### redirect-exit-trap-file
+trap 'echo "trap:$?" >&2; cat log' 0
+exit 3 2>log
+#### c:redirect-exit-function
+x=outer
+trap 'echo "trap:$? $x" >&2; cat log' 0
+g() { local x=inner; exit 3; }
+g 2>log
+#### c:redirect-exit-nested
+x=outer
+trap 'echo "trap:$? $x"; echo err >&2' 0
+g() { local x=inner; exit 3 2>log; }
+h() { local x=middle; g 2>mid; }
+h >out 2>&1
+#### redirect-exit-prior
+exec 2>prior
+trap 'echo "trap:$?" >&2; cat prior; cat tmp' 0
+g() { exit 3; }
+g 2>tmp
+#### redirect-exit-subshell
+( trap 'echo "trap:$?" >&2' 0
+  g() { exit 5 2>tmp; }
+  g 2>mid
+) 2>outer
+echo result:$?
+cat outer
+#### c:redirect-errexit-function
+x=outer
+trap 'echo "trap:$? $x" >&2' 0
+set -e
+g() { local x=inner; false; }
+y=prefix g 2>&-
+#### s:redirect-errexit-prefix
+trap 'echo "trap:$?" >&2' 0
+set -e
+g() { false; }
+x=prefix g >out 2>&1
+#### c:redirect-errexit-external
+x=outer
+trap 'echo "trap:$? $x" >&2' 0
+set -e
+g() { local x=inner; /bin/false; }
+g
+#### c:redirect-exit-readonly
+x=outer
+trap 'echo "trap:$? $x" >&2' 0
+g() { local x=inner; readonly n; n=1 :; }
+g
+#### redirect-exit-readonly-file
+x=outer
+trap 'echo "$? $x" >&2; cat log' 0
+g() { local x=inner; readonly n; n=next : 2>log; }
+g
+#### s:redirect-exit-readonly-stdin
+x=outer
+trap 'echo "$? $x" >&2' 0
+f() { local x=inner; readonly n; n=1 :; }
+f 2>log
+#### redirect-exit-readonly-nested
+x=outer
+trap 'echo "$? $x" >&2; cat log' 0
+g() { local x=inner; readonly n; n=next true; }
+f() { local x=middle; g 2>log; }
+f 2>outer
 #### dupout1
 echo x >&foo; echo after
 #### dupout2

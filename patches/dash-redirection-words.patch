@@ -1,0 +1,555 @@
+--- execute_cmd.c
++++ execute_cmd.c
+@@ -520,3 +520,11 @@ uw_cleanup_redirects ()
+-  cleanup_redirects (list);
+-}
+-
++  cleanup_redirects (list);
++}
++
++/* The exit trap in sh sees the original streams but still has access
++   to the current function's local variables. */
++void
++bashos_dash_restore_redirects (void)
++{
++  run_matching_unwind_protects (uw_cleanup_redirects, "dash-child");
++}
++
+@@ -525,2 +533,12 @@ uw_dispose_redirects ()
+-{
+-  dispose_redirects (list);
++{
++  dispose_redirects (list);
++}
++
++/* Keep the parser's redirections intact across repeated invocations. */
++static REDIRECT *
++dash_redirect_words (REDIRECT *list)
++{
++  list = copy_redirects (list);
++  add_unwind_protect (uw_dispose_redirects, list);
++  bashos_dash_expand_redirects (list);
++  return list;
+@@ -694,1 +712,2 @@ execute_command_internal ()
+-      char *p;
++      char *p;
++      REDIRECT *dash_list = (REDIRECT *)NULL;
+@@ -702,1 +721,12 @@ execute_command_internal ()
+-	/* Otherwise we defer setting line_number */
++	/* Otherwise we defer setting line_number */
++      /* In dash the outer shell expands an explicit subshell's
++         redirects, or the redirects on a group run in the background.
++         A pipeline stage or an already backgrounded subshell does its
++         own expansion. */
++      if (bashos_dash_mode && command->redirects &&
++          pipe_in == NO_PIPE && pipe_out == NO_PIPE &&
++          (user_subshell ? !asynchronous : asynchronous))
++        {
++          begin_unwind_frame ("dash-subshell-redirects");
++          dash_list = dash_redirect_words (command->redirects);
++        }
+@@ -706,1 +736,12 @@ execute_command_internal ()
+-      paren_pid = make_child (p = p ? p : savestring (tcmd), fork_flags);
++      paren_pid = make_child (p = p ? p : savestring (tcmd), fork_flags);
++      if (dash_list)
++        {
++          if (paren_pid)
++            run_unwind_frame ("dash-subshell-redirects");
++          else
++            {
++              discard_unwind_frame ("dash-subshell-redirects");
++              dispose_redirects (command->redirects);
++              command->redirects = dash_list;
++            }
++        }
+@@ -865,1 +906,9 @@ execute_command_internal ()
+-  int redirect_failed = do_redirections (command->redirects, RX_ACTIVE|RX_UNDOABLE);
++  int redirect_failed;
++  if (bashos_dash_mode && command->redirects)
++    {
++      begin_unwind_frame ("dash-compound-redirects");
++      redirect_failed = do_redirections (dash_redirect_words (command->redirects), RX_ACTIVE|RX_UNDOABLE);
++      run_unwind_frame ("dash-compound-redirects");
++    }
++  else
++    redirect_failed = do_redirections (command->redirects, RX_ACTIVE|RX_UNDOABLE);
+@@ -954,1 +1003,2 @@ execute_command_internal ()
+-	discard_unwind_frame ("simple_lineno");
++	if (bashos_dash_mode == 0 || command->value.Simple->redirects == 0)
++	  discard_unwind_frame ("simple_lineno");
+@@ -997,2 +1047,4 @@ execute_command_internal ()
+-	      exec_result = wait_for (last_made_pid, 0);
+-	  }
++	      exec_result = wait_for (last_made_pid, 0);
++	  }
++	if (bashos_dash_mode && command->value.Simple->redirects)
++	  run_unwind_frame ("simple_lineno");
+@@ -1775,1 +1827,8 @@ execute_in_subshell ()
+-      if (do_redirections (command->redirects, RX_ACTIVE) != 0)
++      int flags = RX_ACTIVE;
++      if (bashos_dash_mode)
++        {
++          bashos_dash_expand_redirects (command->redirects);
++          if (user_subshell || (subshell_environment & SUBSHELL_ASYNC))
++            flags |= RX_DASH_DIRECT;
++        }
++      if (do_redirections (command->redirects, flags) != 0)
+@@ -4690,5 +4749,75 @@ bashos_sets_variable ()
+-	  return 1;
+-      }
+-  return 0;
+-}
+-
++	  return 1;
++      }
++  return 0;
++}
++
++/* An exec reached through the command builtin also keeps its
++   redirections. Recognize the same options as command dispatch. */
++static int
++dash_prefix_exec (WORD_LIST *words)
++{
++  int type;
++
++  if (words && STREQ (words->word->word, "command") && find_function ("command"))
++    return 0;
++  while (words && STREQ (words->word->word, "command"))
++    {
++      words = check_command_builtin (words, &type);
++      if (type == 0)
++        return 0;
++    }
++  return words && STREQ (words->word->word, "exec") &&
++         find_special_builtin ("exec") == exec_builtin;
++}
++
++/* Apply a simple command's redirects once, after argument expansion
++   and before assignments. Keep them through the wait for a foreground
++   program so its signal report goes to the program's stderr. */
++static int
++dash_push_redirects (REDIRECT *list, WORD_LIST *prefix, WORD_LIST *end,
++                     WORD_LIST *words, int *tracefd)
++{
++  REDIRECT *undo, *saved;
++  int error, permanent, flags;
++
++  permanent = dash_prefix_exec (words);
++  flags = RX_ACTIVE|RX_UNDOABLE;
++  if (permanent && STREQ (words->word->word, "command"))
++    flags |= RX_DASH_EXEC;
++  error = do_redirections (list, flags);
++  if (error && (flags & RX_DASH_EXEC) == 0)
++    {
++      undo_partial_redirects ();
++      dispose_exec_redirects ();
++      return EX_BADUSAGE;
++    }
++
++  undo = redirection_undo_list;
++  saved = exec_redirection_undo_list;
++  redirection_undo_list = exec_redirection_undo_list = (REDIRECT *)NULL;
++  if (echo_command_at_execute)
++    for (REDIRECT *r = undo; r; r = r->next)
++      if (r->redirector.dest == 2)
++        *tracefd = r->instruction == r_close_this ? 2 : r->redirectee.dest;
++
++  /* Even exec must restore the original streams if assignment fails.
++     After a successful exec only the saved descriptors need closing. */
++  if (error == 0 && prefix != end)
++    {
++      begin_unwind_frame ("dash-assignments");
++      if (undo)
++        add_unwind_protect (uw_cleanup_redirects, undo);
++      if (saved)
++        add_unwind_protect (uw_dispose_redirects, saved);
++      if (words)
++        add_unwind_protect (uw_dispose_words, words);
++      do_assignment_statements (prefix, end, words);
++      discard_unwind_frame ("dash-assignments");
++    }
++  dispose_redirects (permanent ? undo : saved);
++  undo = permanent ? saved : undo;
++  if (undo)
++    add_unwind_protect (uw_cleanup_redirects, undo);
++  return error ? EX_BADUSAGE : 0;
++}
++
+@@ -4698,1 +4827,5 @@ execute_simple_command ()
+-  WORD_LIST *words, *lastword;
++  WORD_LIST *words, *lastword;
++  WORD_LIST *args;
++  REDIRECT *redirects;
++  extern void bashos_xtrace_command (WORD_LIST *, int, int);
++  int dash_redirect_failed = 0, dash_tracefd = 2;
+@@ -4868,2 +5001,6 @@ execute_simple_command ()
+-  QUIT;		/* XXX */
+-
++  QUIT;		/* XXX */
++
++  /* Keep the parser's command intact across function calls and loops. */
++  args = simple_command->words;
++  redirects = simple_command->redirects;
++
+@@ -4887,3 +5024,34 @@ execute_simple_command ()
+-      words = expand_words (simple_command->words);
+-      if (cmdflags & CMD_IGNORE_RETURN)
+-	comsub_ignore_return--;
++      /* In sh, defer prefix assignments until redirects succeed. */
++      if (bashos_dash_mode && redirects)
++        while (args && (args->word->flags & W_ASSIGNMENT))
++          args = args->next;
++      words = expand_words (args);
++    }
++  else
++    words = copy_word_list (args);
++
++  if (bashos_dash_mode && redirects)
++    {
++      redirects = dash_redirect_words (redirects);
++      /* The asynchronous child must keep explicit input. */
++      if ((cmdflags & CMD_STDIN_REDIR) && stdin_redirects (redirects))
++        cmdflags &= ~CMD_STDIN_REDIR;
++      dash_redirect_failed = dash_push_redirects (redirects, simple_command->words,
++                                                 args, words, &dash_tracefd);
++      redirects = (REDIRECT *)NULL;
++      if (dash_redirect_failed)
++        {
++          int fatal = words && find_special_builtin (words->word->word);
++          dispose_words (words);
++          words = (WORD_LIST *)NULL;
++          if (fatal && interactive_shell == 0)
++            {
++              last_command_exit_value = EX_BADUSAGE;
++              jump_to_top_level (EXITPROG);
++            }
++        }
++    }
++  if ((cmdflags & CMD_INHIBIT_EXPANSION) == 0)
++    {
++      if (cmdflags & CMD_IGNORE_RETURN)
++        comsub_ignore_return--;
+@@ -4892,2 +5059,0 @@ execute_simple_command ()
+-  else
+-    words = copy_word_list (simple_command->words);
+@@ -4901,5 +5067,2 @@ execute_simple_command ()
+-      if (bashos_dash_mode && echo_command_at_execute)
+-	{
+-	  extern void bashos_xtrace_flush (void);
+-	  bashos_xtrace_flush ();
+-	}
++      if (bashos_dash_mode && echo_command_at_execute && dash_redirect_failed == 0)
++        bashos_xtrace_command (words, 1, dash_tracefd);
+@@ -4908,3 +5071,2 @@ execute_simple_command ()
+-      result = execute_null_command (simple_command->redirects,
+-				     pipe_in, pipe_out,
+-				     already_forked ? 0 : async);
++      result = dash_redirect_failed ? EX_BADUSAGE :
++        execute_null_command (redirects, pipe_in, pipe_out, already_forked ? 0 : async);
+@@ -4926,1 +5088,6 @@ execute_simple_command ()
+-    xtrace_print_word_list (words, 1);
++    {
++      if (bashos_dash_mode)
++        bashos_xtrace_command (words, 1, dash_tracefd);
++      else
++        xtrace_print_word_list (words, 1);
++    }
+@@ -5302,1 +5469,1 @@ execute_simple_command ()
+-		    (stdin_redirects (simple_command->redirects) == 0))
++		    (stdin_redirects (redirects) == 0))
+@@ -5310,1 +5477,1 @@ execute_simple_command ()
+-	    (words, simple_command->redirects, builtin, func,
++	    (words, redirects, builtin, func,
+@@ -5326,1 +5493,1 @@ execute_simple_command ()
+-	    (words, builtin, func, simple_command->redirects, fds_to_close,
++	    (words, builtin, func, redirects, fds_to_close,
+@@ -5414,1 +5581,1 @@ execute_simple_command ()
+-  result = execute_disk_command (words, simple_command->redirects, command_line,
++  result = execute_disk_command (words, redirects, command_line,
+@@ -6460,1 +6627,4 @@ execute_builtin ()
+-		 (bashos_dash_mode && this_command_name && STREQ (this_command_name, "unset")));
++		 (bashos_dash_mode && this_command_name &&
++                  (STREQ (this_command_name, "unset") ||
++                   ((flags & CMD_COMMAND_BUILTIN) &&
++                    (STREQ (this_command_name, "export") || STREQ (this_command_name, "readonly"))))));
+--- redir.c
++++ redir.c
+@@ -245,3 +245,21 @@ redirection_error ()
+-  FREE (allocname);
+-}
+-
++  FREE (allocname);
++}
++
++/* On the first change of a descriptor, dash saves and closes it
++   before trying dup2. A self-duplication leaves it alone. */
++static int
++dash_first_dup (REDIRECT *list, REDIRECT *failed)
++{
++  int fd = failed->redirector.dest;
++
++  for (; list; list = list->next)
++    if ((list->rflags & (REDIR_VARASSIGN|RX_INTERNAL)) == 0 && list->redirector.dest == fd)
++      {
++        if (list->instruction != r_duplicating_input && list->instruction != r_duplicating_output)
++          return 0;
++        if (list->redirectee.dest != fd)
++          return list == failed;
++      }
++  return 0;
++}
++
+@@ -278,1 +296,6 @@ do_redirections ()
+-	  redirection_error (temp, error, fn);
++          int first = error == EBADF && bashos_dash_mode && !(flags & RX_DASH_DIRECT) &&
++                      dash_first_dup (list, temp);
++          if (first && (flags & RX_DASH_EXEC))
++            close (temp->redirector.dest);
++          if (!first || temp->redirector.dest != 2)
++            redirection_error (temp, error, fn);
+--- redir.h
++++ redir.h
+@@ -29,1 +29,3 @@
+-#define RX_CLEXEC	0x04	/* set close-on-exec for opened fds > 2 */
++#define RX_CLEXEC	0x04	/* set close-on-exec for opened fds > 2 */
++#define RX_DASH_DIRECT  0x08    /* subshell applying its own redirects */
++#define RX_DASH_EXEC    0x10    /* command exec retains partial redirects */
+--- subst.c
++++ subst.c
+@@ -389,1 +388,0 @@
+-static int do_assignment_statements (WORD_LIST *, char *, int);
+@@ -7341,9 +7340,8 @@ command_substitute ()
+-      if ((fildes[1] != fileno (stdin)) &&
+-	  (fildes[1] != fileno (stdout)) &&
+-	  (fildes[1] != fileno (stderr)))
+-	close (fildes[1]);
+-
+-      if ((fildes[0] != fileno (stdin)) &&
+-	  (fildes[0] != fileno (stdout)) &&
+-	  (fildes[0] != fileno (stderr)))
+-	close (fildes[0]);
++      /* In sh, stdin or stderr closed by a redirection must stay closed.
++         In particular, read must not wait for the substitution's own
++         output pipe when pipe() reused fd 0 for its read end. */
++      for (int i = 1; i >= 0; i--)
++        if (fildes[i] != fileno (stdout) &&
++            (bashos_dash_mode ||
++             (fildes[i] != fileno (stdin) && fildes[i] != fileno (stderr))))
++          close (fildes[i]);
+@@ -7383,2 +7381,10 @@ command_substitute ()
+-	  expanding_redir = 0;
+-	}
++	  expanding_redir = 0;
++	}
++
++      /* In sh an earlier prefix assignment belongs to the entire
++         substitution. The first command must not consume it. */
++      if (bashos_dash_mode && assigning_in_environment)
++        {
++          merge_temporary_env ();
++          assigning_in_environment = 0;
++        }
+@@ -12532,1 +12538,4 @@ exp_jump_to_top_level ()
+-  if (parse_and_execute_level == 0)
++  /* A fatal expansion in a script must leave the function's local
++     variables in scope until the sh exit trap has run. */
++  if (parse_and_execute_level == 0 &&
++      !(bashos_dash_mode && v == EXITPROG && variable_context && signal_is_trapped (0)))
+@@ -13216,5 +13225,5 @@
+-/* Perform assignment statements optionally preceding a command name COMMAND.
+-   If COMMAND == NULL, is_nullcmd usually == 1. Follow the POSIX rules for
+-   variable assignment errors. */
+-static int
+-do_assignment_statements (WORD_LIST *varlist, char *command, int is_nullcmd)
++/* Apply assignments in [VARLIST, END) to the expanded command ARGS.
++   A null END takes the whole list. A null ARGS assigns in the shell.
++   In sh the assignments can wait until the redirections have succeeded. */
++int
++do_assignment_statements (WORD_LIST *varlist, WORD_LIST *end, WORD_LIST *args)
+@@ -13223,1 +13232,2 @@ do_assignment_statements ()
+-  char *savecmd;
++  char *savecmd, *command = args && args->word ? args->word->word : (char *)NULL;
++  int is_nullcmd = args == 0;
+@@ -13238,2 +13248,9 @@ do_assignment_statements ()
+-  is_special_builtin = posixly_correct && command && find_special_builtin (command);
+-
++  is_special_builtin = posixly_correct && command && find_special_builtin (command);
++
++  /* In sh, special builtins see ordinary shell assignments. This
++     preserves the export flag and lets unset remove the assigned name.
++     An exec with operands passes the assignments to the new program. */
++  if (bashos_dash_mode && is_special_builtin &&
++      (args->next == 0 || STREQ (command, "exec") == 0))
++    assign_func = do_word_assignment;
++
+@@ -13244,1 +13261,1 @@ do_assignment_statements ()
+-  for (temp_list = varlist; temp_list; temp_list = temp_list->next)
++  for (temp_list = varlist; temp_list != end; temp_list = temp_list->next)
+@@ -13247,1 +13264,1 @@ do_assignment_statements ()
+-      assigning_in_environment = is_nullcmd == 0;
++      assigning_in_environment = assign_func == assign_in_env;
+@@ -13316,1 +13333,1 @@ expand_word_list_internal ()
+-	    do_assignment_statements (subst_assign_varlist, (char *)NULL, 1);
++	    do_assignment_statements (subst_assign_varlist, (WORD_LIST *)NULL, (WORD_LIST *)NULL);
+@@ -13354,1 +13371,1 @@ expand_word_list_internal ()
+-      do_assignment_statements (subst_assign_varlist, (new_list && new_list->word) ? new_list->word->word : (char *)NULL, new_list == 0);
++      do_assignment_statements (subst_assign_varlist, (WORD_LIST *)NULL, new_list);
+--- subst.h
++++ subst.h
+@@ -280,1 +280,2 @@
+-extern WORD_LIST *expand_words (WORD_LIST *);
++extern WORD_LIST *expand_words (WORD_LIST *);
++extern int do_assignment_statements (WORD_LIST *, WORD_LIST *, WORD_LIST *);
+--- print_cmd.c
++++ print_cmd.c
+@@ -530,7 +530,12 @@
+-static void
+-bashos_xtrace_prefix (int print_prefix, int with_words)
+-{
+-  WORD_LIST *w;
+-  bashos_xtrace_assignments = REVERSE_LIST (bashos_xtrace_assignments, WORD_LIST *);
+-  if (print_prefix)
+-    fputs (indirection_level_string (), xtrace_fp);
++/* The outer command traces to its original stderr. A substitution
++   inside an assignment traces to the descriptors it inherited. */
++void
++bashos_xtrace_command (WORD_LIST *list, int prefix, int fd)
++{
++  WORD_LIST *w;
++
++  if (xtrace_fd >= 0)
++    fd = xtrace_fd;
++  bashos_xtrace_assignments = REVERSE_LIST (bashos_xtrace_assignments, WORD_LIST *);
++  if (prefix)
++    dprintf (fd, "%s", indirection_level_string ());
+@@ -538,1 +543,1 @@ bashos_xtrace_prefix ()
+-    fprintf (xtrace_fp, "%s%s", w->word->word, (with_words || w->next) ? " " : "");
++    dprintf (fd, "%s%s", w->word->word, (list || w->next) ? " " : "");
+@@ -541,9 +546,4 @@ bashos_xtrace_prefix ()
+-}
+-
+-void
+-bashos_xtrace_flush (void)
+-{
+-  CHECK_XTRACE_FP;
+-  bashos_xtrace_prefix (1, 0);
+-  fputc ('\n', xtrace_fp);
+-  fflush (xtrace_fp);
++  bashos_xtrace_done = 1;
++  for (w = list; w; w = w->next)
++    dprintf (fd, "%s%s", w->word->word ? w->word->word : "", w->next ? " " : "");
++  dprintf (fd, "\n");
+@@ -610,6 +610,1 @@ xtrace_print_word_list ()
+-      bashos_xtrace_prefix (xtflags & 1, list != 0);
+-      bashos_xtrace_done = 1;
+-      for (w = list; w; w = w->next)
+-	fprintf (xtrace_fp, "%s%s", w->word->word ? w->word->word : "", w->next ? " " : "");
+-      fprintf (xtrace_fp, "\n");
+-      fflush (xtrace_fp);
++      bashos_xtrace_command (list, xtflags & 1, 2);
+--- variables.c
++++ variables.c
+@@ -3863,2 +3863,9 @@ assign_in_env ()
+-      if (var && ASSIGN_DISALLOWED (var, 0))
+-	{
++      if (var && ASSIGN_DISALLOWED (var, 0))
++	{
++          /* In sh, expand the value before reporting a read-only
++             variable, just as for a standalone assignment. */
++          if (bashos_dash_mode && readonly_p (var))
++            {
++              value = expand_assignment_string_to_string (name + offset + 1, 0);
++              FREE (value);
++            }
+@@ -4266,1 +4273,2 @@ makunbound ()
+-      old_var->attributes = (exported_p (old_var) && tempvar_p (old_var)) ? att_exported : 0;
++      /* A local in sh keeps its export attribute for a later assignment. */
++      old_var->attributes = (exported_p (old_var) && (bashos_dash_mode || tempvar_p (old_var))) ? att_exported : 0;
+@@ -4612,1 +4620,4 @@ export_environment_candidate ()
+-  return (exported_p (var) && (invisible_p (var) == 0 || imported_p (var)));
++  /* An unset local still shadows an exported outer variable. Keep its
++     name during flattening. Its null value adds no environment entry. */
++  return (exported_p (var) && (invisible_p (var) == 0 || imported_p (var) ||
++          (bashos_dash_mode && local_p (var) && var_isset (var) == 0)));
+--- execute_cmd.h
++++ execute_cmd.h
+@@ -83,1 +83,2 @@
+-extern void undo_partial_redirects (void);
++extern void undo_partial_redirects (void);
++extern void bashos_dash_restore_redirects (void);
+--- unwind_prot.c
++++ unwind_prot.c
+@@ -145,1 +145,23 @@ run_unwind_protects ()
+-    run_unwind_protects_internal ();
++    run_unwind_protects_internal ();
++}
++
++/* Run only CLEANUP entries above the TAG boundary, newest first.
++   Leave all other handlers in place, including local scopes. */
++void
++run_matching_unwind_protects (sh_uwfunc_t *cleanup, const char *tag)
++{
++  UNWIND_ELT **link, *elt;
++
++  for (link = &unwind_protect_list; (elt = *link); )
++    {
++      if (elt->head.cleanup == 0 && STREQ (elt->arg.v, tag))
++        break;
++      if (elt->head.cleanup == cleanup)
++        {
++          *link = elt->head.next;
++          cleanup (elt->arg.v);
++          uwpfree (elt);
++        }
++      else
++        link = &elt->head.next;
++    }
+--- unwind_prot.h
++++ unwind_prot.h
+@@ -40,1 +40,2 @@
+-extern void run_unwind_protects (void);
++extern void run_unwind_protects (void);
++extern void run_matching_unwind_protects (sh_uwfunc_t *, const char *);
+--- trap.c
++++ trap.c
+@@ -1128,2 +1128,4 @@ run_exit_trap ()
+-      (sigmodes[EXIT_TRAP] & (SIG_IGNORED|SIG_INPROGRESS)) == 0)
+-    {
++      (sigmodes[EXIT_TRAP] & (SIG_IGNORED|SIG_INPROGRESS)) == 0)
++    {
++      if (bashos_dash_mode)
++        bashos_dash_restore_redirects ();
+@@ -1564,1 +1566,5 @@ reset_signal_handlers ()
+-  reset_or_restore_signal_handlers (reset_signal);
++  reset_or_restore_signal_handlers (reset_signal);
++  /* An exit trap installed in a subshell must not undo redirections
++     it inherited from the parent. */
++  if (bashos_dash_mode && have_unwind_protects ())
++    begin_unwind_frame ("dash-child");
+--- builtins/evalstring.c
++++ builtins/evalstring.c
+@@ -387,2 +387,7 @@ parse_and_execute ()
+-	{
+-	  should_jump_to_top_level = 0;
++	{
++	  should_jump_to_top_level = 0;
++          /* In sh a fatal error preserves the same local scope for
++             the exit trap as an explicit exit. */
++          if (bashos_dash_mode && (code == ERREXIT || code == EXITPROG) &&
++              variable_context && signal_is_trapped (0))
++            goto exit_with_locals;
+@@ -414,3 +419,4 @@ parse_and_execute ()
+-	      goto out;
+-
+-	    case EXITBLTIN:
++	      goto out;
++
++	    case EXITBLTIN:
++            exit_with_locals:
+@@ -419,2 +425,4 @@ parse_and_execute ()
+-		  if (variable_context && signal_is_trapped (0))
+-		    {
++		  if (variable_context && signal_is_trapped (0))
++		    {
++                      if (bashos_dash_mode)
++                        bashos_dash_restore_redirects ();

@@ -3496,22 +3496,14 @@
 +	      jump_to_top_level (bashos_dash_mode ? EXITPROG : FORCE_EOF);
  	    }
  	  else
-@@ -4616,4 +4623,7 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
-   if (the_printed_command)
-     the_printed_command[0] = '\0';
-+  if (bashos_dash_mode && simple_command->redirects)
-+    bashos_dash_check_redirections (simple_command->redirects);
-+
-   print_simple_command (simple_command);
- 
-@@ -4659,5 +4669,5 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
+@@ -4659,5 +4666,5 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
  	simple_command->words && simple_command->words->word &&
  	simple_command->words->word->word &&
 -	(simple_command->words->word->word[0] == '%'))
 +	(simple_command->words->word->word[0] == '%') && bashos_dash_mode == 0)
      dofork = 0;
  
-@@ -4698,5 +4708,6 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
+@@ -4698,5 +4705,6 @@ execute_simple_command (SIMPLE_COM *simple_command, int pipe_in, int pipe_out, i
  	}
        xc = the_printed_command_except_trap;
 -      if (make_child (p = xc ? savestring (xc) : savestring (""), fork_flags) == 0)
@@ -3519,7 +3511,7 @@
 +      if (make_child (p = p ? p : xc ? savestring (xc) : savestring (""), fork_flags) == 0)
  	{
  	  already_forked = 1;
-@@ -4862,4 +4873,9 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
+@@ -4862,4 +4870,9 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
  #endif
        last_command_exit_value = EXECUTION_FAILURE;
 +      if (bashos_dash_mode && interactive_shell == 0)
@@ -3529,21 +3521,21 @@
 +	}
  #if defined (STRICT_POSIX)
        jump_to_top_level ((interactive_shell == 0) ? FORCE_EOF : DISCARD);
-@@ -4927,5 +4943,5 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
+@@ -4927,5 +4940,5 @@ itrace("execute_simple_command: posix mode tempenv assignment error");
  #if defined (JOB_CONTROL)
    /* Is this command a job control related thing? */
 -  if (words->word->word[0] == '%' && already_forked == 0)
 +  if (words->word->word[0] == '%' && already_forked == 0 && bashos_dash_mode == 0)
      {
        this_command_name = async ? "bg" : "fg";
-@@ -5195,4 +5211,6 @@ run_builtin:
+@@ -5195,4 +5208,6 @@ run_builtin:
  
  execute_from_filesystem:
 +  if (command_line == 0)
 +    command_line = bashos_dash_text ((COMMAND *)NULL, simple_command);
    if (command_line == 0)
      command_line = savestring (the_printed_command_except_trap ? the_printed_command_except_trap : "");
-@@ -5561,5 +5579,6 @@ execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int su
+@@ -5561,5 +5576,6 @@ execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int su
       posixly_correct is set, but we should propagate the temporary environment
       to the enclosing environment only for special builtins. */
 -  isbltinenv = (builtin == source_builtin || builtin == eval_builtin || builtin == unset_builtin || builtin == mapfile_builtin);
@@ -3551,13 +3543,13 @@
 +		 (bashos_dash_mode && this_command_name && STREQ (this_command_name, "unset")));
    should_keep = isbltinenv && builtin != mapfile_builtin;
  #if defined (HISTORY) && defined (READLINE)
-@@ -5760,4 +5779,5 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+@@ -5760,4 +5776,5 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
    char *sfile, *t;
    sh_getopt_state_t *gs;
 +  void *dash_optplace;
    SHELL_VAR *gv;
  
-@@ -5802,4 +5822,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+@@ -5802,4 +5819,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
  	 OPTIND to force a getopts state reset. */
        add_unwind_protect (uw_maybe_restore_getopt_state, gs);
 +      if (bashos_dash_mode)
@@ -3567,7 +3559,7 @@
 +	}
        /* This also, because pop_context has to decrement variable_context */
        add_unwind_protect (uw_function_misc_cleanup, NULL);      
-@@ -5980,5 +6005,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
+@@ -5980,5 +6002,9 @@ execute_function (SHELL_VAR *var, WORD_LIST *words, int flags, struct fd_bitmap
    gv = find_variable ("OPTIND");
    if (gv && gv->context == variable_context)
 -    gs->gs_flags |= 1;
@@ -3578,7 +3570,7 @@
 +    }
  
    if (subshell == 0)
-@@ -6477,9 +6506,12 @@ execute_disk_command (WORD_LIST *words, REDIRECT *redirects, char *command_line,
+@@ -6477,9 +6503,12 @@ execute_disk_command (WORD_LIST *words, REDIRECT *redirects, char *command_line,
        if (command == 0)
  	{
 -	  hookf = find_function (NOTFOUND_HOOK);
@@ -3593,7 +3585,7 @@
 +		pathname = printable_filename (pathname, 0);
  	      internal_error ("%s: %s", pathname, notfound_str);
  	      exit (EX_NOTFOUND);	/* Posix.2 says the exit status is 127 */
-@@ -6716,8 +6748,19 @@ shell_execve (char *command, char **args, char **env)
+@@ -6716,8 +6745,19 @@ shell_execve (char *command, char **args, char **env)
        /* make sure this is set correctly for file_error/report_error */
        last_command_exit_value = (i == ENOENT) ?  EX_NOTFOUND : EX_NOEXEC; /* XXX Posix.2 says that exit status is 126 */
 +      if (bashos_dash_mode && i == EACCES && absolute_program (args[0]) == 0 && this_shell_builtin != exec_builtin)
@@ -3613,7 +3605,7 @@
 +	}
        if (file_isdir (command))
  #if defined (EISDIR)
-@@ -6812,5 +6855,8 @@ shell_execve (char *command, char **args, char **env)
+@@ -6812,5 +6852,8 @@ shell_execve (char *command, char **args, char **env)
        if (check_binary_file (sample, sample_len))
  	{
 -	  internal_error ("%s: %s: %s", command, _("cannot execute binary file"), strerror (i));
@@ -4139,7 +4131,7 @@
 +	    }
  	  internal_error ("cannot %s %s: %s", in ? "open" : "create", filename,
  			  error == ENOENT ? (in ? "No such file" : "Directory nonexistent") : strerror (error));
-@@ -801,4 +807,36 @@ undoablefd (int fd)
+@@ -801,4 +807,58 @@ undoablefd (int fd)
     close-on-exec. FNP, if non-null is a pointer to a location where the
     expanded filename is stored. The caller will free it. */
 +/* bash-os: only a single digit, or `-', can follow >& and <& in sh.
@@ -4154,29 +4146,51 @@
 +  jump_to_top_level (interactive_shell ? DISCARD : EXITPROG);
 +}
 +
-+/* Check this before a fork, so that the shell itself exits.  A word with a
-+   side effect is left until the redirection is made. */
++/* Dash expands the words of a redirection list before changing any
++   descriptor. Work on a copy so a loop or function expands them afresh. */
 +void
-+bashos_dash_check_redirections (REDIRECT *list)
++bashos_dash_expand_redirects (REDIRECT *list)
 +{
-+  char *s, *word;
++  WORD_DESC *word;
++  char *s;
 +
 +  for (; list; list = list->next)
-+    if (list->instruction == r_duplicating_input_word || list->instruction == r_duplicating_output_word)
-+      {
-+	word = list->redirectee.filename->word;
-+	if (strchr (word, '`') || strstr (word, "$(") || (strchr (word, '{') && strpbrk (word, "=?")))
-+	  continue;
-+	s = expand_string_unsplit_to_string (word, 0);
-+	if (s == 0 || *s == '\0' || s[1] || (DIGIT (*s) == 0 && *s != '-'))
-+	  dash_bad_fd ();
-+	free (s);
-+      }
++    {
++      if (expandable_redirection_filename (list) == 0 ||
++          (list->rflags & (RX_INTERNAL|RX_EXPANDED)))
++        continue;
++      word = list->redirectee.filename;
++      if (interactive_shell == 0)
++        word->flags |= W_NOGLOB;
++      s = redirection_expand (word);
++      if (TRANSLATE_REDIRECT (list->instruction))
++        {
++          if (s == 0 || *s == '\0' || s[1] || (DIGIT (*s) == 0 && *s != '-'))
++            {
++              FREE (s);
++              dash_bad_fd ();
++            }
++          dispose_word (word);
++          list->redirectee.dest = *s == '-' ? 0 : *s - '0';
++          if (*s == '-')
++            list->instruction = r_close_this;
++          else
++            list->instruction = list->instruction == r_duplicating_input_word
++                                ? r_duplicating_input : r_duplicating_output;
++          free (s);
++        }
++      else
++        {
++          free (word->word);
++          word->word = s ? s : savestring ("");
++          list->rflags |= RX_EXPANDED;
++        }
++    }
 +}
 +
  static int
  do_redirection_internal (REDIRECT *redirect, int flags, char **fnp)
-@@ -828,4 +866,8 @@ do_redirection_internal (REDIRECT *redirect, int flags, char **fnp)
+@@ -828,4 +888,8 @@ do_redirection_internal (REDIRECT *redirect, int flags, char **fnp)
        /* XXX - what to do with [N]<&$w- where w is unset or null?  ksh93
  	       turns it into [N]<&- or [N]>&- and closes N. */
 +      if (bashos_dash_mode && (redirectee_word == 0 || redirectee_word[0] == '\0' || redirectee_word[1] ||
@@ -4190,7 +4204,7 @@
 @@ -39,4 +39,5 @@
  extern void redirection_error (REDIRECT *, int, char *);
  extern int do_redirections (REDIRECT *, int);
-+extern void bashos_dash_check_redirections (REDIRECT *);
++extern void bashos_dash_expand_redirects (REDIRECT *);
  extern char *redirection_expand (WORD_DESC *);
  extern int stdin_redirects (REDIRECT *);
 --- shell.c

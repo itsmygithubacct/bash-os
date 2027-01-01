@@ -504,6 +504,376 @@
 "127\n127\n",
 "t.sh: 1: typeset: not found\nt.sh: 1: declare: not found\n"
 ],
+"dup-failed-stderr": [
+0,
+"first:2\nsecond:2\nthird:2\nt.sh: 4: 7: Bad file descriptor\n",
+"after\n"
+],
+"dup-failed-source": [
+0,
+"first:2\nsecond:2\nseen\n",
+"t.sh: 2: 7: Bad file descriptor\nt.sh: 3: 7: Bad file descriptor\n"
+],
+"dup-failed-special": [
+2,
+"",
+""
+],
+"dup-failed-subshell": [
+0,
+"status:2\n",
+"t.sh: 2: 7: Bad file descriptor\n"
+],
+"redirect-words-order": [
+0,
+"one:\nread:0\nstatus:2\nseen\n",
+"trace\nt.sh: 6: cannot create missing/err: Directory nonexistent\n"
+],
+"redirect-words-once": [
+0,
+"a\nb\na\nb\n",
+""
+],
+"redirect-words-command": [
+2,
+"1\nout\n",
+"t.sh: 5: Syntax error: Bad fd number\n"
+],
+"redirect-words-empty": [
+0,
+"rc:2\n",
+"t.sh: 2: cannot create : Directory nonexistent\n"
+],
+"redirect-words-compound": [
+0,
+"a\nb\n",
+"group\nsub\n"
+],
+"redirect-assignment-name": [
+0,
+"0 out\nold:0\nout:1\n",
+""
+],
+"redirect-assignment-error": [
+0,
+"2 first\nmark:1\n",
+"t.sh: 2: cannot create missing/file: Directory nonexistent\nrestored\n"
+],
+"redirect-assignment-stdin": [
+0,
+"4 got-first\n",
+""
+],
+"redirect-assignment-order": [
+0,
+"4 x\nfirst\nlast\n",
+""
+],
+"redirect-assignment-stderr": [
+0,
+"0 output\ntrace\n",
+"after\n"
+],
+"redirect-assignment-loop": [
+0,
+"0 src-one\n0 src-two\n0 src-three\ndst-one\ndst-two\ndst-three\n",
+""
+],
+"redirect-assignment-lists": [
+0,
+"4 original\n0 original\nnote\ntarget:0\n",
+""
+],
+"redirect-prefix-failure": [
+0,
+"2 old\nmark:1\n",
+"t.sh: 2: cannot create missing/file: Directory nonexistent\nrestored\n"
+],
+"redirect-prefix-command-exec": [
+0,
+"0 start\nnote\nlater\n",
+""
+],
+"redirect-prefix-function-command": [
+0,
+"0 start\nnote\nfunction exec next\n",
+"later\n"
+],
+"redirect-prefix-stderr": [
+0,
+"0 start\nmessage\n",
+"restored\n"
+],
+"redirect-prefix-order": [
+0,
+"0\narg\nredir\nassign\nvalue\n",
+""
+],
+"redirect-prefix-input": [
+0,
+"got-text\n0 start\n",
+""
+],
+"redirect-prefix-special": [
+0,
+"0 next\nnote\n",
+"restored\n"
+],
+"redirect-prefix-no-command": [
+0,
+"6 next\nnote\n",
+"restored\n"
+],
+"redirect-prefix-exec": [
+0,
+"0 next\nnote\nlater\n",
+""
+],
+"redirect-prefix-descriptor": [
+0,
+"2 old\nmark:1\n",
+"t.sh: 2: 7: Bad file descriptor\nrestored\n"
+],
+"redirect-assignment-xtrace": [
+0,
+"outer\n",
+"+ x=outer\n+ set +x\n"
+],
+"redirect-prefix-xtrace": [
+0,
+"+ echo note\nnote\n+ echo value\n",
+"+ x=value true\n+ set +x\nrestored\n"
+],
+"redirect-prefix-xtrace-closed": [
+0,
+"ok\n",
+"+ x=out echo ok\n+ set +x\nrestored\n"
+],
+"redirect-prefix-xtrace-error": [
+0,
+"t.sh: 2: cannot create missing/file: Directory nonexistent\n",
+"+ set +x\n"
+],
+"redirect-assignment-xtrace-repeat": [
+0,
+"+ echo msg\nmsg\n+ echo value\nvalue\n",
+"+ x=value\n+ set +x\n"
+],
+"redirect-assignment-closed-input": [
+0,
+"0 closed\n",
+""
+],
+"redirect-prefix-closed-input": [
+0,
+"closed\n0\n",
+""
+],
+"redirect-prefix-async-input": [
+0,
+"0\ndata\n",
+""
+],
+"redirect-prefix-async-function": [
+0,
+"0\nprefix data\n",
+""
+],
+"redirect-prefix-async-closed-input": [
+0,
+"0\nclosed\n",
+""
+],
+"assign-substitution-value": [
+0,
+"0 one one\n",
+"one\n"
+],
+"assign-substitution-function": [
+0,
+"new new\nnew\n0 old\n",
+""
+],
+"assign-substitution-child": [
+0,
+"active:active\nunset:unset\n",
+""
+],
+"assign-readonly-substitution": [
+2,
+"called\n",
+"note\nt.sh: 3: x: is read only\n"
+],
+"assign-readonly-effect": [
+2,
+"2 5 original\n",
+"t.sh: 4: x: is read only\n"
+],
+"assign-readonly-failed-redirect": [
+0,
+"2 old\nmark:1\n",
+"t.sh: 2: cannot create missing/file: Directory nonexistent\n"
+],
+"assign-unset": [
+0,
+"0 unset\n0 unset\n",
+""
+],
+"assign-unset-local": [
+0,
+"0 unset\nouter\n",
+""
+],
+"assign-special-export": [
+0,
+"value value\nunset:unset\nchanged:unset\nchanged new\n",
+""
+],
+"assign-special-exec": [
+0,
+"value\nunset\nunset:other\n",
+""
+],
+"assign-command-export": [
+0,
+"0 old\nunset\n",
+""
+],
+"assign-command-readonly": [
+0,
+"0 old\n0 last\n",
+""
+],
+"assign-child-export": [
+0,
+"unset\nsecond\nthird\n",
+""
+],
+"assign-local-export-unset": [
+0,
+"unset\nunset\nagain\nouter\n",
+""
+],
+"assign-local-export-nested": [
+0,
+"unset\nouter\n",
+""
+],
+"redirect-command-exec-failure": [
+0,
+"status:2\nt.sh: 1: 7: Bad file descriptor\nafter\n",
+""
+],
+"redirect-command-exec-first-dup": [
+0,
+"status:2\nwrite:2\n",
+""
+],
+"redirect-command-exec-next-dup": [
+0,
+"status:2\nafter\n",
+"t.sh: 1: 7: Bad file descriptor\n"
+],
+"redirect-command-exec-input": [
+0,
+"status:2\n0 data\n",
+"t.sh: 2: cannot create missing/file: Directory nonexistent\n"
+],
+"redirect-command-exec-prefix": [
+0,
+"2 old\nseen:1\nt.sh: 2: cannot open absent: No such file\nafter\n",
+""
+],
+"redirect-exec-readonly": [
+2,
+"sub\nt.sh: 3: x: is read only\n",
+"trap:2 old\n"
+],
+"redirect-command-exec-readonly": [
+2,
+"t.sh: 3: x: is read only\n",
+"trap:2 old\n"
+],
+"redirect-command-exec-shadow": [
+0,
+"called\n",
+"after\n"
+],
+"redirect-xtrace-failure": [
+0,
+"status:2\nt.sh: 2: 7: Bad file descriptor\n",
+"+ echo status:2\n+ set +x\n"
+],
+"redirect-xtrace-failure-external": [
+0,
+"status:2\n",
+"t.sh: 2: cannot create missing/file: Directory nonexistent\n+ echo status:2\n+ set +x\n"
+],
+"redirect-xtrace-failure-function": [
+0,
+"status:2\n",
+"+ echo status:2\n"
+],
+"redirect-exit-trap-file": [
+3,
+"",
+"trap:3\n"
+],
+"c:redirect-exit-function": [
+3,
+"",
+"trap:3 inner\n"
+],
+"c:redirect-exit-nested": [
+3,
+"trap:3 inner\n",
+"err\n"
+],
+"redirect-exit-prior": [
+3,
+"trap:3\n",
+""
+],
+"redirect-exit-subshell": [
+0,
+"result:5\ntrap:5\n",
+""
+],
+"c:redirect-errexit-function": [
+1,
+"",
+"trap:1 inner\n"
+],
+"s:redirect-errexit-prefix": [
+1,
+"",
+"trap:1\n"
+],
+"c:redirect-errexit-external": [
+1,
+"",
+"trap:1 inner\n"
+],
+"c:redirect-exit-readonly": [
+2,
+"",
+"sh: 3: n: is read only\ntrap:2 inner\n"
+],
+"redirect-exit-readonly-file": [
+2,
+"t.sh: 3: n: is read only\n",
+"2 inner\n"
+],
+"s:redirect-exit-readonly-stdin": [
+2,
+"",
+"2 inner\n"
+],
+"redirect-exit-readonly-nested": [
+2,
+"t.sh: 3: n: is read only\n",
+"2 inner\n"
+],
 "dupout1": [
 2,
 "",
