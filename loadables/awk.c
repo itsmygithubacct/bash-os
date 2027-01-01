@@ -6675,6 +6675,14 @@ bawk_div_zero_fatal (bawk_ctx *c, size_t off, const char *what)
     c->fatal_flag = 1;
 }
 
+/* Debian mawk prints a minus sign on NaNs produced by invalid arithmetic.
+   Keep the sign of an existing NaN, including one negated by the program. */
+static double
+bawk_math_result (double v, double a, double b)
+{
+    return isnan (v) && bawk_lex_mawk && !isnan (a) && !isnan (b) ? -NAN : v;
+}
+
 static BAWK_OWN_FRAME bawk_val
 bawk_eval_assign (bawk_ctx *c, bawk_node *n)
 {
@@ -6706,6 +6714,7 @@ bawk_eval_assign (bawk_ctx *c, bawk_node *n)
         case T_MODEQ:   if (b == 0 && !c->mawk) { bawk_div_zero_fatal (c, n->src_off, " in `%='"); v = 0; } else v = fmod (a, b); break;
         case T_POWEQ:   v = pow (a, b); break;
     }
+    v = bawk_math_result (v, a, b);
     bawk_val nv = {0};
     bawk_val_set_num (&nv, v);
     bawk_val_free (&cur);
@@ -6765,7 +6774,7 @@ bawk_eval_binop (bawk_ctx *c, bawk_node *n)
             case BAWK_BINOP_MOD: if (b == 0 && !c->mawk) { bawk_div_zero_fatal (c, n->src_off, " in `%'"); v = 0; } else v = fmod (a, b); break;
             case BAWK_BINOP_POW: v = pow (a, b); break;
         }
-        bawk_val_set_num (&r, v);
+        bawk_val_set_num (&r, bawk_math_result (v, a, b));
     } else {
         int both_n = bawk_both_numeric (&A, &B);
         int cmp;
@@ -7379,10 +7388,14 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
             bawk_val_set_num (&r, trunc (bawk_val_to_num (&args[0])));
             break;
         }
-        case BFN_SQRT: bawk_val_set_num (&r, sqrt (bawk_val_to_num (&args[0]))); break;
-        case BFN_SIN:  bawk_val_set_num (&r, sin  (bawk_val_to_num (&args[0]))); break;
-        case BFN_COS:  bawk_val_set_num (&r, cos  (bawk_val_to_num (&args[0]))); break;
-        case BFN_LOG:  bawk_val_set_num (&r, log  (bawk_val_to_num (&args[0]))); break;
+        case BFN_SQRT: case BFN_SIN: case BFN_COS: case BFN_LOG: {
+            double a = bawk_val_to_num (&args[0]);
+            double v = n->builtin_id == BFN_SQRT ? sqrt (a)
+                     : n->builtin_id == BFN_SIN ? sin (a)
+                     : n->builtin_id == BFN_COS ? cos (a) : log (a);
+            bawk_val_set_num (&r, bawk_math_result (v, a, 0));
+            break;
+        }
         case BFN_EXP:  bawk_val_set_num (&r, exp  (bawk_val_to_num (&args[0]))); break;
         case BFN_ATAN2:
             bawk_val_set_num (&r, atan2 (bawk_val_to_num (&args[0]),

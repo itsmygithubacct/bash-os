@@ -35,6 +35,18 @@
       "stdout": "2 mawk\n3\n"
     },
     {
+      "id": "arithmetic-nan-sign",
+      "kind": "parity",
+      "purpose": "Keep the sign of a NaN after invalid arithmetic, negation and compound assignment.",
+      "requires": [
+        "mawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "LC_ALL=C mawk 'BEGIN { x = 0; x /= 0; print x, -x, -x + 1, 1 % 0, sqrt(-1), log(-1), sin(1/0), (-3)^0.5 }'\n"
+    },
+    {
       "id": "character-numbers",
       "kind": "parity",
       "purpose": "Use the low byte for large numeric arguments to %c and the signed spelling of nonfinite values.",
