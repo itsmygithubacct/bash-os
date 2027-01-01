@@ -13,7 +13,7 @@ BOS_SHARED int bcu_numfmt_cmd (WORD_LIST *list);
 
 #include "gnu-longopt.h"
 #include "own-stdin.h"
-#include "finish-output.h"
+#include "name-error.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <limits.h>
@@ -1021,13 +1021,17 @@ bcu_numfmt_cmd (WORD_LIST *list)
             fflush (stdout);
             fputs ("numfmt: failed to convert some of the input numbers\n", stderr);
         }
+        /* An abort or the final debug message flushes the output before
+           the diagnostic. A write failure then has no reliable errno. */
+        if (status == 2 && (opt.invalid == NF_ABORT || opt.debug) && bos_write_failed ())
+            status = 1;
         if (status == 2 && opt.invalid >= NF_WARN)
             status = 0;
     }
     if (opt.ranges != &first)
         free (opt.ranges);
     bos_getopt_free (&g);
-    return bos_finish_output (status);
+    return sh_chkwrite (status);
 }
 
 #endif

@@ -25,6 +25,17 @@ for first, second in (commands, commands[::-1]):
     check(f"{first} --invalid=fail 4 bad 6; rc=$?; "
           f"{second} --from=si 3K; exit $rc",
           b"4\nbad\n6\n3000\n", b"numfmt: invalid number: 'bad'\n", 2)
+    # A failed write must not leave an error on the next command's stdout.
+    check(f"{first} --invalid=ignore >&- 2>/dev/null; rc=$?; {second} 8; exit $rc",
+          b"8\n", status=1, data=b"bad\n")
+    check(f"{first} 1 >&-", b"", b"numfmt: write error: Bad file descriptor\n", 1)
+    check(f"{first} 2 bad >&-", b"",
+          b"numfmt: invalid number: 'bad'\nnumfmt: write error: Bad file descriptor\n", 1)
+    if Path("/dev/full").is_char_device():
+        check(f"{first} 2 >/dev/full", b"", b"numfmt: write error: No space left on device\n", 1)
+        check(f"{first} 2 bad >/dev/full", b"",
+              b"numfmt: invalid number: 'bad'\nnumfmt: write error\n", 1)
+    check(f"{first} >&-", b"")
     check(f"{first} --padding=0 9", b"", b"numfmt: invalid padding value '0'\n", 1)
     check(f"{first} -z --from=auto", b"1024\x002000", data=b"1Ki\x002K")
     check(f"{first} --round=nearest --format='%.1f' -- -1.25 1.25; "
