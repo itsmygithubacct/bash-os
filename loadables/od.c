@@ -42,6 +42,7 @@
 
 #include "loadables.h"
 #include "utility-signal.h"
+#include "seek-input.h"
 #include "gnu-longopt.h"
 #include "sized-number.h"
 #include "name-error.h"
@@ -445,6 +446,17 @@ od_next_input (od_input *in)
     return 0;
 }
 
+/* A short read while dumping or skipping ends this operand. */
+static int
+od_after_read (od_input *in)
+{
+    if (ferror (in->file)) {
+        bos_name_error (in->name, errno ? errno : EIO);
+        in->status = EXECUTION_FAILURE;
+    }
+    return od_next_input (in);
+}
+
 static size_t
 od_read_input (od_input *in, unsigned char *buf, size_t want)
 {
@@ -456,11 +468,7 @@ od_read_input (od_input *in, unsigned char *buf, size_t want)
         size_t got = bos_fread (buf + n, 1, want - n, in->file);
         n += got;
         if (n == want) break;
-        if (ferror (in->file)) {
-            bos_name_error (in->name, errno ? errno : EIO);
-            in->status = EXECUTION_FAILURE;
-        }
-        if (!od_next_input (in)) break;
+        if (!od_after_read (in)) break;
     }
     if (in->remaining >= 0) in->remaining -= (long long) n;
     return n;
@@ -621,34 +629,27 @@ od_strings_gnu (od_input *in, const od_opts *o, int min, long long start)
     return EXECUTION_SUCCESS;
 }
 
+/* Return the part of N that this stream could not supply. */
+static long long
+od_discard (FILE *f, long long n)
+{
+    unsigned char buf[4096];
+    while (n > 0) {
+        size_t want = n < (long long) sizeof buf ? (size_t) n : sizeof buf;
+        size_t got = bos_fread (buf, 1, want, f);
+        n -= (long long) got;
+        if (got < want) break;
+    }
+    return n;
+}
+
 static int
 od_skip_file (FILE *f, long long n)
 {
-    unsigned char discard[4096];
-
-    if (n <= 0)
+    if (n <= 0 || ((off_t) n == n && fseeko (f, (off_t) n, SEEK_CUR) == 0))
         return 0;
-
-    /* Skip from the current position, as GNU od does: stdin is shared with
-       the shell, and a `read' before od leaves its offset past the start. */
-    if (fseeko (f, (off_t)n, SEEK_CUR) == 0)
-        return 0;
-
-    if (ferror (f))
-        clearerr (f);
-
-    while (n > 0) {
-        size_t want = sizeof discard;
-        size_t got;
-
-        if ((long long)want > n)
-            want = (size_t)n;
-        got = bos_fread (discard, 1, want, f);
-        if (got == 0)
-            return -1;
-        n -= (long long)got;
-    }
-    return 0;
+    clearerr (f);
+    return od_discard (f, n) ? -1 : 0;
 }
 
 /* The custom -s mode has no GNU oracle. Retain its per-file behavior;
@@ -695,15 +696,10 @@ od_custom_strings (WORD_LIST *list, od_opts *o)
 static int
 od_skip_input (od_input *in, long long n)
 {
-    unsigned char discard[4096];
-    /* Reading also handles short and empty files without seeking past EOF
-       or restarting the skip count at the next operand. */
     while (n > 0) {
-        size_t want = sizeof discard;
-        if ((long long) want > n) want = (size_t) n;
-        size_t got = od_read_input (in, discard, want);
-        if (got == 0) return -1;
-        n -= (long long) got;
+        long long skipped = bos_seek_input (in->file, n);
+        n = skipped ? n - skipped : od_discard (in->file, n);
+        if (n && !od_after_read (in)) return -1;
     }
     return 0;
 }

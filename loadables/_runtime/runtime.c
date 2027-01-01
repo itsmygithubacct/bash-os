@@ -27,6 +27,7 @@
 #include "term-size.h"
 #include "text-table.h"
 #include "utility-signal.h"
+#include "seek-input.h"
 #include "uuid-text.h"
 #include "hex.h"
 #include "make-dirs.h"

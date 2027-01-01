@@ -31,13 +31,7 @@
 #include "gnu-quote.h"
 #include "ucs-width.h"
 #include "utility-signal.h"
-
-/* fread, but nothing more when a signal would have ended the program. */
-static size_t
-bwc_read (void *to, size_t size, size_t n, FILE *f)
-{
-    return bos_program_is_dead () ? 0 : fread (to, size, n, f);
-}
+#include "seek-input.h"
 
 typedef struct {
     long long lines;
@@ -115,7 +109,7 @@ bwc_count_fast (FILE *f, bwc_counts *c)
     int nbsp = bwc_nbsp_ok ();        /* in a unibyte locale GNU treats the byte 0xA0 as one */
     size_t off = 0, n;
     for (;;) {
-        n = bwc_read (buf + off, 1, sizeof buf - 4 - off, f);
+        n = bos_fread (buf + off, 1, sizeof buf - 4 - off, f);
         int eof = (n == 0 || feof (f));
         size_t have = off + n;
         B += (long long) n;
@@ -176,7 +170,7 @@ bwc_count_stream (FILE *f, bwc_counts *c, int lflag, int wflag, int Lflag)
     size_t off = 0, n;
 #define BWC_WORDCHAR() do { if (!in_word) { in_word = 1; W++; } } while (0)
     for (;;) {
-        n = bwc_read (buf + off, 1, 65536, f);
+        n = bos_fread (buf + off, 1, 65536, f);
         int eof = (n == 0 || feof (f));
         B += (long long) n;
         const unsigned char *p = buf, *end = buf + off + n;
@@ -249,8 +243,7 @@ bwc_digits (unsigned long long v)
 /* Byte counts and single-byte character counts do not require word or
    display-width classification. Count only the requested fields, keeping
    the existing decoding path for multibyte characters and display widths.
-   Reading the stream (rather than using a cached file size) also preserves
-   its current position and works for pipes and changing pseudo-files. */
+   After a seek, read through EOF in case the file has grown. */
 static int
 bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
                     int cflag, int mflag, int Lflag)
@@ -259,7 +252,9 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         (!mflag || MB_CUR_MAX == 1)) {
         unsigned char buf[65536];
         size_t n;
-        while (!feof (f) && (n = bwc_read (buf, 1, sizeof buf, f)) != 0) {
+        if (!lflag && !bos_program_is_dead ())
+            c->bytes = c->chars = bos_seek_input (f, -1);
+        while (!feof (f) && (n = bos_fread (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
             if (lflag) c->lines += bwc_newlines (buf, n);
@@ -270,7 +265,7 @@ bwc_count_selected (FILE *f, bwc_counts *c, int lflag, int wflag,
         unsigned char buf[65536];
         long long width = 0;
         size_t n;
-        while (!feof (f) && (n = bwc_read (buf, 1, sizeof buf, f)) != 0) {
+        while (!feof (f) && (n = bos_fread (buf, 1, sizeof buf, f)) != 0) {
             c->bytes += (long long) n;
             c->chars += (long long) n;
             const unsigned char *p = buf, *end = buf + n;
@@ -379,15 +374,6 @@ static int
 bwc_number_width (char **files, int nfiles, int ncols, int stdin_is_list)
 {
     if (nfiles == 0 || (nfiles == 1 && ncols == 1))
-        return 1;
-
-    struct stat st;
-    int first_failed;
-    if (strcmp (files[0], "-") == 0)
-        first_failed = fstat (STDIN_FILENO, &st);
-    else
-        first_failed = stat (files[0], &st);
-    if (first_failed > 0)
         return 1;
 
     int minimum_width = 1;

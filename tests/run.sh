@@ -247,6 +247,7 @@ check 'expand complete options' python3 tests/sol-expand-options.py out/bash
 check 'expand descriptor ownership' python3 tests/review-expand-descriptors.py out/bash
 check 'PCRE capture and error contracts' python3 tests/sol-pcre-check.py out/bash
 check 'wc locale and boundary contracts' python3 tests/sol-wc-check.py out/bash
+check 'wc and od input positions and sparse files' python3 tests/seek-input.py out/bash
 check 'unexpand tab and stream contracts' python3 tests/sol-unexpand-parity.py out/bash
 check 'crypto independent byte contracts' python3 tests/sol-crypto-check.py out/bash
 check 'P-256 and ACME independent interoperability' python3 tests/p256-check.py out/bash --report out/p256-native.json
@@ -536,6 +537,7 @@ check 'static pr sol-pr-pages contracts' python3 tests/sol-pr-pages.py out/bash-
 check 'static pr sol-pr-stream contracts' python3 tests/sol-pr-stream.py out/bash-static
 check 'static PCRE capture and error contracts' python3 tests/sol-pcre-check.py out/bash-static
 check 'static wc locale and boundary contracts' python3 tests/sol-wc-check.py out/bash-static
+check 'static wc and od input positions and sparse files' python3 tests/seek-input.py out/bash-static
 check 'static unexpand tab and stream contracts' python3 tests/sol-unexpand-parity.py out/bash-static
 check 'static crypto independent byte contracts' python3 tests/sol-crypto-check.py out/bash-static
 check 'first answers of TLS servers' python3 tests/tls-server-hello.py out/bash out/bash-static
