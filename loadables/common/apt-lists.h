@@ -211,16 +211,27 @@ name:
     return 1;
 }
 
-/* The value of the field WANTED of a paragraph; the last one counts. */
-static struct al_text
-al_field (struct al_text p, const char *wanted)
+/* Fill a zeroed array in the order requested. For repeated fields the
+   last value counts, whether the caller wants one field or a whole record. */
+static inline void
+al_fields (struct al_text p, const char *const *keys, struct al_text *values, size_t count)
 {
-    struct al_text name, value, all, found = { NULL, 0 };
+    struct al_text name, value, all;
     size_t at = 0;
 
     while (al_next_field (p, &at, &name, &value, &all) > 0)
-        if (al_is (name, wanted))
-            found = value;
+        for (size_t i = 0; i < count; i++)
+            if (al_is (name, keys[i])) {
+                values[i] = value;
+                break;
+            }
+}
+
+static struct al_text
+al_field (struct al_text p, const char *wanted)
+{
+    struct al_text found = { NULL, 0 };
+    al_fields (p, &wanted, &found, 1);
     return found;
 }
 
@@ -1010,6 +1021,7 @@ struct al_pkg {
     struct al_provide *provided;
     int id, seen;
     unsigned char state;                /* config-files and so on */
+    unsigned char automatic;            /* extended_states */
     struct al_pkg *next;
 };
 
@@ -2250,6 +2262,12 @@ al_candidate (const struct al_pkg *p)
     return best;
 }
 
+static int
+al_upgradable (const struct al_pkg *p, const struct al_ver *best)
+{
+    return p->current && best && al_compare (best->version, p->current->version) > 0;
+}
+
 /* ---- descriptions ---- */
 
 /* The description of V in the language that comes first. */
@@ -2423,25 +2441,74 @@ ap_syntax (const char *word, size_t start, size_t end, const char *message)
     return text;
 }
 
-/* The argument of ?name(...) or ~n. A quoted argument can contain the
-   operators and punctuation of the pattern language. */
-static const char *
-ap_name_pattern (const char *word, struct ac_words *others, const char **error)
+/* In a word argument leading blanks are skipped, but trailing blanks
+   belong to an unquoted word. */
+static size_t
+ap_skip_space (const char *word, size_t at, size_t end)
 {
-    size_t len = strlen (word);
+    while (at < end && isspace ((unsigned char) word[at]))
+        at++;
+    return at;
+}
+
+static const char *
+ap_missing_arg (const char *word, size_t at)
+{
+    return ap_syntax (word, at, strlen (word), "Expected pattern, quoted word, or word");
+}
+
+static const char *
+ap_unclosed (const char *word, size_t start)
+{
+    const char *end = strchr (word + start, ')');
+    if (end)
+        return ap_syntax (word, end + 1 - word, strlen (word), "Expected end of file");
+    if (!word[start])
+        return ap_missing_arg (word, start);
+    return ap_syntax (word, start, strlen (word),
+                      "Expected closing parenthesis or comma after last argument, received ");
+}
+
+static const char *
+ap_arity (const char *word, const char *name, struct al_text args)
+{
+    size_t count = args.n != 0;
+    for (size_t i = 0; i < args.n; i++)
+        count += args.at[i] == ',';
+    return ap_syntax (word, 0, strlen (word),
+                      dp_text ("%s expects 1 arguments, but received %zu arguments", name, count));
+}
+
+/* The argument of ?name(...), ~n or ?exact-name(...). A quoted argument
+   can contain the operators and punctuation of the pattern language. */
+static const char *
+ap_name_pattern (const char *word, int exact, struct ac_words *others, const char **error)
+{
+    size_t len = strlen (word), end = len;
     int short_form = *word == '~';
-    size_t start = short_form ? 2 : 6, end = short_form ? len : len - 1;
+    size_t start = ap_skip_space (word, short_form ? 2 : exact ? 12 : 6, len);
     const char *arg = word + start;
+
+    if (!short_form) {
+        if (word[--end] != ')') {
+            *error = ap_unclosed (word, start);
+            return NULL;
+        }
+        if (*arg == '"' || memchr (arg, ',', end - start)) {
+            while (end > start && isspace ((unsigned char) word[end - 1]))
+                end--;
+            if (end > start && word[end - 1] == ',')
+                end--;
+        }
+    }
     if (end >= start + 2 && *arg == '"' && word[end - 1] == '"')
         return dp_text ("%.*s", (int) (end - start - 2), arg + 1);
     size_t bar = start + strcspn (arg, "|");
-    if (start == end && short_form)
-        *error = ap_syntax (word, start, end, "Expected pattern, quoted word, or word");
-    else if (start == end || (!short_form && strchr (arg, ','))) {
-        int count = start != end;
-        for (const char *q = arg; *q; q++)
-            count += *q == ',';
-        *error = ap_syntax (word, 0, len, dp_text ("?name expects 1 arguments, but received %d arguments", count));
+    if ((start == end && short_form) || (!short_form && *arg == ','))
+        *error = ap_missing_arg (word, start);
+    else if (start == end || (!short_form && memchr (arg, ',', end - start))) {
+        *error = ap_arity (word, exact ? "?exact-name" : "?name",
+                           (struct al_text) { arg, end - start });
     } else if (*arg == '(')
         *error = ap_syntax (word, start + 1, len, "Expected pattern after '('");
     else if (short_form) {
@@ -2457,11 +2524,162 @@ ap_name_pattern (const char *word, struct ac_words *others, const char **error)
         }
         if (start < end)
             return word + start;
-        *error = ap_syntax (word, end, end, "Expected pattern, quoted word, or word");
+        *error = ap_missing_arg (word, end);
     } else if (bar < end)
         *error = ap_syntax (word, start, bar, "Expected closing parenthesis or comma after last argument, received |");
     else
         return dp_text ("%.*s", (int) (end - start), arg);
+    return NULL;
+}
+
+static struct al_pkg *
+al_lookup (const char *name)
+{
+    size_t n = strcspn (name, ":");
+    struct al_group *g = al_group_find (name, n);
+    const char *arch = name[n] ? name + n + 1 : al_native;
+    if (!strcmp (arch, "any") || !strcmp (arch, "all") || !strcmp (arch, "native"))
+        arch = al_native;
+    return g ? al_pkg_find (g, arch) : NULL;
+}
+
+static struct al_text al_previous_state;
+
+static struct al_pkg *
+al_state_package (struct al_text record)
+{
+    char *name = al_field_text (record, "Package"), *arch = al_field_text (record, "Architecture");
+    return name ? al_lookup (arch ? dp_text ("%s:%s", name, arch) : name) : NULL;
+}
+
+/* apt already reads this file for package plans. For apt-cache, only
+   the automatic selection needs to read it. */
+static int
+al_read_states (void)
+{
+    static int done;
+    size_t at = 0;
+    struct stat st;
+    struct al_text text, record;
+
+    if (done)
+        return 1;
+    if (!al_load (ac_file ("Dir::State::extended_states"), &text.at, &text.n, &st))
+        return errno == ENOENT;
+    done = 1;
+    al_previous_state = text;
+    while (al_paragraph (text, &at, &record)) {
+        struct al_pkg *p = al_state_package (record);
+        if (p)
+            p->automatic = al_yes (al_field_text (record, "Auto-Installed"), 0);
+    }
+    return 1;
+}
+
+static struct al_place *
+al_origin (struct al_ver *v)
+{
+    for (struct al_place *r = v->places; r; r = r->next)
+        if (al_files[r->file].kind == AL_PACKAGES)
+            return r;
+    return NULL;
+}
+
+/* Package patterns select architectures independently. They restrict the
+   set of packages, not the versions displayed for each match. */
+static int
+ap_matches (struct al_pkg *p, int key)
+{
+    switch (key) {
+    case 'i': return p->current != NULL;
+    case 'U': return p->current && al_upgradable (p, al_candidate (p));
+    case 'c': return p->state == DP_CONFIG_FILES;
+    case 'v': return !p->versions;
+    case 'M': return p->automatic;
+    case 'E':
+        for (struct al_ver *v = p->versions; v; v = v->next)
+            if (al_yes (al_field_text (v->places->text, "Essential"), 0))
+                return 1;
+        return 0;
+    case 'o':
+        for (struct al_ver *v = p->versions; v; v = v->next)
+            if (al_origin (v))
+                return 0;
+        return p->current != NULL;
+    default: return key == 'T';
+    }
+}
+
+/* Accept the long and short spelling of a state, optionally negated.
+   Return the syntax error separately, as the caller may also try a regex. */
+static const char *
+ap_state_pattern (const char *word, struct ap_list *list)
+{
+    static const struct { char key; const char *name; } states[] = {
+        { 'i', "?installed" }, { 'U', "?upgradable" }, { 'c', "?config-files" },
+        { 'v', "?virtual" }, { 'M', "?automatic" }, { 'E', "?essential" },
+        { 'o', "?obsolete" }, { 'T', "?true" }, { 'F', "?false" }
+    };
+    size_t len = strlen (word), n = len;
+    const char *s = word;
+    int negate = 0, key = 0;
+
+    while (n && (*s == '!' || (n >= 6 && !strncmp (s, "?not(", 5) && s[n - 1] == ')'))) {
+        struct al_text arg;
+        negate = !negate;
+        if (*s == '!') {
+            arg = al_trim ((struct al_text) { s + 1, n - 1 });
+            if (!arg.n || (*arg.at != '?' && *arg.at != '~'))
+                return ap_syntax (word, arg.at - word, len, "Expected pattern");
+        } else {
+            arg = al_trim ((struct al_text) { s + 5, n - 6 });
+            if (!arg.n || (!memchr (arg.at, '(', arg.n) && memchr (arg.at, ',', arg.n)))
+                return ap_arity (word, "?not", arg);
+        }
+        s = arg.at;
+        n = arg.n;
+    }
+    size_t start = s - word;
+    if (n == 1 && *s == '?')
+        return ap_syntax (word, start, start, "Pattern must have a term/name");
+    size_t width = strcspn (s, "(");
+    if (width > n)
+        width = n;
+    for (size_t i = 0; i < sizeof states / sizeof *states; i++) {
+        const char *name = states[i].name;
+        if ((width == 2 && *s == '~' && s[1] == states[i].key)
+            || (width == strlen (name) && !memcmp (s, name, width))) {
+            if (width < n) {
+                size_t at = ap_skip_space (word, start + width + 1, start + n);
+                if (*s == '~')
+                    return ap_syntax (word, at, len, "Expected pattern after '('");
+                if (at == start + n || word[at] == ',')
+                    return ap_missing_arg (word, at);
+                if (s[n - 1] != ')')
+                    return ap_unclosed (word, at);
+                return ap_syntax (word, start, start + n, dp_text ("%s does not expect an argument list", name));
+            }
+            key = states[i].key;
+            break;
+        }
+    }
+    if (!key) {
+        if (*s == '~')
+            return ap_syntax (word, start, start + n, "Unknown short pattern");
+        if (!strcmp (word, "?exact-name") || !strcmp (word, "?name"))
+            return ap_syntax (word, 0, len, dp_text ("%s expects an argument list", word));
+        return ap_syntax (word, start, start + n, dp_text ("Unrecognized pattern '%.*s'", (int) width, s));
+    }
+    al_open_pins (0);
+    if (key == 'M' && !al_read_states ()) {
+        ac_say ('E', "Could not read extended states");
+        return NULL;
+    }
+    for (size_t i = 0; i < al_table_size; i++)
+        for (struct al_group *g = al_table[i]; g; g = g->next)
+            for (struct al_pkg *p = g->packages; p; p = p->next)
+                if (ap_matches (p, key) != negate)
+                    ap_add (list, p);
     return NULL;
 }
 
@@ -2479,12 +2697,19 @@ ap_packages (const char *word, struct ap_list *list, struct ap_errors *errors)
         ap_add (list, p);
         return 1;
     }
-    if ((!strncmp (word, "?name(", 6) && word[strlen (word) - 1] == ')') || !strncmp (word, "~n", 2)) {
-        const char *why = NULL, *arg = ap_name_pattern (word, &others, &why);
+    int exact = !strncmp (word, "?exact-name(", 12);
+    if (exact || !strncmp (word, "?name(", 6) || !strncmp (word, "~n", 2)) {
+        const char *why = NULL, *arg = ap_name_pattern (word, exact, &others, &why);
         if (arg) {
+            al_open_pins (0);
+            if (exact) {
+                struct al_group *g = al_group_find (arg, strlen (arg));
+                for (p = g ? g->packages : NULL; p; p = p->next)
+                    ap_add (list, p);
+                return list->count > before;
+            }
             pattern = 1;
             word = arg;
-            al_open_pins (0);
         } else if (errors) {
             others.count = 0;
             errors->syntax = why;        /* apt-cache also tries a glob and a regex */
@@ -2493,9 +2718,16 @@ ap_packages (const char *word, struct ap_list *list, struct ap_errors *errors)
             ac_say ('E', "%s", why);
             return 0;
         }
-    } else if (*word == '?' || *word == '~') {
-        ac_say ('E', "The pattern '%s' is not supported here; ?name(REGEX), names, globs and regular expressions are", word);
-        return 0;
+    } else if (*word == '?' || *word == '~' || (!errors && *word == '!')) {
+        const char *why = ap_state_pattern (word, list);
+        if (!why)
+            return list->count > before;
+        if (errors)
+            errors->syntax = why;
+        else {
+            ac_say ('E', "%s", why);
+            return 0;
+        }
     }
     if (!pattern && (arch = strrchr (word, ':')))
         word = dp_text ("%.*s", (int) (arch++ - word), word);

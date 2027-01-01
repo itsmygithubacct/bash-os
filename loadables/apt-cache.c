@@ -580,7 +580,12 @@ ap_cmd_depends (struct ac_words words, int reverse)
         wanted[i] = ap_kind_wanted (i);
     for (size_t i = 1; i < words.count; i++) {
         size_t n = strcspn (words.at[i], "=/"), before = list.count;
-        ap_packages (dp_text ("%.*s", (int) n, words.at[i]), &list, NULL);
+        struct ap_errors errors = { 0 };
+        ap_packages (dp_text ("%.*s", (int) n, words.at[i]), &list, &errors);
+        if (errors.syntax)
+            ac_say ('E', "%s", errors.syntax);
+        if (errors.regex)
+            ac_say ('E', "Regex compilation error - %s", errors.regex);
         ap_sort (&list, before);
     }
     if (!list.count) {
