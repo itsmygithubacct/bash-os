@@ -244,8 +244,8 @@ typedef struct {
 
 typedef struct {
     bs_addrkind kind;
-    long        line;        /* for ADDR_LINE; "first" for ADDR_STEP */
-    long        step;        /* for ADDR_STEP (GNU first~step) */
+    uintmax_t   line;        /* for ADDR_LINE; "first" for ADDR_STEP */
+    uintmax_t   step;        /* for ADDR_STEP (GNU first~step) */
     regex_t     re;          /* for ADDR_REGEX */
     bs_prog    *prog;        /* bounded matcher; kept off glibc set_regs */
     bs_debug_regex display;
@@ -279,7 +279,6 @@ typedef struct {
     bs_debug_regex display;
     char *debug_y;
     size_t debug_y_len, debug_y_len2;
-    long debug_q_code;       /* -1 when q/Q has no argument */
     bs_addr    addr1;        /* optional */
     bs_addr    addr2;        /* optional (range) */
     int        has_a1, has_a2;
@@ -296,12 +295,12 @@ typedef struct {
     char      *s_repl;       /* replacement, may contain & and \0..\9 */
     int        s_global;     /* g flag */
     int        s_print;      /* p flag */
-    int        s_n;          /* N flag (substitute Nth match — simplified) */
+    uintmax_t  s_n;          /* N flag (substitute the Nth match) */
     int        s_icase;      /* i flag */
     int        s_multiline;  /* m/M flag: ^/$ match at embedded newlines */
     int        s_exec;       /* e flag: execute resulting pattern space */
-    long       l_width;     /* -1 uses the invocation default */
-    int        q_code;       /* q/Q exit code (default 0) */
+    int        l_width;     /* -1 uses the invocation default */
+    int        q_code;       /* -1 uses the default q/Q status */
     char      *s_wfile;      /* s///w FILE : write substituted line to FILE */
     /* labels / branches */
     char      *label;
@@ -1503,23 +1502,17 @@ bs_y_decode (const char **pp, char delim, unsigned char *out, size_t cap, size_t
     return 0;
 }
 
-/* Reject numeric overflow before arithmetic; malformed scripts must not
-   leave undefined state in the persistent shell. */
-static int
-bs_number (const char **pp, long *out)
+/* Script numbers wrap as unsigned counts, even on a 32-bit target.
+   Only q, Q and l narrow the result to int. A missing step counts as 0. */
+static uintmax_t
+bs_number (const char **pp)
 {
     const char *p = *pp;
-    long n = 0;
-    if (!isdigit ((unsigned char) *p)) return -1;
-    while (isdigit ((unsigned char) *p)) {
-        int digit = *p++ - '0';
-        if (n > (LONG_MAX - digit) / 10) {
-            bs_perr (p, "number too large"); return -1;
-        }
-        n = n * 10 + digit;
-    }
-    *pp = p; *out = n;
-    return 0;
+    uintmax_t n = 0;
+    while (*p >= '0' && *p <= '9')
+        n = n * 10 + (*p++ - '0');
+    *pp = p;
+    return n;
 }
 
 /* A bracket expression in an address or s/// regex. The caller is at '['.
@@ -1643,10 +1636,8 @@ bs_parse_addr (const char **psp, bs_addr *a, int extended, int first)
     if (!bs_posix && (*p == '+' || *p == '~')) {
         int mult = (*p == '~');
         p++;
-        long n = 0;
         while (*p == ' ' || *p == '\t') p++;
-        /* GNU reads a missing N as 0. */
-        if (isdigit ((unsigned char) *p) && bs_number (&p, &n) < 0) return -1;
+        uintmax_t n = bs_number (&p);
         if (first && n) { bs_perr (p, "invalid usage of +N or ~N as first address"); return -1; }
         a->kind = mult ? BS_ADDR_MULT : BS_ADDR_PLUS;
         a->step = n;
@@ -1656,18 +1647,14 @@ bs_parse_addr (const char **psp, bs_addr *a, int extended, int first)
     if (*p >= '0' && *p <= '9')
     {
         a->kind = BS_ADDR_LINE;
-        long n = 0;
-        if (bs_number (&p, &n) < 0) return -1;
-        a->line = n;
+        a->line = bs_number (&p);
         /* GNU step address: first~step (e.g. 1~2 = every other line). */
         const char *step = p;
         while (*step == ' ' || *step == '\t') step++;
         if (!bs_posix && *step == '~') {
             p = step + 1;
-            long st = 0;
             while (*p == ' ' || *p == '\t') p++;
-            /* GNU reads a missing STEP as 0. */
-            if (isdigit ((unsigned char) *p) && bs_number (&p, &st) < 0) return -1;
+            uintmax_t st = bs_number (&p);
             /* GNU keeps a step address only for STEP > 0; FIRST~0 is the
                plain line FIRST, so 0~0 is line 0 and N~0 as addr2 closes
                a range like a line number. */
@@ -1890,7 +1877,7 @@ bs_close_rstreams (void)
 }
 
 static int
-bs_addr_match (bs_addr *a, long lineno, int is_last, const char *line, size_t len)
+bs_addr_match (bs_addr *a, uintmax_t lineno, int is_last, const char *line, size_t len)
 {
     if (a->kind == BS_ADDR_REGEX && a->re_ok)
         bs_last_re = &a->re;   /* track for empty-regex reuse */
@@ -1900,8 +1887,8 @@ bs_addr_match (bs_addr *a, long lineno, int is_last, const char *line, size_t le
         case BS_ADDR_LINE: return lineno == a->line;
         case BS_ADDR_STEP:
             /* first~step: match lines first, first+step, first+2*step, …
-               step<=0 degenerates to just the single line `first` (GNU). */
-            if (a->step <= 0) return lineno == a->line;
+               step 0 degenerates to just the single line `first` (GNU). */
+            if (!a->step) return lineno == a->line;
             return lineno >= a->line && (lineno - a->line) % a->step == 0;
         case BS_ADDR_LAST: return is_last;
         case BS_ADDR_REGEX:
@@ -2103,13 +2090,10 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
                         break;
                     }
                     else if (*p >= '0' && *p <= '9') {
-                        long occurrence;
-                        int twice = c->s_n != 0;
-                        if (bs_number (&p, &occurrence) < 0) { free (pat); goto err; }
-                        if (twice) { free (pat); bs_perr (p, "multiple number options to `s' command"); goto err; }
+                        uintmax_t occurrence = bs_number (&p);
+                        if (c->s_n) { free (pat); bs_perr (p, "multiple number options to `s' command"); goto err; }
                         if (occurrence == 0) { free (pat); bs_perr (p, "number option to `s' command may not be zero"); goto err; }
-                        if (occurrence > INT_MAX) { free (pat); bs_perr (p, "invalid substitution occurrence"); goto err; }
-                        c->s_n = (int) occurrence;
+                        c->s_n = occurrence;
                         continue;
                     }
                     else if (*p == ' ' || *p == '\t') { /* skip — fall through to p++ */ }
@@ -2165,17 +2149,8 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
             case 'p': c->kind = BS_P; break;
             case 'q': case 'Q':
                 c->kind = (op == 'q') ? BS_Q : BS_BIGQ;  /* Q quits without auto-print */
-                c->debug_q_code = -1;
-                /* optional exit code: q N / Q N (POSIX). Default 0. */
                 while (*p == ' ' || *p == '\t') p++;
-                if (!bs_posix && *p >= '0' && *p <= '9') {
-                    long code;
-                    if (bs_number (&p, &code) < 0 || code > INT_MAX) {
-                        bs_perr (p, "invalid quit code"); goto err;
-                    }
-                    c->debug_q_code = code;
-                    c->q_code = code & 0xff;
-                }
+                c->q_code = !bs_posix && *p >= '0' && *p <= '9' ? (int) bs_number (&p) : -1;
                 break;
             case '=': c->kind = BS_EQ; break;
             case 'F': c->kind = BS_F; break;   /* print current input filename */
@@ -2270,11 +2245,8 @@ bs_parse_script (const char *script, bs_cmd **out_cmds, int *out_n, int extended
             case 'P': c->kind = BS_P_LO; break;
             case 'l':
                 c->kind = BS_L_CMD;
-                c->l_width = -1;
                 while (*p == ' ' || *p == '\t') p++;
-                if (!bs_posix && *p >= '0' && *p <= '9' && bs_number (&p, &c->l_width) < 0) {
-                    bs_perr (p, "invalid list width"); goto err;
-                }
+                c->l_width = !bs_posix && *p >= '0' && *p <= '9' ? (int) bs_number (&p) : -1;
                 break;
             case ':':
                 c->kind = BS_LABEL;
@@ -2726,14 +2698,16 @@ bs_debug_address (const bs_addr *a)
             if (a->display.flags & REG_ICASE) putchar ('I');
             if (a->display.flags & REG_NEWLINE) putchar ('M');
             break;
-        case BS_ADDR_LINE: printf ("%ld", a->line); break;
+        case BS_ADDR_LINE: printf ("%ju", a->line); break;
         case BS_ADDR_LAST: putchar ('$'); break;
         case BS_ADDR_STEP:
-            printf ("%ld", a->line);
-            if (a->step) printf ("~%ld", a->step);
+            printf ("%ju", a->line);
+            if (a->step) printf ("~%ju", a->step);
             break;
-        case BS_ADDR_PLUS: printf ("+%ld", a->step); break;
-        case BS_ADDR_MULT: printf ("~%ld", a->step); break;
+        case BS_ADDR_PLUS: case BS_ADDR_MULT:
+            if (a->step) printf ("%c%ju", a->kind == BS_ADDR_PLUS ? '+' : '~', a->step);
+            else fputs ("[ADDR-NULL]", stdout);
+            break;
         case BS_ADDR_NONE: break;
     }
 }
@@ -2793,7 +2767,7 @@ bs_debug_command (const bs_cmd *c, const char *prefix, int *depth)
             if (c->s_global) putchar ('g');
             if (c->s_exec) putchar ('e');
             if (c->s_print) putchar ('p');
-            if (c->s_n) printf ("%d", c->s_n);
+            if (c->s_n) printf ("%ju", c->s_n);
             if (c->s_wfile) printf ("w%s", c->s_wfile);
             break;
         case 'y':
@@ -2813,9 +2787,9 @@ bs_debug_command (const bs_cmd *c, const char *prefix, int *depth)
             break;
         case ':': fputs (c->label, stdout); break;
         case 'q': case 'Q':
-            if (c->debug_q_code >= 0) printf (" %ld", c->debug_q_code);
+            if (c->q_code != -1) printf (" %d", c->q_code);
             break;
-        case 'l': if (c->l_width >= 0) printf (" %ld", c->l_width); break;
+        case 'l': if (c->l_width != -1) printf (" %d", c->l_width); break;
         case 'w': case 'W': fputs (c->text, stdout); break;
         case 'r': case 'R': printf (" %s", c->text); break;
         case 'a': case 'i': case 'c':
@@ -2879,8 +2853,8 @@ bs_apply_s (bs_cmd *c, bs_string *pat, int *chomped)
          s///N       -> replace occurrence N only      (start=N, !global)
          s///Ng      -> replace occurrence N and after (start=N, global)
        Occurrences before `start` are copied through unchanged. */
-    int start = c->s_n > 0 ? c->s_n : 1;
-    int idx = 0;                       /* 1-based occurrence counter */
+    uintmax_t start = c->s_n ? c->s_n : 1;
+    uintmax_t idx = 0;                       /* 1-based occurrence counter */
     size_t last_end = (size_t) -1;     /* abs end of previous match (none yet) */
     int completes = 0;                 /* GNU empty-replacement shortcut */
     int first = 1;
@@ -3263,7 +3237,7 @@ bs_input_last (bs_input *in)
 }
 
 static int
-bs_input_addr_match (bs_addr *addr, long lineno, int *is_last,
+bs_input_addr_match (bs_addr *addr, uintmax_t lineno, int *is_last,
                      const bs_string *pat, bs_input *in)
 {
     if (addr->kind == BS_ADDR_LAST && *is_last < 0)
@@ -3289,7 +3263,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
     /* range_active[i]: 0 before the range, 1 while open, -1 after closing.
        range_end[i]: computed end line for ,+N / ,~N relative end-addresses. */
     int *range_active = calloc ((size_t) n_cmds, sizeof *range_active);
-    long *range_end = calloc ((size_t) n_cmds, sizeof *range_end);
+    uintmax_t *range_end = calloc ((size_t) n_cmds, sizeof *range_end);
 
     /* GNU `0,/re/`: a range whose start address is line 0 is active from the
        very first line, so addr2 (a regex) can close it on line 1 — unlike
@@ -3305,7 +3279,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
         bs_runtime_error = 1;
         goto done;
     }
-    long lineno = 0;
+    uintmax_t lineno = 0;
     int debug_depth = 0;
     while ((rd = bs_input_read (in, &cur, &cur_cap)) >= 0)
     {
@@ -3315,7 +3289,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
         bs_str_set (&pat, cur, (size_t) rd - pat_nl);
 
         if (bs_debug) {
-            printf ("INPUT:   '%s' line %ld\n", in->use_stdin ? "STDIN" : in->name, lineno);
+            printf ("INPUT:   '%s' line %ju\n", in->use_stdin ? "STDIN" : in->name, lineno);
             bs_debug_space ("PATTERN: ", &pat);
         }
         int last_subst = 0;
@@ -3363,14 +3337,14 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     range_active[ci] = 1;
                     if (c->addr2.kind == BS_ADDR_PLUS) {
                         /* ,+N : end N lines after addr1; +0 = single line. */
-                        range_end[ci] = c->addr2.step > LONG_MAX - lineno ? LONG_MAX : lineno + c->addr2.step;
-                        if (lineno >= range_end[ci]) range_active[ci] = -1;
+                        range_end[ci] = lineno + c->addr2.step;
+                        if (!c->addr2.step) range_active[ci] = -1;
                     }
                     else if (c->addr2.kind == BS_ADDR_MULT) {
                         /* ,~N : next multiple of N strictly after addr1. */
-                        long N = c->addr2.step;
-                        if (N <= 0) range_active[ci] = -1;
-                        else range_end[ci] = N > LONG_MAX - (lineno / N) * N ? LONG_MAX : (lineno / N + 1) * N;
+                        uintmax_t N = c->addr2.step;
+                        if (!N) range_active[ci] = -1;
+                        else range_end[ci] = (lineno / N + 1) * N;
                     }
                     /* A regexp end-address is only tested from the line AFTER
                        addr1 (POSIX/GNU), so it can never close the range on the
@@ -3422,20 +3396,18 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                 case BS_P:
                     bs_emit (out, pat.str, pat.len, pat_nl);
                     break;
-                case BS_Q:
-                    if (!suppress_default) {
-                        bs_emit (out, pat.str, pat.len, pat_nl);
+                case BS_Q: case BS_BIGQ:
+                    if (c->kind == BS_Q) {
+                        if (!suppress_default)
+                            bs_emit (out, pat.str, pat.len, pat_nl);
+                        bs_flush_queue (out, &a_queue, &append_pending);
                     }
-                    bs_flush_queue (out, &a_queue, &append_pending);
-                    bs_quit_signaled = 1; bs_quit_code = c->q_code;
-                    goto done;
-                case BS_BIGQ:
-                    /* Q: quit immediately WITHOUT auto-printing the line. */
-                    bs_quit_signaled = 1; bs_quit_code = c->q_code;
+                    bs_quit_signaled = 1;
+                    bs_quit_code = c->q_code == -1 ? 0 : c->q_code & 0xff;
                     goto done;
                 case BS_EQ:
                     if (out->missing_newline) fputc (bs_delim, out->fp);
-                    fprintf (out->fp, "%ld", lineno);
+                    fprintf (out->fp, "%ju", lineno);
                     fputc (bs_delim, out->fp);
                     if (bs_unbuffered) fflush (out->fp);
                     out->missing_newline = 0;
@@ -3548,7 +3520,7 @@ bs_run (bs_cmd *cmds, int n_cmds, bs_input *in, bs_output *out, int suppress_def
                     if (pat.str) {
                         if (out->missing_newline) fputc (bs_delim, out->fp);
                         bs_l_emit (out->fp, pat.str, pat.len,
-                                   c->l_width < 0 ? bs_list_width : c->l_width);
+                                   c->l_width == -1 ? bs_list_width : c->l_width);
                         out->missing_newline = 0;
                     }
                     break;
@@ -4138,7 +4110,7 @@ sed_main (WORD_LIST *list)
             case 'l': {
                 /* As atoi reads it: "x" is 0, "5x" is 5. */
                 char *end;
-                bs_list_width = (int) strtol (value, &end, 10);
+                bs_list_width = (int) strtoll (value, &end, 10);
                 if (bs_list_width < 0) bs_list_width = 0;
                 break;
             }

@@ -72,12 +72,19 @@ with tempfile.TemporaryDirectory(prefix='sol-sed-') as directory:
     for args in (['s//X/'], ['//p'], ['s/[/X/'], ['{p'], ['b missing'],
                  ['-E','s/(/X/'], ['s/a/X/;s//Y/i'], [r's/a/\1/'], ['//Ip'], ['}'], ['p;'*16+'b missing'], ['-f', d/'missing']):
         parity(args, b'a\n', error=True)
-    # The builtin rejects numbers outside its supported range before they
-    # can overflow C arithmetic; GNU saturates some such values instead.
+    # Addresses and occurrence counts use the same unsigned arithmetic on
+    # both word sizes. q, Q and l take the low int, with -1 meaning absent.
     for script in ('999999999999999999999999p', 's/a/X/9999999999999999999999',
-                   'q 999999999999999999999999'):
-        assert run([script], b'a\n').returncode == 1, script
-        checks += 1
+                   'q 999999999999999999999999', 's/a/X/2147483648', 's/a/X/4294967297g',
+                   'q2147483649', 'Q4294967294', 'q4294967295', '4294967296p',
+                   '1~4294967297p', '1,+2147483648p', '1,~4294967296p',
+                   '2,+18446744073709551615p', 'l4294967298', 'l4294967295'):
+        parity(['-l', '3', script], b'aaaa\nb\nc\nd\n')
+    for script in ('q2147483648', 'Q4294967295', 'l4294967298', '0~4294967296p',
+                   's/a/X/18446744073709551615'):
+        parity(['--debug', script], b'aa\n')
+    for script in ('s/a/X/18446744073709551616', '18446744073709551616p'):
+        parity([script], b'a\n', error=True)
     assert run(['-f', d], b'a\n').returncode == 4
     checks += 1
     # Capture groups, binary subjects, multiline state and final newlines.
