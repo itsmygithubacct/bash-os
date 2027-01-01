@@ -2295,10 +2295,20 @@ al_desc_field (struct al_text text, const char *language, struct al_text *label)
 
 struct ap_list { struct al_pkg **at; size_t count; };
 
+/* These arrays start empty and only grow. Reserve the next power of two
+   so matching a pattern no longer resizes a list for every package. */
+static void *
+ap_room (void *items, size_t count, size_t size)
+{
+    if (count & (count - 1))
+        return items;
+    return xreallocarray (items, count ? 2 * count : 1, size);
+}
+
 static void
 ap_add (struct ap_list *list, struct al_pkg *p)
 {
-    list->at = xrealloc (list->at, (list->count + 1) * sizeof *list->at);
+    list->at = ap_room (list->at, list->count, sizeof *list->at);
     list->at[list->count++] = p;
 }
 
@@ -2615,7 +2625,7 @@ ap_choose (struct ac_words words, int all)
                 if (!v)
                     ap_add (&found.bare, p);
                 for (; v; v = all && !*q->selector ? v->next : NULL) {
-                    found.at = xrealloc (found.at, (found.count + 1) * sizeof *found.at);
+                    found.at = ap_room (found.at, found.count, sizeof *found.at);
                     found.at[found.count++] = v;
                 }
             }

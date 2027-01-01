@@ -270,8 +270,7 @@ ap_cmd_search (struct ac_words words)
             free (text);
             if (!good)
                 continue;
-            if (!(count & (count + 1)))
-                hits = xrealloc (hits, (count * 2 + 2) * sizeof *hits);
+            hits = ap_room (hits, count, sizeof *hits);
             hits[count].v = v;
             hits[count++].d = d;
         }
@@ -409,7 +408,7 @@ ap_sources (const char *name, int only_source, int once, void (*show) (const cha
                 if (once && k < count)
                     continue;
                 if (once) {
-                    shown = xrealloc (shown, (count + 1) * sizeof *shown);
+                    shown = ap_room (shown, count, sizeof *shown);
                     shown[count++] = p.at;
                 }
                 show (name, p, &al_files[i]);
@@ -558,23 +557,20 @@ ap_providers (const struct al_dep *d)
     return list;
 }
 
-struct ap_queue { struct al_pkg **at; size_t count; };
-
 static void
-ap_later (struct ap_queue *q, struct al_pkg *p)
+ap_later (struct ap_list *q, struct al_pkg *p)
 {
     if (p->seen)
         return;
     p->seen = 1;
-    q->at = xrealloc (q->at, (q->count + 1) * sizeof *q->at);
-    q->at[q->count++] = p;
+    ap_add (q, p);
 }
 
 static int
 ap_cmd_depends (struct ac_words words, int reverse)
 {
     struct ap_list list = { NULL, 0 };
-    struct ap_queue queue = { NULL, 0 }, empty = { NULL, 0 };
+    struct ap_list queue = { NULL, 0 }, empty = { NULL, 0 };
     int recurse = ac_bool ("APT::Cache::RecurseDepends", 0), installed = ac_bool ("APT::Cache::Installed", 0);
     int implicit = ac_bool ("APT::Cache::ShowImplicit", 0), versions = ac_bool ("APT::Cache::ShowVersion", 0);
     int only_first = ac_bool ("APT::Cache::ShowOnlyFirstOr", 0), wanted[AD_ENHANCES + 1];
