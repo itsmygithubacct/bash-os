@@ -48,5 +48,23 @@ for w in "${allowed[@]}"; do
   want=127; [[ $w == flock* ]] && want=69
   check "$w without its program" "$want"$'\nnext' "$("$BX" --norc -c "$w ./nothere; echo \$?; echo next" 2>/dev/null < /dev/null)"
 done
+# A program on PATH wins. Only when there is no file can a standalone
+# builtin supply it. -R works even on kernels without utilization clamps.
+mkdir bin
+printf '%s\n' '#!/bin/sh' 'printf "file <%s>\n" "$1"' 'exit 7' > bin/id
+chmod +x bin/id
+mkdir denied
+printf 'no\n' > denied/id
+uid=$(id -u)
+for w in 'setsid -w' 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'uclampset -R'; do
+  if ! "$BX" --norc -c "$w /bin/true" </dev/null >/dev/null 2>&1; then
+    echo "program-wrappers: $w is not possible here"
+    continue
+  fi
+  check "$w built-in id" "$uid"$'\n0' "$("$BX" --norc -c "PATH=; $w id -u; echo \$?" </dev/null 2>&1)"
+  check "$w program before builtin" $'file <a b>\n7' "$("$BX" --norc -c "PATH=bin; $w id 'a b'; echo \$?" </dev/null 2>&1)"
+  check "$w non-executable id" 126 "$("$BX" --norc -c "PATH=denied; $w id; echo \$?" </dev/null 2>/dev/null)"
+  check "$w shell-only command" 127 "$("$BX" --norc -c "PATH=; $w cd /; echo \$?" </dev/null 2>/dev/null)"
+done
 printf 'program-wrappers: %d passed, %d failed\n' "$pass" "$failc"
 ((failc == 0 && pass > 0))

@@ -635,8 +635,7 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
           _exit (EXECUTION_FAILURE);
         }
       fflush (stdout);
-      bos_run_builtin (argv[0], argv, NULL);
-      execvp (argv[0], argv);
+      bos_exec_program (argv[0], argv, NULL, 1);
       bos_program_missed ("uclampset: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
   free (argv);

@@ -405,7 +405,7 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
       if (bchrt_set_pid_quiet (0, policy, reset_on_fork, prio,
                                runtime, deadline, period) != EXECUTION_SUCCESS)
         _exit (1);
-      execvp (argv[0], argv);
+      bos_exec_program (argv[0], argv, NULL, 1);
       bos_program_missed ("chrt: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
 
@@ -438,7 +438,7 @@ bchrt_own_work (void *arg)
   if (rc != EXECUTION_SUCCESS)
     return rc;
   fflush (stdout);
-  execvp (w->words[0], w->words);
+  bos_exec_program (w->words[0], w->words, NULL, 1);
   int err = errno;
   fprintf (stderr, "chrt: failed to execute %s: %s\n", w->words[0], strerror (err));
   return err == ENOENT ? 127 : 126;

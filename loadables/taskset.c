@@ -235,7 +235,7 @@ bts_run_command (const cpu_set_t *set, char **argv)
           fprintf (stderr, "taskset: failed to set pid %ld's affinity: %s\n", (long) getpid (), strerror (errno));
           _exit (EXECUTION_FAILURE);
         }
-      execvp (argv[0], argv);
+      bos_exec_program (argv[0], argv, NULL, 1);
       bos_program_missed ("taskset: failed to execute ", argv[0], EXECUTION_FAILURE);
     }
 
