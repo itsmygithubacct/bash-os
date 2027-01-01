@@ -644,6 +644,48 @@ trap 'echo "$? $x" >&2; cat log' 0
 g() { local x=inner; readonly n; n=next true; }
 f() { local x=middle; g 2>log; }
 f 2>outer
+#### c:assign-exit-partial
+unset x y missing
+trap 'echo "$? $x"; /bin/sh -c "echo child:\$x"; echo "$x"' 0
+x=first y=${missing:?required} true
+#### assign-exit-unset
+x=outer
+unset missing
+trap 'echo "$? $x"' 0
+set -u
+x=first y=$missing /bin/true
+#### s:assign-exit-readonly
+unset x
+readonly y=old
+trap 'echo "$? $x $y"' 0
+x=first y=second true
+#### c:assign-command-exit
+x=outer
+trap 'echo "$? $x"; echo "$x" >&2' 0
+x=first command exit 5 2>log
+#### c:assign-command-eval-exit
+x=outer
+trap 'echo "$? $x"' 0
+x=first command eval 'exit 5'
+#### c:assign-errexit-return
+x=outer
+trap 'echo "$? $x"; echo "$x" >&2' 0
+set -e
+f() { local x=inner; return 6; }
+f 2>log
+#### assign-errexit-nested-return
+set -e
+x=outer
+trap 'echo "$? $x"' 0
+f() { local x=inner; return 6; }
+g() { local x=middle; f; }
+g
+#### assign-return-ignored
+set -e
+x=outer
+trap 'echo "$? $x"' 0
+f() { local x=inner; return 6; }
+f || echo "caught $? $x"
 #### dupout1
 echo x >&foo; echo after
 #### dupout2

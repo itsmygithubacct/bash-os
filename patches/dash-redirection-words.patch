@@ -272,6 +272,19 @@
 +                  (STREQ (this_command_name, "unset") ||
 +                   ((flags & CMD_COMMAND_BUILTIN) &&
 +                    (STREQ (this_command_name, "export") || STREQ (this_command_name, "readonly"))))));
+@@ -6893,1 +7063,11 @@ execute_function ()
+-      result = return_catch_value;
++      result = return_catch_value;
++      /* In sh, set -e acts on return itself. Do this before unwinding
++         the function so its locals are visible to the exit trap. */
++      if (bashos_dash_mode && result != EXECUTION_SUCCESS &&
++          exit_immediately_on_error && !subshell &&
++          !(flags & (CMD_IGNORE_RETURN|CMD_INVERT_RETURN)) && signal_is_trapped (0))
++        {
++          last_command_exit_value = result;
++          run_pending_traps ();
++          jump_to_top_level (ERREXIT);
++        }
 --- redir.c
 +++ redir.c
 @@ -245,3 +245,21 @@ redirection_error ()
@@ -351,10 +364,10 @@
 +        }
 @@ -12532,1 +12538,4 @@ exp_jump_to_top_level ()
 -  if (parse_and_execute_level == 0)
-+  /* A fatal expansion in a script must leave the function's local
-+     variables in scope until the sh exit trap has run. */
++  /* Leave locals and any completed prefix assignments in scope
++     until the sh exit trap has run. */
 +  if (parse_and_execute_level == 0 &&
-+      !(bashos_dash_mode && v == EXITPROG && variable_context && signal_is_trapped (0)))
++      !(bashos_dash_mode && v == EXITPROG && signal_is_trapped (0)))
 @@ -13216,5 +13225,5 @@
 -/* Perform assignment statements optionally preceding a command name COMMAND.
 -   If COMMAND == NULL, is_nullcmd usually == 1. Follow the POSIX rules for
@@ -512,14 +525,20 @@
 +extern void run_matching_unwind_protects (sh_uwfunc_t *, const char *);
 --- trap.c
 +++ trap.c
-@@ -1128,2 +1128,4 @@ run_exit_trap ()
+@@ -1128,2 +1128,10 @@ run_exit_trap ()
 -      (sigmodes[EXIT_TRAP] & (SIG_IGNORED|SIG_INPROGRESS)) == 0)
 -    {
 +      (sigmodes[EXIT_TRAP] & (SIG_IGNORED|SIG_INPROGRESS)) == 0)
 +    {
 +      if (bashos_dash_mode)
-+        bashos_dash_restore_redirects ();
-@@ -1564,1 +1566,5 @@ reset_signal_handlers ()
++        {
++          bashos_dash_restore_redirects ();
++          /* A later assignment can fail after earlier ones succeeded.
++             Those values belong to every command of the exit trap. */
++          if (temporary_env)
++            merge_temporary_env ();
++        }
+@@ -1564,1 +1572,5 @@ reset_signal_handlers ()
 -  reset_or_restore_signal_handlers (reset_signal);
 +  reset_or_restore_signal_handlers (reset_signal);
 +  /* An exit trap installed in a subshell must not undo redirections
@@ -533,10 +552,10 @@
 -	  should_jump_to_top_level = 0;
 +	{
 +	  should_jump_to_top_level = 0;
-+          /* In sh a fatal error preserves the same local scope for
-+             the exit trap as an explicit exit. */
++          /* In sh a fatal error preserves the same prefix and local
++             scopes for the exit trap as an explicit exit. */
 +          if (bashos_dash_mode && (code == ERREXIT || code == EXITPROG) &&
-+              variable_context && signal_is_trapped (0))
++              signal_is_trapped (0))
 +            goto exit_with_locals;
 @@ -414,3 +419,4 @@ parse_and_execute ()
 -	      goto out;
@@ -546,10 +565,12 @@
 +
 +	    case EXITBLTIN:
 +            exit_with_locals:
-@@ -419,2 +425,4 @@ parse_and_execute ()
+@@ -419,3 +425,5 @@ parse_and_execute ()
 -		  if (variable_context && signal_is_trapped (0))
 -		    {
-+		  if (variable_context && signal_is_trapped (0))
+-		      /* Let's make sure we run the exit trap in the function
++		  if ((variable_context || bashos_dash_mode) && signal_is_trapped (0))
 +		    {
 +                      if (bashos_dash_mode)
 +                        bashos_dash_restore_redirects ();
++		      /* Let's make sure we run the exit trap in the function

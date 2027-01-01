@@ -874,6 +874,46 @@
 "t.sh: 3: n: is read only\n",
 "2 inner\n"
 ],
+"c:assign-exit-partial": [
+2,
+"2 first\nchild:first\nfirst\n",
+"sh: 3: missing: required\n"
+],
+"assign-exit-unset": [
+2,
+"2 first\n",
+"t.sh: 5: missing: parameter not set\n"
+],
+"s:assign-exit-readonly": [
+2,
+"2 first old\n",
+"sh: 4: y: is read only\n"
+],
+"c:assign-command-exit": [
+5,
+"5 first\n",
+"first\n"
+],
+"c:assign-command-eval-exit": [
+5,
+"5 first\n",
+""
+],
+"c:assign-errexit-return": [
+6,
+"6 inner\n",
+"inner\n"
+],
+"assign-errexit-nested-return": [
+6,
+"6 inner\n",
+""
+],
+"assign-return-ignored": [
+0,
+"caught 6 outer\n0 outer\n",
+""
+],
 "dupout1": [
 2,
 "",
