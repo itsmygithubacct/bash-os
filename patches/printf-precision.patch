@@ -1,0 +1,19 @@
+--- builtins/printf.def
++++ builtins/printf.def
+@@ -156,7 +156,15 @@
+     if (vflag == 0) \
+       clearerr (stdout); \
+     errno = 0; \
+-    if (have_fieldwidth && have_precision) \
++    /* musl can read an overflowing literal precision as unspecified. \
++       Report the error through the usual printf failure path. */ \
++    if (precstart && precstart[-1] == '.' && modstart - precstart >= 10 && \
++        strtoumax (precstart, (char **)0, 10) > INT_MAX) \
++      { \
++        errno = EOVERFLOW; \
++        nw = -1; \
++      } \
++    else if (have_fieldwidth && have_precision) \
+       nw = vflag ? vbprintf (f, fieldwidth, precision, func) : printf (f, fieldwidth, precision, func); \
+     else if (have_fieldwidth) \
+       nw = vflag ? vbprintf (f, fieldwidth, func) : printf (f, fieldwidth, func); \

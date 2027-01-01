@@ -426,6 +426,11 @@ patch -p0 -s < "$HERE/patches/shell-init-cwd.patch" >>"$LOG" 2>&1 \
 # (r94-a1-003); UTF-8 locales keep the code point.
 patch -p0 -s < "$HERE/patches/printf-quote-byte.patch" >>"$LOG" 2>&1 \
   || die "printf-quote-byte.patch did not apply (see $LOG)"
+# Reject literal precisions above INT_MAX before calling musl's printf.
+if [[ $TARGET == *-musl* ]]; then
+  patch -p0 -s < "$HERE/patches/printf-precision.patch" >>"$LOG" 2>&1 \
+    || die "printf-precision.patch did not apply (see $LOG)"
+fi
 # $"..." looks the string up in TEXTDOMAIN's catalog under TEXTDOMAINDIR
 # through the bashgettext builtin when it is compiled in, as GNU gettext
 # finds it, LANGUAGE included (r97-a5-004). The shell is configured with
