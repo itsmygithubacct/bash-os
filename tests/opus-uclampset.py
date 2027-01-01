@@ -285,7 +285,11 @@ class Uclampset(unittest.TestCase):
             (("true",), b"no util value"),
             (("-x",), b"invalid option"),
             (("--bogus",), b"unrecognized option"),
-            (("--system=1",), b"unrecognized option"),
+            (("--system=1",), b"option '--system' doesn't allow an argument"),
+            (("--help=",), b"option '--help' doesn't allow an argument"),
+            (("--v",), b"option '--v' is ambiguous; possibilities: '--verbose' '--version'"),
+            (("--pi",), b"option '--pid' requires an argument"),
+            (("--pi", "--ver"), b"invalid PID argument: '--ver'"),
         ]
         for args, msg in cases:
             with self.subTest(args=args):

@@ -48,6 +48,7 @@
 #include "small-file.h"
 #include "env.h"
 #include "command-run.h"
+#include "gnu-longopt.h"
 
 struct buclamp_sched_attr {
   uint32_t size;
@@ -591,26 +592,17 @@ out:
 }
 
 static int
-buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
+buclamp_run_command (const struct buclamp_opts *o, char **argv)
 {
   struct buclamp_sched_attr req;
   /* The child inherits these attributes: validate them before forking. */
   if (buclamp_prepare (0, o, &req) < 0)
     return EXECUTION_FAILURE;
 
-  char **argv = bos_program_argv (list);
-  if (!argv)
-    {
-      fprintf (stderr, "uclampset: %s\n", strerror (errno));
-      return EXECUTION_FAILURE;
-    }
   bos_child_wait child_wait;
   pid_t pid = bos_program_start (&child_wait, 1);
   if (pid < 0)
-    {
-      free (argv);
-      return EXECUTION_FAILURE;
-    }
+    return EXECUTION_FAILURE;
   if (pid == 0)
     {
       /* Re-read: a reset-on-fork parent hands the child default values. */
@@ -630,19 +622,13 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
       fflush (stdout);
       bos_exec_utility (argv, "uclampset: failed to execute ");
     }
-  free (argv);
   return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 
-/* Options that take a value: -p, -m, -M. VALUE is NULL when missing. */
+/* Options that take a value: -p, -m, -M. */
 static int
 buclamp_take_value (struct buclamp_opts *o, char opt, const char *value)
 {
-  if (!value)
-    {
-      char s[2] = { opt, '\0' };
-      return buclamp_usage_error ("option requires an argument -- '%s'", s);
-    }
   if (opt == 'p')
     {
       if (buclamp_parse_pid (value, &o->pid) < 0)
@@ -667,99 +653,25 @@ buclamp_take_value (struct buclamp_opts *o, char opt, const char *value)
 }
 
 static int
-buclamp_main (WORD_LIST *list)
+buclamp_main (bos_getopt *g)
 {
-  if (!list)
-    {
-      buclamp_help ();
-      return EXECUTION_SUCCESS;
-    }
-
   struct buclamp_opts o = { BUCLAMP_UNSET, BUCLAMP_UNSET, 0, 0, 0, 0, -1 };
-
-  while (list)
-    {
-      const char *w = list->word->word;
-      if (w[0] != '-' || w[1] == '\0')
+  int c;
+  while ((c = bos_getopt_next (g)) != -1)
+    switch (c)
+      {
+      case 'h': buclamp_help (); return EXECUTION_SUCCESS;
+      case 'V': puts ("uclampset 0.2"); return EXECUTION_SUCCESS;
+      case 's': o.system_mode = 1; break;
+      case 'a': o.all_tasks = 1; break;
+      case 'R': o.reset_on_fork = 1; break;
+      case 'v': o.verbose = 1; break;
+      case 'p': case 'm': case 'M':
+        if (buclamp_take_value (&o, c, g->optarg) != EXECUTION_SUCCESS)
+          return EXECUTION_FAILURE;
         break;
-      if (strcmp (w, "--") == 0)
-        {
-          list = list->next;
-          break;
-        }
-      if (w[1] == '-')
-        {
-          const char *name = w + 2;
-          const char *eq = strchr (name, '=');
-          size_t nlen = eq ? (size_t) (eq - name) : strlen (name);
-#define BUCLAMP_LONG(s) (nlen == sizeof (s) - 1 && strncmp (name, s, nlen) == 0)
-          if (BUCLAMP_LONG ("pid"))
-            {
-              const char *v = eq ? eq + 1 : list->next ? list->next->word->word : NULL;
-              if (!eq && list->next)
-                list = list->next;
-              if (!v)
-                return buclamp_usage_error ("option '%s' requires an argument", "--pid");
-              if (buclamp_take_value (&o, 'p', v) != EXECUTION_SUCCESS)
-                return EXECUTION_FAILURE;
-              list = list->next;
-              continue;
-            }
-          if (eq)
-            return buclamp_usage_error ("unrecognized option '%s'", w);
-          if (BUCLAMP_LONG ("help"))
-            { buclamp_help (); return EXECUTION_SUCCESS; }
-          else if (BUCLAMP_LONG ("version"))
-            { puts ("uclampset 0.2"); return EXECUTION_SUCCESS; }
-          else if (BUCLAMP_LONG ("system"))
-            o.system_mode = 1;
-          else if (BUCLAMP_LONG ("all-tasks"))
-            o.all_tasks = 1;
-          else if (BUCLAMP_LONG ("reset-on-fork"))
-            o.reset_on_fork = 1;
-          else if (BUCLAMP_LONG ("verbose"))
-            o.verbose = 1;
-          else
-            return buclamp_usage_error ("unrecognized option '%s'", w);
-#undef BUCLAMP_LONG
-          list = list->next;
-          continue;
-        }
-
-      /* A cluster of short options; p, m and M consume the rest or the next word. */
-      int consumed_next = 0;
-      for (const char *c = w + 1; *c; c++)
-        {
-          switch (*c)
-            {
-            case 'h': buclamp_help (); return EXECUTION_SUCCESS;
-            case 'V': puts ("uclampset 0.2"); return EXECUTION_SUCCESS;
-            case 's': o.system_mode = 1; continue;
-            case 'a': o.all_tasks = 1; continue;
-            case 'R': o.reset_on_fork = 1; continue;
-            case 'v': o.verbose = 1; continue;
-            case 'p': case 'm': case 'M':
-              {
-                const char *v = c[1] ? c + 1
-                              : list->next ? list->next->word->word : NULL;
-                if (!c[1] && list->next)
-                  consumed_next = 1;
-                if (buclamp_take_value (&o, *c, v) != EXECUTION_SUCCESS)
-                  return EXECUTION_FAILURE;
-                goto cluster_done;
-              }
-            default:
-              {
-                char s[2] = { *c, '\0' };
-                return buclamp_usage_error ("invalid option -- '%s'", s);
-              }
-            }
-        }
-    cluster_done:
-      list = list->next;
-      if (consumed_next)
-        list = list->next;
-    }
+      default: return EXECUTION_FAILURE;
+      }
 
   int set_mode = o.util_min != BUCLAMP_UNSET || o.util_max != BUCLAMP_UNSET;
 
@@ -774,8 +686,8 @@ buclamp_main (WORD_LIST *list)
 
   if (o.system_mode && o.pid >= 0)
     return buclamp_usage_error ("%s", "--pid and --system are mutually exclusive");
-  if ((o.system_mode || o.pid >= 0) && list)
-    return buclamp_usage_error ("unexpected operand '%s'", list->word->word);
+  if ((o.system_mode || o.pid >= 0) && g->noperands)
+    return buclamp_usage_error ("unexpected operand '%s'", g->operands[0]);
   if (o.all_tasks && o.pid < 0)
     return buclamp_usage_error ("%s", "--all-tasks requires --pid");
   if (o.system_mode && o.reset_on_fork)
@@ -788,11 +700,11 @@ buclamp_main (WORD_LIST *list)
     return set_mode || o.reset_on_fork ? buclamp_set_tasks (&o)
                                        : buclamp_show_tasks (&o);
 
-  if (list)
+  if (g->noperands)
     {
       if (!set_mode && !o.reset_on_fork)
         return buclamp_usage_error ("%s", "no util value to set for the command (use -m or -M)");
-      return buclamp_run_command (&o, list);
+      return buclamp_run_command (&o, g->operands);
     }
 
   if (set_mode || o.reset_on_fork)
@@ -807,8 +719,22 @@ buclamp_main (WORD_LIST *list)
 int
 uclampset_builtin (WORD_LIST *list)
 {
-  /* Report a failed stdout write (EPIPE, ENOSPC) instead of success. */
-  return sh_chkwrite (buclamp_main (list));
+  static const struct bos_longopt options[] = {
+    { "all-tasks", BOS_NO_ARG, 'a' },
+    { "pid", BOS_REQ_ARG, 'p' },
+    { "system", BOS_NO_ARG, 's' },
+    { "reset-on-fork", BOS_NO_ARG, 'R' },
+    { "help", BOS_NO_ARG, 'h' },
+    { "verbose", BOS_NO_ARG, 'v' },
+    { "version", BOS_NO_ARG, 'V' },
+    { NULL, 0, 0 }
+  };
+  bos_getopt g;
+  bos_getopt_init (&g, "uclampset", "m:M:ap:sRvhV", options, list);
+  g.posix = 1;
+  int rc = buclamp_main (&g);
+  bos_getopt_free (&g);
+  return sh_chkwrite (rc);
 }
 
 char *uclampset_doc[] = {
