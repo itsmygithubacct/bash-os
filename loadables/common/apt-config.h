@@ -756,7 +756,7 @@ static const struct ac_option ac_common_options[] = {
 static const struct ac_option *
 ac_option_find (const struct ac_option *own, const char *command, int letter, const char *name, size_t n)
 {
-    const struct ac_option *lists[] = { ac_common_options, own };
+    const struct ac_option *lists[] = { own, ac_common_options };   /* list has a -v of its own */
 
     for (int k = 0; k < 2; k++)
         for (const struct ac_option *o = lists[k]; o->name; o++) {

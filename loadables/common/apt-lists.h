@@ -2291,4 +2291,351 @@ al_desc_field (struct al_text text, const char *language, struct al_text *label)
     return found;
 }
 
+/* ---- the packages that a word means ---- */
+
+struct ap_list { struct al_pkg **at; size_t count; };
+
+static void
+ap_add (struct ap_list *list, struct al_pkg *p)
+{
+    list->at = xrealloc (list->at, (list->count + 1) * sizeof *list->at);
+    list->at[list->count++] = p;
+}
+
+/* The package of a group that is meant without an architecture. */
+static struct al_pkg *
+ap_main_package (const struct al_group *g)
+{
+    struct al_pkg *own = al_pkg_find (g, al_native);
+
+    if (own && own->versions)
+        return own;
+    for (size_t i = 0; i < al_archs.count; i++) {
+        struct al_pkg *p = al_pkg_find (g, al_archs.at[i]);
+        if (p && p->versions)
+            return p;
+    }
+    /* one that only a line of the sources names */
+    for (struct al_pkg *p = g->packages; p; p = p->next)
+        if (p->versions)
+            return p;
+    return own ? own : g->packages;
+}
+
+static struct al_pkg *
+ap_of_group (const struct al_group *g, const char *arch)
+{
+    if (!arch || !strcmp (arch, "any") || !strcmp (arch, "native"))
+        return ap_main_package (g);
+    return al_pkg_find (g, !strcmp (arch, "all") ? al_native : arch);
+}
+
+static struct al_pkg *
+ap_find (const char *word)
+{
+    const char *colon = strrchr (word, ':');
+    struct al_group *g = al_group_find (word, colon ? (size_t) (colon - word) : strlen (word));
+
+    return !g ? NULL : ap_of_group (g, colon ? colon + 1 : NULL);
+}
+
+/* In the order in which they were read. */
+static int
+ap_id_order (const void *a, const void *b)
+{
+    const struct al_pkg *x = *(struct al_pkg *const *) a, *y = *(struct al_pkg *const *) b;
+    return x->id < y->id ? -1 : x->id > y->id;
+}
+
+static void
+ap_sort (struct ap_list *list, size_t from)
+{
+    if (list->count > from + 1)
+        qsort (list->at + from, list->count - from, sizeof *list->at, ap_id_order);
+}
+
+/* apt, unlike apt-get and apt-cache, takes a word for a glob only for its '*'
+   and for a regular expression only with '^' or '$' at its end. */
+static int ap_plain;
+
+/* Only what names have, and '*'. */
+static int
+ap_simple (const char *word)
+{
+    while (isalnum ((unsigned char) *word) || (*word && strchr ("*+-.:", *word)))
+        word++;
+    return !*word;
+}
+
+static int
+ap_is_regex (const char *word)
+{
+    size_t n = strlen (word);
+    return ap_plain ? *word == '^' || (n && word[n - 1] == '$') : !!strpbrk (word, ".?+*|[^$");
+}
+
+static int
+ap_is_glob (const char *word)
+{
+    return strpbrk (word, "*.") ? !ap_plain || ap_simple (word) : !ap_plain && strpbrk (word, "?[]");
+}
+
+/* Save the errors of a failed lookup for the point at which each is
+   reported. A valid pattern need not match any package. */
+struct ap_errors { const char *syntax, *regex; };
+
+static void
+ap_missing (const char *word, struct ap_errors errors)
+{
+    if (errors.syntax)
+        ac_say ('E', "%s", errors.syntax);
+    else if (*word == '?' || *word == '~')
+        return;
+    ac_say ('N', "Unable to locate package %s", word);
+    word = dp_text ("%.*s", (int) strcspn (word, ":"), word);
+    if (ap_is_glob (word))
+        ac_say ('N', "Couldn't find any package by glob '%s'", word);
+    if (errors.regex)
+        ac_say ('E', "Regex compilation error - %s", errors.regex);
+    if (ap_is_regex (word))
+        ac_say ('N', "Couldn't find any package by regex '%s'", word);
+}
+
+static const char *
+ap_syntax (const char *word, size_t start, size_t end, const char *message)
+{
+    char *marks = xmalloc (end + 1);
+    memset (marks, ' ', start);
+    memset (marks + start, '^', end - start);
+    marks[end] = 0;
+    char *text = dp_text ("input:%zu-%zu: error: %s\n%s\n%s", start, end, message, word, marks);
+    free (marks);
+    return text;
+}
+
+/* The argument of ?name(...) or ~n. A quoted argument can contain the
+   operators and punctuation of the pattern language. */
+static const char *
+ap_name_pattern (const char *word, struct ac_words *others, const char **error)
+{
+    size_t len = strlen (word);
+    int short_form = *word == '~';
+    size_t start = short_form ? 2 : 6, end = short_form ? len : len - 1;
+    const char *arg = word + start;
+    if (end >= start + 2 && *arg == '"' && word[end - 1] == '"')
+        return dp_text ("%.*s", (int) (end - start - 2), arg + 1);
+    size_t bar = start + strcspn (arg, "|");
+    if (start == end && short_form)
+        *error = ap_syntax (word, start, end, "Expected pattern, quoted word, or word");
+    else if (start == end || (!short_form && strchr (arg, ','))) {
+        int count = start != end;
+        for (const char *q = arg; *q; q++)
+            count += *q == ',';
+        *error = ap_syntax (word, 0, len, dp_text ("?name expects 1 arguments, but received %d arguments", count));
+    } else if (*arg == '(')
+        *error = ap_syntax (word, start + 1, len, "Expected pattern after '('");
+    else if (short_form) {
+        /* ~nA|~nB is the union of two name patterns, unlike ~n"A|B",
+           which is a single regular expression. */
+        for (; bar < end; bar = start + strcspn (word + start, "|")) {
+            if (strncmp (word + bar, "|~n", 3)) {
+                *error = ap_syntax (word, bar + 1, len, "Expected pattern after |");
+                return NULL;
+            }
+            ac_push (others, dp_text ("%.*s", (int) (bar - start), word + start));
+            start = bar + 3;
+        }
+        if (start < end)
+            return word + start;
+        *error = ap_syntax (word, end, end, "Expected pattern, quoted word, or word");
+    } else if (bar < end)
+        *error = ap_syntax (word, start, bar, "Expected closing parenthesis or comma after last argument, received |");
+    else
+        return dp_text ("%.*s", (int) (end - start), arg);
+    return NULL;
+}
+
+/* Add the packages that WORD means to LIST; 0 when there are none. */
+static int
+ap_packages (const char *word, struct ap_list *list, struct ap_errors *errors)
+{
+    struct al_pkg *p = ap_find (word);
+    const char *arch = NULL;
+    size_t before = list->count;
+    struct ac_words others = { NULL, 0 };
+    int glob, pattern = 0;
+
+    if (p) {
+        ap_add (list, p);
+        return 1;
+    }
+    if ((!strncmp (word, "?name(", 6) && word[strlen (word) - 1] == ')') || !strncmp (word, "~n", 2)) {
+        const char *why = NULL, *arg = ap_name_pattern (word, &others, &why);
+        if (arg) {
+            pattern = 1;
+            word = arg;
+            al_open_pins (0);
+        } else if (errors) {
+            others.count = 0;
+            errors->syntax = why;        /* apt-cache also tries a glob and a regex */
+        }
+        else {
+            ac_say ('E', "%s", why);
+            return 0;
+        }
+    } else if (*word == '?' || *word == '~') {
+        ac_say ('E', "The pattern '%s' is not supported here; ?name(REGEX), names, globs and regular expressions are", word);
+        return 0;
+    }
+    if (!pattern && (arch = strrchr (word, ':')))
+        word = dp_text ("%.*s", (int) (arch++ - word), word);
+    glob = !pattern && ap_is_glob (word) && (ap_plain || !strpbrk (word, "^$|+(){}\\"));
+    if (glob && *word != '^') {
+        for (size_t i = 0; i < al_table_size; i++)
+            for (struct al_group *g = al_table[i]; g; g = g->next)
+                if (!fnmatch (word, g->name, FNM_CASEFOLD) && (p = ap_of_group (g, arch)))
+                    ap_add (list, p);
+        if (list->count > before)
+            return 1;
+    }
+    if (!pattern && !ap_is_regex (word))
+        return 0;
+    regex_t *re = xmalloc ((others.count + 1) * sizeof *re);
+    size_t count = 0;
+    for (size_t i = 0; i <= others.count; i++) {
+        const char *arg = i == others.count ? word : others.at[i];
+        int err = regcomp (&re[count], arg, REG_EXTENDED | REG_ICASE | REG_NOSUB);
+        if (!err)
+            count++;
+        else {
+            char text[256];
+            regerror (err, &re[count], text, sizeof text);
+            if (!errors)
+                ac_say ('E', "Regex compilation error - %s", text);
+            else if (!pattern)
+                errors->regex = strdup (text);
+        }
+    }
+    free (others.at);
+    for (size_t i = 0; count && i < al_table_size; i++)
+        for (struct al_group *g = al_table[i]; g; g = g->next) {
+            size_t k = 0;
+            while (k < count && regexec (&re[k], g->name, 0, NULL, 0))
+                k++;
+            if (k == count)
+                continue;
+            if (!pattern && (p = ap_of_group (g, arch)))
+                ap_add (list, p);
+            else if (pattern)           /* every architecture, even a purely virtual name */
+                for (p = g->packages; p; p = p->next)
+                    ap_add (list, p);
+        }
+    while (count)
+        regfree (&re[--count]);
+    free (re);
+    return list->count > before;
+}
+
+/* The version of P that is meant with "=VERSION" or "/SUITE". */
+static struct al_ver *
+ap_version (const struct al_pkg *p, char mark, const char *want)
+{
+    for (struct al_ver *v = p->versions; v; v = v->next)
+        if (mark == '=') {
+            if (al_fits (want, v->version))
+                return v;
+        } else
+            for (const struct al_place *q = v->places; q; q = q->next)
+                if (al_pin_file (AP_RELEASE, want, &al_files[q->file]))
+                    return v;
+    return NULL;
+}
+
+/* What the words of "show" mean: versions, and packages without one that fits. */
+struct ap_found {
+    struct al_ver **at;
+    size_t count;
+    struct ap_list bare;
+    int named, more;                    /* a word meant something; versions left out */
+};
+
+/* The first lookup selects candidates. Without -a, show also checks for
+   other versions and reports their notices after the candidate notices.
+   Keep the matches so each name or pattern visits the cache only once. */
+static struct ap_found
+ap_choose (struct ac_words words, int all)
+{
+    struct ap_found found = { NULL, 0, { NULL, 0 }, 0, 0 };
+    struct query {
+        const char *name, *selector;
+        int explicit_name;
+        struct ap_list matches;
+        struct ap_errors errors;
+    } *queries = calloc (words.count, sizeof *queries);
+
+    if (!queries)
+        _exit (100);
+    if (!all)
+        al_open_pins (0);
+    for (int pass = all; pass <= 1; pass++)
+        for (size_t i = 1; i < words.count; i++) {
+            struct query *q = &queries[i];
+            if (pass == all) {
+                const char *word = words.at[i];
+                size_t n = strcspn (word, "=/");
+                q->selector = word + n;
+                q->name = word[n] ? dp_text ("%.*s", (int) n, word) : word;
+                q->explicit_name = *q->name == '?' || *q->name == '~' || ap_find (q->name);
+                ap_packages (q->name, &q->matches, &q->errors);
+                ap_sort (&q->matches, 0);
+            }
+            if (!q->matches.count) {
+                ap_missing (q->name, q->errors);
+                continue;
+            }
+            found.named = 1;
+            for (size_t k = 0; k < q->matches.count; k++) {
+                struct al_pkg *p = q->matches.at[k];
+                struct al_ver *v = p->versions;
+                if (*q->selector) {
+                    v = ap_version (p, *q->selector, q->selector + 1);
+                    if (!v)
+                        ac_say ('N', *q->selector == '=' ? "Version '%s' for '%s' was not found"
+                                : "Release '%s' for '%s' was not found", q->selector + 1, al_name (p));
+                } else if (!pass) {
+                    v = al_candidate (p);
+                    if (!v && q->explicit_name)
+                        ac_say ('N', "Can't select candidate version from package %s as it has no candidate", al_name (p));
+                    for (struct al_ver *other = p->versions; other; other = other->next)
+                        found.more += other != v;
+                } else if (!v && q->explicit_name)
+                    ac_say ('N', "Can't select versions from package '%s' as it is purely virtual", al_name (p));
+                if (pass != all)
+                    continue;
+                if (!v)
+                    ap_add (&found.bare, p);
+                for (; v; v = all && !*q->selector ? v->next : NULL) {
+                    found.at = xrealloc (found.at, (found.count + 1) * sizeof *found.at);
+                    found.at[found.count++] = v;
+                }
+            }
+        }
+    for (size_t i = 1; i < words.count; i++)
+        free (queries[i].matches.at);
+    free (queries);
+    ap_sort (&found.bare, 0);
+    return found;
+}
+
+static void
+ap_say_found (struct ap_found found)
+{
+    int more = found.more;
+    if (more)
+        ac_say ('N', more == 1 ? "There is %d additional record. Please use the '-a' switch to see it"
+                : "There are %d additional records. Please use the '-a' switch to see them.", more);
+    if (!found.count)
+        ac_say ('N', "No packages found");
+}
+
 #endif

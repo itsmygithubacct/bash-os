@@ -39,7 +39,9 @@ static const struct ac_option options[] = {
     { 0, "default-release", "APT::Default-Release", AO_VALUE, NULL },
     { 0, "install-recommends", "APT::Install-Recommends", AO_YES, NULL },
     { 0, "install-suggests", "APT::Install-Suggests", AO_YES, NULL },
-    { 'a', "all-versions", "APT::Cache::AllVersions", AO_YES, " list show " },
+    { 'a', "all-versions", "APT::Cmd::All-Versions", AO_YES, " list " },
+    { 'a', "all-versions", "APT::Cache::AllVersions", AO_YES, " show " },
+    { 'v', "verbose", "APT::Cmd::List-Include-Summary", AO_YES, " list " },
     { 0, "installed", "APT::Cmd::Installed", AO_YES, " list " },
     { 0, "upgradable", "APT::Cmd::Upgradable", AO_YES, " list " },
     { 0, "manual-installed", "APT::Cmd::Manual-Installed", AO_YES, " list " },
@@ -85,6 +87,7 @@ static struct choice *state;
 #define ST(p) state[(p)->id]
 
 static void clear_staging (void);
+static void mark_needed (void);
 static void discard_transfers (void);
 
 static void __attribute__ ((noreturn))
@@ -180,17 +183,29 @@ held (struct al_pkg *p)
     return 0;
 }
 
+/* Bytes below 10000, then units of 1000 with up to four digits. */
 static char *
 size_label (uint64_t bytes)
 {
-    if (bytes < 1000)
-        return dp_text ("%llu B", (unsigned long long) bytes);
+    static const char units[] = "kMGTPE";
     double value = bytes / 1000.0;
-    const char *units[] = { "kB", "MB", "GB", "TB" };
     int i = 0;
-    while (value >= 10000 && i < 3)
-        value /= 1000, i++;
-    return dp_text (value < 10 ? "%.2f %s" : value < 100 ? "%.1f %s" : "%.0f %s", value, units[i]);
+    if (bytes < 10000)
+        return dp_text ("%llu B", (unsigned long long) bytes);
+    for (; value >= 10000; i++)
+        value /= 1000;
+    return dp_text ("%.*f %cB", value < 100, value, units[i]);
+}
+
+/* A Packages entry without a positive size cannot supply an archive. */
+static uint64_t
+download_size (struct al_ver *v)
+{
+    struct al_place *r = origin (v);
+    char *text = r ? al_field_text (r->text, "Size") : NULL;
+    uint64_t size = text ? strtoull (text, NULL, 10) : 0;
+    free (text);
+    return size;
 }
 
 static const char *
@@ -203,6 +218,18 @@ description (struct al_ver *v)
     return field (v, "Description");
 }
 
+/* The version whose description speaks for P: the candidate, or without one
+   the newest of a list, or the newest at all. */
+static struct al_ver *
+speaker (const struct al_pkg *p)
+{
+    struct al_ver *v = al_candidate (p);
+    if (!v)
+        for (v = p->versions; v && !origin (v); )
+            v = v->next;
+    return v ? v : p->versions;
+}
+
 static void
 show_record (struct al_ver *v)
 {
@@ -212,90 +239,181 @@ show_record (struct al_ver *v)
         "Depends", "Recommends", "Suggests", "Conflicts", "Breaks", "Replaces", "Enhances",
         "Homepage", "Tag", NULL
     };
-    struct al_place *r = origin (v);
     struct al_file *f = &al_files[v->places->file];
+    uint64_t size = download_size (v);
     for (int i = 0; fields[i]; i++) {
-        const char *key = fields[i], *value = field (v, key);
-        if (!strcmp (key, "Installed-Size"))
-            value = *value ? size_label (strtoull (value, NULL, 10) * 1024) : "unknown";
+        const char *key = fields[i], *value = i ? field (v, key) : al_name (v->pkg);
+        if (!strcmp (key, "Installed-Size")) {
+            uint64_t blocks = strtoull (value, NULL, 10);
+            value = blocks ? size_label (blocks * 1024) : "unknown";
+        }
         if (*value)
             printf ("%s: %s\n", key, value);
     }
-    printf ("Download-Size: %s\n", r ? size_label (strtoull (field (v, "Size"), NULL, 10)) : "unknown");
+    printf ("Download-Size: %s\n", size ? size_label (size) : "unknown");
     if (v == v->pkg->current)
         printf ("APT-Manual-Installed: %s\n", ST (v->pkg).automatic ? "no" : "yes");
     char *path = f->kind == AL_STATUS ? realpath (f->path, NULL) : NULL;
     printf ("APT-Sources: %s\n", path ? path : f->shown);
-    const char *desc = description (v);
+    const char *desc = description (al_candidate (v->pkg) ? v : speaker (v->pkg));
     if (*desc)
         printf ("Description: %s\n", desc);
     puts ("");
 }
 
 static void
-listing (void)
+show (void)
 {
-    int search = IS ("search"), show = IS ("show"), found = 0;
-    int full = ac_bool ("APT::Cache::ShowFull", 0);     /* the long description too */
-    regex_t *patterns = xmalloc (args.count * sizeof *patterns);
-    if (show && args.count == 1)
+    struct ap_found found = ap_choose (args, ac_bool ("APT::Cache::AllVersions", 0));
+
+    if (!found.named)
         fail ("No packages found");
-    if (search && args.count == 1)
-        fail ("You must give at least one search pattern");
-    if (search)
-        for (size_t i = 1; i < args.count; i++)
-            if (regcomp (&patterns[i], args.at[i], REG_EXTENDED | REG_ICASE | REG_NOSUB))
-                fail ("Regex compilation error");
-    if (quiet < 2 && !show)
-        puts (search ? "Sorting...\nFull Text Search..." : "Listing...");
+    for (size_t i = 0; i < found.count; i++)
+        show_record (found.at[i]);
+    for (size_t i = 0; i < found.bare.count; i++)
+        if (!i || found.bare.at[i] != found.bare.at[i - 1])
+            printf ("Package: %s\nState: not a real package (virtual)\n", al_name (found.bare.at[i]));
+    ap_say_found (found);
+}
+
+static int
+in_status (const struct al_ver *v)
+{
+    for (const struct al_place *r = v->places; r; r = r->next)
+        if (al_files[r->file].kind == AL_STATUS)
+            return 1;
+    return 0;
+}
+
+/* One line for V: name, suites, version, architecture and state. */
+static void
+list_line (struct al_ver *v, struct al_ver *best)
+{
+    struct al_pkg *p = v->pkg;
+    int here = p->current == v, listed = 0;
+    int up = p->current && best && al_compare (best->version, p->current->version) > 0;
+
+    printf ("%s/", p->group->name);
+    for (struct al_place *r = v->places; r; r = r->next)
+        if (al_files[r->file].kind == AL_PACKAGES) {
+            const char *suite = al_files[r->file].archive;
+            printf ("%s%s", listed++ ? "," : "", suite ? suite : "unknown");
+        }
+    if (in_status (v))
+        printf ("%snow", listed ? "," : "");
+    printf (" %s %s", v->version, v->arch);
+    if (here && up)
+        printf (" [installed,upgradable to: %s]", best->version);
+    else if (here)
+        printf (" [installed%s]", !download_size (v) ? ",local" : !ST (p).needed ? ",auto-removable"
+                : ST (p).automatic ? ",automatic" : "");
+    else if (up && v == best)
+        printf (" [upgradable from: %s]", p->current->version);
+    else if (!p->current && p->state == DP_CONFIG_FILES)
+        printf (" [residual-config]");
+    putchar ('\n');
+}
+
+/* The description of P below its line: the first line of it, or all. */
+static void
+list_words (struct al_pkg *p, struct al_ver *best, int full)
+{
+    const char *words = best || p->current ? description (speaker (p)) : "(none)";
+
+    fputs ("  ", stdout);
+    for (; *words && (*words != '\n' || full); words++) {
+        putchar (*words);
+        if (*words == '\n')
+            putchar (' ');
+    }
+    puts ("\n");
+}
+
+/* By name and architecture as one word, "name:arch". */
+static int
+by_label (const void *a, const void *b)
+{
+    const struct al_pkg *x = *(struct al_pkg *const *) a, *y = *(struct al_pkg *const *) b;
+    const char *m = x->group->name, *n = y->group->name;
+    while (*m && *m == *n)
+        m++, n++;
+    return *m == *n ? strcmp (x->arch, y->arch)
+        : (unsigned char) (*m ? *m : ':') - (unsigned char) (*n ? *n : ':');
+}
+
+static void
+list (void)
+{
+    int all = ac_bool ("APT::Cmd::All-Versions", 0), words = ac_bool ("APT::Cmd::List-Include-Summary", 0);
+    int installed = ac_bool ("APT::Cmd::Installed", 0);
+    int upgradable = !installed && ac_bool ("APT::Cmd::Upgradable", 0);
+    int manual = !installed && !upgradable && ac_bool ("APT::Cmd::Manual-Installed", 0);
+
+    int every = args.count == 1;
+    struct ap_list found = { NULL, 0 };
+    if (quiet < 2)
+        puts ("Listing...");
+    for (size_t k = 1; k < args.count && !ac_failed; k++) {
+        const char *word = args.at[k];
+        if (*word == '?' || *word == '~')
+            ap_packages (word, &found, NULL);
+        else if (!ap_simple (word))
+            ac_say ('E', "%s", ap_syntax (word, 0, strlen (word), "Expected pattern"));
+        if (ac_failed)
+            args.count = k;             /* only the words before it count */
+    }
+    for (size_t k = 0; k < found.count; k++)
+        ST (found.at[k]).requested = 1;
+    free (found.at);
+    qsort (packages, al_pkg_count, sizeof *packages, by_label);
     for (size_t i = 0; i < al_pkg_count; i++) {
         struct al_pkg *p = packages[i];
-        struct al_ver *best = al_candidate (p);
-        int up = p->current && best && al_compare (best->version, p->current->version) > 0;
-        if (!best || (ac_bool ("APT::Cmd::Installed", 0) && !p->current)
-            || (ac_bool ("APT::Cmd::Upgradable", 0) && !up)
-            || (ac_bool ("APT::Cmd::Manual-Installed", 0) && (!p->current || ST (p).automatic)))
+        struct al_ver *best = p->versions ? al_candidate (p) : NULL;
+        struct al_ver *v = installed ? p->current : best ? best : p->versions;
+        int hit = every || ST (p).requested;
+        for (size_t k = 1; k < args.count && !hit; k++)
+            hit = ap_simple (args.at[k]) && !fnmatch (args.at[k], p->group->name, FNM_CASEFOLD);
+        if (!hit || !v || (manual && (!p->current || !best || ST (p).automatic))
+            || (upgradable && (!p->current || !best || al_compare (best->version, p->current->version) <= 0)))
             continue;
-        const char *name = p->group->name, *desc = search ? description (best) : "";
-        int hit = search || args.count == 1;
-        for (size_t k = 1; k < args.count; k++) {
-            if (search)
-                hit &= !regexec (&patterns[k], name, 0, NULL, 0)
-                    || (!ac_bool ("APT::Cache::NamesOnly", 0) && !regexec (&patterns[k], desc, 0, NULL, 0));
-            else
-                hit |= !fnmatch (args.at[k], name, 0) || !strcmp (args.at[k], al_name (p));
+        for (v = all ? p->versions : v; v; v = all ? v->next : NULL) {
+            list_line (v, best);
+            if (words)
+                list_words (p, best, 0);
         }
+        if (all)
+            puts ("");
+    }
+}
+
+static void
+search (void)
+{
+    int names = ac_bool ("APT::Cache::NamesOnly", 0), full = ac_bool ("APT::Cache::ShowFull", 0);
+    regex_t *patterns = xmalloc (args.count * sizeof *patterns);
+
+    if (args.count == 1)
+        fail ("You must give at least one search pattern");
+    for (size_t i = 1; i < args.count; i++)
+        if (regcomp (&patterns[i], args.at[i], REG_EXTENDED | REG_ICASE | REG_NOSUB))
+            fail ("Regex compilation error");
+    if (quiet < 2)
+        puts ("Sorting...\nFull Text Search...");
+    for (size_t i = 0; i < al_pkg_count; i++) {
+        struct al_pkg *p = packages[i];
+        if (!p->versions || p != ap_main_package (p->group))
+            continue;
+        struct al_ver *best = al_candidate (p);
+        const char *words = names ? "" : description (speaker (p));
+        int hit = 1;
+        for (size_t k = 1; k < args.count && hit; k++)
+            hit = !regexec (&patterns[k], p->group->name, 0, NULL, 0)
+                || (!names && !regexec (&patterns[k], words, 0, NULL, 0));
         if (!hit)
             continue;
-        found++;
-        for (struct al_ver *v = p->versions; v; v = v->next) {
-            if (v != best && !ac_bool ("APT::Cache::AllVersions", 0))
-                continue;
-            struct al_place *r = origin (v);
-            if (show) {
-                show_record (v);
-                continue;
-            }
-            const char *suite = r ? al_files[r->file].archive : "now";
-            printf ("%s/%s%s %s %s", name, suite ? suite : "unknown",
-                    r && p->current == v ? ",now" : "", v->version, v->arch);
-            if (p->current == v)
-                printf (" [installed%s]", !r ? ",local" : ST (p).automatic ? ",automatic" : "");
-            else if (up && v == best)
-                printf (" [upgradable from: %s]", p->current->version);
-            putchar ('\n');
-            if (!search && ac_bool ("APT::Cache::AllVersions", 0))
-                puts ("");
-            if (!search)
-                continue;
-            printf ("  ");
-            for (const char *c = desc; *c && (*c != '\n' || full); c++)
-                fputs (*c == '\n' ? "\n " : (char[2]) { *c }, stdout);
-            puts ("\n");
-        }
+        list_line (best ? best : p->versions, best);
+        list_words (p, best, full);
     }
-    if (show && !found)
-        fail ("No packages found");
 }
 
 /* Keep a temporary file on the destination filesystem. Never follow a link
@@ -1385,13 +1503,7 @@ select_package (char *word, int remove)
     struct al_ver *v = al_candidate (p);
     if (word[n]) {
         const char *want = word + n + 1;
-        for (v = p->versions; v; v = v->next) {
-            struct al_place *r = origin (v);
-            if (word[n] == '=' ? !strcmp (want, v->version)
-                : r && ((al_files[r->file].archive && !strcmp (al_files[r->file].archive, want))
-                        || (al_files[r->file].codename && !strcmp (al_files[r->file].codename, want))))
-                break;
-        }
+        v = ap_version (p, word[n], want);
         if (!v && !IS ("download") && quiet < 2)
             printf ("Package %s is not available, but is referred to by another package.\n"
                     "This may mean that the package is missing, has been obsoleted, or\n"
@@ -1415,7 +1527,7 @@ select_package (char *word, int remove)
             printf ("Skipping %s, it is already installed and upgrade is not set.\n", name);
         return;
     }
-    if (v == p->current && (IS ("reinstall") || GET ("ReInstall")) && !origin (v)) {
+    if (v == p->current && (IS ("reinstall") || GET ("ReInstall")) && !download_size (v)) {
         printf ("Reinstallation of %s is not possible, it cannot be downloaded.\n", name);
         return;
     }
@@ -1560,7 +1672,7 @@ retain (struct al_pkg **queue, size_t *end, struct al_pkg *p)
 }
 
 static void
-orphans (void)
+mark_needed (void)
 {
     struct al_pkg **queue = xmalloc ((al_pkg_count + 1) * sizeof *queue);
     size_t end = 0;
@@ -1580,6 +1692,13 @@ orphans (void)
                 if (planned (pr->owner->pkg) == pr->owner)
                     retain (queue, &end, pr->owner->pkg);
         }
+    free (queue);
+}
+
+static void
+orphans (void)
+{
+    mark_needed ();
     for (size_t i = 0; i < al_pkg_count; i++) {
         struct al_pkg *p = packages[i];
         if (planned (p) && !ST (p).needed)
@@ -1974,6 +2093,7 @@ apt_main (int argc, char **argv)
         update ();
         ac_end (1);
     }
+    ap_plain = apt_style;
     int query = apt_style && (IS ("list") || IS ("show") || IS ("search"));
     ac_records = query && IS ("show");
     if (!mark && simulate && (IS ("clean") || IS ("distclean") || IS ("dist-clean"))) {
@@ -2002,9 +2122,11 @@ apt_main (int argc, char **argv)
     read_state ();
     if (mark)
         mark_packages ();
-    else if (query)
-        listing ();
-    else if (IS ("download")) {
+    else if (query) {
+        if (!IS ("show"))
+            mark_needed ();
+        IS ("show") ? show () : IS ("list") ? list () : search ();
+    } else if (IS ("download")) {
         if (args.count == 1)
             fail ("Handler silently failed");
         for (size_t i = 1; i < args.count; i++)
