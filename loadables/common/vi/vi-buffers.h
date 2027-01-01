@@ -163,7 +163,7 @@ vb_may_leave (int bang, int kind)
     if ((ve_on ("autowriteall") || (kind == 'n' && ve_on ("autowrite"))) && ve->path
         && !ve_on ("readonly")) {
         ve_fileopts fo = { 0, 0, 0 };
-        if (ve_write_file (ve->path, 1, ve->n, 0, 0, &fo) == 0) return 0;
+        if (ve_write_file (ve->path, 1, ve->n, VE_WRITE, 0, &fo) == 0) return 0;
         return -1;
     }
     return ve_error ("E37: No write since last change (add ! to override)");

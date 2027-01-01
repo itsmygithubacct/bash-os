@@ -274,14 +274,18 @@ refuse:
     return 1;
 }
 
+enum ve_write_mode { VE_WRITE, VE_APPEND, VE_SAVEAS };
+
 /* Write lines A to B. The file keeps its owner, mode and links; when writing
    fails, its old contents stay. */
 static int
-ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
+ve_write_file (const char *path, size_t a, size_t b, enum ve_write_mode mode, int bang,
                const ve_fileopts *fo)
 {
     if (ve->nowrite) return ve_error ("E142: File not written: Writing is disabled by 'write' option");
     int own = ve->path && strcmp (path, ve->path) == 0;
+    int append = mode == VE_APPEND;
+    int remember = !append && (own || !ve->path || mode == VE_SAVEAS);
     int whole = a == 1 && b == ve->n;
     struct stat st;
     int exists = stat (path, &st) == 0;
@@ -320,19 +324,24 @@ ve_write_file (const char *path, size_t a, size_t b, int append, int bang,
         int rc = ve_write_over (path, &st, data, n, bang);
         if (rc > 0) { free (data); return -1; }
         if (rc < 0) { e = errno; if (e == EACCES || e == EPERM || e == ETXTBSY || e == EROFS) opened = 0; }
+        else if (remember) remember = stat (path, &st) == 0;
     } else {
         mode_t was = st.st_mode & 07777;
         int locked = exists && access (path, W_OK) < 0 && chmod (path, was | S_IWUSR) == 0;
         int fd = open (path, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : 0), 0666);
         if (fd < 0) { e = errno; opened = 0; }
         else {
-            if (bos_write_all (fd, data, n) < 0
-                || (!exists && ve_on ("fsync") && fsync (fd) < 0 && errno != EINVAL && errno != ENOTSUP)) e = errno;
+            if (bos_write_all (fd, data, n) < 0) e = errno;
+            /* Another writer can change the new file while fsync waits. */
+            if (!e && remember) remember = fstat (fd, &st) == 0;
+            if (!e && !exists && ve_on ("fsync") && fsync (fd) < 0 && errno != EINVAL && errno != ENOTSUP) e = errno;
             if (close (fd) < 0 && !e) e = errno;
         }
         if (locked) (void) !chmod (path, was);
     }
-    if (!e && !append && (own || !ve->path) && stat (path, &st) == 0) {
+    if (!e && remember) {
+        /* The size and checksum must describe the same bytes. */
+        st.st_size = n;
         ve_seen (path, &st, ve_sum (data, n));
         ve->isnew = 0;
     }

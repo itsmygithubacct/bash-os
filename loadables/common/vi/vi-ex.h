@@ -2507,12 +2507,12 @@ ve_cmd_write (ve_cmd *c)
         ve->no_reprint = 1;
         return rc;
     }
-    int append = 0;
+    enum ve_write_mode mode = VE_WRITE;
     ve_cut (c, 1);
     arg = ve_skipwhite (c->arg);
     ve_fileopts fo;
     if (ve_fileopts_get (&arg, &fo) < 0) return -1;
-    if (arg[0] == '>' && arg[1] == '>' && *c->cmd == 'w') { append = 1; arg = ve_skipwhite (arg + 2); }
+    if (arg[0] == '>' && arg[1] == '>' && *c->cmd == 'w') { mode = VE_APPEND; arg = ve_skipwhite (arg + 2); }
     else if (*arg == '>' && *c->cmd == 'w') return ve_error ("E494: Use w or w>>");
     ve_trim (arg);
     char *f = NULL;
@@ -2520,17 +2520,14 @@ ve_cmd_write (ve_cmd *c)
         f = ve_filename (arg);
         if (!f) return -1;
     } else if (!ve->path) return ve_no_file ();
-    int named = 0;
     if (f && !ve->path) {
         /* The first name a buffer is written to becomes its own. */
-        if (ve_write_file (f, a, b, append, c->bang, &fo) < 0) { free (f); return -1; }
+        if (ve_write_file (f, a, b, mode, c->bang, &fo) < 0) { free (f); return -1; }
         ve->path = f;
-        named = 1;
         if (a == 1 && b == ve->n) ve->saved = ve->state;
         return 0;
     }
-    (void) named;
-    int rc = ve_write_file (f ? f : ve->path, a, b, append, c->bang, &fo);
+    int rc = ve_write_file (f ? f : ve->path, a, b, mode, c->bang, &fo);
     if (f && rc == 0 && strcmp (f, ve->path)) vb_set_alt (f);
     free (f);
     return rc;
@@ -3907,7 +3904,7 @@ ve_write_all_files (int bang)
         if (i != ve->cur) { vb_store (); vb_load (i); }
         ve_fileopts fo = { 0, 0, 0 };
         if (!ve->path) rc = ve_error ("E141: No file name for buffer %zu", i + 1);
-        else if (ve_write_file (ve->path, 1, ve->n, 0, bang, &fo) < 0) rc = -1;
+        else if (ve_write_file (ve->path, 1, ve->n, VE_WRITE, bang, &fo) < 0) rc = -1;
     }
     if (was != ve->cur) { vb_store (); vb_load (was); }
     return rc;
@@ -4966,15 +4963,8 @@ ve_do_one (char *p, ve_src *src)
         if (!*arg) { ve_error ("E471: Argument required"); break; }
         char *f = ve_filename (arg);
         if (!f) break;
-        if (ve_write_file (f, 1, ve->n, 0, c.bang, &fo) == 0) {
-            struct stat st;
-            char *data;
-            size_t n;
+        if (ve_write_file (f, 1, ve->n, VE_SAVEAS, c.bang, &fo) == 0) {
             vb_rename (f);
-            if (stat (f, &st) == 0 && ve_file_bytes (1, ve->n, 1, &fo, &data, &n) == 0) {
-                ve_seen (f, &st, ve_sum (data, n));
-                free (data);
-            }
             ve->isnew = 0;
             if (ve->altb >= 0) ve->buf[ve->altb].listed = 1;
             ve->saved = ve->state;

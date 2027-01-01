@@ -23,6 +23,8 @@ A fourth number is for a release with nothing but an urgent repair.
   still takes precedence.
 - `numfmt` and `coreutils numfmt` report failed writes when standard output
   is closed.
+- After `:saveas`, `vi` warns before overwriting text another program
+  appended while the new file was being saved.
 - `sed` accepts large line addresses, steps and substitution numbers. Large
   quit statuses and list widths now work as in GNU sed.
 - `tr` accepts large repeat counts on 32-bit systems and checks the expanded
