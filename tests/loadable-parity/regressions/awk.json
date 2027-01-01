@@ -1408,6 +1408,18 @@
       "script": "printf 'l1\\nl2\\n' > in\nawk 'BEGIN { print \"one\" > \"f\"; print close(\"f\") > \"f\"; close(\"f\"); while ((getline l < \"f\") > 0) print \"f:\", l; printf \"%s\\n\", close(\"f\") > \"f\"; close (\"f\"); while ((getline l < \"f\") > 0) print \"f:\", l }'\nawk 'function n() { return \"g\" ++k } BEGIN { print n(), k > n(); printf \"%s %d\\n\", n(), k > n(); print k }'; head g*\nawk 'NR == 1 { print \"a\", (getline), \"b\" } { print \"x\", $0 }' in OFS=- in\nawk 'NR == 2 { print \"a\", (getline), \"b\"; print \"c\", \"d\" }' in OFS=- 'ORS=|' in; echo\nawk 'function g() { OFS = \"+\"; ORS = \"!\\n\"; return \"g\" } BEGIN { print 1, g(), 2; print 3, 4 }'\nawk 'function f() { print \"called\"; exit 3 } BEGIN { print f(), 1; print \"no\" } END { print \"end\", 2 }' || echo $?",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "gawk-character-code",
+      "kind": "parity",
+      "purpose": "Convert a numeric %c argument to a character code before encoding it in the current locale.",
+      "requires": [
+        "gawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "awk_cmd() { if [[ $(type -t awk) == builtin ]]; then local BASHOS_AWK_DIALECT=gawk; awk \"$@\"; else gawk \"$@\"; fi; }\nfor locale in C C.UTF-8; do\n  LC_ALL=$locale awk_cmd 'function show(x) { printf \"[%c][%s]\\n\", x, sprintf(\"%c\", x) }\n    BEGIN { show(2147483713); show(4294967529); show(-4294967296+342.75); show(1114112); show(2^21); show(2^31-1); show(2^63); show(\"2147483713\") }'\ndone\n"
     }
   ]
 }

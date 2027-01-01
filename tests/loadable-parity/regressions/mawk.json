@@ -33,6 +33,18 @@
       "timeout": 15,
       "script": "export LC_ALL=C TZ=UTC\numask 022\nset +e +o pipefail\nBASHOS_AWK_DIALECT=gawk mawk 'BEGIN { print length(\"\\303\\251\"), ARGV[0]; exit 3 }'; echo $?",
       "stdout": "2 mawk\n3\n"
+    },
+    {
+      "id": "character-numbers",
+      "kind": "parity",
+      "purpose": "Use the low byte for large numeric arguments to %c and the signed spelling of nonfinite values.",
+      "requires": [
+        "mawk"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nprintf '%s\\n' 2147483713 -2147483713 4294967362 -4294967231.25 1e25 -1e25 |\n  mawk 'function show(x) { printf \"[%c][%s]\\n\", x, sprintf(\"%c\", x) }\n        BEGIN { show(\"2147483713\"); show(2^63); show(-2^63); show(1/0); show(-1/0) }\n        { show($1) }'\n"
     }
   ]
 }

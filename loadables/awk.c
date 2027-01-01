@@ -76,6 +76,7 @@
 #endif
 
 #include <stdio.h>
+#include <langinfo.h>
 #include <locale.h>
 #include <sys/syscall.h>
 #include <stdio_ext.h>
@@ -4332,6 +4333,40 @@ bawk_memcmp2 (const char *a, size_t al, const char *b, size_t bl)
     return al < bl ? -1 : al > bl;
 }
 
+/* Character codes and mawk substr indices take the low signed 32 bits.
+   Outside the signed 64-bit range, mawk saturates before narrowing and
+   gawk uses zero. Never cast an out-of-range double to an integer. */
+static int
+bawk_int32 (double n)
+{
+    if (isnan (n)) return 0;
+    if (n >= 0x1p63) return bawk_lex_mawk ? -1 : 0;
+    if (n < -0x1p63) return bawk_lex_mawk ? 1 : 0;
+    uint32_t low = (uint32_t) (int64_t) n;
+    return low <= INT32_MAX ? (int) low : (int) ((int64_t) low - 0x100000000LL);
+}
+
+static int
+bawk_format_special (char *buf, size_t size, double value)
+{
+    return snprintf (buf, size, "%c%s", signbit (value) ? '-' : '+', isnan (value) ? "nan" : "inf");
+}
+
+static size_t
+bawk_char_bytes (char *buf, unsigned int ch)
+{
+    mbstate_t st = {0};
+    size_t len = wcrtomb (buf, (wchar_t) ch, &st);
+    if (len != (size_t) -1) return len;
+    /* In UTF-8 locales Debian gawk also accepts the original four- to
+       six-byte encodings above U+10FFFF. Some C libraries stop there. */
+    if (ch < 0x110000 || strcasecmp (nl_langinfo (CODESET), "UTF-8")) return 0;
+    len = ch < 0x200000 ? 4 : ch < 0x4000000 ? 5 : 6;
+    for (size_t i = len; i > 1; ch >>= 6)
+        buf[--i] = (char) (0x80 | (ch & 0x3f));
+    buf[0] = (char) ((0xffu << (8 - len)) | ch);
+    return len;
+}
 
 /* Most conversions fit in the caller's scratch space. Preserve the whole
    conversion when its width or precision needs the growing sprintf buffer. */
@@ -4472,8 +4507,7 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             char b2[64]; size_t sl;
             const char *sv = bawk_val_to_strl (a, b2, sizeof b2, &sl);
             if (bawk_lex_mawk && !a->s && a->have_n && !isfinite (a->n)) {
-                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (a->n) ? '-' : '+',
-                               isnan (a->n) ? "nan" : "inf");
+                cn = bawk_format_special (chunk, sizeof chunk, a->n);
                 goto formatted;
             }
             const char *q = spec + 1;
@@ -4497,7 +4531,7 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             double dv = trunc (bawk_val_to_num (a));
             if (!isfinite (dv)) {
                 /* gawk and mawk print the special value, unpadded. */
-                cn = snprintf (chunk, sizeof chunk, "%s%s", signbit (dv) ? "-" : "+", isnan (dv) ? "nan" : "inf");
+                cn = bawk_format_special (chunk, sizeof chunk, dv);
             } else if (dv < -0x1p63 || dv >= 0x1p63) {
                 /* Beyond a C long: gawk keeps every digit (flags and width
                    apply); mawk prints the digits up to 2^64 and %.6g past it. */
@@ -4516,7 +4550,7 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
             if (bawk_lex_mawk && conv == 'u' && dv == 0x1p64)
                 cn = snprintf (chunk, sizeof chunk, "%.0f", dv);
             else if (!isfinite (dv))
-                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (dv) ? '-' : '+', isnan (dv) ? "nan" : "inf");
+                cn = bawk_format_special (chunk, sizeof chunk, dv);
             else {
                 double magnitude = fabs (dv);
                 unsigned long long u = magnitude >= 0x1p64 ? ULLONG_MAX : (unsigned long long) magnitude;
@@ -4530,23 +4564,29 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
                string in mawk's sprintf, though not in its printf. */
             int text = a->s && !(((bawk_lex_mawk && !stream) || a->strnum == BAWK_STRNUM || a->strnum == BAWK_MAWK_FIELD)
                                  && bawk_str_looks_numeric (a));
-            char mbc[MB_LEN_MAX + 1]; size_t mbl = 0;
+            int ch;
+            if (text)
+                ch = (unsigned char) a->s[0];
+            else {
+                double dv = bawk_val_to_num (a);
+                if (bawk_lex_mawk && !isfinite (dv)) {
+                    cn = bawk_format_special (chunk, sizeof chunk, dv);
+                    goto formatted;
+                }
+                ch = bawk_int32 (dv);
+            }
+            char mbc[MB_LEN_MAX < 6 ? 6 : MB_LEN_MAX]; size_t mbl = 0;
             if (bawk_mb ()) {
-                /* One character, possibly several bytes: a string's first
-                   character, or the encoding of a numeric code point. */
+                /* A string contributes its first character. A number is a
+                   character code in the active locale, or one byte if the
+                   conversion fails. */
                 if (text) {
                     char b3[64]; size_t al;
                     const char *av = bawk_val_to_strl (a, b3, sizeof b3, &al);
                     mbl = bawk_mb_clen (av, al);
                     if (mbl > 1) memcpy (mbc, av, mbl);
-                } else {
-                    double dv = bawk_val_to_num (a);
-                    if (dv >= 128 && dv < 0x110000) {
-                        mbstate_t st; memset (&st, 0, sizeof st);
-                        mbl = wcrtomb (mbc, (wchar_t) dv, &st);
-                        if (mbl == (size_t) -1) mbl = 0;
-                    }
-                }
+                } else if (ch >= 128)
+                    mbl = bawk_char_bytes (mbc, (unsigned int) ch);
             }
             if (mbl > 1) {
                 const char *q = spec + 1; int left = 0; long width = 0;
@@ -4562,14 +4602,12 @@ bawk_format (bawk_ctx *c, FILE *stream, const char *fmt, size_t fmtlen,
                 if (left) { memcpy (dst, mbc, mbl); memset (dst + mbl, ' ', pad); }
                 else { memset (dst, ' ', pad); memcpy (dst + pad, mbc, mbl); }
                 cn = (int) (mbl + pad);
-            } else if (text)
-                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) (unsigned char) a->s[0]);
-            else
-                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, (int) bawk_val_to_num (a));
+            } else
+                cn = bawk_format_chunk (chunk, sizeof chunk, &big, spec, ch);
         } else {
             double fv = bawk_val_to_num (a);
             if (bawk_lex_mawk && !isfinite (fv)) {
-                cn = snprintf (chunk, sizeof chunk, "%c%s", signbit (fv) ? '-' : '+', isnan (fv) ? "nan" : "inf");
+                cn = bawk_format_special (chunk, sizeof chunk, fv);
                 goto formatted;
             }
             /* GNU awk gives positive special values a sign as well. */
@@ -7224,17 +7262,6 @@ bawk_eval_match (bawk_ctx *c, bawk_node *n)
 }
 
 /* A call of a built-in function. */
-/* mawk narrows its integer argument to the low signed 32 bits. */
-static long long
-bawk_mawk_substr_count (double n)
-{
-    if (isnan (n)) return 0;
-    if (n >= 0x1p63) return -1;
-    if (n < -0x1p63) return 1;
-    uint32_t low = (uint32_t) (int64_t) n;
-    return low <= INT32_MAX ? (long long) low : (long long) low - 0x100000000LL;
-}
-
 static BAWK_OWN_FRAME bawk_val
 bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
 {
@@ -7292,8 +7319,8 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
             if (isnan (dstart)) dstart = 0;
             if (isnan (dlen)) dlen = 0;
             if (c->mawk) {
-                dstart = bawk_mawk_substr_count (dstart);
-                if (n_args >= 3) dlen = bawk_mawk_substr_count (dlen);
+                dstart = bawk_int32 (dstart);
+                if (n_args >= 3) dlen = bawk_int32 (dlen);
             }
             if (dstart < -1e15) dstart = -1e15;
             if (dstart > 1e15)  dstart = 1e15;
@@ -7315,7 +7342,7 @@ bawk_eval_builtin (bawk_ctx *c, bawk_node *n)
                ("hel"). Start and length truncate toward zero.
                Offsets stay in characters (bawk_mb_off). */
             if (c->mawk && start < 1) {
-                len = bawk_mawk_substr_count ((double) (len - start));
+                len = bawk_int32 ((double) (len - start));
                 start = 1;
             } else if (start < 1)
                 start = 1;
