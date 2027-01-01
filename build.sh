@@ -540,7 +540,6 @@ PYUSAGE
 # Long options the builtins' own help leaves out (r134-a5-051).
 python3 "$HERE/config/gen-help-longopts.py" "$HERE" >> bashos-gnu-usage.h || die "help option table failed"
 # Unambiguous long-option prefixes for the standalone builtins (G269).
-python3 "$HERE/config/gen-longopts.py" "$HERE" > bashos-longopts.h || die "long-option table failed"
 cat "$HERE/config/longopt-expand.inc" >> bashos-gnu-usage.h || die "long-option expansion failed"
 
 # --- 3. stage the loadable sources + helper headers ------------------------
@@ -627,7 +626,7 @@ make -C builtins builtins.c >>"$LOG" 2>&1 || { tail -30 "$LOG"; die "mkbuiltins 
   for n in "${NAMES[@]}"; do n=${n//[-.+]/_}; echo "extern int ${n}_builtin (WORD_LIST *);"; echo "extern char * const ${n}_doc[];"; done
 } >> builtins/builtext.h
 BASHOS_HERE="$HERE" python3 - <<'PYTABLE'
-import json, os, re
+import json, os, re, subprocess, sys
 from pathlib import Path
 entries = json.loads(os.environ['SELECTION'])['entries']
 # The loadables that stand in for an external command and report errors as
@@ -648,6 +647,10 @@ standalone = list_names(here/'config/standalone-commands.list')
 unknown = sorted(set(standalone) - catalog)
 assert not unknown, 'config/standalone-commands.list names non-catalog loadables: ' + ' '.join(unknown)
 assert len(set(standalone)) == len(standalone), 'config/standalone-commands.list has duplicates'
+# Keep the option lookup in the same order as bashos_standalone_index.
+selected = sorted(set(standalone) & set(entries))
+with open('bashos-longopts.h', 'w') as out:
+    subprocess.run([sys.executable, here/'config/gen-longopts.py', here, *selected], stdout=out, check=True)
 p = Path('builtins/builtins.c'); text = p.read_text()
 anchor = '  { (char *)0x0,'
 assert text.count(anchor) == 1, 'builtin table anchor not found'
@@ -669,7 +672,7 @@ p.write_text(text.replace(anchor, rows+anchor)
              + 'const char *const bashos_injected_builtins[] = {\n' + names + '  (const char *)0\n};\n'
              + '\n/* the ones that stand in for an external command (config/standalone-commands.list) */\n'
              + 'const char *const bashos_standalone_builtins[] = {\n'
-             + ''.join('  '+json.dumps(n)+',\n' for n in sorted(set(standalone) & set(entries)))
+             + ''.join('  '+json.dumps(n)+',\n' for n in selected)
              + '  (const char *)0\n};\n')
 PYTABLE
 

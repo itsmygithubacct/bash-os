@@ -6,51 +6,29 @@
    ambiguous prefix (which the builtin rejects) and anything after "--" are left as they are; for the
    commands that run another command, the scan stops at the first operand. */
 #include "bashos-longopts.h"
-extern int bashos_standalone_command (const char *);
+extern int bashos_standalone_index (const char *);
 
 /* The options of the running builtin, when one of its words is an ambiguous
    prefix: bos_shim_bad_option lists those that it can stand for. */
 const char *bashos_ambiguous_longopts;
 
-static const char *
-bashos_longopt_names (const char *name)
-{
-  int i;
-  for (i = 0; bashos_longopt_table[i].name; i++)
-    if (strcmp (bashos_longopt_table[i].name, name) == 0)
-      return bashos_longopt_table[i].opts;
-  return 0;
-}
-
 void
 bashos_expand_longopts (const char *name, WORD_LIST *args)
 {
-  static const char *const skip[] = { "echo", "printf", "test", "[", "expr", "true", "false", 0 };
-  static const char *const runs[] = { "env", "nice", "nohup", "timeout", "stdbuf", "chroot",
-    "setsid", "taskset", "flock", "xargs", "time", "ionice", "chrt", "unshare", "nsenter",
-    "runuser", "su", "sudo", "doas", "watch", "setpriv", "script", "prlimit", "busybox",
-    "strace", "uclampset", 0 };
-  const char *opts, *program = name;
-  int i, first_only = getenv ("POSIXLY_CORRECT") != 0;
+  int index, slot, first_only;
+  const char *opts;
   WORD_LIST *w;
 
   bashos_ambiguous_longopts = 0;
   if (name == 0 || args == 0)
     return;
-  if (bashos_standalone_command (program) == 0)
-    {
-      if (strncmp (name, "bash", 4) != 0 || bashos_standalone_command (name + 4) == 0)
-        return;
-      program = name + 4;
-    }
-  for (i = 0; skip[i]; i++)
-    if (strcmp (skip[i], program) == 0)
-      return;
-  for (i = 0; runs[i]; i++)
-    if (strcmp (runs[i], program) == 0)
-      first_only = 1;
-  if ((opts = bashos_longopt_names (program)) == 0)
+  index = bashos_standalone_index (name);
+  if (index < 0 && strncmp (name, "bash", 4) == 0)
+    index = bashos_standalone_index (name + 4);
+  if (index < 0 || (slot = bashos_longopt_slot[index]) == 0)
     return;
+  opts = bashos_longopt_table[slot];
+  first_only = bashos_longopt_first_only[slot] || getenv ("POSIXLY_CORRECT") != 0;
   /* Kept for the builtin: an exact "--name=value" on a no-argument option
      is diagnosed from this list, and an ambiguous prefix lists its matches. */
   bashos_ambiguous_longopts = opts;
