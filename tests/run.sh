@@ -148,6 +148,7 @@ check 'quotation marks of messages, in the C locale and in UTF-8 (r134-a1-033, a
 check 'readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash
 check 'lib/termcap terminfo reader: padding, broken entries, opens (r97-a2-001)' python3 tests/terminfo-termcap-unit.py "$BT"
 check 'timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash
+check 'timeout reports SIGKILL in the foreground' bash tests/timeout-kill-status.sh out/bash
 check '$_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash
 check 'pidof finds exec -a NAME by argv[0] (r89-a3-002)' bash tests/pidof-exec-argv0.sh out/bash
 check 'lsof -d rejects invalid FD sets (r89-a3-003)' bash tests/lsof-fd-set.sh out/bash
@@ -528,6 +529,7 @@ check 'static printf literal precision' bash tests/printf-precision.sh out/bash-
 check 'static regular expressions follow one GNU engine (r134-a2-025)' bash tests/r134-a2-025.sh out/bash-static
 check 'static readline wraps long lines from terminfo (r97-a2-001)' python3 tests/readline-terminfo-wrap.py out/bash-static
 check 'static timeout relays TERM, INT and HUP to its command (r97-a6-008)' bash tests/r97-a6-008.sh out/bash-static
+check 'static timeout reports SIGKILL in the foreground' bash tests/timeout-kill-status.sh out/bash-static
 check 'static $_ after an abbreviated trailing long option (r98-c-006)' bash tests/r98-c-006.sh out/bash-static
 check 'static clear terminal bytes and shell output recovery' python3 tests/clear-check.py out/bash-static
 check 'static tui persistent screen and terminal contracts' python3 tests/sol-tui-check.py out/bash-static

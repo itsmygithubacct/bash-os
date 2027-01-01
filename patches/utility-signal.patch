@@ -9,7 +9,7 @@
  #if defined (HAVE_SYS_PARAM_H)
  #  include <sys/param.h>
  #endif
-@@ -5890,6 +5892,306 @@
+@@ -5890,6 +5892,311 @@
    return (result == EXECUTION_SUCCESS) ? bashos_write_failure_status (name) : result;
  }
 
@@ -299,15 +299,20 @@
 +      signal (sig, SIG_DFL);
 +      kill (getpid (), sig);
 +    }
-+  /* Of SIGTERM, at a prompt and where a trap runs now, bash says no more than the name. */
 +  if (sig == SIGPIPE || sig == SIGINT)
 +    return;
-+  if (sig == SIGTERM || interactive_shell || signal_is_trapped (sig))
++  /* Follow notify_of_job_status when Bash suppresses a foreground report.
++     As sh, print the signal name even inside a command substitution. */
++  if (bashos_dash_mode == 0 && ((job_control == 0 && interactive_shell) ||
++      (startup_state == 2 && ((subshell_environment & SUBSHELL_COMSUB) || posixly_correct))))
++    return;
++  /* Of SIGTERM, at a prompt and where a trap runs now, bash says no more than the name. */
++  if (bashos_dash_mode || sig == SIGTERM || interactive_shell || signal_is_trapped (sig))
 +    fprintf (stderr, "%s\n", strsignal (sig));
 +  else
 +    {
-+      fprintf (stderr, "%s: line %d: %5ld %-24s%s\n", get_name_for_error (), executing_line_number (),
-+	       (long) pid, strsignal (sig),
++      fprintf (stderr, "%s: line %d: %5ld %-*s%s\n", get_name_for_error (), executing_line_number (),
++	       (long) pid, LONGEST_SIGNAL_DESC, strsignal (sig),
 +	       the_printed_command_except_trap ? the_printed_command_except_trap : "");
 +      fflush (stderr);
 +    }
@@ -316,7 +321,7 @@
  static int
  execute_builtin (sh_builtin_func_t *builtin, WORD_LIST *words, int flags, int subshell)
  {
-@@ -6024,6 +6326,9 @@
+@@ -6024,6 +6331,9 @@
              free (path);
            }
        }
@@ -326,7 +331,7 @@
      result = bashos_gnu_help (words->word->word, words->next);
      if (result < 0)
        {
-@@ -6038,6 +6343,15 @@
+@@ -6038,6 +6348,15 @@
        result = EXECUTION_SUCCESS;	/* a failed --help write: reported below */
      if (env_utility)
        array_needs_making = 1;
@@ -342,7 +347,7 @@
      if (wcheck)
        result = bashos_write_status (words->word->word, result);
    }
-@@ -6678,7 +6992,12 @@
+@@ -6678,7 +6997,12 @@
      }
 
    if (builtin)
@@ -356,7 +361,7 @@
    else
      result = execute_function (var, words, flags, fds_to_close, 0, 0);
 
-@@ -6740,6 +7059,15 @@
+@@ -6740,6 +7064,15 @@
    discard_unwind_frame ("saved_fifos");
  #endif
 
