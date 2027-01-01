@@ -2,6 +2,7 @@
 /* Package front ends. The cache is rebuilt from the same records as apt-cache.
    All state, including mapped indexes, belongs to the command child. */
 #include <config.h>
+#include <sys/utsname.h>
 #include "loadables.h"
 #include "hex.h"
 #include "run-apart.h"
@@ -1660,8 +1661,85 @@ essential (struct al_pkg *p)
                           || al_yes (field (p->current, "Protected"), 0));
 }
 
-/* Retain all installed alternatives and providers of a reachable dependency.
-   A conservative traversal avoids discarding a still-usable alternative. */
+static int
+by_newest (const void *a, const void *b)
+{
+    const struct al_ver *x = *(struct al_ver *const *) a, *y = *(struct al_ver *const *) b;
+    return al_compare (y->version, x->version);
+}
+
+/* Patterns for what belongs to a kernel that stays: the running one and the
+   newest, until KernelCount versions are kept. Values below two protect
+   all installed image versions. */
+static void
+spare_kernels (struct ac_words *names)
+{
+    static const char image[] = "linux-image-";
+    static const char *const usual[] = { "linux-.*", "kfreebsd-.*", "gnumach-.*", ".*-modules", ".*-kernel" };
+    struct ac_words kinds = ac_list ("APT::VersionedKernelPackages"), kept = { NULL, 0 };
+    struct al_ver **found = xmalloc ((al_pkg_count + 1) * sizeof *found);
+    const char *last = NULL, *own = NULL;
+    struct utsname host;
+    size_t count = 0;
+    int versions = 0, limit = ac_number ("APT::NeverAutoRemove::KernelCount", 2);
+
+    if (!kinds.count)
+        for (size_t i = 0; i < sizeof usual / sizeof *usual; i++)
+            ac_push (&kinds, usual[i]);
+    if (uname (&host) < 0)
+        fail ("Cannot determine the running kernel");
+    ac_push (&kept, host.release);
+    for (size_t i = 0; i < al_pkg_count; i++) {
+        const char *name = packages[i]->group->name;
+        size_t n = strlen (name);
+        if (!packages[i]->current || strncmp (name, image, sizeof image - 1)
+            || !isdigit ((unsigned char) name[sizeof image - 1]) || !strcmp (name + n - 4, "-dbg"))
+            continue;
+        found[count++] = packages[i]->current;
+        if (!strcmp (name + sizeof image - 1, host.release))
+            own = packages[i]->current->version, versions = 1;
+    }
+    qsort (found, count, sizeof *found, by_newest);
+    for (size_t i = 0; i < count; i++) {
+        int other = !own || al_compare (own, found[i]->version);
+        if (other && (!last || al_compare (last, found[i]->version))) {
+            if (limit >= 2 && versions == limit)
+                continue;
+            versions++;
+            last = found[i]->version;
+        }
+        ac_push (&kept, found[i]->pkg->group->name + sizeof image - 1);
+    }
+    for (size_t i = 0; i < kept.count; i++) {
+        char *quoted = xmalloc (2 * strlen (kept.at[i]) + 1), *out = quoted;
+        for (const char *in = kept.at[i]; *in; in++) {
+            if (!isalnum ((unsigned char) *in) && *in != '-')
+                *out++ = '\\';
+            *out++ = *in;
+        }
+        *out = 0;
+        for (size_t k = 0; k < kinds.count; k++)
+            ac_push (names, dp_text ("^%s-%s$", kinds.at[k], quoted));
+        free (quoted);
+    }
+    free (found);
+}
+
+/* One that stays without being needed: asked for, essential, held, or spared
+   by the settings. */
+static int
+stays (struct al_pkg *p, const regex_t *spared, size_t count)
+{
+    struct al_ver *v = p->current;
+    if (!ST (p).automatic || held (p) || essential (p) || ST (p).install
+        || (v && (v->importance == 1 || al_yes (field (v, "Important"), 0))))
+        return 1;
+    for (size_t i = 0; i < count; i++)
+        if (!regexec (&spared[i], p->group->name, 0, NULL, 0))
+            return 1;
+    return 0;
+}
+
 static void
 retain (struct al_pkg **queue, size_t *end, struct al_pkg *p)
 {
@@ -1671,27 +1749,39 @@ retain (struct al_pkg **queue, size_t *end, struct al_pkg *p)
     }
 }
 
+/* Mark what stays and, in turn, every installed package that fulfils one of
+   its relations, all alternatives and providers included. */
 static void
 mark_needed (void)
 {
     struct al_pkg **queue = xmalloc ((al_pkg_count + 1) * sizeof *queue);
-    size_t end = 0;
-    for (size_t i = 0; i < al_pkg_count; i++) {
-        struct al_pkg *p = packages[i];
-        if (!ST (p).automatic || held (p) || essential (p) || ST (p).install
-            || !strncmp (p->group->name, "linux-", 6))
-            retain (queue, &end, p);
-    }
+    struct ac_words names = ac_list ("APT::NeverAutoRemove");
+    if (ac_bool ("APT::Protect-Kernels", 1))
+        spare_kernels (&names);
+    regex_t *spared = xmalloc ((names.count + 1) * sizeof *spared);
+    int recommends = ac_bool ("APT::AutoRemove::RecommendsImportant", 1);
+    int suggests = ac_bool ("APT::AutoRemove::SuggestsImportant", 1);
+    size_t end = 0, count = 0;
+    for (size_t i = 0; i < names.count; i++)
+        count += !regcomp (&spared[count], names.at[i], REG_EXTENDED | REG_ICASE | REG_NOSUB);
+    for (size_t i = 0; i < al_pkg_count; i++)
+        if (stays (packages[i], spared, count))
+            retain (queue, &end, packages[i]);
     for (size_t i = 0; i < end; i++)
         for (struct al_dep *d = planned (queue[i])->deps; d; d = d->next) {
-            if (d->type != AD_DEPENDS && d->type != AD_PREDEPENDS && d->type != AD_RECOMMENDS
-                && d->type != AD_SUGGESTS)
+            struct al_ver *v = planned (d->target);
+            if (d->type != AD_DEPENDS && d->type != AD_PREDEPENDS && (d->type != AD_RECOMMENDS || !recommends)
+                && (d->type != AD_SUGGESTS || !suggests))
                 continue;
-            retain (queue, &end, d->target);
+            if (v && al_op_holds (v->version, d->op, d->version))
+                retain (queue, &end, d->target);
             for (struct al_provide *pr = d->target->provided; pr; pr = pr->next_reverse)
-                if (planned (pr->owner->pkg) == pr->owner)
+                if (planned (pr->owner->pkg) == pr->owner && al_op_holds (pr->version, d->op, d->version))
                     retain (queue, &end, pr->owner->pkg);
         }
+    while (count)
+        regfree (&spared[--count]);
+    free (spared);
     free (queue);
 }
 
