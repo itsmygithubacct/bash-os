@@ -56,7 +56,7 @@ chmod +x bin/id
 mkdir denied
 printf 'no\n' > denied/id
 uid=$(id -u)
-for w in 'setsid -w' 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'uclampset -R'; do
+for w in 'setsid -w' 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'uclampset -R' setpgid; do
   if ! "$BX" --norc -c "$w /bin/true" </dev/null >/dev/null 2>&1; then
     echo "program-wrappers: $w is not possible here"
     continue
@@ -66,5 +66,8 @@ for w in 'setsid -w' 'chrt -o 0' 'ionice -c 3' 'taskset 1' 'uclampset -R'; do
   check "$w non-executable id" 126 "$("$BX" --norc -c "PATH=denied; $w id; echo \$?" </dev/null 2>/dev/null)"
   check "$w shell-only command" 127 "$("$BX" --norc -c "PATH=; $w cd /; echo \$?" </dev/null 2>/dev/null)"
 done
+# A single numeric argument can follow a program name as well as a PID.
+check 'setpgid program with a number' $'1\n2\n3\n0' "$("$BX" --norc -c 'PATH=; setpgid seq 3; echo $?' </dev/null 2>&1)"
+check 'setpgid explicit program' $'4\n0' "$("$BX" --norc -c 'PATH=; setpgid -- echo 4; echo $?' </dev/null 2>&1)"
 printf 'program-wrappers: %d passed, %d failed\n' "$pass" "$failc"
 ((failc == 0 && pass > 0))

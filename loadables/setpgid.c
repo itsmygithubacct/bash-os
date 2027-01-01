@@ -116,9 +116,7 @@ setpgid_program (WORD_LIST *list)
           fflush (stderr);
           _exit (EXECUTION_FAILURE);
         }
-      /* An actual exec observes close-on-exec and the shell's current
-         exports. Preserve every program argument, including empty words. */
-      bos_exec_program (argv[0], argv, export_env, 0);
+      bos_exec_program (argv[0], argv, export_env, 1);
       int error = errno;
       int status = error == ENOENT || error == ENOTDIR ? 127 : 126;
       fprintf (stderr, "setpgid: %s: %s\n", argv[0], strerror (error));
@@ -151,7 +149,7 @@ setpgid_numeric_form (WORD_LIST *list)
         {
           char *path = find_user_command (first);
           if (!path)
-            return 1;
+            return !(bos_program_builtin (first) && builtin_address_internal (first, 0));
           free (path);
         }
     }
