@@ -33,6 +33,17 @@ A fourth number is for a release with nothing but an urgent repair.
 - On 32-bit ARM, `seq` keeps consecutive large integers and the correct line
   count with `-w`, custom separators and decimal formats, including around
   2^53 and 2^63.
+- `seq` keeps separators, formats and operands literal even when they look
+  like long options. It quotes an invalid increment as typed.
+- `uclampset` reports ambiguous options such as `--v` and rejects an argument
+  to `--help`. It leaves the command's own options alone.
+- In `sh` mode, the shell expands redirection words before opening files.
+  Assignments before a command take effect only after the opens succeed.
+  Command traces use the original standard error. Foreground signal reports
+  follow the command's redirections.
+- In `sh` mode, exit traps see the original streams, function locals and
+  completed assignments, including when a later assignment fails. Unsetting
+  a local variable hides an exported outer value until the function returns.
 - When `timeout` ends with SIGKILL, Bash reports the signal for a foreground
   command and stays quiet in command substitutions, POSIX `-c` and
   interactive subshells.
@@ -46,6 +57,9 @@ A fourth number is for a release with nothing but an urgent repair.
   current position. They still read pipes and files whose size is unreliable.
 - `apt show` collects the requested fields in one pass over each record.
   Package and dependency lists grow in batches as results come in.
+- Long option lookup reuses the standalone command index. `uclampset` passes
+  the remaining arguments to the command without copying them.
+- The shell avoids two string copies when expanding a single redirection word.
 
 ## 0.1.14 — 2026-12-31
 
