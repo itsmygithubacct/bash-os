@@ -299,8 +299,7 @@ ionice_builtin (WORD_LIST *list)
             fprintf (stderr, "ionice: ioprio_set failed: %s\n", strerror (errno));
             _exit (EXECUTION_FAILURE);
         }
-        bos_exec_program (argv[0], argv, NULL, 1);
-        bos_program_missed ("ionice: failed to execute ", argv[0], EXECUTION_FAILURE);
+        bos_exec_utility (argv, "ionice: failed to execute ");
     }
     bos_getopt_free (&g);
     return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);

@@ -52,6 +52,9 @@ BOS_SHARED void bos_program_missed (const char *before, const char *name, int fa
 /* Wait for it: its status as the shell gives it, or FAIL after a message. */
 BOS_SHARED int bos_program_end (const bos_child_wait *guard, pid_t pid, int fail);
 
+/* Free the vector after use. The words still belong to the shell. */
+BOS_SHARED char **bos_program_argv (WORD_LIST *list);
+
 BOS_SHARED int bos_program_builtin (const char *program);
 
 /* bos_program_builtin, and PATH also leads to the builtin: a file named
@@ -72,6 +75,10 @@ BOS_SHARED void bos_run_program (const char *program, char **argv, char **envp);
 BOS_SHARED void bos_exec_file (const char *file, char **argv, char **envp);
 
 BOS_SHARED void bos_exec_program (const char *program, char **argv, char **envp, int allow_builtin);
+
+/* The child of a util-linux command. BEFORE introduces the name on error. */
+BOS_SHARED void bos_exec_utility (char **argv, const char *before)
+    __attribute__ ((noreturn));
 
 #ifdef BOS_BODIES
 /* True, once, when the running builtin is the whole job of this process:
@@ -189,6 +196,22 @@ bos_builtin_environment (char **envp)
     }
     array_needs_making = 1;
     maybe_make_export_env ();
+}
+
+/* Leave allocation errors to the caller, including its choice of status. */
+BOS_SHARED char **
+bos_program_argv (WORD_LIST *list)
+{
+    size_t count = 0;
+    for (WORD_LIST *w = list; w; w = w->next)
+        count++;
+    char **argv = calloc (count + 1, sizeof *argv);
+    if (argv) {
+        size_t i = 0;
+        for (; list; list = list->next)
+            argv[i++] = list->word->word;
+    }
+    return argv;
 }
 
 /* A command named to a GNU runner (env, nice, nohup, timeout, xargs,
@@ -403,6 +426,13 @@ bos_exec_program (const char *program, char **argv, char **envp, int allow_built
     if (allow_builtin && !denied && bos_program_builtin (program))
         bos_run_builtin (program, argv, envp);
     errno = denied ? EACCES : ENOENT;
+}
+
+BOS_SHARED void
+bos_exec_utility (char **argv, const char *before)
+{
+    bos_exec_program (argv[0], argv, NULL, 1);
+    bos_program_missed (before, argv[0], EXECUTION_FAILURE);
 }
 #endif
 #endif

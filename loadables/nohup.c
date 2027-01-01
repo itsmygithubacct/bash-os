@@ -191,17 +191,11 @@ nohup_builtin (WORD_LIST *list)
         return BN_USAGE_FAILURE;
     }
 
-    /* Build argv. */
-    int argc = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argc++;
-    char **argv = calloc ((size_t) argc + 1, sizeof *argv);
+    char **argv = bos_program_argv (list);
     if (!argv) {
         builtin_error ("calloc: %s", strerror (errno));
         return EXECUTION_FAILURE;
     }
-    int i = 0;
-    for (WORD_LIST *p = list; p; p = p->next) argv[i++] = p->word->word;
-    argv[argc] = NULL;
 
     bos_child_wait child_wait;
     pid_t pid = bos_program_start (&child_wait, 1);

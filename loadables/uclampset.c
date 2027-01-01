@@ -598,19 +598,12 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
   if (buclamp_prepare (0, o, &req) < 0)
     return EXECUTION_FAILURE;
 
-  int argc = 0;
-  for (WORD_LIST *p = list; p; p = p->next)
-    argc++;
-  char **argv = calloc ((size_t) argc + 1, sizeof *argv);
+  char **argv = bos_program_argv (list);
   if (!argv)
     {
       fprintf (stderr, "uclampset: %s\n", strerror (errno));
       return EXECUTION_FAILURE;
     }
-  int i = 0;
-  for (WORD_LIST *p = list; p; p = p->next)
-    argv[i++] = p->word->word;
-
   bos_child_wait child_wait;
   pid_t pid = bos_program_start (&child_wait, 1);
   if (pid < 0)
@@ -635,8 +628,7 @@ buclamp_run_command (const struct buclamp_opts *o, WORD_LIST *list)
           _exit (EXECUTION_FAILURE);
         }
       fflush (stdout);
-      bos_exec_program (argv[0], argv, NULL, 1);
-      bos_program_missed ("uclampset: failed to execute ", argv[0], EXECUTION_FAILURE);
+      bos_exec_utility (argv, "uclampset: failed to execute ");
     }
   free (argv);
   return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);

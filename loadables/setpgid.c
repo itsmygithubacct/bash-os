@@ -81,26 +81,12 @@ setpgid_program (WORD_LIST *list)
       return EXECUTION_FAILURE;
     }
 
-  size_t count = 0;
-  for (WORD_LIST *w = list; w; w = w->next)
-    {
-      if (count >= SIZE_MAX / sizeof (char *) - 1)
-        {
-          builtin_error ("too many program arguments");
-          return EXECUTION_FAILURE;
-        }
-      count++;
-    }
-  char **argv = malloc ((count + 1) * sizeof *argv);
+  char **argv = bos_program_argv (list);
   if (!argv)
     {
       builtin_error ("cannot allocate program arguments: %s", strerror (errno));
       return EXECUTION_FAILURE;
     }
-  size_t i = 0;
-  for (WORD_LIST *w = list; w; w = w->next)
-    argv[i++] = w->word->word;
-  argv[i] = NULL;
 
   /* Always use a child here. Even a caller with the shim variable set may
      be a shell that will go on to execute more commands in its old group. */

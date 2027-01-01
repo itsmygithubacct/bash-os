@@ -234,7 +234,6 @@ stdbuf_builtin (WORD_LIST *list)
     int have_in = 0, have_out = 0, have_err = 0, ended = 0;
     WORD_LIST *command = NULL;
     char **argv = NULL;
-    int argc, i;
     pid_t pid;
 
     input[0] = output[0] = error[0] = 0;
@@ -355,17 +354,11 @@ stdbuf_builtin (WORD_LIST *list)
         return STDBUF_USAGE;
     }
 
-    argc = 0;
-    for (WORD_LIST *p = command; p; p = p->next)
-        argc++;
-    argv = calloc ((size_t) argc + 1, sizeof *argv);
+    argv = bos_program_argv (command);
     if (!argv) {
         builtin_error ("memory exhausted");
         return EXECUTION_FAILURE;
     }
-    i = 0;
-    for (WORD_LIST *p = command; p; p = p->next)
-        argv[i++] = p->word->word;
 
     bos_child_wait child_wait;
     pid = bos_program_start (&child_wait, 1);

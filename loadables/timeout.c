@@ -238,7 +238,6 @@ timeout_builtin (WORD_LIST *list)
     int sig = SIGTERM;
     double kill_after = -1;
     double duration = -1;
-    WORD_LIST *cmd_list = NULL;
 
     int preserve_status = 0;
     int foreground = 0;
@@ -260,7 +259,7 @@ timeout_builtin (WORD_LIST *list)
     };
     const char *prog = bos_shim_prog_name ("timeout");
     bos_getopt g;
-    int c, nwords = 0;
+    int c;
     char *quoted;
 
     bos_getopt_init (&g, prog, "fk:ps:v", timeout_longopts, list);
@@ -320,25 +319,10 @@ timeout_builtin (WORD_LIST *list)
         bos_getopt_free (&g);
         return 125;
     }
-    /* In "+" mode the operands are the list's tail: DURATION, CMD, ARGs. */
-    for (WORD_LIST *w = list; w; w = w->next) nwords++;
-    cmd_list = list;
-    for (int skip = nwords - g.noperands + 1; skip > 0; skip--) cmd_list = cmd_list->next;
-    bos_getopt_free (&g);
-
-    /* Build argv. */
-    int argc = 0;
-    for (WORD_LIST *q = cmd_list; q; q = q->next) argc++;
-    char **argv = (char **) malloc ((argc + 1) * sizeof (char *));
-    if (!argv) { builtin_error ("malloc: %s", strerror (errno)); return 125; }
-    int i = 0;
-    for (WORD_LIST *q = cmd_list; q; q = q->next) argv[i++] = q->word->word;
-    argv[argc] = NULL;
-
-    /* Preserve the command name for any verbose diagnostics — argv
-       is freed before the wait loop, but cmd_list points into the
-       bash-managed WORD_LIST so the underlying string outlives us. */
-    const char *cmd_name = cmd_list->word->word;
+    /* The operands are already terminated. The words belong to the shell,
+       so the name survives freeing the vector before the wait loop. */
+    char **argv = g.operands + 1;
+    const char *cmd_name = argv[0];
 
     /* Block SIGCHLD so bash's SIGCHLD handler doesn't reap our forked
        child out from under us. Bash's main loop calls waitpid(-1, ...)
@@ -444,7 +428,7 @@ timeout_builtin (WORD_LIST *list)
 
     pid_t child = fork ();
     if (child < 0) {
-        free (argv);
+        bos_getopt_free (&g);
         bto_unrelay (saved_act, installed);
         sigprocmask (SIG_SETMASK, &prev_set, NULL);
         builtin_error ("fork: %s", strerror (errno));
@@ -487,7 +471,7 @@ timeout_builtin (WORD_LIST *list)
     }
     if (!foreground && !bto_share_group)
         setpgid (child, child);  /* close parent/child process-group setup race */
-    free (argv);
+    bos_getopt_free (&g);
     /* Parent: SIGCHLD stays blocked so Bash cannot steal this child, but
        we must not dequeue it (sigtimedwait would). pidfd+ppoll wakes when
        this child exits; leftover SIGCHLD still reaches Bash after restore.

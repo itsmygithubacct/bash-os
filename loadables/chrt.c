@@ -405,8 +405,7 @@ bchrt_run_command (int policy, int reset_on_fork, int prio,
       if (bchrt_set_pid_quiet (0, policy, reset_on_fork, prio,
                                runtime, deadline, period) != EXECUTION_SUCCESS)
         _exit (1);
-      bos_exec_program (argv[0], argv, NULL, 1);
-      bos_program_missed ("chrt: failed to execute ", argv[0], EXECUTION_FAILURE);
+      bos_exec_utility (argv, "chrt: failed to execute ");
     }
 
   return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
