@@ -41,10 +41,12 @@
 /* A SET is read in two steps. Escapes are resolved first, each byte keeping
    a mark when one produced it: such a byte is never part of a range's '-',
    a bracket or a repeat count. Then the bytes become runs of one repeated
-   byte, in order, with what the checks on a pair of sets need to know. */
+   byte, in order, with what the checks on a pair of sets need to know.
+   Only the runs occupy memory. Their expanded lengths can exceed SIZE_MAX
+   on a 32-bit target. */
 typedef struct {
     unsigned char c;
-    size_t n;               /* 0: the indefinite [c*], until it is filled */
+    uintmax_t n;            /* 0: the indefinite [c*], until it is filled */
 } btr_run;
 
 typedef struct {
@@ -53,7 +55,7 @@ typedef struct {
     size_t len;
     btr_run *run;
     size_t nrun, cap;
-    size_t total;           /* bytes in all runs */
+    uintmax_t total;        /* bytes in all runs */
     size_t indefinite;      /* number of [c*] repeats */
     size_t *case_run;       /* the first run of each [:upper:] or [:lower:] */
     size_t ncase;
@@ -126,9 +128,9 @@ btr_is (const btr_set *t, size_t i, unsigned char c)
 }
 
 static int
-btr_add (btr_set *t, unsigned char c, size_t n)
+btr_add (btr_set *t, unsigned char c, uintmax_t n)
 {
-    if (n > SIZE_MAX - 1 - t->total) {
+    if (n > UINTMAX_MAX - 1 - t->total) {
         builtin_error ("too many characters in set");
         return -1;
     }
@@ -240,20 +242,20 @@ btr_add_repeat (btr_set *t, size_t i)
         end++;
     if (!btr_is (t, end, ']'))
         return i;
-    size_t n = end - start, count = 0;
+    size_t n = end - start;
+    uintmax_t count = 0;
     if (n) {
         char *digits = btr_show_text (t, start, n), *stop;
         const char *d = digits;
         while (isspace ((unsigned char) *d)) d++;
         errno = 0;
-        uintmax_t v = strtoumax (digits, &stop, *digits == '0' ? 8 : 10);
-        if (*stop || stop == digits || *d == '-' || errno == ERANGE || v >= SIZE_MAX) {
+        count = strtoumax (digits, &stop, *digits == '0' ? 8 : 10);
+        if (*stop || stop == digits || *d == '-' || errno == ERANGE || count == UINTMAX_MAX) {
             builtin_error ("invalid repeat count %s in [c*n] construct", btr_quote (digits, t->ascii));
             free (digits);
             return SIZE_MAX;
         }
         free (digits);
-        count = (size_t) v;
     }
     if (!count)
         t->indefinite++;
@@ -333,10 +335,10 @@ btr_members (const btr_set *t, unsigned char in_set[256])
 }
 
 /* How many bytes of T come before its case class K. */
-static size_t
+static uintmax_t
 btr_case_at (const btr_set *t, size_t k)
 {
-    size_t at = 0;
+    uintmax_t at = 0;
     for (size_t r = 0; r < t->case_run[k]; r++)
         at += t->run[r].n;
     return at;
@@ -400,7 +402,8 @@ tr_sets (const char *set1, const char *set2, int complement, int truncate,
     if (!why && complement) {
         unsigned char in_set[256];
         btr_members (s1, in_set);
-        s1->nrun = s1->total = 0;
+        s1->nrun = 0;
+        s1->total = 0;
         for (int c = 0; c < 256; c++)
             if (!in_set[c])
                 btr_add (s1, (unsigned char) c, 1);
@@ -411,7 +414,8 @@ tr_sets (const char *set1, const char *set2, int complement, int truncate,
         why = "the [c*] construct may appear in string2 only when translating";
     if (!why && s2->indefinite && s1->total > s2->total) {
         /* [c*] fills string2 up to the length of string1. */
-        size_t k = 0, fill = s1->total - s2->total;
+        size_t k = 0;
+        uintmax_t fill = s1->total - s2->total;
         while (s2->run[k].n)
             k++;
         s2->run[k].n = fill;
@@ -479,15 +483,17 @@ tr_run (bos_getopt *g)
         else
             memcpy (squeeze, in1, sizeof squeeze);
         for (int i = 0; i < 256; i++) xlat[i] = (unsigned char) i;
-        if (translate_mode)
-            for (size_t i = 0, j = 0, a = 0, b = 0; i < s1.nrun && j < s2.nrun;) {
-                size_t left1 = s1.run[i].n - a, left2 = s2.run[j].n - b;
-                size_t step = left1 < left2 ? left1 : left2;
+        if (translate_mode) {
+            uintmax_t a = 0, b = 0;
+            for (size_t i = 0, j = 0; i < s1.nrun && j < s2.nrun;) {
+                uintmax_t left1 = s1.run[i].n - a, left2 = s2.run[j].n - b;
+                uintmax_t step = left1 < left2 ? left1 : left2;
                 if (step) xlat[s1.run[i].c] = s2.run[j].c;
                 a += step; b += step;
                 if (a == s1.run[i].n) { i++; a = 0; }
                 if (b == s2.run[j].n) { j++; b = 0; }
             }
+        }
     }
     btr_free (&s1);
     btr_free (&s2);

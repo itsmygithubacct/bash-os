@@ -326,6 +326,18 @@
       "script": "set +e\nt() { rm -rf w; mkdir w; (cd w; printf 'a b\\nc d\\n' > a; printf 'x\\n' > 'b c'; ln -s a l; mkdir dir; eval \"$1\") 2>&1 </dev/null; echo \"rc $?\"; }\nt 'echo ab | tr --del a'\nt 'echo ab | tr -d a b'\nt 'echo aab | tr -s a'\nt 'echo aab | tr --squ a b'\nt 'echo ab | tr --compl b x'\nt 'echo ab | tr -cd b'\nt 'echo ab | tr -t ab x'\nt 'tr'\nt 'tr a'\nt 'tr -d'\nt 'tr -ds a'\nt 'tr a b c'\nt 'tr -d a b c'\nt 'tr -Y a'\nt 'tr --nosuch'\nt 'tr --=x'\nt 'tr --delete=x a'\nt 'echo a-d | tr a -d'\nt 'echo a | tr -- -a xy'\nt 'echo ab | tr -A a b'\n",
       "expected_status": 0,
       "stderr": "empty"
+    },
+    {
+      "id": "large-repeat-counts",
+      "kind": "parity",
+      "purpose": "Keep the length of a repeated byte independent of pointer size and check the total length for overflow.",
+      "requires": [
+        "tr"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "export LC_ALL=C\nset +e\nfor n in 4294967293 4294967294 4294967295 4294967296 4294967297 18446744073709551613 18446744073709551614 18446744073709551615 18446744073709551616; do\n  printf 'aXbc\\n' | tr abc \"x[y*$n]\" 2>&1\n  echo \"rc $?\"\ndone\n"
     }
   ]
 }
