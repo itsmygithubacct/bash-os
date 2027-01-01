@@ -4,6 +4,49 @@ All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 A fourth number is for a release with nothing but an urgent repair.
 
+## 0.1.15 — 2027-01-01
+
+### Fixed
+
+- `sort -n` and `sort -h` recognize single-byte thousands separators in the
+  active locale, including in long keys.
+- `apt list`, `apt show` and `apt search` distinguish installed, local, pinned
+  and upgradable versions. `apt` and `apt-cache` share the lookup of names,
+  versions and suites. Queries accept exact names and common state patterns
+  such as `?installed`, `~U` and `?automatic`.
+- `apt show` includes the Protected and Important fields and reports download
+  sizes from the archive records. `apt list` and `apt autoremove` agree on
+  which automatic packages are still needed, including versioned providers
+  and kernel packages covered by the retention rules.
+- `setsid`, `chrt`, `ionice`, `taskset`, `uclampset` and `setpgid` can run a
+  standalone builtin when no program is found on `PATH`. A file on `PATH`
+  still takes precedence.
+- `numfmt` and `coreutils numfmt` report failed writes when standard output
+  is closed.
+- `sed` accepts large line addresses, steps and substitution numbers. Large
+  quit statuses and list widths now work as in GNU sed.
+- `tr` accepts large repeat counts on 32-bit systems and checks the expanded
+  length without allocating the repeated bytes.
+- `awk` and `mawk` convert large character codes correctly for `%c`. `mawk`
+  prints signed infinities and NaNs for `%c` and preserves the sign of NaNs
+  from invalid arithmetic on ARM.
+- On 32-bit ARM, `seq` keeps consecutive large integers and the correct line
+  count with `-w`, custom separators and decimal formats, including around
+  2^53 and 2^63.
+- When `timeout` ends with SIGKILL, Bash reports the signal for a foreground
+  command and stays quiet in command substitutions, POSIX `-c` and
+  interactive subshells.
+- On musl, `printf` diagnoses overflow in a literal precision. In the C locale,
+  messages for symbolic link loops, invalid seeks, range errors and overflow
+  follow Debian's wording.
+
+### Performance
+
+- `wc -c` and `od -j` seek over data in large regular files, starting at the
+  current position. They still read pipes and files whose size is unreliable.
+- `apt show` collects the requested fields in one pass over each record.
+  Package and dependency lists grow in batches as results come in.
+
 ## 0.1.14 — 2026-12-31
 
 ### Fixed

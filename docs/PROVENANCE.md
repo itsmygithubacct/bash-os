@@ -251,11 +251,10 @@ the host's util-linux and by `gcc -fanalyzer`:
 - `hwclock`: the adjtime writer skipped its `fclose` when the `fprintf` failed,
   leaking the stream on that path.
 
-Known differences from util-linux, left as they are (these are subsets, not
-reimplementations): `prlimit` lays its columns out differently, and `ipcctl` refuses removals by
-default policy. Focused parity checks now cover the `lsattr` flag layout and
-`fincore` headings, byte/human units and alignment on small private files;
-other options and larger `fincore` tables remain unqualified. `tests/util-linux-smoke.sh` covers what can be exercised
+`ipcctl` refuses removals by default policy. Focused parity checks cover the
+`lsattr` flag layout and `fincore` headings, byte and human-readable units and
+alignment on small private files. Other options and larger `fincore` tables
+remain unqualified. `tests/util-linux-smoke.sh` covers what can be exercised
 without privilege or destroying anything, and compares `ionice`, `taskset` and
 `chrt` against the host's tools.
 
@@ -323,6 +322,13 @@ adapter are independent of the example sources and headers.
 - `asort`, `basename`, `dirname`, `fdflags`, `finfo`, `fltexpr`, `head`, `logname`,
   `mkfifo`, `pathchk`, `printenv`, `realpath`, `setpgid`, `sleep`, `strftime`,
   `strptime`, `tty`, `uname`, `unlink` and `whoami` were written for bash-os.
+
+The current [`prlimit`](../loadables/prlimit.c) and
+[`pidof`](../loadables/pidof.c) are MIT implementations written for Rash.
+They replaced the earlier sources in `8e4bc0612`. Both were written from
+observations of the Debian commands and checked against `prlimit(1)` and
+`pidof(8)`. The narrow-terminal table layout of `prlimit` was worked out
+from its output. Its `--json` and `--resource` options are bash-os additions.
 
 All 28 entries of the [pure profile](../config/bash-loadables-pure.list) now
 use local sources. The local `mktemp -u` generates a name without creating or
