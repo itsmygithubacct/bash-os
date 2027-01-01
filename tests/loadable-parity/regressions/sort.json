@@ -616,6 +616,34 @@
       "stderr": "empty",
       "timeout": 15,
       "script": "set +e\nprintf '%s' 0123456789abcdefXYZ > salt\nprintf 'a\\000\\na\\nb\\n\\nab\\n\\000\\nb\\000\\na\\000b\\na\\nab\\000\\n' > f\nr() { sort --random-source=salt \"$@\"; }\nfor l in C C.UTF-8; do export LC_ALL=$l; for o in -R '-R -s' '-R -u' '-R -r' '-R -f -u' '-k1,1R -s' '-R -z' '-R -S 1k'; do echo \"[$l $o]\"; r $o f | cksum; r $o -o g f; r -m $o g g | cksum; r -c ${o/-S 1k} g; echo $?; done; done\nrm salt f g\n"
+    },
+    {
+      "id": "numbers-of-thousands-of-digits",
+      "kind": "parity",
+      "purpose": "-n and -h with 8189 to 9000 digits before the point: the count of digits decides, then the digits in order, also below zero, with leading zeros, as one of several keys, after -R, with grouped digits and by way of temporary files.",
+      "requires": [
+        "cksum",
+        "rm",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LC_ALL=C\nprintf '%s' 0123456789abcdefXYZ > salt\nprintf -v z '%09000d' 0; n=${z//0/7}\nfor k in 8189 8190 8191 8192 8193 9000; do for t in \"9${z:0:k-1}\" \"1${z:0:k-1}\" \"${n:0:k}\" \"${n:0:k-1}8\" \"-${n:0:k-1}1\" \"-9${z:0:k-1}\" \"000${n:0:k-1}6.5\" \"${n:0:k}.05\"; do for c in b a; do printf '%s %s %s\\n' $c \"$t\" $((k % 7)); done; done; done > f\nprintf 'a 5 1\\nb -5 1\\na 0 1\\n' >> f\nfor o in -k2,2n '-s -k2,2n' '-r -k2,2n' '-u -k2,2n' '-k2,2h' '-k1,1 -k2,2n' '-k1,1R -k2n' '-k1,1R -k2,2nr -k3,3n' '-k2,2n -k1,1R' '-k3,3n -k2,2n' '-S 40K -k2,2n'; do echo \"[$o]\"; sort --random-source=salt $o f > g; cksum < g; sort --random-source=salt -c ${o/-S 40K} g; echo $?; done\nfor k in 8189 8190 8191 8192 8193 9000; do printf '%s\\n' \"8,0${z:0:k-2}\" \"7${n:0:k-1}\" \"-8,0${z:0:k-2}\" \"-7${n:0:k-1}\"; done > f\nfor o in -n -h; do LC_ALL=en_US.UTF-8 sort -s \"$o\" f 2>/dev/null | cksum; done\nrm f g salt\n"
+    },
+    {
+      "id": "numbers-with-separators",
+      "kind": "parity",
+      "purpose": "-n and -h where the locale separates thousands with a byte (en_US, de_DE) or with more (fr_FR): anywhere before the point, alone, as one of several keys, after -R, with -t and with --debug. A locale that is not there counts as C.",
+      "requires": [
+        "cksum",
+        "rm",
+        "sort"
+      ],
+      "expected_status": 0,
+      "stderr": "empty",
+      "timeout": 15,
+      "script": "set +e\nexport LANGUAGE=en\nexec 2>/dev/null\nprintf '%s' 0123456789abcdefXYZ > salt\ni=0; for t in 1,234 1.234 999 1,,2 ,5 .5 1, 1. 12,34.5 12.34,5 -1,2 -,3 -.3 0,0,7 1.2,5 1,2.5 1,K 1,5K 1.5K 1K 1234 '1 2' ,. ., - 12345678,901,234.5 12345678901234,5 12.345.678.901.234,6 +1,2 x; do printf '%s;%s;%s\\n' $((i++ % 3)) \"$t\" ${t/[.,]/,,}; done > f\nfor l in C en_US.UTF-8 de_DE.UTF-8 fr_FR.UTF-8; do for o in '-k2,2n' '-s -k2,2n' '-u -k2,2n' '-r -k2,2h' '-s -k2,2g' '-k1,1R -k2n' '-k1,1R -k2,2n -k3,3n' '-k3,3nr -k1,1R'; do echo \"[$l $o]\"; LC_ALL=$l sort --random-source=salt -t ';' $o f; done; LC_ALL=$l sort -t , -s -k2n f; LC_ALL=$l sort -t . -s -k2n f; for o in n h; do LC_ALL=$l sort --debug -t ';' -s -k2,2$o f; done; done | cksum\nrm f salt\n"
     }
   ]
 }

@@ -330,6 +330,7 @@ check 'sort workers, thread limits and signals' python3 tests/sort-threads.py ou
 check 'sort key comparisons under memory pressure' python3 tests/sort-memory.py out/bash
 check 'locale comparisons by comm and join under memory pressure' python3 tests/collation-memory.py out/bash
 check 'random sort keys in the active locale' python3 tests/sort-random-locale.py out/bash
+check 'numeric sort keys in the active locale' python3 tests/sort-numeric-locale.py out/bash
 check 'several sessions on one ssh connection' python3 tests/sshd-sessions.py out/bash
 check 'ssh exec hands its output on' python3 tests/ssh-exec.py out/bash
 check 'the escapes of ssh on a terminal, and forwardings from its command line' python3 tests/ssh-terminal-escapes.py out/bash

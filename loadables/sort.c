@@ -896,10 +896,11 @@ bs_free_input (bs_input *in)
 /* --- keys --------------------------------------------------------------
    GNU sort's tables: a blank is what isblank() says plus newline (a record
    under -z may hold one); the decimal point is the locale's when it is a
-   single byte, else '.'. Thousands grouping is not recognised, as in the C
-   locale. */
+   single byte, else '.'. A single-byte thousands separator counts in -n
+   and -h. Use -1 when absent and -2 for a multibyte separator (--debug). */
 static unsigned char bs_blank[256];
 static int bs_decimal_point = '.';
+static int bs_thousands = -1;
 
 static void
 bs_init_tables (void)
@@ -910,6 +911,8 @@ bs_init_tables (void)
         bs_blank[c] = (c == '\n') || isblank (c);
     bs_decimal_point = (lc && lc->decimal_point[0] && !lc->decimal_point[1])
                        ? (unsigned char) lc->decimal_point[0] : '.';
+    bs_thousands = !lc || !lc->thousands_sep[0] ? -1
+                   : lc->thousands_sep[1] ? -2 : (unsigned char) lc->thousands_sep[0];
 }
 
 #define BS_BLANK(c) (bs_blank[(unsigned char) (c)])
@@ -992,6 +995,26 @@ bs_key_span (const char *line, size_t line_len, const bs_opts *o, const bs_keyde
     *lp = (size_t) (end - beg);
 }
 
+/* Where the number at P, after its sign, ends for --debug and for the unit of
+   -h: here a separator counts only alone between two digits. NULL without a
+   digit. */
+static const char *
+bs_number_end (const char *p, const char *e)
+{
+    int digits = 0;
+
+    while (p < e && (BS_ISDIGIT (*p)
+                     || (digits && (unsigned char) *p == bs_thousands
+                         && p + 1 < e && BS_ISDIGIT (p[1])))) {
+        digits = 1;
+        p++;
+    }
+    if (p < e && (unsigned char) *p == bs_decimal_point)
+        while (++p < e && BS_ISDIGIT (*p))
+            digits = 1;
+    return digits ? p : NULL;
+}
+
 /* --- numeric keys, GNU sort's -n --------------------------------------
    GNU compares -n keys as strings of digits, never as machine numbers: skip
    leading blanks, an optional '-', leading zeros; then integer digits, one
@@ -999,8 +1022,8 @@ bs_key_span (const char *line, size_t line_len, const bs_opts *o, const bs_keyde
    letters) ends the number, and a key with no digits at all is zero -- so
    "abc", "", "-", "+5" and "-0" all compare equal to "0". Precision is
    unbounded: 12345678901234567890 and ...891 are different. Each line's key
-   is decomposed once here; a comparison is then a sign test, a length test
-   and a memcmp. */
+   is decomposed once here. A single-byte thousands separator is skipped
+   anywhere before the decimal point. ILEN counts only the digits. */
 static void
 bs_numeric_parse (bs_keyval *k, const bs_keydef *kd)
 {
@@ -1014,12 +1037,22 @@ bs_numeric_parse (bs_keyval *k, const bs_keydef *kd)
         neg = 1;
         p++;
     }
-    while (p < e && *p == '0')
-        p++;
+    const char *digits = p;
+    for (;; p++) {
+        while (p < e && *p == '0')
+            p++;
+        if (p == e || (unsigned char) *p != bs_thousands)
+            break;
+    }
     k->ip = p;
-    while (p < e && BS_ISDIGIT (*p))
-        p++;
-    k->ilen = (size_t) (p - k->ip);
+    size_t between = 0;
+    for (;; p++, between++) {
+        while (p < e && BS_ISDIGIT (*p))
+            p++;
+        if (p == e || (unsigned char) *p != bs_thousands)
+            break;
+    }
+    k->ilen = (size_t) (p - k->ip) - between;
     const char *suffix = p;
     k->fp = p;
     k->flen = 0;
@@ -1037,7 +1070,9 @@ bs_numeric_parse (bs_keyval *k, const bs_keydef *kd)
     k->unit = 0;
     /* -f folds the suffix before the unit table, so "1e" is one exa.
        Without -f only "k" (not "e") is a lowercase unit. */
-    if (human && k->sign && suffix < e && *suffix) {
+    if (human && k->sign && bs_thousands >= 0)
+        suffix = bs_number_end (digits, e);
+    if (human && k->sign && suffix && suffix < e && *suffix) {
         static const char units[] = "KMGTPEZYRQ";
         unsigned char ch = (unsigned char) *suffix;
         if (kd->ignore_case)
@@ -1047,6 +1082,41 @@ bs_numeric_parse (bs_keyval *k, const bs_keydef *kd)
         const char *u = strchr (units, ch);
         if (u) k->unit = k->sign * (int) (u - units + 1);
     }
+}
+
+/* The next digit of a whole number at *P, which has one. */
+static int
+bs_next_digit (const char **p)
+{
+    while (!BS_ISDIGIT (**p))
+        ++*p;
+    return *(*p)++;
+}
+
+/* Whether nothing separates the whole digits of K: FP is where they end, or
+   behind the decimal point after them. */
+static int
+bs_digits_only (const bs_keyval *k)
+{
+    size_t n = (size_t) (k->fp - k->ip);
+
+    return n == k->ilen || (n == k->ilen + 1 && (unsigned char) k->fp[-1] == bs_decimal_point);
+}
+
+/* Compare the whole digits of two numbers that have as many. */
+static int
+bs_digits_cmp (const bs_keyval *a, const bs_keyval *b)
+{
+    const char *p = a->ip, *q = b->ip;
+
+    if (bs_thousands < 0 || (bs_digits_only (a) && bs_digits_only (b)))
+        return a->ilen ? memcmp (p, q, a->ilen) : 0;
+    for (size_t n = a->ilen; n; n--) {
+        int c = bs_next_digit (&p) - bs_next_digit (&q);
+        if (c)
+            return c;
+    }
+    return 0;
 }
 
 static int
@@ -1060,7 +1130,7 @@ bs_numeric_cmp (const bs_keyval *a, const bs_keyval *b)
         return 0;
     if (a->ilen != b->ilen)
         c = (a->ilen < b->ilen) ? -1 : 1;
-    else if ((c = a->ilen ? memcmp (a->ip, b->ip, a->ilen) : 0) == 0) {
+    else if ((c = bs_digits_cmp (a, b)) == 0) {
         size_t m = a->flen < b->flen ? a->flen : b->flen;
         c = m ? memcmp (a->fp, b->fp, m) : 0;
         if (c == 0)
@@ -1299,8 +1369,13 @@ bs_prefix (const bs_keyval *kv, const bs_keydef *k)
         if (kv->ilen >= 8191)
             code = (UINT64_C (8191) << 50) | 1;
         else {
-            for (i = 0; i < kv->ilen && nd < 14; i++, nd++)
-                d = d * 10 + (uint64_t) (kv->ip[i] - '0');
+            if (bs_thousands >= 0 && !bs_digits_only (kv)) {
+                const char *p = kv->ip;
+                for (; nd < kv->ilen && nd < 14; nd++)
+                    d = d * 10 + (uint64_t) (bs_next_digit (&p) - '0');
+            } else
+                for (; nd < kv->ilen && nd < 14; nd++)
+                    d = d * 10 + (uint64_t) (kv->ip[nd] - '0');
             for (i = 0; i < kv->flen && nd < 14; i++, nd++)
                 d = d * 10 + (uint64_t) (kv->fp[i] - '0');
             for (; nd < 14; nd++)
@@ -1936,14 +2011,8 @@ bs_debug_key (bs_out *ob, const bs_line *ln, const bs_opts *o, const bs_keydef *
                     free (copy);
                 }
             } else if (numeric) {
-                const char *q = beg + (beg < lim && *beg == '-');
-                int digits = 0;
-                while (q < lim && BS_ISDIGIT (*q)) { q++; digits = 1; }
-                if (q < lim && (unsigned char) *q == bs_decimal_point) {
-                    q++;
-                    while (q < lim && BS_ISDIGIT (*q)) { q++; digits = 1; }
-                }
-                if (digits)
+                const char *q = bs_number_end (beg + (beg < lim && *beg == '-'), lim);
+                if (q)
                     tight = q + (k->human_numeric && q < lim && strchr ("KMGTPEZYRQk", *q)
                                  && *q);
             } else
@@ -1989,8 +2058,8 @@ bs_debug_say (const char *fmt, ...)
     va_end (ap);
 }
 
-/* GNU's key_warnings, for the keys bash-os supports (no thousands
-   separator, as in the C locale). USER_KEYS is the key count. */
+/* GNU's key_warnings, for the keys bash-os supports. USER_KEYS is
+   the key count. */
 static void
 bs_debug_warnings (const bs_opts *o, int user_keys)
 {
@@ -2006,11 +2075,12 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
 
     /* GNU names any collating locale but C/POSIX. bash-os compares
        bytes in C.UTF-8 and with strcoll in en_US.UTF-8. */
-    const char *coll = bs_collate_name ();
-    if (!bs_locale_works ()) {
+    bs_init_tables ();
+    int works = bs_locale_works ();
+    if (!works)
         bs_debug_say ("failed to set locale");
-        coll = NULL;
-    }
+    /* Last, as the shell's getenv may free what the call before returned. */
+    const char *coll = works ? bs_collate_name () : NULL;
     if (coll && (bs_coll || !strcasecmp (coll, "C.UTF-8") || !strcasecmp (coll, "C.utf8")))
         bs_debug_say ("text ordering performed using %s%s%s sorting rules", lq, coll, rq);
     else
@@ -2079,6 +2149,10 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
             bs_debug_say ("field separator %s%c%s is treated as a decimal point in numbers",
                           lq, o->tsep, rq);
             number_warned = 1;
+        } else if (basic_span && o->has_tsep && (unsigned char) o->tsep == bs_thousands) {
+            bs_debug_say ("field separator %s%c%s is treated as a group separator in numbers",
+                          lq, o->tsep, rq);
+            number_warned = 1;
         } else if (o->has_tsep && o->tsep == '-')
             bs_debug_say ("field separator %s-%s is treated as a minus sign in numbers", lq, rq);
         else if (general_span && o->has_tsep && o->tsep == '+')
@@ -2087,6 +2161,8 @@ bs_debug_warnings (const bs_opts *o, int user_keys)
     if ((basic || general) && !number_warned)
         bs_debug_say ("numbers use %s%c%s as a decimal point in this locale",
                       lq, bs_decimal_point, rq);
+    if (basic && bs_thousands == -2)
+        bs_debug_say ("the multi-byte number group separator in this locale is not supported");
     int keys_listed = !bs_debug_nokeys;
     int u_default = !(u_ignore || u_translate || u_sblanks || u_eblanks || u_numeric
                       || u_general || u_human || u_month || u_version || u_random);
