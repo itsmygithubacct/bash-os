@@ -12,6 +12,7 @@
 #include "gnu-quote.h"
 #include "iconv-translit.h"
 #include "json-text.h"
+#include "grow-array.h"
 #include "gnu-longopt.h"
 #include "name-error.h"
 #include "shim-prog-name.h"

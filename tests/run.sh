@@ -631,6 +631,8 @@ else
 fi
 INC=(-DHAVE_CONFIG_H -I"$BT" -I"$BT/include" -I"$BT/builtins")
 if [[ -f "$BT/config.h" ]] && command -v "$CC" >/dev/null; then
+  check 'build array growth fixture' "$CC" -std=c11 -Wall -Wextra -O1 -g -fsanitize=address,undefined tests/grow-array.c -o "$scratch/grow-array"
+  check 'preserve arrays and capacities on growth failure' env ASAN_OPTIONS=detect_leaks=1:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$scratch/grow-array"
   check 'build locale cache fixture' "$CC" -std=c11 -Wall -Wextra tests/text-collate-cache.c -o "$scratch/collate-cache"
   check 'release collating locales between commands' "$scratch/collate-cache"
   check 'build P-256 arithmetic fixture' "$CC" -O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 tests/p256-m-check.c -o "$scratch/p256-m-check"

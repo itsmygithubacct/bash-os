@@ -68,6 +68,7 @@ static int bg_repeat_anchors = 1;
 
 #include "loadables.h"
 #include "free-list.h"
+#include "grow-array.h"
 #include "utility-signal.h"
 
 extern char *this_command_name;
@@ -112,8 +113,8 @@ typedef struct {
     int mflag_set;           /* -m N */
     int A, B, ctx;                  /* context lines; ctx: any of -A/-B/-C given */
     struct bg_rule { char *glob; int include; } *rules;
-    int n_rules;
-    char **excl_dir_globs; int n_excl_dir;
+    int n_rules, cap_rules;
+    char **excl_dir_globs; int n_excl_dir, cap_excl_dir;
     int delim;                      /* record delimiter: '\n', or NUL with -z */
     int mb;                         /* multibyte locale */
     int used;                       /* something was printed: "--" may be needed (across files, as GNU) */
@@ -1320,10 +1321,8 @@ typedef struct {
 static int
 bg_in_grow (bg_in *in)
 {
-    size_t ncap = in->cap * 2;
-    char *nb = realloc (in->base, ncap + 2);
-    if (!nb) return -1;
-    in->base = nb; in->buf = nb + 1; in->cap = ncap;
+    if (bos_grow_array (&in->base, &in->cap, 1, 2) < 0) return -1;
+    in->buf = in->base + 1;
     return 0;
 }
 
@@ -2192,13 +2191,8 @@ bg_grep_recursive (bg_opts *o, int parent_fd, const char *component, const char 
 static int
 bg_add_arm (bg_opts *o, const char *s, size_t n)
 {
-    if (o->n_arms == o->cap_arms)
-    {
-        int nc = o->cap_arms ? o->cap_arms * 2 : 8;
-        bg_str *na = realloc (o->arms, (size_t) nc * sizeof *na);
-        if (!na) return -1;
-        o->arms = na; o->cap_arms = nc;
-    }
+    if (o->n_arms == o->cap_arms
+        && bos_grow_list (&o->arms, &o->cap_arms, sizeof *o->arms) < 0) return -1;
     char *c = malloc (n + 1);
     if (!c) return -1;
     memcpy (c, s, n); c[n] = '\0';
@@ -2640,8 +2634,10 @@ bg_setup (bg_opts *o)
 
     /* Every arm a literal (as given with -F, or with no operator, or an
        alternation of literals): the fixed-string search. */
-    bg_str *needles = malloc ((size_t) (o->n_arms + 1) * 8 * sizeof *needles);
-    int n_needles = 0, cap_needles = (o->n_arms + 1) * 8, all_literal = !o->span && !o->as_given, bol = 0, eol = 0, whole = 1;
+    /* One needle per arm is enough until an alternation splits it. */
+    int n_needles = 0, cap_needles = o->n_arms ? o->n_arms : 1;
+    int all_literal = !o->span && !o->as_given, bol = 0, eol = 0, whole = 1;
+    bg_str *needles = malloc ((size_t) cap_needles * sizeof *needles);
     if (!needles) return -1;
     for (int i = 0; i < o->n_arms && all_literal; i++)
     {
@@ -2660,13 +2656,9 @@ bg_setup (bg_opts *o)
             else if (!bg_analyze (&pieces[j], ere, &lit, &must, &br, &b, &e)) { free (must.s); all_literal = 0; break; }
             else if ((b || e) && (np > 1 || o->n_arms > 1)) { free (lit.s); all_literal = 0; break; }   /* an anchored literal: only alone */
             else { bol = b; eol = e; }
-            if (n_needles == cap_needles)
-            {
-                cap_needles *= 2;
-                bg_str *nn = realloc (needles, (size_t) cap_needles * sizeof *nn);
-                if (!nn) { free (lit.s); all_literal = 0; break; }
-                needles = nn;
-            }
+            if (n_needles == cap_needles
+                && bos_grow_list (&needles, &cap_needles, sizeof *needles) < 0)
+            { free (lit.s); all_literal = 0; break; }
             needles[n_needles++] = lit;
         }
     }
@@ -2884,26 +2876,13 @@ bg_usage (void)
 }
 
 static int
-bg_add_glob (char ***list, int *count, const char *glob)
-{
-    char **nl = realloc (*list, (size_t) (*count + 1) * sizeof **list);
-    if (!nl) return -1;
-    *list = nl;
-    (*list)[*count] = strdup (glob);
-    if (!(*list)[*count]) return -1;
-    (*count)++;
-    return 0;
-}
-
-static int
 bg_file_rule (bg_opts *o, const char *glob, int include)
 {
-    struct bg_rule *rules = realloc (o->rules, (o->n_rules + 1u) * sizeof *rules);
-    if (!rules) return -1;
-    o->rules = rules;
-    rules[o->n_rules].glob = strdup (glob);
-    if (!rules[o->n_rules].glob) return -1;
-    rules[o->n_rules++].include = include;
+    if (o->n_rules == o->cap_rules
+        && bos_grow_list (&o->rules, &o->cap_rules, sizeof *o->rules) < 0) return -1;
+    char *copy = strdup (glob);
+    if (!copy) return -1;
+    o->rules[o->n_rules++] = (struct bg_rule) { copy, include };
     return 0;
 }
 
@@ -3072,12 +3051,13 @@ grep_main (WORD_LIST *list)
             case BG_EXCLUDE_DIR:
             {
                 /* A trailing slash (from completion) is dropped, as GNU. */
+                if (o.n_excl_dir == o.cap_excl_dir
+                    && bos_grow_list (&o.excl_dir_globs, &o.cap_excl_dir, sizeof *o.excl_dir_globs) < 0)
+                    BG_FAIL (2);
                 char *trim = strdup (val);
                 if (!trim) BG_FAIL (2);
                 for (size_t k = strlen (trim); k > 1 && trim[k - 1] == '/'; k--) trim[k - 1] = 0;
-                int grc = bg_add_glob (&o.excl_dir_globs, &o.n_excl_dir, trim);
-                free (trim);
-                if (grc < 0) BG_FAIL (2);
+                o.excl_dir_globs[o.n_excl_dir++] = trim;
                 break;
             }
             case 'm':

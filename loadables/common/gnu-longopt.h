@@ -22,6 +22,7 @@
 #include <sys/stat.h>
 
 #include "gnu-quote.h"
+#include "grow-array.h"
 
 enum { BOS_NO_ARG, BOS_REQ_ARG, BOS_OPT_ARG };
 
@@ -197,17 +198,11 @@ bos_getopt_wrong (const bos_getopt *g, const char *before, const char *what, con
 BOS_SHARED int
 bos_getopt_operand (bos_getopt *g, char *word)
 {
-    if (g->noperands + 1 >= g->cap)
+    if (g->noperands >= g->cap - 1
+        && bos_grow_list (&g->operands, &g->cap, sizeof *g->operands) < 0)
     {
-        int cap = g->cap ? g->cap * 2 : 16;
-        char **v = realloc (g->operands, (size_t) cap * sizeof *v);
-        if (v == NULL)
-        {
-            builtin_error ("memory exhausted");
-            return -1;
-        }
-        g->operands = v;
-        g->cap = cap;
+        builtin_error ("memory exhausted");
+        return -1;
     }
     g->operands[g->noperands++] = word;
     g->operands[g->noperands] = NULL;

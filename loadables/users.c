@@ -26,6 +26,9 @@
 #include "loadables.h"
 #include "utility-signal.h"
 #include "gnu-longopt.h"
+#include "grow-array.h"
+#include "free-list.h"
+#include "order.h"
 #include "guess-pty.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -49,27 +52,12 @@ struct users_sd {
 
 typedef int (*users_sd_str) (const char *, char **);
 
-static void
-free_names (char **names, size_t n)
-{
-    size_t i;
-    for (i = 0; i < n; i++)
-        free (names[i]);
-    free (names);
-}
-
 static int
 add_name (char ***names, size_t *n, size_t *cap, const char *text, size_t len)
 {
     char *copy;
-    if (*n == *cap) {
-        size_t next = *cap ? *cap * 2 : 8;
-        char **grown = realloc (*names, next * sizeof *grown);
-        if (!grown)
-            return -1;
-        *names = grown;
-        *cap = next;
-    }
+    if (*n == *cap && bos_grow_array (names, cap, sizeof **names, 0) < 0)
+        return -1;
     copy = malloc (len + 1);
     if (!copy)
         return -1;
@@ -80,19 +68,11 @@ add_name (char ***names, size_t *n, size_t *cap, const char *text, size_t len)
 }
 
 static int
-name_cmp (const void *va, const void *vb)
-{
-    const char *const *a = va;
-    const char *const *b = vb;
-    return strcmp (*a, *b);
-}
-
-static int
 emit_names (char **names, size_t n)
 {
     size_t i;
     if (n)
-        qsort (names, n, sizeof *names, name_cmp);
+        qsort (names, n, sizeof *names, bos_by_string);
     for (i = 0; i < n; i++) {
         if (i && putchar (' ') == EOF)
             return EXECUTION_FAILURE;
@@ -364,12 +344,12 @@ users_builtin (WORD_LIST *list)
     else
         rc = names_from_file (file, 0, &names, &n, &cap);
     if (rc < 0) {
-        free_names (names, n);
+        bos_free_list (names, n);
         builtin_error ("memory exhausted");
         return EXECUTION_FAILURE;
     }
     rc = emit_names (names, n);
-    free_names (names, n);
+    bos_free_list (names, n);
     return rc;
 }
 
