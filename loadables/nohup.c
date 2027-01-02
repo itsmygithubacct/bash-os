@@ -7,7 +7,8 @@
  *
  *   bashnohup CMD [ARGS...]
  *
- * POSIX exit codes:
+ * An option or redirection error returns 125, or 127 with POSIXLY_CORRECT.
+ * For the command itself:
  *   126 — CMD found but not executable
  *   127 — CMD not found
  *   128+sig — CMD killed by signal
@@ -32,14 +33,12 @@
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
 
 extern char *nohup_doc[];
-
-#define BN_USAGE_FAILURE 125
 
 /* Redirect tty fds and emit the coreutils-shaped diagnostic.
 
@@ -150,56 +149,32 @@ bn_redirect_tty (void)
 int
 nohup_builtin (WORD_LIST *list)
 {
-    /* GNU nohup reads options as getopt_long does in "+" mode, knowing
-       only --help and --version (any unambiguous prefix): the first
-       non-option word is the command, `--` ends the options (so
-       `nohup -- --help` runs a program named --help), and every other
-       option word is a usage error. Usage errors give glibc's wording,
-       the coreutils Try line and status 125. */
-    while (list) {
-        const char *w = list->word->word;
-        size_t n = strlen (w);
-        if (w[0] != '-' || w[1] == '\0')
-            break;
-        if (!strcmp (w, "--")) { list = list->next; break; }
-        if (w[1] == '-' && n - 2 <= 4 && !strncmp (w + 2, "help", n - 2)) {
-            if (!bos_gnu_help ("nohup"))
-              for (char **lp = nohup_doc; *lp; lp++) puts (*lp);
-            return EXECUTION_SUCCESS;
-        }
-        if (w[1] == '-' && n - 2 <= 7 && !strncmp (w + 2, "version", n - 2)) {
-            puts ("nohup (bash-os) 1.0");
-            return EXECUTION_SUCCESS;
-        }
-        if (w[1] == '-' && strchr (w, '=')) {
-            size_t k = (size_t) (strchr (w, '=') - w);
-            if (k > 2 && k - 2 <= 4 && !strncmp (w + 2, "help", k - 2))
-                builtin_error ("option '--help' doesn't allow an argument");
-            else if (k > 2 && k - 2 <= 7 && !strncmp (w + 2, "version", k - 2))
-                builtin_error ("option '--version' doesn't allow an argument");
-            else
-                builtin_error ("unrecognized option '%s'", w);
-            bos_shim_try_help ("nohup");
-            return BN_USAGE_FAILURE;
-        }
-        bos_shim_bad_option (w, (unsigned char) w[1], "nohup");
-        return BN_USAGE_FAILURE;
+    bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
+    bos_getopt_init_posix (&g, bos_shim_prog_name ("nohup"), "", bos_help_version_options, list);
+    int c = bos_getopt_next (&g);
+    switch (c) {
+    case BOS_OPT_HELP:
+        if (!bos_gnu_help ("nohup"))
+            for (char **lp = nohup_doc; *lp; lp++) puts (*lp);
+        return EXECUTION_SUCCESS;
+    case BOS_OPT_VERSION:
+        puts ("nohup (bash-os) 1.0");
+        return EXECUTION_SUCCESS;
     }
-    if (!list) {
+    int failure = getenv ("POSIXLY_CORRECT") ? 127 : 125;
+    if (c == BOS_OPT_ERROR)
+        return failure;
+    if (!g.noperands) {
         builtin_error ("missing operand");
-        bos_shim_try_help ("nohup");
-        return BN_USAGE_FAILURE;
+        bos_try_help (g.prog);
+        return failure;
     }
 
-    char **argv = bos_program_argv (list);
-    if (!argv) {
-        builtin_error ("calloc: %s", strerror (errno));
-        return EXECUTION_FAILURE;
-    }
-
+    char **argv = g.operands;
     bos_child_wait child_wait;
     pid_t pid = bos_program_start (&child_wait, 1);
-    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
+    if (pid < 0)
+        return EXECUTION_FAILURE;
     if (pid == 0) {
         /* Only the command child owns nohup's fd and signal changes. */
         struct sigaction sa;
@@ -212,7 +187,7 @@ nohup_builtin (WORD_LIST *list)
         }
         int given = fcntl (STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
         if (bn_redirect_tty () < 0)
-            _exit (BN_USAGE_FAILURE);
+            _exit (failure);
         const char *name = bos_qaf (argv[0]);
         bos_exec_program (argv[0], argv, NULL, 1);
         /* The message is for who called nohup, and not for nohup.out. */
@@ -220,9 +195,8 @@ nohup_builtin (WORD_LIST *list)
         if (given < 0 || dup2 (given, STDERR_FILENO) < 0)
             _exit (error == ENOENT ? 127 : 126);
         errno = error;
-        bos_program_missed ("nohup: failed to run command ", name, BN_USAGE_FAILURE);
+        bos_program_missed ("nohup: failed to run command ", name, failure);
     }
-    free (argv);
     return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 

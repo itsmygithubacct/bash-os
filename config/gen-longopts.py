@@ -9,7 +9,7 @@ import sys
 
 here, *commands = sys.argv[1:]
 # Arguments to a child program belong to that program.
-launchers = set("""env nice nohup timeout chroot setsid taskset flock xargs time
+launchers = set("""env nice timeout chroot setsid taskset flock xargs time
     ionice chrt unshare nsenter runuser su sudo doas watch setpriv script prlimit
     busybox strace uclampset""".split())
 skip = {'echo', 'printf', 'test', '[', 'expr', 'true', 'false'}

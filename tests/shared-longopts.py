@@ -123,6 +123,14 @@ with tempfile.TemporaryDirectory(prefix='shared-longopts-') as tmp:
     usage(['stdbuf', '--='], "option '--=' is ambiguous; possibilities:"
           " '--input' '--output' '--error' '--help' '--version'", status=125)
 
+    usage(['nohup', '--='], "option '--=' is ambiguous; possibilities:"
+          " '--help' '--version'", status=125)
+    check(['nohup', '--', '/bin/echo', '--h', '-v'], b'--h -v\n')
+    check(['nohup'], status=127, posix=True,
+          error=b"nohup: missing operand\nTry 'nohup --help' for more information.\n")
+    check(['nohup', '-x'], status=127, posix=True,
+          error=b"nohup: invalid option -- 'x'\nTry 'nohup --help' for more information.\n")
+
     # Reuse each reader after an error in the same shell.
     check([], b'   X  Y\n1:a\n2:b\n' + sh + b'ax\nbx\ncy\n', script='''
         expand -t3 -t2 2>/dev/null && exit 11
