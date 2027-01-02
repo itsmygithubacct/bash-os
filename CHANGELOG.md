@@ -4,6 +4,31 @@ All notable changes to bash-os are recorded here. Versions follow
 [semantic versioning](https://semver.org/); `VERSION` holds the current one.
 A fourth number is for a release with nothing but an urgent repair.
 
+## 0.1.16 — 2027-01-01
+
+### Fixed
+
+- `stdbuf` keeps option values literal, so `-o --h` reports the invalid
+  mode as written. It accepts a size suffix on its own (`-oK` means
+  1,024 bytes) and diagnoses invalid and overflowing modes.
+- With `POSIXLY_CORRECT` set, `nohup` returns 127 on usage or redirection
+  errors. Without it, the status is 125.
+- With `POSIXLY_CORRECT` set, `users` treats every word after the first
+  file name as an extra operand, including `--`.
+
+### Changed
+
+- `grep` scans simple repetitions between literal strings directly.
+  Patterns such as `ab*c` and `a[bc]+d` with `-E` avoid repeated regex
+  calls. Overlapping starts such as `aa*cd` no longer cause repeated
+  scans of the same run.
+- Commands that stop reading options at the first operand share that
+  setup. `stdbuf` and `nohup` pass the remaining arguments to the
+  command unchanged.
+- `grep`, `users` and the shared option reader check for overflow before
+  growing arrays. `grep` allocates space for more patterns as needed and
+  grows its include and exclude lists in batches.
+
 ## 0.1.15 — 2027-01-01
 
 ### Fixed

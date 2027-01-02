@@ -344,6 +344,10 @@ MIT headers `loadables/common/gnu-longopt.h` (option scanning, keyword
 arguments, backup names), `gnu-mode.h` (chmod-style modes) and
 `chown-operand.h` (OWNER[:GROUP] operands and the chown/chgrp walk).
 
+The MIT header `loadables/common/grow-array.h` was written for bash-os.
+It checks element counts and allocation sizes for the option reader,
+`users` and `grep`.
+
 The [compatibility notes](gnu-compatibility.md) and
 [`tests/loadable-parity/regressions/`](../tests/loadable-parity/regressions/)
 describe the bounded comparisons for these adaptations. They are correctness
@@ -354,14 +358,16 @@ Changes carried in the sources, noted there:
 - `ip`: `link set IFNAME address MAC` added (an `IFLA_ADDRESS` attribute on the
   existing `RTM_NEWLINK` request); the collection's version implements only
   `up|down|mtu`.
-- `grep`: rewritten around a block reader. The input is read in 96 KB blocks
-  and searched a block at a time: a pattern with no regex operator (or `-F`)
-  by a memchr scan for its rarest byte and a compare, a regular expression
-  by a literal every match must contain, found the same way, with `regexec`
-  run only on the lines that carry it, or by one `regexec` over the block
-  when no match can hold a newline; line numbers are counted only for `-n`,
-  `-B` context is read back out of the block, and output is buffered (bash
-  line-buffers stdout, a write per line). The default dialect is GNU's BRE
+- `grep` reads and searches 96 KiB blocks. For a literal pattern it can
+  search for a rare byte with `memchr` and compare the rest. The direct
+  matcher for a repeated ASCII byte or list between two literals was
+  written for bash-os. It skips overlapping starts in a run when the
+  first byte of the suffix cannot occur in that run. For other regular
+  expressions a required literal can narrow the search to candidate
+  lines. When a match cannot span a delimiter, `regexec` can search
+  a whole block. `grep` counts line numbers only for `-n`, reads `-B`
+  context from the block and buffers its output. The default dialect
+  is GNU's BRE
   compiled as BRE (`\| \+ \? \{ \}` are operators, `+ ? { } |` literal)
   and `-E` is ERE; the previous version compiled every pattern as ERE with
   a paren swap, so `foo\|bar` and `[0-9]\+` never matched and `a+` was a
