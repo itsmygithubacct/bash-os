@@ -46,6 +46,10 @@ open("longline.txt","w").write("start\n" + "x" * 300000 + "needle" + "y" * 100 +
 # the needle straddling the first block boundary, and "nee" ending a line at the second
 b = bytearray(b"a" * 98301); b[98301-3:98301] = b"nee"; b += b"dle here\n"; b += b"b" * 98000 + b"\n" + b"z" * (196608 - len(b) - 4) + b"nee" + b"\n"
 open("straddle.txt","wb").write(bytes(b))
+open("repeat.txt","wb").write(b"ac abc abbc abbcccd acd aabcd aaacd\n"
+                                b"ab\ncd\nabc\x00abcd\n"
+                                b"xyzaaaaxyz xyabcde abcdabcd")
+open("run.txt","wb").write(b"a" * 98302 + b"acd\n" + b"a" + b"b" * 140000 + b"cd\n")
 # a NUL after the first block, with matches before and after it
 open("latenul.txt","wb").write(b"foo early\n" + b"filler line\n" * 12000 + b"foo before\0nul\n" + b"foo after\n")
 PYX
@@ -71,6 +75,23 @@ run_case(){ # LOCALE COMMAND
 run_list(){ local loc=$1 c; while IFS= read -r c; do [[ -z $c || $c == \#* ]] && continue; run_case "$loc" "$c"; done; }
 
 run_list $LOC <<'CASES' 2>/dev/null
+# A repeated byte or list between literals, including overlapping ends.
+grep -acE 'a[bc]+d' repeat.txt
+grep -aob 'ab*c' repeat.txt
+grep -aboE 'aa*cd' repeat.txt
+grep -aoE 'ab*bc' repeat.txt
+grep -aob 'a[bc]*c' repeat.txt
+grep -aobE 'abc*d' repeat.txt
+grep -aobE 'a[ab]+cd' repeat.txt
+grep -aonE 'xy[abc]+de' repeat.txt
+grep -abE --color=always 'a[bc]*d' repeat.txt
+grep -zob 'ab*c' repeat.txt
+grep -anv 'ab*c' repeat.txt
+grep -aonE 'ab+c' repeat.txt
+grep -aon 'ab+c' repeat.txt
+grep -aonE 'a[b-d]*c' repeat.txt
+grep -acE 'a[bc]+d' run.txt
+grep -bo 'aa*cd' run.txt
 # dialects: BRE by default, as GNU (\| \+ \? \{ \} operators; + ? { } | literal)
 grep 'foo\|baz' t.txt
 grep 'fo+' t.txt
@@ -730,6 +751,10 @@ CASES
 
 # --- the C locale: bytes are characters, nothing folds beyond ASCII
 run_list C <<'CASES' 2>/dev/null
+grep -aboE 'a[bc]+d' repeat.txt
+grep -aon 'ab*c' repeat.txt
+grep -zobE 'a[b]+c' repeat.txt
+grep -c 'aa*cd' run.txt
 printf 'éa\n' | grep -w a
 printf 'caf\xe9 foo\n' | grep foo
 printf 'caf\xe9 foo\n' | grep -c foo

@@ -3,8 +3,9 @@
  * The input is read in 96 KB blocks and searched a block at a time, not a
  * line at a time:
  *   - a pattern with no regex operator (or -F) is a fixed-string search over
- *     the block with memmem, and only the lines holding an occurrence are
- *     looked at;
+ *     the block, using memchr to find candidate bytes;
+ *   - a single repeated byte or byte list between literals can be
+ *     matched directly when the suffix has an unambiguous start;
  *   - a regular expression is prefiltered by a literal that every match must
  *     contain, found the same way, and regexec runs only on the lines that
  *     carry it;
@@ -48,6 +49,7 @@
 #include <ctype.h>
 #include <wchar.h>
 #include <wctype.h>
+#include <langinfo.h>
 /* The GNU engine of sed supports counted records and keeps anchor constraints
    on copies of repeated groups: RE_BASHOS_REPEAT_ANCHORS. */
 static int bg_repeat_anchors = 1;
@@ -101,7 +103,7 @@ typedef struct bg_set bg_set;
 
 enum bg_color { BG_MS, BG_MC, BG_SL, BG_CX, BG_FN, BG_LN, BG_BN, BG_SE, BG_NCOLORS };
 
-enum bg_mode { BG_FIXED, BG_REGEX, BG_PCRE };
+enum bg_mode { BG_FIXED, BG_REGEX, BG_PCRE, BG_REPEAT };
 
 typedef struct {
     int iflag, vflag, cflag, lflag, Lflag, nflag, bflag, oflag, rflag, Rflag;
@@ -136,7 +138,14 @@ typedef struct {
     ino_t stdout_ino;
     int stdout_null;                /* standard output is /dev/null: omit "binary file matches" */
     int fold;                       /* the fixed search folds case bytewise */
-    unsigned char lower[256], alt[256];   /* fold table; the other byte folding to the same */
+    unsigned char lower[256];
+    union {
+        unsigned char alt[256];     /* the other byte folding to the same */
+        unsigned char member[256];  /* BG_REPEAT: bytes in the repeated atom */
+    };
+    bg_str prefix;                  /* BG_REPEAT: the literal before the atom */
+    size_t right;                   /* length of the following literal */
+    int plus;                       /* at least one repetition */
     bg_str must;                    /* BG_REGEX: a literal every match contains (n == 0: none) */
     regex_t *unchecked_span;        /* longest span before enforcing copied anchors */
     int verify_selection;           /* GNU falls back to its regex engine to select */
@@ -335,7 +344,13 @@ bg_memfind (const bg_opts *o, const char *hay, size_t hlen, size_t from, const b
     if (from > hlen) return BG_NOHIT;
     if (nlen == 0) return from;
     if (nlen > hlen - from) return BG_NOHIT;
+    if (nlen == 1 && !o->fold)
+    {
+        const char *hit = memchr (hay + from, *nd->s, hlen - from);
+        return hit ? (size_t) (hit - hay) : BG_NOHIT;
+    }
     unsigned char c0 = (unsigned char) nd->s[k], c1 = c0;
+    size_t other = k ? 0 : nlen - 1;
     if (o->fold) { c0 = o->lower[c0]; c1 = o->alt[c0]; }
     const char *p = hay + from + k, *end = hay + hlen - nlen + 1 + k;
     while (p < end)
@@ -348,7 +363,10 @@ bg_memfind (const bg_opts *o, const char *hay, size_t hlen, size_t from, const b
             if (r) q = r;
         }
         if (q == end) return BG_NOHIT;
-        if (bg_eq (o, q - k, nd->s, nlen)) return (size_t) (q - k - hay);
+        /* Check another byte before comparing the entire string. */
+        const char *match = q - k;
+        if ((o->fold || match[other] == nd->s[other]) && bg_eq (o, match, nd->s, nlen))
+            return (size_t) (match - hay);
         p = q + 1;
     }
     return BG_NOHIT;
@@ -1150,6 +1168,39 @@ bg_re_exec (const regex_t *re, char *line, size_t llen, size_t start, size_t end
     return regexec (re, line, 1, m, eflags | REG_STARTEND) == 0;
 }
 
+/* Every prefix ending within the same run of repeated bytes would
+   try the same suffix. Its first byte is outside the set, so the whole
+   run must be consumed. On failure skip those overlapping prefixes. */
+static int
+bg_repeat_search (const bg_opts *o, char *buf, size_t start, size_t end, regmatch_t *m)
+{
+    size_t left = o->prefix.n;
+    const char *suffix = o->arms[0].s + o->arms[0].n - o->right;
+    while (start < end && end - start >= left + o->plus + o->right)
+    {
+        size_t limit = end - o->right - o->plus;
+        char *p = memchr (buf + start, *o->prefix.s, limit - start - left + 1);
+        if (!p) break;
+        size_t at = (size_t) (p - buf);
+        if (left > 1)
+        {
+            at = bg_memfind (o, buf, limit, at, &o->prefix);
+            if (at == BG_NOHIT) break;
+        }
+        size_t i = at + left;
+        while (i < end && o->member[(unsigned char) buf[i]]) i++;
+        if (i >= at + left + o->plus && end - i >= o->right
+            && buf[i] == *suffix && (o->right == 1 || !memcmp (buf + i, suffix, o->right)))
+        {
+            m->rm_so = (regoff_t) at;
+            m->rm_eo = (regoff_t) (i + o->right);
+            return 1;
+        }
+        start = i - left + 1;
+    }
+    return 0;
+}
+
 /* The leftmost, then longest, match over the compiled regexes. */
 static int
 bg_re_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t end,
@@ -1157,6 +1208,8 @@ bg_re_search (const bg_opts *o, char *line, size_t llen, size_t start, size_t en
 {
     if (o->n_re == 1)
         return bg_re_exec (&o->re[0], line, llen, start, end, eflags, m, o->delim);
+    if (o->mode == BG_REPEAT)
+        return bg_repeat_search (o, line, start, end, m);
     int found = 0;
     regmatch_t best = {0};
     for (int i = 0; i < o->n_re; i++)
@@ -1458,7 +1511,7 @@ bg_find (bg_state *st, size_t from, size_t *ls, size_t *le, regmatch_t *m)
         }
         else if (o->nl_safe)
         {
-            /* one regexec over the rest of the block: the leftmost match is
+            /* one search over the rest of the block: the leftmost match is
                in the first line that matches, and is that line's own
                leftmost-longest match, since no match spans a delimiter */
             regmatch_t bm;
@@ -2508,6 +2561,42 @@ bg_plain_arm (const bg_str *arm)
     return 1;
 }
 
+/* One plain byte or a list of bytes with * (also + in ERE), between
+   nonempty ASCII literals. Ranges, escapes and other operators stay with
+   the regex engine. In UTF-8 an ASCII byte always starts a character. */
+static int
+bg_simple_repeat (bg_opts *o)
+{
+    if (o->n_arms != 1 || o->iflag || o->wflag || o->xflag) return 0;
+    char *s = o->arms[0].s, *end = s + o->arms[0].n;
+    char *op = strpbrk (s, "*+");
+    if (!op || op < s + 2 || op + 1 == end || (*op == '+' && !o->Eflag)) return 0;
+    if (o->mb && strcmp (nl_langinfo (CODESET), "UTF-8")) return 0;
+    char *atom = op - 1;
+    bg_str bytes = { .s = atom, .n = 1 };
+    if (*atom == ']')
+    {
+        atom = memchr (s, '[', (size_t) (op - s));
+        if (!atom || atom == s || op - atom < 3) return 0;
+        bytes.s = atom + 1;
+        bytes.n = (size_t) (op - atom - 2);
+        if (memchr (bytes.s, '-', bytes.n)) return 0;
+    }
+    bg_str left = { .s = s, .n = (size_t) (atom - s) };
+    bg_str right = { .s = op + 1, .n = (size_t) (end - op - 1) };
+    if (!bg_plain_arm (&left) || !bg_plain_arm (&right) || !bg_plain_arm (&bytes)
+        || memchr (bytes.s, *right.s, bytes.n)) return 0;
+    memset (o->member, 0, sizeof o->member);
+    for (size_t i = 0; i < bytes.n; i++) o->member[(unsigned char) bytes.s[i]] = 1;
+    o->prefix = left;
+    bg_set_rare (&o->prefix);
+    o->right = right.n;
+    o->plus = *op == '+';
+    o->nl_safe = 1;
+    o->mode = BG_REPEAT;
+    return 1;
+}
+
 /* Report every arm that is no valid pattern, as GNU grep does: 0 or -1. */
 static int
 bg_check_arms (bg_opts *o, int flags)
@@ -2606,6 +2695,7 @@ bg_setup (bg_opts *o)
 
     int flags = (ere ? REG_EXTENDED : 0) | (o->iflag ? REG_ICASE : 0) | (o->zdflag ? 0 : REG_NEWLINE);
     if (!o->Fflag && bg_check_arms (o, flags) < 0) return -1;
+    if (!o->Fflag && bg_simple_repeat (o)) return 0;
     int engine = 0;
     if (!o->Fflag)
         for (int i = 0; i < o->n_arms; i++) engine |= bg_ere_engine_only (o, &o->arms[i]);
