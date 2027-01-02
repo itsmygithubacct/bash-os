@@ -25,7 +25,7 @@
 #include "bos-utmp.h"
 #include "loadables.h"
 #include "utility-signal.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
 #include "guess-pty.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -330,65 +330,33 @@ users_help (void)
           "      --version     output version information and exit");
 }
 
-static int
-users_option (const char *word)
-{
-    if (!strcmp (word, "--help")) {
-        users_help ();
-        return 2;
-    }
-    if (!strcmp (word, "--version")) {
-        printf ("users (bash-os) %s\n", dist_version ? dist_version : "");
-        return 2;
-    }
-    bos_shim_bad_option (word, word[1], "users");
-    return 1;
-}
-
 int
 users_builtin (WORD_LIST *list)
 {
-    int posixly = getenv ("POSIXLY_CORRECT") != NULL;
-    int ended = 0, operands = 0;
-    const char *file = NULL, *extra = NULL;
+    bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
     char **names = NULL;
     size_t n = 0, cap = 0;
     int rc;
 
-    if (list && list->word && !strcmp (list->word->word, "--help") &&
-        bos_gnu_help ("users"))
+    bos_getopt_help_version (&g, bos_shim_prog_name ("users"), list);
+    switch (bos_getopt_next (&g)) {
+    case BOS_OPT_HELP:
+        if (!bos_gnu_help ("users"))
+            users_help ();
         return EXECUTION_SUCCESS;
-
-    for (; list; list = list->next) {
-        const char *word = list->word->word;
-        int option;
-        if (!ended && !strcmp (word, "--")) {
-            ended = 1;
-            continue;
-        }
-        option = !ended && word[0] == '-' && word[1] && strcmp (word, "-");
-        if (option && posixly && operands)
-            option = 0;
-        if (option) {
-            int handled = users_option (word);
-            if (handled == 2)
-                return EXECUTION_SUCCESS;
-            if (handled == 1)
-                return EXECUTION_FAILURE;
-            continue;
-        }
-        if (!file)
-            file = word;
-        else if (!extra)
-            extra = word;
-        operands++;
+    case BOS_OPT_VERSION:
+        printf ("users (bash-os) %s\n", dist_version ? dist_version : "");
+        return EXECUTION_SUCCESS;
+    case BOS_OPT_ERROR:
+        return EXECUTION_FAILURE;
     }
-    if (operands > 1) {
-        builtin_error ("extra operand %s", bos_q (extra));
-        bos_shim_try_help ("users");
+    if (g.noperands > 1) {
+        builtin_error ("extra operand %s", bos_q (g.operands[1]));
+        bos_try_help (g.prog);
         return EXECUTION_FAILURE;
     }
 
+    const char *file = g.noperands ? g.operands[0] : NULL;
     if (!file)
         rc = names_from_logins (1, &names, &n, &cap);
     else if (!strcmp (file, USERS_UTMP))
