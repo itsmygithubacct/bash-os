@@ -115,13 +115,19 @@ r=$("$bash" --noprofile --norc -c 'timeout --preserve-status -s INT 0.3 /bin/sle
 r=$(run i "STOP TERM HUP CONT" "( trap 'echo T-trap' TERM; trap 'echo H-trap' HUP; timeout 30 $(cmd i); echo after rc=\$? )")
 [[ $r == "ended 0|"* && $r == *T-trap* && $r == *H-trap* && $r == *"after rc=1"[24][39]* ]] && ok "TERM+HUP pending together: both relayed, both traps run" || no "TERM+HUP together: $r"
 
-# On a busy computer TERM may have ended all of it before HUP is sent: again then.
-for try in {1..10}; do
-  rm -f j.*
-  r=$(run j "TERM HUP" "( trap 'echo T-trap' TERM; trap 'echo H-trap' HUP; timeout 30 $(cmd j); echo after rc=\$? )")
-  [[ -e j.missed ]] || break
-done
-[[ $r == "ended 0|"* && $r == *T-trap* && $r == *H-trap* ]] && ok "back-to-back TERM, HUP: both traps run" || no "TERM, HUP back to back: $r"
+# A command that dies on TERM can finish before the sender gets to HUP.
+# Keep the command alive until timeout relays both signals in either order.
+cat > receive <<'EOS'
+term= hup=
+trap 'term=y' TERM
+trap 'hup=y' HUP
+echo $$ > j.pid
+while [ "$term$hup" != yy ]; do /bin/sleep 0.05; done
+exit 42
+EOS
+r=$(run j "TERM HUP" "( trap 'echo T-trap' TERM; trap 'echo H-trap' HUP; timeout 30 /bin/sh receive; echo after rc=\$? )")
+[[ ! -e j.missed && $r == "ended 0|"* && $r == *T-trap* && $r == *H-trap* && $r == *"after rc=42 "* ]] &&
+  ok "back-to-back TERM, HUP: command and shell receive both" || no "TERM, HUP back to back: $r"
 
 # Defect 2: the command catches INT and exits; the shell's INT trap still
 # runs, as Bash runs it after a foreground wait. Untrapped, the shell goes on.
