@@ -14,21 +14,19 @@
 int
 arch_builtin (WORD_LIST *list)
 {
-    static const struct bos_longopt longopts[] = {
-        { "help", BOS_NO_ARG, 'H' }, { "version", BOS_NO_ARG, 'V' }, { NULL, 0, 0 } };
     bos_getopt g;
     int c, rc = -1;
-    bos_getopt_init (&g, "arch", "", longopts, list);
+    bos_getopt_help_version (&g, "arch", list);
     while (rc < 0 && (c = bos_getopt_next (&g)) != -1)
         switch (c) {
-            case 'H':
+            case BOS_OPT_HELP:
                 puts ("Usage: arch [OPTION]...\n"
                       "Print the hardware name of this machine, such as x86_64.\n\n"
                       "      --help\n"
                       "      --version");
                 rc = EXECUTION_SUCCESS;
                 break;
-            case 'V': puts ("arch (bash-os)"); rc = EXECUTION_SUCCESS; break;
+            case BOS_OPT_VERSION: puts ("arch (bash-os)"); rc = EXECUTION_SUCCESS; break;
             default: rc = EXECUTION_FAILURE; break;
         }
     if (rc < 0 && g.noperands) {

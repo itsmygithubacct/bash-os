@@ -174,11 +174,6 @@ failed:
 int
 sleep_builtin (WORD_LIST *list)
 {
-    static const struct bos_longopt options[] = {
-        { "help",    BOS_NO_ARG, BOS_OPT_HELP },
-        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-        { NULL, 0, 0 }
-    };
     bos_getopt args;
     long double total = 0;
     int invalid = 0;
@@ -189,7 +184,7 @@ sleep_builtin (WORD_LIST *list)
         bos_try_help ("sleep");
         return EXECUTION_FAILURE;
     }
-    bos_getopt_init (&args, "sleep", "", options, list);
+    bos_getopt_help_version (&args, "sleep", list);
     int opt = bos_getopt_next (&args);
     if (opt != -1) {
         bos_getopt_free (&args);

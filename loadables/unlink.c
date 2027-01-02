@@ -29,12 +29,6 @@ char *unlink_doc[] = {
     (char *) NULL
 };
 
-static const struct bos_longopt unlink_options[] = {
-    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
-    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-    { NULL, 0, 0 }
-};
-
 static int
 unlink_info (int option)
 {
@@ -58,7 +52,7 @@ unlink_builtin (WORD_LIST *list)
 
     /* Every option is terminal. Only end-of-options certifies that the
        scanner has seen all operands, including any after --. */
-    bos_getopt_init (&args, "unlink", "", unlink_options, list);
+    bos_getopt_help_version (&args, "unlink", list);
     option = bos_getopt_next (&args);
     if (option != -1)
     {

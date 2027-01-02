@@ -78,15 +78,10 @@ bhid_read_machine_id (const char *path, unsigned long *out)
 int
 hostid_builtin (WORD_LIST *list)
 {
-    static const struct bos_longopt longopts[] = {
-        { "help", BOS_NO_ARG, BOS_OPT_HELP },
-        { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-        { NULL, 0, 0 }
-    };
     bos_getopt g;
     int c;
 
-    bos_getopt_init (&g, "hostid", "", longopts, list);
+    bos_getopt_help_version (&g, "hostid", list);
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
         case BOS_OPT_HELP:

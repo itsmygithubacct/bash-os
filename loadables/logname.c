@@ -184,14 +184,9 @@ logname_run (bos_getopt *args)
 int
 logname_builtin (WORD_LIST *list)
 {
-  static const struct bos_longopt options[] = {
-    { "help", BOS_NO_ARG, BOS_OPT_HELP },
-    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-    { NULL, 0, 0 }
-  };
   bos_getopt args;
   int held = bos_hold_stdout ();
-  bos_getopt_init (&args, "logname", "", options, list);
+  bos_getopt_help_version (&args, "logname", list);
   int status = logname_run (&args);
   bos_getopt_free (&args);
   if (fflush (stdout) == EOF || ferror (stdout))

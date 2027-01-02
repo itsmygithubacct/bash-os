@@ -65,6 +65,10 @@ BOS_SHARED void bos_getopt_init (bos_getopt *g, const char *prog, const char *sh
 /* Stop at the first operand, irrespective of POSIXLY_CORRECT. */
 BOS_SHARED void bos_getopt_init_posix (bos_getopt *g, const char *prog, const char *shortopts, const struct bos_longopt *longopts, WORD_LIST *list);
 
+/* For programs whose only options are --help and --version. */
+BOS_STATE const struct bos_longopt bos_help_version_options[3];
+BOS_SHARED void bos_getopt_help_version (bos_getopt *g, const char *prog, WORD_LIST *list);
+
 BOS_SHARED void bos_getopt_free (bos_getopt *g);
 
 BOS_SHARED void bos_try_help (const char *prog);
@@ -141,6 +145,18 @@ bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
 {
     bos_getopt_init_posix (g, prog, shortopts, longopts, list);
     g->posix = getenv ("POSIXLY_CORRECT") != NULL;
+}
+
+BOS_STATE const struct bos_longopt bos_help_version_options[3] = {
+    { "help", BOS_NO_ARG, BOS_OPT_HELP },
+    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
+    { NULL, 0, 0 }
+};
+
+BOS_SHARED void
+bos_getopt_help_version (bos_getopt *g, const char *prog, WORD_LIST *list)
+{
+    bos_getopt_init (g, prog, "", bos_help_version_options, list);
 }
 
 BOS_SHARED void

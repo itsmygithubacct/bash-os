@@ -2349,15 +2349,10 @@ bcu_yes_cmd (WORD_LIST *list)
    * `yes | head -3` terminates us cleanly. */
   char *line = NULL;
   size_t llen = 0;
-  static const struct bos_longopt longopts[] = {
-    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
-    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-    { NULL, 0, 0 }
-  };
   bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
   int c;
 
-  bos_getopt_init (&g, "yes", "", longopts, list);
+  bos_getopt_help_version (&g, "yes", list);
   while ((c = bos_getopt_next (&g)) != -1)
     {
       if (c == BOS_OPT_HELP)
@@ -3267,14 +3262,9 @@ bcu_tsort_usage (void)
 static int
 bcu_tsort_cmd (WORD_LIST *list)
 {
-  static const struct bos_longopt longopts[] = {
-    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
-    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-    { NULL, 0, 0 }
-  };
   bos_getopt o;
   int c, rc = EXECUTION_FAILURE;
-  bos_getopt_init (&o, "tsort", "", longopts, list);
+  bos_getopt_help_version (&o, "tsort", list);
   while ((c = bos_getopt_next (&o)) != -1)
     {
       if (c == BOS_OPT_HELP)
@@ -4695,15 +4685,10 @@ bcu_groups_print (const char *user)
 static int
 bcu_groups_cmd (WORD_LIST *list)
 {
-  static const struct bos_longopt longopts[] = {
-    { "help",    BOS_NO_ARG, BOS_OPT_HELP },
-    { "version", BOS_NO_ARG, BOS_OPT_VERSION },
-    { NULL, 0, 0 }
-  };
   bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
   int c;
 
-  bos_getopt_init (&g, "groups", "", longopts, list);
+  bos_getopt_help_version (&g, "groups", list);
   while ((c = bos_getopt_next (&g)) != -1)
     {
       if (c == BOS_OPT_HELP)
