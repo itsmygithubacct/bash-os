@@ -43,7 +43,6 @@ pkill: signal ignore-ancestors require-handler count cgroup full pgroup group ig
 pr: pages columns across show-control-chars double-space date-format expand-tabs form-feed header output-tabs join-lines length merge number-lines first-line-number indent no-file-warnings separator sep-string omit-header omit-pagination show-nonprinting width page-width help version
 sha256sum: check ignore-missing quiet status warn strict tag zero binary text help version
 sleep: help version
-stdbuf: input output error help version
 stty: all save file help version
 strace: abbrev absolute-timestamps always-show-pid argv0 attach columns const-print-style daemonize debug decode-fds decode-pids detach-on env failed-only fault follow-forks help inject instruction-pointer interruptible kill-on-exit kvm no-abbrev output output-append-mode output-separately quiet raw read relative-timestamps seccomp-bpf signal stack-trace stack-trace-frame-limit status string-limit strings-in-hex successful-only summary summary-columns summary-only summary-sort-by summary-syscall-overhead summary-wall-clock syscall-limit syscall-number syscall-times tips trace trace-fds trace-path user verbose version write
 su: command session-command fast login preserve-environment pty no-pty shell group supp-group whitelist-environment help version

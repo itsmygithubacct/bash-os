@@ -20,13 +20,15 @@
 #include <string.h>
 #include <errno.h>
 #include <locale.h>
+#include <ctype.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 
 #include "loadables.h"
-#include "gnu-quote.h"
+#include "gnu-longopt.h"
+#include "sized-number.h"
 #include "command-run.h"
 #include "shim-prog-name.h"
 #include "bos-gnu-help.h"
@@ -41,93 +43,10 @@ static const char *const stdbuf_libs[] = {
     NULL
 };
 
-static int
-stdbuf_power (char unit)
-{
-    switch (unit) {
-    case 'K': return 1;
-    case 'M': return 2;
-    case 'G': return 3;
-    case 'T': return 4;
-    case 'P': return 5;
-    case 'E': return 6;
-    case 'Z': return 7;
-    case 'Y': return 8;
-    case 'R': return 9;
-    case 'Q': return 10;
-    default: return -1;
-    }
-}
-
-/* 0 and a decimal size, or -1 when MODE is not a size. A single leading
-   '+' is allowed. *overflow is set when the size does not fit in
-   uintmax_t. "L" and a leading '-' are handled by the caller. */
-static int
-stdbuf_size (const char *text, char *out, size_t outlen, int *overflow)
-{
-    const char *p = text;
-    uintmax_t n = 0;
-    int digits = 0, power, binary = 1, big = 0;
-    uintmax_t scale = 1, base;
-    *overflow = 0;
-    if (!p)
-        return -1;
-    if (*p == '+')
-        p++;
-    if (*p < '0' || *p > '9')
-        return -1;
-    while (*p >= '0' && *p <= '9') {
-        unsigned d = (unsigned) (*p - '0');
-        if (n > (UINTMAX_MAX - d) / 10)
-            big = 1;
-        else
-            n = n * 10 + d;
-        digits = 1;
-        p++;
-    }
-    if (!digits)
-        return -1;
-    if (*p) {
-        char unit = *p++;
-        if (unit == 'k')
-            unit = 'K';
-        power = stdbuf_power (unit);
-        if (power < 0)
-            return -1;
-        if (*p == 'i') {
-            if (p[1] != 'B' || p[2])
-                return -1;
-        } else if (*p == 'B') {
-            if (p[1])
-                return -1;
-            binary = 0;
-        } else if (*p)
-            return -1;
-        base = binary ? 1024u : 1000u;
-        while (power--) {
-            if (scale > UINTMAX_MAX / base)
-                big = 1;
-            else
-                scale *= base;
-        }
-    }
-    if (n == 0) {
-        snprintf (out, outlen, "0");
-        return 0;
-    }
-    if (big || n > UINTMAX_MAX / scale) {
-        *overflow = 1;
-        return -1;
-    }
-    n *= scale;
-    snprintf (out, outlen, "%ju", (uintmax_t) n);
-    return 0;
-}
-
 /* Debian stdbuf is a new process. Selecting C.UTF-8 opens the locale
    directory of that spelling, misses it, and then uses C.utf8. The
    missed open stays in errno, and a mode that starts with '-' is
-   reported with that error. Other locales do not leave it behind. */
+   reported with that error until a numeric conversion clears it. */
 static int
 stdbuf_dash_errno (void)
 {
@@ -143,30 +62,33 @@ stdbuf_dash_errno (void)
 }
 
 static int
-stdbuf_mode (const char *text, char *out, size_t outlen)
+stdbuf_mode (const char *text, char *out, size_t outlen, int *numeric)
 {
-    int overflow = 0;
-    const char *quoted;
-    if (text && text[0] == 'L' && text[1] == '\0') {
-        snprintf (out, outlen, "L");
+    uintmax_t n;
+    int err = 0;
+    if ((*text == 'L' || (*text >= '0' && *text <= '9')) && !text[1]) {
+        if (*text != 'L') *numeric = 1;
+        out[0] = *text;
+        out[1] = 0;
         return 0;
     }
-    if (text && text[0] == '-') {
-        int err = stdbuf_dash_errno ();
-        quoted = bos_q (text);
-        if (err)
-            builtin_error ("invalid mode %s: %s", quoted ? quoted : text,
-                           strerror (err));
-        else
-            builtin_error ("invalid mode %s", quoted ? quoted : text);
-        return -1;
+    if (*text == '-')
+        err = *numeric ? 0 : stdbuf_dash_errno ();
+    else {
+        int rc = bos_sized_number (text, 10, "kKMGTPEZYRQ", &n);
+        if (rc == 0) {
+            *numeric = 1;
+            snprintf (out, outlen, "%ju", n);
+            return 0;
+        }
+        if (rc == BOS_SIZED_LARGE)
+            err = EOVERFLOW;
+        else if (rc == BOS_SIZED_SUFFIX && errno == ERANGE)
+            err = ERANGE;
     }
-    if (stdbuf_size (text, out, outlen, &overflow) == 0)
-        return 0;
-    quoted = bos_q (text ? text : "");
-    if (overflow)
-        builtin_error ("invalid mode %s: %s", quoted ? quoted : text,
-                       strerror (EOVERFLOW));
+    const char *quoted = bos_q (text);
+    if (err)
+        builtin_error ("invalid mode %s: %s", quoted ? quoted : text, strerror (err));
     else
         builtin_error ("invalid mode %s", quoted ? quoted : text);
     return -1;
@@ -208,167 +130,73 @@ stdbuf_preload (void)
     free (next);
 }
 
-static int
-stdbuf_which (const char *key, size_t n, int *kind)
-{
-    static const char *const names[] = {
-        "input", "output", "error", "help", "version", NULL
-    };
-    int match = -1, count = 0, i;
-    for (i = 0; names[i]; i++) {
-        if (strncmp (names[i], key, n) == 0 && strlen (names[i]) >= n) {
-            match = i;
-            count++;
-        }
-    }
-    if (count != 1)
-        return -1;
-    *kind = match;
-    return 0;
-}
-
 int
 stdbuf_builtin (WORD_LIST *list)
 {
+    static const struct bos_longopt opts[] = {
+        { "input", BOS_REQ_ARG, 'i' }, { "output", BOS_REQ_ARG, 'o' },
+        { "error", BOS_REQ_ARG, 'e' }, { "help", BOS_NO_ARG, BOS_OPT_HELP },
+        { "version", BOS_NO_ARG, BOS_OPT_VERSION }, { NULL, 0, 0 }
+    };
+    bos_getopt g __attribute__ ((cleanup (bos_getopt_free)));
     char input[64], output[64], error[64];
-    int have_in = 0, have_out = 0, have_err = 0, ended = 0;
-    WORD_LIST *command = NULL;
-    char **argv = NULL;
+    int c, numeric = 0;
     pid_t pid;
 
     input[0] = output[0] = error[0] = 0;
-    for (; list && !ended; list = list->next) {
-        const char *word = list->word->word;
-        if (word[0] != '-' || word[1] == '\0')
-            break;
-        if (word[1] != '-') {
-            char flag = word[1];
-            const char *mode;
-            char *slot;
-            int *have;
-            if (flag != 'i' && flag != 'o' && flag != 'e') {
-                bos_shim_bad_option (word, (unsigned char) flag, "stdbuf");
-                return STDBUF_USAGE;
+    bos_getopt_init_posix (&g, bos_shim_prog_name ("stdbuf"), "i:o:e:", opts, list);
+    while ((c = bos_getopt_next (&g)) != -1) {
+        if (c == BOS_OPT_ERROR)
+            return STDBUF_USAGE;
+        if (c == BOS_OPT_HELP) {
+            if (!bos_gnu_help ("stdbuf")) {
+                printf ("Usage: %s OPTION... COMMAND\n", g.prog);
+                puts ("Run COMMAND with a chosen buffer for its standard streams.\n"
+                      "\n"
+                      "  -i, --input=MODE    standard input\n"
+                      "  -o, --output=MODE   standard output\n"
+                      "  -e, --error=MODE    standard error\n"
+                      "      --help          display this help and exit\n"
+                      "      --version       output version information and exit\n"
+                      "\n"
+                      "MODE is L for a line buffer (not on input), 0 for none, or a\n"
+                      "size in bytes. K is 1024, KB is 1000, KiB is 1024, and the\n"
+                      "same pattern continues through Q.");
             }
-            if (word[2])
-                mode = word + 2;
-            else if (list->next) {
-                list = list->next;
-                mode = list->word->word;
-            } else {
-                bos_shim_missing_arg (word, (unsigned char) flag, "stdbuf");
-                return STDBUF_USAGE;
-            }
-            if (flag == 'i') { slot = input; have = &have_in; }
-            else if (flag == 'o') { slot = output; have = &have_out; }
-            else { slot = error; have = &have_err; }
-            if (flag == 'i' && mode[0] == 'L' && mode[1] == '\0') {
-                builtin_error ("line buffering stdin is meaningless");
-                bos_shim_try_help ("stdbuf");
-                return STDBUF_USAGE;
-            }
-            if (stdbuf_mode (mode, slot, sizeof input) < 0)
-                return STDBUF_USAGE;
-            *have = 1;
-            continue;
+            return EXECUTION_SUCCESS;
         }
-        if (word[2] == '\0') {
-            list = list->next;
-            ended = 1;
-            break;
+        if (c == BOS_OPT_VERSION) {
+            printf ("stdbuf (bash-os) %s\n", dist_version ? dist_version : "");
+            return EXECUTION_SUCCESS;
         }
-        {
-            const char *body = word + 2;
-            const char *eq = strchr (body, '=');
-            size_t n = eq ? (size_t) (eq - body) : strlen (body);
-            int kind = -1;
-            const char *mode = NULL;
-            if (n == 0 || stdbuf_which (body, n, &kind) < 0) {
-                bos_shim_bad_option (word, 0, "stdbuf");
-                return STDBUF_USAGE;
-            }
-            if (kind == 3 || kind == 4) {
-                if (eq) {
-                    bos_shim_bad_option (word, 0, "stdbuf");
-                    return STDBUF_USAGE;
-                }
-                if (kind == 3) {
-                    if (!bos_gnu_help ("stdbuf")) {
-                        const char *name = bos_shim_prog_name ("stdbuf");
-                        printf ("Usage: %s OPTION... COMMAND\n", name);
-                        puts ("Run COMMAND with a chosen buffer for its standard streams.\n"
-                              "\n"
-                              "  -i, --input=MODE    standard input\n"
-                              "  -o, --output=MODE   standard output\n"
-                              "  -e, --error=MODE    standard error\n"
-                              "      --help          display this help and exit\n"
-                              "      --version       output version information and exit\n"
-                              "\n"
-                              "MODE is L for a line buffer (not on input), 0 for none, or a\n"
-                              "size in bytes. K is 1024, KB is 1000, KiB is 1024, and the\n"
-                              "same pattern continues through Q.");
-                    }
-                    return EXECUTION_SUCCESS;
-                }
-                printf ("stdbuf (bash-os) %s\n", dist_version ? dist_version : "");
-                return EXECUTION_SUCCESS;
-            }
-            if (eq)
-                mode = eq + 1;
-            else if (list->next) {
-                list = list->next;
-                mode = list->word->word;
-            } else {
-                bos_shim_missing_arg (word, 0, "stdbuf");
-                return STDBUF_USAGE;
-            }
-            if (kind == 0 && mode[0] == 'L' && mode[1] == '\0') {
-                builtin_error ("line buffering stdin is meaningless");
-                bos_shim_try_help ("stdbuf");
-                return STDBUF_USAGE;
-            }
-            if (kind == 0) {
-                if (stdbuf_mode (mode, input, sizeof input) < 0)
-                    return STDBUF_USAGE;
-                have_in = 1;
-            } else if (kind == 1) {
-                if (stdbuf_mode (mode, output, sizeof output) < 0)
-                    return STDBUF_USAGE;
-                have_out = 1;
-            } else {
-                if (stdbuf_mode (mode, error, sizeof error) < 0)
-                    return STDBUF_USAGE;
-                have_err = 1;
-            }
+        const char *mode = g.optarg;
+        while (isspace ((unsigned char) *mode)) mode++;
+        if (c == 'i' && *mode == 'L') {
+            builtin_error ("line buffering stdin is meaningless");
+            bos_try_help (g.prog);
+            return STDBUF_USAGE;
         }
+        char *slot = c == 'i' ? input : c == 'o' ? output : error;
+        if (stdbuf_mode (mode, slot, sizeof input, &numeric) < 0)
+            return STDBUF_USAGE;
     }
-    command = list;
-    if (!command) {
-        builtin_error ("missing operand");
-        bos_shim_try_help ("stdbuf");
-        return STDBUF_USAGE;
-    }
-    if (!have_in && !have_out && !have_err) {
-        builtin_error ("you must specify a buffering mode option");
-        bos_shim_try_help ("stdbuf");
+    if (!g.noperands || (!input[0] && !output[0] && !error[0])) {
+        builtin_error ("%s", g.noperands ? "you must specify a buffering mode option" : "missing operand");
+        bos_try_help (g.prog);
         return STDBUF_USAGE;
     }
 
-    argv = bos_program_argv (command);
-    if (!argv) {
-        builtin_error ("memory exhausted");
-        return EXECUTION_FAILURE;
-    }
-
+    char **argv = g.operands;
     bos_child_wait child_wait;
     pid = bos_program_start (&child_wait, 1);
-    if (pid < 0) { free (argv); return EXECUTION_FAILURE; }
+    if (pid < 0)
+        return EXECUTION_FAILURE;
     if (pid == 0) {
-        if (have_in)
+        if (input[0])
             stdbuf_export ("_STDBUF_I", input);
-        if (have_out)
+        if (output[0])
             stdbuf_export ("_STDBUF_O", output);
-        if (have_err)
+        if (error[0])
             stdbuf_export ("_STDBUF_E", error);
         stdbuf_preload ();
         array_needs_making = 1;
@@ -377,7 +205,6 @@ stdbuf_builtin (WORD_LIST *list)
         bos_exec_program (argv[0], argv, NULL, 1);
         bos_program_missed ("stdbuf: failed to run command ", name, 125);
     }
-    free (argv);
     return bos_program_end (&child_wait, pid, EXECUTION_FAILURE);
 }
 

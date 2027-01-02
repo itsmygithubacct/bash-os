@@ -11,9 +11,9 @@ binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else 'out/bash').resolve())
 checks = 0
 
 
-def check(args, output=b'', error=b'', status=0, posix=False, script='"$@"'):
+def check(args, output=b'', error=b'', status=0, posix=False, script='"$@"', locale='C'):
     global checks
-    env = dict(PATH='', LC_ALL='C', SHELL='/bin/sh', TERM='dumb')
+    env = dict(PATH='', LC_ALL=locale, SHELL='/bin/sh', TERM='dumb')
     if args and args[0] == 'printenv':
         env.update({'--nu': 'short', '--null': 'long', 'A': 'first'})
     if posix:
@@ -108,6 +108,20 @@ with tempfile.TemporaryDirectory(prefix='shared-longopts-') as tmp:
     check(['uniq', '+1', '--', 'pairs'], b'ax\ncy\n', posix=True)
     usage(['uniq', 'pairs', 'output', 'extra', '--bad'], "extra operand 'extra'")
     assert not (root / 'output').exists()
+
+    # An option value and all arguments of the child stay literal.
+    check(['stdbuf', '-o', '--h'], status=125, error=b"stdbuf: invalid mode '--h'\n")
+    check(['stdbuf', '--out', '--v'], status=125, error=b"stdbuf: invalid mode '--v'\n")
+    check(['stdbuf', '--out=K', '/usr/bin/printenv', '_STDBUF_O'], b'1024\n')
+    check(['stdbuf', '-i', ' 10', '--err=2KB', '/usr/bin/printenv',
+           '_STDBUF_I', '_STDBUF_E'], b'10\n2000\n')
+    check(['stdbuf', '-oL', '--', '/bin/echo', '--ou', '-iL'], b'--ou -iL\n')
+    check(['stdbuf', '-o0', '-oL', '--error', '--v'], status=125, locale='C.UTF-8',
+          error="stdbuf: invalid mode ‘--v’\n".encode())
+    usage(['stdbuf', '-iLx'], 'line buffering stdin is meaningless', status=125)
+    usage(['stdbuf', '--out'], "option '--output' requires an argument", status=125)
+    usage(['stdbuf', '--='], "option '--=' is ambiguous; possibilities:"
+          " '--input' '--output' '--error' '--help' '--version'", status=125)
 
     # Reuse each reader after an error in the same shell.
     check([], b'   X  Y\n1:a\n2:b\n' + sh + b'ax\nbx\ncy\n', script='''
