@@ -56,8 +56,7 @@ setsid_builtin (WORD_LIST *list)
     bos_getopt g;
     int c;
 
-    bos_getopt_init (&g, "setsid", "Vhcfw", longopts, list);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, "setsid", "Vhcfw", longopts, list);
     while ((c = bos_getopt_next (&g)) != -1)
         switch (c) {
         case 'c': set_ctty = 1; break;

@@ -475,8 +475,7 @@ chrt_builtin (WORD_LIST *list)
   long prio;
 
   bchrt_verbose = 0;
-  bos_getopt_init (&g, "chrt", "abdfioprRmT:P:D:vhV", longopts, list);
-  g.posix = 1;                  /* the command's own options are not ours */
+  bos_getopt_init_posix (&g, "chrt", "abdfioprRmT:P:D:vhV", longopts, list);
   while ((c = bos_getopt_next (&g)) != -1)
     switch (c)
       {

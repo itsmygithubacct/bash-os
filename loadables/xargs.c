@@ -1836,8 +1836,7 @@ xargs_builtin (WORD_LIST *list)
     bos_getopt g;
     int c;
     long num;
-    bos_getopt_init (&g, "xargs", "0a:d:E:e::I:i::L:l::n:oP:prs:tx", bx_longopts, list);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, "xargs", "0a:d:E:e::I:i::L:l::n:oP:prs:tx", bx_longopts, list);
 #define BX_USAGE_FAIL() do { bos_getopt_free (&g); return EXECUTION_FAILURE; } while (0)
     while ((c = bos_getopt_next (&g)) != -1) {
         switch (c) {

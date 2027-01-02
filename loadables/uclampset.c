@@ -730,8 +730,7 @@ uclampset_builtin (WORD_LIST *list)
     { NULL, 0, 0 }
   };
   bos_getopt g;
-  bos_getopt_init (&g, "uclampset", "m:M:ap:sRvhV", options, list);
-  g.posix = 1;
+  bos_getopt_init_posix (&g, "uclampset", "m:M:ap:sRvhV", options, list);
   int rc = buclamp_main (&g);
   bos_getopt_free (&g);
   return sh_chkwrite (rc);

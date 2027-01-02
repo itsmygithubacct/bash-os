@@ -262,8 +262,7 @@ timeout_builtin (WORD_LIST *list)
     int c;
     char *quoted;
 
-    bos_getopt_init (&g, prog, "fk:ps:v", timeout_longopts, list);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, prog, "fk:ps:v", timeout_longopts, list);
     while ((c = bos_getopt_next (&g)) != -1) {
         switch (c) {
         case 'k':

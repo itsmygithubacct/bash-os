@@ -199,8 +199,7 @@ sw_command (WORD_LIST *list)
     };
     bos_getopt g;
     int option;
-    bos_getopt_init (&g, sw_prog, "Vh", longs, list);
-    g.posix = 1;                        /* the rest belongs to INIT */
+    bos_getopt_init_posix (&g, sw_prog, "Vh", longs, list);
     while ((option = bos_getopt_next (&g)) != -1) {
         bos_getopt_free (&g);
         if (option == 'V')

@@ -66,8 +66,7 @@ bos_gettext_run (const char *name, WORD_LIST *list, int numbered)
     const char *prog = bos_shim_prog_name (name), *domain = NULL, *context = NULL;
     int option, escapes = 0, echo = 0, no_line = 0, rc = EXECUTION_FAILURE;
     bos_getopt g;
-    bos_getopt_init (&g, prog, numbered ? "c:d:eEhV" : "c:d:eEhnsV", gx_options, list);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, prog, numbered ? "c:d:eEhV" : "c:d:eEhnsV", gx_options, list);
     while ((option = bos_getopt_next (&g)) != -1)
         switch (option) {
         case 'c': context = g.optarg; break;

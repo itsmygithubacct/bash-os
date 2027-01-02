@@ -1253,8 +1253,6 @@ bw_parse_options (struct bw_options *o, bos_getopt *g)
       builtin_error ("Could not parse interval from WATCH_INTERVAL: '%s': %s", env, strerror (errno));
       return EXECUTION_FAILURE;
     }
-  /* Options end at the first word of the command. */
-  g->posix = 1;
   g->no_hint = 1;
   while ((c = bos_getopt_next (g)) != -1)
     switch (c)
@@ -1339,7 +1337,7 @@ watch_builtin (WORD_LIST *list)
   int rc;
 
   memset (&s, 0, sizeof s);
-  bos_getopt_init (&g, "watch", "bcCd::eghn:pq:rtvwx", bw_longopts, list);
+  bos_getopt_init_posix (&g, "watch", "bcCd::eghn:pq:rtvwx", bw_longopts, list);
   rc = bw_parse_options (&s.opt, &g);
   s.argv = g.operands;
   s.term = stdout;

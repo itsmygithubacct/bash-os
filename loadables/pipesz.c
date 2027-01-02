@@ -82,8 +82,7 @@ pz_main (int argc, char **unused)
     (void) unused;
     bos_getopt g;
     pz_get = pz_check = pz_quiet = pz_verbose = 0;
-    bos_getopt_init (&g, pz_prog, shorts, longs, pz_words);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, pz_prog, shorts, longs, pz_words);
     while ((option = bos_getopt_next (&g)) != -1) {
         if (count == room)
             at = xrealloc (at, (size_t) (room = room * 2 + 1) * sizeof *at);

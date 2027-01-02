@@ -199,8 +199,7 @@ runcon_builtin (WORD_LIST *list)
     char **argv = NULL;
 
     memset (&o, 0, sizeof o);
-    bos_getopt_init (&g, "runcon", rc_short, rc_longopts, list);
-    g.posix = 1;                /* the command's own options are not ours */
+    bos_getopt_init_posix (&g, "runcon", rc_short, rc_longopts, list);
     while ((c = bos_getopt_next (&g)) != -1)
     {
         static const char letters[] = "urtl", *const names[] = { "users", "roles", "types", "levelranges" };

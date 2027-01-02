@@ -247,8 +247,7 @@ us_main (int argc, char **unused)
     char text[128];
     bos_getopt g;
 
-    bos_getopt_init (&g, us_prog, "fhVmuinpCTUrR:w:S:G:cl:", us_long, us_words);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, us_prog, "fhVmuinpCTUrR:w:S:G:cl:", us_long, us_words);
     while ((option = bos_getopt_next (&g)) != -1) {
         int space = -1;
         for (int i = 0; i < NR_COUNT; i++)

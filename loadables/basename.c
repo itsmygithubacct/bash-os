@@ -114,9 +114,8 @@ basename_builtin (WORD_LIST *list)
         { NULL, 0, 0 }
     };
     bos_getopt args;
-    bos_getopt_init (&args, "basename", "as:z", options, list);
     /* A suffix following the first name may itself look like an option. */
-    args.posix = 1;
+    bos_getopt_init_posix (&args, "basename", "as:z", options, list);
     int status = basename_run (&args);
     bos_getopt_free (&args);
     return sh_chkwrite (status);

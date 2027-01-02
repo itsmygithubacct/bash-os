@@ -266,8 +266,7 @@ pathchk_builtin (WORD_LIST *list)
         { NULL, 0, 0 }
     };
     bos_getopt args;
-    bos_getopt_init (&args, "pathchk", "pP", options, list);
-    args.posix = 1;
+    bos_getopt_init_posix (&args, "pathchk", "pP", options, list);
     int status = pathchk_run (&args);
     bos_getopt_free (&args);
     return status;

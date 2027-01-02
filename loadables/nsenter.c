@@ -111,8 +111,7 @@ ne_main (int argc, char **unused)
     bos_getopt g;
 
     ne_target = 0;
-    bos_getopt_init (&g, ne_prog, "ahVt:m::u::i::n::N:p::C::U::T::S:G:r::w::W::eFcZ", ne_long, ne_words);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, ne_prog, "ahVt:m::u::i::n::N:p::C::U::T::S:G:r::w::W::eFcZ", ne_long, ne_words);
     while ((option = bos_getopt_next (&g)) != -1) {
         int space = -1;
         for (int i = 0; i < NR_COUNT; i++)

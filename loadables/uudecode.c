@@ -291,8 +291,7 @@ uudecode_builtin (WORD_LIST *list)
   int status = EXECUTION_SUCCESS, ignore_chmod = 0, c;
   bos_getopt g;
 
-  bos_getopt_init (&g, "uudecode", "chmo:v", longopts, list);   /* -m does nothing */
-  g.posix = 1;
+  bos_getopt_init_posix (&g, "uudecode", "chmo:v", longopts, list);   /* -m does nothing */
   g.no_hint = 1;
   while ((c = bos_getopt_next (&g)) != -1)
     switch (c)

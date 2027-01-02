@@ -415,8 +415,7 @@ sp_main (int argc, char **unused)
     const char *apparmor = NULL, *seccomp = NULL, *selinux = NULL;
     bos_getopt g;
 
-    bos_getopt_init (&g, sp_prog, "dhV", sp_long, sp_words);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, sp_prog, "dhV", sp_long, sp_words);
     while ((option = bos_getopt_next (&g)) != -1) {
         int who = option == SL_RUID ? 1 : option == SL_EUID ? 2 : option == SL_REUID ? 3
                   : option == SL_RGID ? 4 : option == SL_EGID ? 8 : option == SL_REGID ? 12 : 0;

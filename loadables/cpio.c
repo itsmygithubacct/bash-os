@@ -1780,8 +1780,8 @@ cpio_main (int argc, char **argv)
     cp.io = 512;
     cp.uid = BOS_CHOWN_KEEP_UID;
     cp.gid = BOS_CHOWN_KEEP_GID;
-    bos_getopt_init (&g, "cpio", cpio_letters, cpio_longs, cp.words);
-    g.no_hint = g.posix = 1;
+    bos_getopt_init_posix (&g, "cpio", cpio_letters, cpio_longs, cp.words);
+    g.no_hint = 1;
     while ((c = g.next && !g.cluster && !g.ended && !strcmp (g.next->word->word, "-?") ? CPIO_OPT_HELP : bos_getopt_next (&g)) != -1)
         switch (c) {
             case 'i': case 'o': case 'p': cpio_mode (c); break;

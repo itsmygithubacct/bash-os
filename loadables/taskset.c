@@ -317,8 +317,7 @@ taskset_builtin (WORD_LIST *list)
   pid_t pid = 0;
   cpu_set_t set;
 
-  bos_getopt_init (&g, "taskset", "apchV", longopts, list);
-  g.posix = 1;                  /* the command's own options are not ours */
+  bos_getopt_init_posix (&g, "taskset", "apchV", longopts, list);
   while ((c = bos_getopt_next (&g)) != -1)
     switch (c)
       {

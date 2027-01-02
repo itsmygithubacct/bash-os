@@ -77,8 +77,7 @@ int uuencode_builtin(WORD_LIST *list) {
     int base64_mode = 0, encode_name = 0, c, mode = 0644;
     const char *src = NULL, *name = NULL; FILE *f = stdin; struct stat st;
     bos_getopt g;
-    bos_getopt_init(&g, "uuencode", "mevh", longopts, list);
-    g.posix = 1;
+    bos_getopt_init_posix(&g, "uuencode", "mevh", longopts, list);
     g.no_hint = 1;
     while ((c = bos_getopt_next(&g)) != -1) {
         if (c == 'm') { base64_mode = 1; continue; }

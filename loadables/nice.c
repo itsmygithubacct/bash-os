@@ -66,8 +66,7 @@ nice_builtin (WORD_LIST *list)
     const char *adjustment = NULL;
 
     /* The last adjustment wins. Validate it after option scanning. */
-    bos_getopt_init (&g, "nice", "n:", longopts, list);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, "nice", "n:", longopts, list);
     while (c != -1) {
         const char *w = g.next && !g.ended && !(g.cluster && *g.cluster) ? g.next->word->word : "";
         if (w[0] == '-' && w[1] && isdigit ((unsigned char) w[1 + (w[1] == '-' || w[1] == '+')])) {

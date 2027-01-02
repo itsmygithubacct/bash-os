@@ -220,8 +220,7 @@ ti_main (int argc, char **argv)
         words = make_word_list (make_word (argv[i]), words);
 
     bos_getopt g;
-    bos_getopt_init (&g, this_command_name, "af:o:pqvV", names, words);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, this_command_name, "af:o:pqvV", names, words);
     if (!form)
         form = ti_short;
     for (int c; (c = bos_getopt_next (&g)) != -1;)

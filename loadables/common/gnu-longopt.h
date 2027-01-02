@@ -62,6 +62,9 @@ typedef struct
 
 BOS_SHARED void bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts, const struct bos_longopt *longopts, WORD_LIST *list);
 
+/* Stop at the first operand, irrespective of POSIXLY_CORRECT. */
+BOS_SHARED void bos_getopt_init_posix (bos_getopt *g, const char *prog, const char *shortopts, const struct bos_longopt *longopts, WORD_LIST *list);
+
 BOS_SHARED void bos_getopt_free (bos_getopt *g);
 
 BOS_SHARED void bos_try_help (const char *prog);
@@ -120,8 +123,8 @@ BOS_SHARED char * bos_backup_name (const char *file, int kind, const char *suffi
 
 #ifdef BOS_BODIES
 BOS_SHARED void
-bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
-                 const struct bos_longopt *longopts, WORD_LIST *list)
+bos_getopt_init_posix (bos_getopt *g, const char *prog, const char *shortopts,
+                       const struct bos_longopt *longopts, WORD_LIST *list)
 {
     memset (g, 0, sizeof *g);
     g->prog = prog;
@@ -129,6 +132,14 @@ bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
     g->longopts = longopts;
     g->words = g->next = list;
     g->nbefore = -1;
+    g->posix = 1;
+}
+
+BOS_SHARED void
+bos_getopt_init (bos_getopt *g, const char *prog, const char *shortopts,
+                 const struct bos_longopt *longopts, WORD_LIST *list)
+{
+    bos_getopt_init_posix (g, prog, shortopts, longopts, list);
     g->posix = getenv ("POSIXLY_CORRECT") != NULL;
 }
 

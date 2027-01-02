@@ -206,8 +206,7 @@ ionice_builtin (WORD_LIST *list)
     };
     bos_getopt g;
     int opt, bad = 0;
-    bos_getopt_init (&g, "ionice", "+n:c:p:P:u:tVh", longopts, list);
-    g.posix = 1;                /* the command's own options are not ours */
+    bos_getopt_init_posix (&g, "ionice", "+n:c:p:P:u:tVh", longopts, list);
     while (!bad && (opt = bos_getopt_next (&g)) != -1) {
         const char *val = g.optarg;
         int id, kind;

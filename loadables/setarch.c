@@ -162,8 +162,7 @@ sa_main (int argc, char **unused)
         builtin_error ("no architecture argument or personality flags specified");
         _exit (EXECUTION_FAILURE);
     }
-    bos_getopt_init (&g, sa_prog, "hVv3BFILRSTXZ", own, sa_words);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, sa_prog, "hVv3BFILRSTXZ", own, sa_words);
     while ((option = bos_getopt_next (&g)) != -1) {
         const char *at = option > 0 && option < 256 ? strchr (sa_letters, option) : NULL;
         if (at) {

@@ -286,8 +286,7 @@ flock_builtin (WORD_LIST *list)
 
     /* util-linux stops at the first operand: everything after FILE is the
        command, and -c/--command is recognised only right after FILE. */
-    bos_getopt_init (&g, prog, "sxeunoFw:E:hV", flock_longopts, list);
-    g.posix = 1;
+    bos_getopt_init_posix (&g, prog, "sxeunoFw:E:hV", flock_longopts, list);
     while ((c = bos_getopt_next (&g)) != -1) {
         switch (c) {
             case 's': locktype = LOCK_SH; break;

@@ -106,8 +106,7 @@ printenv_builtin (WORD_LIST *list)
     unsigned char end = '\n';
     int opt;
 
-    bos_getopt_init (&args, "printenv", "0", options, list);
-    args.posix = 1;
+    bos_getopt_init_posix (&args, "printenv", "0", options, list);
     while ((opt = bos_getopt_next (&args)) != -1) {
         if (opt == '0') {
             end = 0;

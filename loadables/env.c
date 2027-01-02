@@ -485,7 +485,6 @@ env_main (bos_getopt *g, env_words *e)
     const char *argv0_override = NULL;
     struct env_signal signals[NSIG] = {{0}};
 
-    g->posix = 1;               /* the first operand ends the options */
     while ((c = bos_getopt_next (g)) != -1) {
         int r = -1;
         switch (c) {
@@ -711,7 +710,7 @@ env_builtin (WORD_LIST *list)
     bos_getopt g;
     env_words words = {0};
 
-    bos_getopt_init (&g, "env", "a:iC:u:0vS: \t\n\v\f\r", longopts, list);
+    bos_getopt_init_posix (&g, "env", "a:iC:u:0vS: \t\n\v\f\r", longopts, list);
     int rc = env_main (&g, &words);
     bos_getopt_free (&g);
     for (int i = 0; i < words.n_split; i++)

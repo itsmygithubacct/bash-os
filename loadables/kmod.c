@@ -265,9 +265,8 @@ km_main (int argc, char **argv)
     bos_pipe_as_given ();
     for (int i = argc - 1; i > 0; i--)
         words = make_word_list (make_word (argv[i]), words);
-    bos_getopt_init (&g, "kmod", "hV", longs, words);
+    bos_getopt_init_posix (&g, "kmod", "hV", longs, words);
     g.no_hint = 1;
-    g.posix = 1;                /* what follows the command is for it */
     while ((c = bos_getopt_next (&g)) != -1 || g.noperands == 0)
         switch (c)
         {
